@@ -660,14 +660,10 @@ FetchResult fetch(const std::string& url, const FetchOpts& o) {
     return r;
 }
 
-bool style_for_screen(const Node* n) {
-    const std::string* media = n->attr("media");
-    return !media || !contains(lower(*media), "print") || contains(lower(*media), "screen");
-}
 std::string stylesheet_href(const Node* n) {
     const std::string* rel = n->attr("rel");
     const std::string* href = n->attr("href");
-    if (!rel || !href || !contains(lower(*rel), "stylesheet") || contains(lower(*rel), "alternate") || !style_for_screen(n)) return {};
+    if (!rel || !href || !contains(lower(*rel), "stylesheet") || contains(lower(*rel), "alternate")) return {};
     return *href;
 }
 std::string image_source(const Node* n) {
@@ -868,7 +864,7 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
         stack.pop_back();
         if (n->type == Node::T::Element) {
             if (n->name == "style") {
-                if (style_for_screen(n)) cssJobs.push_back({true, text_content(n)});
+                cssJobs.push_back({true, text_content(n)});
             } else if (n->name == "link") {
                 std::string href = stylesheet_href(n);
                 if (!href.empty()) cssJobs.push_back({false, resolve_url(base, href)});

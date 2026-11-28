@@ -65,6 +65,12 @@
 <div class="n11" id="n11">n11</div>
 <div><span id="l1">l1</span> <span id="l2" class="l2">l2</span> <span id="l3">l3</span> <span id="l4">l4</span> <span id="l5">l5</span> <span id="l6">l6</span></div>
 <div><b id="i1">i1</b> <b id="i2">i2</b> <b id="i3" class="i3">i3</b> <b id="i4">i4</b></div>
+<!-- Media Queries 4, 3: the media attribute of <style> and <link> is a media query list -->
+<style media="not print, braille, embossed, speech, tty">#m1 { color: rgb(255, 0, 0); }</style>
+<style media="print">#m2 { color: rgb(255, 0, 0); }</style>
+<style media="screen and (min-width: 100px), print">#m3 { color: rgb(255, 0, 0); }</style>
+<link rel="stylesheet" href="data:text/css,%23m4%7Bcolor%3Argb(255%2C0%2C0)%7D" media="not print">
+<div><b id="m1">m1</b> <b id="m2">m2</b> <b id="m3">m3</b> <b id="m4">m4</b></div>
 <div id="results"></div>
 <script>
   var pass = 0, fail = 0;
@@ -94,9 +100,11 @@
   eq('nesting two deep', red('n10m'), true);
   eq('@supports inside a rule', getComputedStyle($('n11')).color === 'rgb(0, 0, 255)', false);
 
+  eq('media attribute lists on <style>: not print, print, a list with a query', reds(['m1', 'm2', 'm3']), 'm1,m3');
   eq('later layers win, unlayered rules beat layered ones, !important turns the order round, a layer beats the layers in it, anonymous layers', reds(['l1', 'l2', 'l3', 'l4', 'l5', 'l6']), 'l1,l2,l3,l4,l5,l6');
 
   window.addEventListener('load', function () {
+    eq('a media attribute list on <link>', red('m4'), true);
     // imported sheets come a little later
     eq('@import, into a layer, and for other media', reds(['i1', 'i2', 'i3', 'i4']), 'i1,i2');
     document.title = 'Cascade test: ' + pass + ' passed, ' + fail + ' failed';

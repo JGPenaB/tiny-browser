@@ -62,7 +62,6 @@ struct NetEntry {
 // What the page's own elements ask to be loaded. Both give "" when there is nothing to load.
 std::string image_source(const Node* img);        // an <img>'s picture: src, or what stands in for a placeholder; not resolved
 std::string stylesheet_href(const Node* link);    // a <link rel=stylesheet> for the screen: its href; not resolved
-bool style_for_screen(const Node* styleOrLink);   // the media attribute does not keep it from the screen
 
 // Everything a navigation produces off the UI thread: parsed DOM, parsed stylesheets, decoded images.
 struct LoadResult {

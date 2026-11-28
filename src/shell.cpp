@@ -1495,7 +1495,7 @@ public:
             if (n->type == Node::T::Element && (n->name == "style" || n->name == "link") && !n->attr("disabled")) {
                 Sheet* sheet = nullptr;
                 if (n->name == "style") {
-                    if (style_for_screen(n)) sheet = sheetFromText(p, text_content(n));
+                    sheet = sheetFromText(p, text_content(n));  // its media attribute gates it below
                 } else if (std::string href = stylesheet_href(n); !href.empty()) {
                     std::string url = resolve_url(p.doc->baseUrl, href);
                     linksNow.insert(n);
