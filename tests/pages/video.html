@@ -14,7 +14,7 @@
 <code>tinybrowser.exe --make-test-video tests/pages/media/clip.mp4</code> and
 <code>... media/clip-frag.mp4 --fragmented</code> write (red for a second, then blue, with a tone). By eye: both videos
 show a frame, the first one blue near its end, the second one red at its start.</p>
-<video id="plain"></video><video id="mse"></video><video id="mse2"></video>
+<video id="plain"></video><video id="mse"></video><video id="mse2"></video><video id="mse3"></video>
 <div id="results"></div>
 <script>
   var pass = 0, fail = 0;
@@ -126,7 +126,38 @@ show a frame, the first one blue near its end, the second one red at its start.<
       }).then(function () {
         eq('bytes that are not a byte stream: error, updateend, and the MediaSource ends', [events.join(), sb.updating, ms.readyState].join(), 'error,updateend,false,ended');
       });
-    }).catch(function (e) { log('timestampOffset, remove and errors', false, String(e)); }).then(function () {
+    }).catch(function (e) { log('timestampOffset, remove and errors', false, String(e)); }).then(mseStall);
+  }
+
+  // Data that runs out while playing: waiting where it ends (readyState HAVE_CURRENT_DATA), playing when more comes
+  function mseStall() {
+    var m = document.getElementById('mse3'), ms = new MediaSource(), sb, bytes, moofs = [];
+    m.muted = true;
+    m.src = URL.createObjectURL(ms);
+    return timeout(once(ms, 'sourceopen'), 8000, 'third sourceopen').then(function () {
+      sb = ms.addSourceBuffer(avc);
+      return fetch('media/clip-frag.mp4');
+    }).then(function (r) { return r.arrayBuffer(); }).then(function (b) {
+      bytes = b;
+      var d = new DataView(b);
+      for (var i = 0; i + 8 <= b.byteLength; i += d.getUint32(i)) if (d.getUint32(i + 4) === 0x6d6f6f66) moofs.push(i);  // 'moof'
+      var canplay = once(m, 'canplay');
+      sb.appendBuffer(b.slice(0, moofs[3]));  // the initialization segment and three media segments: about a second
+      return timeout(canplay, 8000, 'canplay');
+    }).then(function () {
+      var waiting = once(m, 'waiting');
+      m.play();
+      return timeout(waiting, 8000, 'waiting');
+    }).then(function () {
+      var end = sb.buffered.end(0);
+      log('waiting where the data ends', Math.abs(m.currentTime - end) < 0.1 && m.readyState === 2, 'currentTime ' + m.currentTime + ', buffered to ' + end + ', readyState ' + m.readyState);
+      var playing = once(m, 'playing');
+      sb.appendBuffer(bytes.slice(moofs[3]));
+      return timeout(playing, 8000, 'playing again');
+    }).then(function () {
+      eq('playing again when more comes', m.readyState >= 3, true);
+      m.pause();
+    }).catch(function (e) { log('running out of data', false, String(e)); }).then(function () {
       document.title = 'Video test: ' + pass + ' passed, ' + fail + ' failed';
       console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
     });

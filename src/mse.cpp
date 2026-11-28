@@ -582,7 +582,7 @@ public:
     ComPtr<IMFPresentationDescriptor> presentation;
     std::vector<Reader> readers;  // these and the rest are guarded by the State's mutex
     enum class Run { Stopped, Started, Paused } run = Run::Stopped;
-    bool shut = false, buffering = false, presentationEnded = false;
+    bool shut = false, presentationEnded = false;
 
     STDMETHODIMP GetEvent(DWORD flags, IMFMediaEvent** e) override { return queue->GetEvent(flags, e); }
     STDMETHODIMP BeginGetEvent(IMFAsyncCallback* cb, IUnknown* st) override { return queue->BeginGetEvent(cb, st); }
@@ -823,7 +823,6 @@ STDMETHODIMP SourceCom::Stop() {
         if (r.active) r.stream->queue->QueueEventParamVar(MEStreamStopped, GUID_NULL, S_OK, nullptr);
     }
     run = Run::Stopped;
-    buffering = false;
     return S_OK;
 }
 STDMETHODIMP SourceCom::Pause() {
@@ -887,7 +886,6 @@ long startFrame(const TrackBuffer& tb, LONGLONG target) {
 
 void SourceCom::deliver(State& st) {
     if (shut || run != Run::Started) return;
-    bool starving = false;
     for (Reader& r : readers) {
         if (!r.active || r.ended) continue;
         Buffer* b = st.buffer(r.sb);
@@ -908,12 +906,13 @@ void SourceCom::deliver(State& st) {
                 if (it != v.end() && (st.ended || it->dts <= r.expected + kMaxGap)) idx = (long)(it - v.begin());
             }
             if (idx < 0) {
+                // Without data the request waits for it; the page's side stalls playback where the buffered data
+                // ends (mseMonitor in the prelude). No MEBufferingStarted here: the pipeline reads ahead, so a
+                // stream runs out long before playback gets there.
                 if (st.ended || !tb) {
                     r.ended = true;
                     r.requests.clear();
                     r.stream->queue->QueueEventParamVar(MEEndOfStream, GUID_NULL, S_OK, nullptr);
-                } else {
-                    starving = true;
                 }
                 break;
             }
@@ -945,10 +944,6 @@ void SourceCom::deliver(State& st) {
     if (allEnded && !presentationEnded) {
         presentationEnded = true;
         queue->QueueEventParamVar(MEEndOfPresentation, GUID_NULL, S_OK, nullptr);
-    }
-    if (starving != buffering) {  // the player waits (HTML: "waiting") until the data comes
-        buffering = starving;
-        queue->QueueEventParamVar(starving ? MEBufferingStarted : MEBufferingStopped, GUID_NULL, S_OK, nullptr);
     }
 }
 

@@ -631,11 +631,11 @@ mediaProp('srcObject', function () { var st = mediaOf.get(this); return st ? st.
 mediaProp('currentSrc', function () { var st = mediaOf.get(this); return st ? st.currentSrc : ''; });
 mediaProp('currentTime', function () { var s = NS(this); return s ? s[0] : 0; }, function (v) { var st = playerFor(this); v = Number(v); if (!isFinite(v)) throw new TypeError("Failed to set the 'currentTime' property on 'HTMLMediaElement': The provided double value is non-finite."); if (st.id >= 0 && st.loaded) mediaNative.seek(st.id, v); });
 mediaProp('duration', function () { var st = mediaOf.get(this), s = NS(this); if (st && st.source) return this.readyState > 0 ? st.source._duration : NaN; return s ? s[1] : NaN; });
-mediaProp('paused', function () { var s = NS(this); return s ? s[2] || (s[3] && !!mediaOf.get(this).endPaused) : true; });
+mediaProp('paused', function () { var s = NS(this), st = mediaOf.get(this); return s ? (s[2] && !st.stalled) || (s[3] && !!st.endPaused) : true; });
 mediaProp('ended', function () { var s = NS(this); return s ? s[3] : false; });
 mediaProp('readyState', function () {
-  var st = mediaOf.get(this), s = NS(this), rs = s ? s[4] : 0;
-  return rs < 1 && st && st.source && st.source._metadata ? 1 : rs;  // a MediaSource's initialization segments give HAVE_METADATA (MSE 3.5.7)
+  var st = mediaOf.get(this), s = NS(this);
+  return st && st.source ? st.rs || 0 : s ? s[4] : 0;  // a MediaSource's follows what is buffered (mseMonitor)
 });
 mediaProp('networkState', function () { var s = NS(this); return s ? s[5] : (this.currentSrc ? 1 : 0); });
 mediaProp('seeking', function () { var s = NS(this); return s ? s[6] : false; });
@@ -667,13 +667,23 @@ MP.play = function () {
     if (!st.loaded) loadMedia(el);
     if (!st.loaded) { reject(new DOMException('The element has no supported sources.', 'NotSupportedError')); return; }
     st.waiting.push({ resolve: resolve, reject: reject });
-    mediaNative.play(st.id);
+    if (!st.stalled) mediaNative.play(st.id);  // (a stalled one plays on by itself when data comes)
   });
 };
 MP.pause = function () {
   var st = playerFor(this);
   settlePlays(st, new DOMException('The play() request was interrupted by a call to pause().', 'AbortError'));
-  if (st.id >= 0 && st.loaded) mediaNative.pause(st.id);
+  if (st.stalled) {  // its player is paused already, waiting for data
+    st.stalled = false;
+    mseFire(this, 'timeupdate');
+    mseFire(this, 'pause');
+    return;
+  }
+  if (st.id >= 0 && st.loaded) {
+    var s = mediaNative.state(st.id);
+    if (s && !s[2] && this.paused) st.quietPause = true;  // paused already by reaching the end: the player's own pause is no event
+    mediaNative.pause(st.id);
+  }
 };
 MP.fastSeek = function (t) { this.currentTime = t; };
 MP.canPlayType = function (type) { return ['', 'maybe', 'probably'][mediaNative.canPlay(String(type))] || ''; };
@@ -700,6 +710,13 @@ mediaNative.hooks(function (kind, id, type) {
     var el = elementOfPlayer.get(id);
     if (!el) return;
     var st = mediaOf.get(el);
+    if (st.source) {
+      mseMonitor(el);
+      // a MediaSource element's ready state comes from what is buffered, and these events with it
+      if (type === 'loadeddata' || type === 'canplay' || type === 'canplaythrough' || type === 'playing' || type === 'waiting') return;
+    }
+    if (type === 'pause' && st.quietPause) { st.quietPause = false; return; }
+    if (type === 'play' && st.quietPlay) { st.quietPlay = false; return; }
     if (type === 'playing') settlePlays(st);
     if (type === 'error') { var s = mediaNative.state(id); settlePlays(st, new DOMException(mediaErrorMessages[s[12]] || 'The media could not be played.', 'NotSupportedError')); }
     if (type === 'ended' && !el.loop) {  // reaching the end pauses (HTML 4.8.11.8)
@@ -708,8 +725,13 @@ mediaNative.hooks(function (kind, id, type) {
     }
     if (type === 'play') st.endPaused = false;
     el.dispatchEvent(new Event(type));
+    if (type === 'play' && st.source) {  // HTML play(): waiting, or notify about playing
+      if ((st.rs || 0) >= 3) mediaPlaying(el); else mseFire(el, 'waiting');
+    }
   } catch (e) { reportError(e); }
 });
+// notify about playing (HTML 4.8.11.8): playing, and the play() promises resolve
+function mediaPlaying(el) { mseTask(function () { el.dispatchEvent(new Event('playing')); settlePlays(mediaOf.get(el)); }); }
 )JS"
 R"JS(
 // -- MediaSource and SourceBuffer (Media Source Extensions). The bytes are parsed and buffered natively (mse.cpp) and
@@ -803,6 +825,7 @@ class MediaSource extends EventTarget {
       this._buffers._l.forEach(function (b) { var r = mediaNative.sbBuffered(b._id); if (r.length && r[r.length - 1] > highest) highest = r[r.length - 1]; });
       this._setDuration(highest);
       mediaNative.mseEndOfStream(this._id, true);
+      if (this._el) mseMonitor(this._el);
     } else if (this._el) {
       mediaFail(this._el, error === 'network' ? 2 : 3);
     }
@@ -825,9 +848,10 @@ class MediaSource extends EventTarget {
     this._live = null;
   }
   // attaching to a media element (MSE 2.4.1 "Attaching to a media element") and detaching (2.4.2)
-  _attach(el) { this._el = el; this._state = 'open'; mseFire(this, 'sourceopen'); }
+  _attach(el) { this._el = el; this._state = 'open'; mseWatch(el, true); mseFire(this, 'sourceopen'); }
   _detach() {
-    var ms = this;
+    var ms = this, st = this._el && mediaOf.get(this._el);
+    if (st) { st.rs = 0; st.loadedData = st.stalled = false; mseWatch(this._el, false); }
     this._el = null;
     this._state = 'closed';
     this._duration = NaN;
@@ -858,6 +882,36 @@ class MediaSource extends EventTarget {
   }
   static isTypeSupported(type) { return mediaNative.mseIsTypeSupported(String(type)); }
   static get canConstructInDedicatedWorker() { return false; }
+}
+// A MediaSource element's readyState follows what is buffered at the current position (MSE 2.4.4 "SourceBuffer
+// Monitoring"), with HTML's events for each change (HTML 4.8.11.7); checked as data comes and while it plays
+var mseElements = new Set(), mseTimer = 0;
+function mseMonitor(el) {
+  var st = mediaOf.get(el), ms = st && st.source;
+  if (!ms) return;
+  var s = mediaNative.state(st.id), rs = ms._metadata ? 1 : 0;
+  if (rs && s && s[4] > 0) {  // the player has the source
+    var ct = s[0], b = ms._buffered(), ended = ms._state === 'ended', ahead = -1;
+    for (var i = 0; i < b.length; i += 2) if (b[i] <= ct + 0.001 && ct < b[i + 1]) ahead = b[i + 1] - ct;
+    if (ahead >= 0) rs = ended || ahead >= 1 ? 4 : ahead >= 0.05 ? 3 : 2;
+    else if (ended && b.length && ct >= b[b.length - 1] - 0.05) rs = 4;  // at the end of it all
+  }
+  // Playback stops where the data runs out and goes on when it comes, which the player does not do by itself: it is
+  // paused and played again, quietly (paused stays false meanwhile)
+  if (rs <= 2 && !st.stalled && !el.paused) { st.stalled = st.quietPause = true; mediaNative.pause(st.id); }
+  else if (rs >= 3 && st.stalled) { st.stalled = false; st.quietPlay = true; mediaNative.play(st.id); }
+  var old = st.rs || 0;
+  st.rs = rs;
+  if (rs === old) return;
+  if (old < 2 && rs >= 2 && !st.loadedData) { st.loadedData = true; mseFire(el, 'loadeddata'); }
+  if (old >= 3 && rs <= 2 && !el.paused) { mseFire(el, 'timeupdate'); mseFire(el, 'waiting'); }
+  if (old <= 2 && rs >= 3) { mseFire(el, 'canplay'); if (!el.paused) mediaPlaying(el); }
+  if (rs === 4) mseFire(el, 'canplaythrough');
+}
+function mseWatch(el, on) {
+  if (on) mseElements.add(el); else mseElements.delete(el);
+  if (mseElements.size && !mseTimer) mseTimer = setInterval(function () { mseElements.forEach(mseMonitor); }, 100);
+  else if (!mseElements.size && mseTimer) { clearInterval(mseTimer); mseTimer = 0; }
 }
 function intersectRanges(a, b) {
   var out = [];
@@ -941,6 +995,7 @@ class SourceBuffer extends EventTarget {
   }
   _finish() {
     this._updating = this._removing = false;
+    if (this._source._el) mseMonitor(this._source._el);
     mseFire(this, 'update');
     mseFire(this, 'updateend');
   }
@@ -1020,10 +1075,13 @@ URL.revokeObjectURL = function (u) { objectURLs.delete(String(u)); };
  ['ManagedMediaSource', undefined]].forEach(function (e) {
   if (e[1]) Object.defineProperty(G, e[0], { value: e[1], writable: true, configurable: true });
 });
-// media elements in the page as parsed: those that play by themselves start loading
+// media elements in the page as parsed: those that play by themselves start loading (ones a script loaded already
+// are left as they are)
 document.addEventListener('DOMContentLoaded', function () {
-  for (var el of document.querySelectorAll('video[src], audio[src], video[autoplay], audio[autoplay]'))
-    if (el.hasAttribute('autoplay') || el.getAttribute('preload') !== 'none') loadMedia(el);
+  for (var el of document.querySelectorAll('video[src], audio[src], video[autoplay], audio[autoplay]')) {
+    var st = mediaOf.get(el);
+    if ((!st || !st.loaded) && (el.hasAttribute('autoplay') || el.getAttribute('preload') !== 'none')) loadMedia(el);
+  }
 });
 )JS"
 R"JS(

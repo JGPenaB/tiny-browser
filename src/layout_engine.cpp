@@ -2647,10 +2647,14 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         b.scroll0 = mark(c);
     }
 
+    // CSS 2 10.5 and 10.7: percentages of the containing block's height, when that height does not depend on the
+    // content (c.lineBlockH is it then, else -1); otherwise a percentage height is auto, min-height 0, max-height none
+    const float cbH = c.lineBlockH;
+    auto heightOf = [&](const Len& l) { return l.u == Len::Px ? l.v : l.u == Len::Pct && cbH >= 0 ? l.resolve(cbH) : -1.f; };
     float defH = -1;
     if (b.forcedH >= 0) defH = std::max(0.f, b.forcedH - vpb);
-    else if (own && !b.replaced && s->height.u == Len::Px) defH = std::max(0.f, s->height.v - (s->borderBox ? vpb : 0));
-    float minH = (own && !b.replaced && s->minHeight.u == Len::Px) ? std::max(0.f, s->minHeight.v - (s->borderBox ? vpb : 0)) : 0;
+    else if (own && !b.replaced && heightOf(s->height) >= 0) defH = std::max(0.f, heightOf(s->height) - (s->borderBox ? vpb : 0));
+    float minH = (own && !b.replaced && heightOf(s->minHeight) >= 0) ? std::max(0.f, heightOf(s->minHeight) - (s->borderBox ? vpb : 0)) : 0;
     if (own && !b.replaced && defH < 0 && s->aspectRatio > 0) {
         // CSS Sizing 4, 5: the height the width and the ratio give (of the box box-sizing names), which the content
         // may still stretch unless the box scrolls
@@ -2658,25 +2662,32 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         if (s->overflow != 0) defH = std::max(0.f, h);
         else minH = std::max(minH, h);
     }
-    float maxH = (own && !b.replaced && s->maxHeight.u == Len::Px) ? std::max(0.f, s->maxHeight.v - (s->borderBox ? vpb : 0)) : -1;
+    float maxH = (own && !b.replaced && heightOf(s->maxHeight) >= 0) ? std::max(0.f, heightOf(s->maxHeight) - (s->borderBox ? vpb : 0)) : -1;
     // CSS 2 section 10.7: a height is held to max-height first and then raised to min-height.
     auto bounded = [&](float h) { return std::max(maxH >= 0 ? std::min(h, maxH) : h, minH); };
 
     float contentH = 0;
+    const float outerCbH = c.lineBlockH;  // the children's containing block is this box: its height, when definite
     switch (b.kind) {
         case BK::Marker: break;
         case BK::Anon: contentH = layoutInline(c, b, ix, iy, contentW); break;  // lineBlockH was set by the parent
-        case BK::Table: contentH = layoutTable(c, b, ix, iy, contentW); break;
+        case BK::Table:
+            c.lineBlockH = -1;  // (percentage heights in tables: not resolved)
+            contentH = layoutTable(c, b, ix, iy, contentW);
+            break;
         case BK::Flex:
+            c.lineBlockH = defH >= 0 ? bounded(defH) : -1;
             if (defH >= 0) contentH = layoutFlex(c, b, ix, iy, contentW, bounded(defH), bounded(defH));
             else contentH = layoutFlex(c, b, ix, iy, contentW, minH > 0 ? minH : -1.f, maxH);
             break;
-        case BK::Grid: contentH = layoutGrid(c, b, ix, iy, contentW, defH >= 0 ? bounded(defH) : -1.f, minH, maxH); break;
+        case BK::Grid:
+            c.lineBlockH = defH >= 0 ? bounded(defH) : -1;
+            contentH = layoutGrid(c, b, ix, iy, contentW, defH >= 0 ? bounded(defH) : -1.f, minH, maxH);
+            break;
         default: {
             float y = iy, pend = 0;
             bool firstKid = true;
-            float outerLineBlockH = c.lineBlockH;
-            c.lineBlockH = defH;
+            c.lineBlockH = defH >= 0 ? bounded(defH) : -1;
             for (auto& k : b.kids) {
                 if (k->kind == BK::Marker) {
                     if (k->target) {
@@ -2736,9 +2747,9 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
                 contentH = std::max(0.f, y - iy);
                 b.m[2] = collapse(b.m[2], pend);
             }
-            c.lineBlockH = outerLineBlockH;
         }
     }
+    c.lineBlockH = outerCbH;
     if (bfcRoot) {  // the context's floats are inside it: its height takes them in (CSS 2 10.6.7)
         for (const auto& f : ownFloats) contentH = std::max(contentH, f.y1 - iy);
         c.floats = outerFloats;
@@ -2966,6 +2977,7 @@ LayoutOut layout_document(const LayoutInput& in) {
     if (hs->display == Display::None) return out;
     auto root = buildBox(c, html, nullptr);
     edges(*root, in.vw);
+    c.lineBlockH = in.vh;  // the initial containing block's height, for the root's percentages
     layoutBox(c, *root, 0, root->m[0], in.vw);
     out.height = std::max(root->y + root->h + root->m[2], c.maxBottom);
     placeStickies(c);

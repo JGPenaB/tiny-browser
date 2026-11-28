@@ -60,7 +60,7 @@ The page tests are in `tests/pages/`. Each prints `PASS` and `FAIL` lines and a 
 come from the test server (`http://localhost:8765/pages/...`), as does `navigation.html` (the Navigation API). `layout.html` also wants
 `--do "wheel:300,300,-120;click:300,300;click:300,122;click:620,124"`: the wheel must log `WHEEL 100 of 100`, the
 first click `CLICK wheel 6`, the second click, which lands on a row that was scrolled out of view, nothing, and the
-third, on a span inside a button, `BUTTON submitted by iconButton`. `animations.html` wants `--do "wait:900"`. `video.html` wants `--do "wait:10000"` and the clips that
+third, on a span inside a button, `BUTTON submitted by iconButton`. `animations.html` wants `--do "wait:900"`. `video.html` wants `--do "wait:14000"` and the clips that
 `tinybrowser.exe --make-test-video tests/pages/media/clip.mp4` and `... tests/pages/media/clip-frag.mp4 --fragmented` write. `selectors.html` also wants
 `--do "move:150,200;click:150,200;move:150,60"`, after which its `HOVER` lines go from grey to green with a blue
 child (hovered), then a red text (pressed), then grey with the red text (pressed, no longer hovered).
@@ -147,7 +147,10 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    `abort`, `timestampOffset`, append windows, `segments` and `sequence` modes and the end of stream, for MP4 byte
    streams with H.264 and AAC (`isTypeSupported` says which). The bytes are parsed here (initialization segments,
    then moof and mdat), go through the spec's coded frame processing into track buffers, and play through a media
-   source of our own that hands the media engine its samples, waiting for data where the buffered ranges end.
+   source of our own that hands the media engine its samples, waiting for data where the buffered ranges end. A
+   MediaSource element's `readyState` follows what is buffered at the current position (MSE's SourceBuffer
+   monitoring): playback stalls where the data runs out, with `waiting`, and goes on with `canplay` and `playing`
+   when it comes. YouTube's watch page plays its videos this way (H.264 and AAC).
    Not there yet: WebM (VP9, Opus) and AV1, encrypted media (EME), text tracks, `audioTracks`/`videoTracks`.
    Streams (WHATWG Streams, `tests/pages/streams.html`): readable streams with default and byte controllers, BYOB
    readers and `byobRequest`, writable and transform streams with backpressure, `pipeTo`/`pipeThrough`, `tee`, async
@@ -174,7 +177,8 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    origin can be drawn but make the canvas unreadable, as the standard says. `tests/pages/canvas.html` (41 checks,
    compared with a reference browser); Chart.js charts render. Not there yet: conic gradients (drawn in their first
    colour), `filter`, text direction from the element. CSS follows the W3C specifications, as JavaScript follows ECMA-262:
-   `getComputedStyle` returns resolved values (CSSOM), `max-height` and `min-height` bound a box as CSS 2 section 10.7
+   `getComputedStyle` returns resolved values (CSSOM), percentage heights are of a containing block whose height does
+   not depend on its content (CSS 2 section 10.5), `max-height` and `min-height` bound a box as CSS 2 section 10.7
    says, column flex containers shrink their items and flex containers size themselves to their items (Flexbox 9.7
    and 9.9), `overflow: auto` boxes scroll with the wheel and `scrollTop`, fixed boxes stay in the viewport, and
    scrolling fires `scroll` events at the element or the document (`tests/pages/layout.html`). Known gaps there:

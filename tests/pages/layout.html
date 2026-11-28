@@ -21,6 +21,14 @@
 <div id="afterCapped" style="margin-top: 100px">after the capped box</div>
 <div id="minWins" style="max-height: 40px; min-height: 70px; background: #efe"><div class="row">a</div></div>
 <div id="borderBoxCap" style="box-sizing: border-box; max-height: 60px; padding: 10px; overflow: hidden"><div class="row">a</div><div class="row">b</div></div>
+<!-- CSS 2 sections 10.5 and 10.7: percentage heights are of the containing block's height when that does not depend on
+     the content; otherwise height is auto, min-height 0 and max-height none -->
+<div id="pctBox" style="height: 80px; width: 100px">
+  <div id="pctHalf" style="height: 50%"><div id="pctNested" style="height: 50%"></div></div>
+  <div id="pctMin" style="min-height: 25%"></div>
+</div>
+<div style="width: 100px"><div id="pctAuto" style="height: 50%; min-height: 50%; max-height: 10%"><div style="height: 30px"></div></div></div>
+<div style="display: flex; height: 60px"><div id="pctFlexItem" style="align-self: flex-start; height: 50%"></div></div>
 
 <!-- Flexbox 9.7: a column container whose height is capped or definite shrinks the items that can shrink -->
 <div id="column" style="display: flex; flex-direction: column; max-height: 200px; width: 300px; background: #fee">
@@ -105,6 +113,9 @@
   eq('what follows starts at the capped edge', px(topOf('afterCapped') - topOf('capped')), 160);
   eq('min-height wins over max-height', heightOf('minWins'), 70);
   eq('max-height of a border-box includes its padding', heightOf('borderBoxCap'), 60);
+  eq('percentage heights of a definite height, nested, and min-height', [heightOf('pctHalf'), heightOf('pctNested'), heightOf('pctMin')].join(), '40,20,20');
+  eq('percentage heights of a height that depends on the content: auto, 0, none', heightOf('pctAuto'), 30);
+  eq('a percentage height in a flex container of definite height', heightOf('pctFlexItem'), 30);
 
   // ---- column flex containers
   eq('capped column: items shrink in proportion to their size', [heightOf('column'), heightOf('head'), heightOf('scroller'), heightOf('foot')].join(), '200,20,150,30');
