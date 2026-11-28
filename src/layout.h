@@ -36,8 +36,10 @@ struct DItem {
     // PushAnim..PopAnim: an element whose opacity or transform animations and transitions run (anim), worked out
     // when painting; x y w h is its border box.
     // PushFilter..PopFilter: the colours of everything between go through the matrix of a filter (Style::filter).
+    // PushMask..PopMask: everything between shows through the alpha of the mask layers (mask), drawn in the border box
+    // x y w h.
     enum class K : uint8_t { Box, Text, Image, Rect, Widget, PushClip, PopClip, PushTransform, PopTransform, Svg, Background, PushAnim, PopAnim,
-                             PushFilter, PopFilter };
+                             PushFilter, PopFilter, PushMask, PopMask };
     K k = K::Rect;
     int16_t layer = 0;  // paint layer: 0 = normal flow, >0 positioned (z-index + 1), <0 behind
     float x = 0, y = 0, w = 0, h = 0;
@@ -54,6 +56,7 @@ struct DItem {
     std::shared_ptr<const Shadows> shadows;
     std::shared_ptr<const struct AnimPaint> anim;
     std::shared_ptr<const std::array<float, 20>> filter;
+    std::shared_ptr<const struct MaskPaint> mask;
     uint8_t shadowParts = 0;  // Box: 1 the outer shadows, 2 the inset ones
     uint8_t objectFit = 0;    // Image: Style::objectFit, with objectPos where the picture goes in the box
     Len objectPos[2];
@@ -75,6 +78,13 @@ struct BgPaint {
     mutable Microsoft::WRL::ComPtr<ID2D1Bitmap> conic;
     mutable float conicW = 0, conicH = 0;
     mutable uint64_t conicGen = 0;
+};
+
+// The mask layers of an element (CSS Masking 1, 7), painted as background layers are into the mask
+struct MaskPaint {
+    std::shared_ptr<const Background> layers;
+    std::vector<int> img;        // for each layer, the picture of a url() image: an index into the page's images, or -1
+    float b[4] = {}, p[4] = {};  // the box's border and padding widths, for the origin and clip boxes
 };
 
 struct LinkArea {

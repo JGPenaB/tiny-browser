@@ -2737,6 +2737,31 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         d.shape = s->clipPath;
         shapeIdx = push(c, std::move(d));
     }
+    // mask-image (CSS Masking 1, 7): likewise, through the alpha of the mask layers
+    size_t maskIdx = SIZE_MAX;
+    bool masked = false;
+    if (own && s->mask && &b != c.root)
+        for (const BgImage& im : s->mask->images) masked = masked || im.k != BgImage::None;
+    if (masked) {
+        auto paint = std::make_shared<MaskPaint>();
+        paint->layers = s->mask;
+        for (const BgImage& im : s->mask->images) {
+            int idx = -1;
+            if (im.k == BgImage::Url && c.in.imgByUrl) {
+                auto it = c.in.imgByUrl->find(resolve_url(c.in.doc->baseUrl, im.url));
+                if (it != c.in.imgByUrl->end()) idx = it->second;
+            }
+            paint->img.push_back(idx);  // a picture still on its way masks everything out, as an empty one would
+        }
+        for (int k = 0; k < 4; ++k) {
+            paint->b[k] = b.b[k];
+            paint->p[k] = b.p[k];
+        }
+        DItem d;
+        d.k = DItem::K::PushMask;
+        d.mask = std::move(paint);
+        maskIdx = push(c, std::move(d));
+    }
     bool layers = own && !b.replaced && !s->hidden && s->bgImages && !s->bgImages->images.empty();
     std::shared_ptr<const Shadows> shadows = own && !s->hidden ? boxShadows(*s) : nullptr;
     if (own && !b.replaced && !s->hidden &&
@@ -2969,6 +2994,16 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
             d.bc[i] = faded(oc, *s);
         }
         b.outlineIdx = push(c, std::move(d));
+    }
+    if (maskIdx != SIZE_MAX) {
+        DItem& d = c.out.items[maskIdx];
+        d.x = b.x;
+        d.y = b.y;
+        d.w = b.w;
+        d.h = b.h;
+        DItem e;
+        e.k = DItem::K::PopMask;
+        push(c, std::move(e));
     }
     if (shapeIdx != SIZE_MAX) {
         DItem& d = c.out.items[shapeIdx];

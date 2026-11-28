@@ -1555,15 +1555,19 @@ public:
             Node* n = st.back();
             st.pop_back();
             if (n->is("img")) bindImage(p, n, false);
-            // the pictures of background-image (CSS Backgrounds 3, 2.1), on ::before and ::after boxes too
+            // the pictures of background-image (CSS Backgrounds 3, 2.1) and mask-image (CSS Masking 1, 7), on ::before
+            // and ::after boxes too
             for (const Node* box : {static_cast<const Node*>(n), static_cast<const Node*>(n->before.get()), static_cast<const Node*>(n->after.get())}) {
-                if (!box || !box->style || !box->style->bgImages) continue;
-                for (auto& im : box->style->bgImages->images) {
-                    if (im.k != BgImage::Url || im.url.empty()) continue;
-                    std::string url = resolve_url(p.doc->baseUrl, im.url);
-                    if (p.imgByUrl.count(url)) continue;
-                    p.imgByUrl[url] = -1;
-                    requestLate(p, url, true);
+                if (!box || !box->style) continue;
+                for (const Background* layers : {box->style->bgImages.get(), box->style->mask.get()}) {
+                    if (!layers) continue;
+                    for (auto& im : layers->images) {
+                        if (im.k != BgImage::Url || im.url.empty()) continue;
+                        std::string url = resolve_url(p.doc->baseUrl, im.url);
+                        if (p.imgByUrl.count(url)) continue;
+                        p.imgByUrl[url] = -1;
+                        requestLate(p, url, true);
+                    }
                 }
             }
             if (n->shadow) st.push_back(n->shadow.get());

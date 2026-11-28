@@ -1,0 +1,45 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Masks test</title>
+<style>
+  body { font: 14px Segoe UI, sans-serif; margin: 16px; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+  .row > div { display: inline-block; height: 20px; margin-right: 10px; vertical-align: top; }
+  /* CSS Masking 1, 7: the element shows through the alpha of its mask layers, sized and placed as backgrounds */
+  #m1 { width: 80px; background: rgb(255, 0, 0); mask-image: url(pic.svg); }
+  #m2 { width: 100px; background: rgb(0, 0, 255); mask: linear-gradient(to right, black, transparent); }
+  #m3 { width: 60px; background: rgb(0, 128, 0); -webkit-mask: url(pic.svg) no-repeat center / contain; }
+  #m4 { width: 40px; background: rgb(0, 0, 0); mask-image: url(missing.svg); }
+  #m5 { width: 40px; background: rgb(0, 0, 0); mask-image: linear-gradient(black, black); mask-size: 10px 10px; mask-repeat: no-repeat; mask-position: 5px 5px; }
+</style>
+</head>
+<body>
+<div class="row"><div id="m1"></div><div id="m2"></div><div id="m3"></div><div id="m4"></div><div id="m5"></div></div>
+<p>Expected: red square and circle, twice; a blue bar fading to the right; a small green square and circle in the
+middle of their box; nothing; a black 10 px square.</p>
+<div id="results"></div>
+<script>
+  var pass = 0, fail = 0;
+  var results = document.getElementById('results');
+  function log(name, ok, detail) {
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' (' + detail + ')' : '');
+    results.appendChild(row);
+    console.log(row.textContent);
+  }
+  function eq(name, actual, expected) { log(name, actual === expected, actual === expected ? '' : 'got ' + JSON.stringify(actual) + ', want ' + JSON.stringify(expected)); }
+  var cs = function (id) { return getComputedStyle(document.getElementById(id)); };
+  eq('mask-image reads back', /^url\(".*pic\.svg"\)$/.test(cs('m1').maskImage), true);
+  eq('the mask shorthand and its -webkit- form', [cs('m2').maskImage.indexOf('linear-gradient(to') < 0 && cs('m2').maskImage.indexOf('linear-gradient(') === 0, /pic\.svg/.test(cs('m3').webkitMaskImage), cs('m3').maskSize].join(), 'true,true,contain');
+  eq('mask-size and mask-position', [cs('m5').maskSize, cs('m5').maskPosition].join(), '10px 10px,5px 5px');
+  eq('a masked element keeps its background colour', cs('m1').backgroundColor, 'rgb(255, 0, 0)');
+  eq('@supports knows masks', [CSS.supports('mask-image', 'none'), CSS.supports('-webkit-mask-image', 'none')].join(), 'true,true');
+  document.title = 'Masks test: ' + pass + ' passed, ' + fail + ' failed';
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script>
+</body>
+</html>

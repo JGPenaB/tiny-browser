@@ -88,6 +88,12 @@
 <span style="font-size: 2em"><code id="c4">c</code></span><span style="font-size: 20px"><code id="c5">c</code></span>
 <pre><span id="c6" style="font-family: Arial">a</span></pre><code style="font-size: larger"><span id="c7">c</span></code></div>
 <div id="g1" style="background-image: linear-gradient(red, blue), linear-gradient(90deg, red, blue)">g1</div>
+<!-- CSS Variables 1, 2.3 and 3: a custom property in a cycle is invalid, fallbacks inside it notwithstanding; a value
+     var() makes invalid is unset -->
+<div id="v1" style="--a: var(--a, 5px); width: var(--a, 10px); display: inline-block"></div>
+<div style="--b: var(--c, 1px); --c: var(--b, 2px)"><div id="v2" style="width: var(--b, 7px); display: inline-block"></div></div>
+<div id="v3" style="width: 30px; width: var(--missing); display: inline-block"></div>
+<div id="v4" style="--x: 3px; width: calc(var(--x) + var(--y, 2px)); display: inline-block"></div>
 <div id="f2" style="font: 12px/1.5 'Source Sans', Arial, sans-serif">f2</div>
 <div style="display: none"><div id="r3" style="position: relative">r3</div></div>
 <div id="r1" style="position: relative; bottom: 10px">r1</div><div id="r2" style="position: relative">r2</div>
@@ -132,6 +138,8 @@
   eq('a family name that is one identifier is written without quotes', cs('f1', 'font-family'), 'Arial, "Times New Roman", "sans-serif", serif');
   eq('medium is 13px for monospace alone, and keyword-derived sizes follow it', ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7'].map(function (id) { return cs(id, 'font-size'); }).join(), '13px,13px,16px,26px,20px,16px,15.6px');
   eq('a gradient to bottom serializes without its direction', cs('g1', 'background-image'), 'linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)), linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))');
+  eq('custom properties in a cycle are invalid; var() takes its fallback', ['v1', 'v2', 'v4'].map(function (id) { return cs(id, 'width'); }).join(), '10px,7px,5px');
+  eq('a value that var() makes invalid is unset', cs('v3', 'width'), '0px');
   eq('the font shorthand sets the family list', cs('f2', 'font-family'), '"Source Sans", Arial, sans-serif');
   eq('an element with no box resolves its insets to computed values', cs('r3', 'top'), 'auto');
   eq('a relatively positioned box resolves its insets to used values', [cs('r1', 'top'), cs('r1', 'bottom'), cs('r2', 'left')].join(), '-10px,10px,0px');

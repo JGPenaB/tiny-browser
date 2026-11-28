@@ -277,7 +277,9 @@ struct Style {
     // opacity: the element's own value, and `alpha`, that value times the ancestors'. There is no compositor yet,
     // so an element is not blended as a group: each thing it paints is made that much see-through instead.
     float opacity = 1, alpha = 1;
-    bool masked = false;   // mask-image icons: the solid background would be a filled square without mask support
+    // mask-image and the rest of mask (CSS Masking 1, 7): layers sized, placed and repeated as background ones, in the
+    // border box by default, whose alpha is what of the element shows; null for none
+    std::shared_ptr<const Background> mask;
     // Flex container
     bool legacyBox = false;  // display: -webkit-box or -webkit-inline-box (a flex container, per the Compatibility Standard)
     uint16_t lineClamp = 0;  // -webkit-line-clamp: the lines a vertical -webkit-box shows (CSS Overflow 4), 0 none

@@ -530,6 +530,7 @@ bool paint_items(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo,
                  float y0, float y1, uint64_t gen, WidgetPainter* wp) {
     std::vector<bool> clips;  // the open clips, innermost last: a clip-path layer (true) or a rectangle
     std::vector<bool> animLayers;  // the open PushAnims: whether each pushed an opacity layer
+    std::vector<bool> masks;       // the open PushMasks: whether each pushed a layer
     std::vector<std::array<float, 20>> filters;  // the open PushFilters, each composed with the ones around it
     g_colorFilter = nullptr;
     bool running = false;
@@ -604,6 +605,55 @@ bool paint_items(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo,
             if (!outer.empty()) {
                 rt->SetTransform(outer.back());
                 outer.pop_back();
+            }
+            continue;
+        }
+        if (it.k == DItem::K::PushMask) {
+            // CSS Masking 1, 7: the mask layers are drawn as background layers into a picture of the border box, with
+            // a transparent edge around it, whose alpha then lets what the element paints show
+            bool pushed = false;
+            Microsoft::WRL::ComPtr<ID2D1BitmapRenderTarget> mrt;
+            if (it.mask && it.w > 0 && it.h > 0 && it.w < 8192 && it.h < 8192 &&
+                SUCCEEDED(rt->CreateCompatibleRenderTarget(D2D1::SizeF(it.w + 2, it.h + 2), &mrt))) {
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> mbr;
+                mrt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1), &mbr);
+                mrt->BeginDraw();
+                mrt->Clear(D2D1::ColorF(0, 0, 0, 0));
+                mrt->SetTransform(D2D1::Matrix3x2F::Translation(1 - it.x, 1 - it.y));
+                const MaskPaint& m = *it.mask;
+                for (size_t i = m.layers->images.size(); i-- > 0 && mbr;) {  // the last layer first, as backgrounds go
+                    if (m.layers->images[i].k == BgImage::None) continue;
+                    auto paint = std::make_shared<BgPaint>();
+                    paint->bg = m.layers;
+                    paint->layer = i;
+                    paint->img = i < m.img.size() ? m.img[i] : -1;
+                    std::copy(m.b, m.b + 4, paint->b);
+                    std::copy(m.p, m.p + 4, paint->p);
+                    DItem layer;
+                    layer.k = DItem::K::Background;
+                    layer.x = it.x, layer.y = it.y, layer.w = it.w, layer.h = it.h;
+                    layer.c = Color{0, 0, 0, 1};
+                    layer.bg = std::move(paint);
+                    paint_background(mrt.Get(), mbr.Get(), layer, imgs, gen);
+                }
+                Microsoft::WRL::ComPtr<ID2D1Bitmap> picture;
+                Microsoft::WRL::ComPtr<ID2D1BitmapBrush> brush;
+                if (SUCCEEDED(mrt->EndDraw()) && SUCCEEDED(mrt->GetBitmap(&picture)) &&
+                    SUCCEEDED(rt->CreateBitmapBrush(picture.Get(), D2D1::BitmapBrushProperties(),
+                                                    D2D1::BrushProperties(1.f, D2D1::Matrix3x2F::Translation(it.x - 1, it.y - 1)), &brush))) {
+                    rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), 1.f,
+                                                        brush.Get()),
+                                  nullptr);
+                    pushed = true;
+                }
+            }
+            masks.push_back(pushed);
+            continue;
+        }
+        if (it.k == DItem::K::PopMask) {
+            if (!masks.empty()) {
+                if (masks.back()) rt->PopLayer();
+                masks.pop_back();
             }
             continue;
         }

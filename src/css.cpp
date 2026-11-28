@@ -1497,7 +1497,8 @@ bool supports_declaration(std::string_view decl) {
         "grid-column-start", "grid-row", "grid-row-end", "grid-row-start", "grid-template", "grid-template-areas",
         "grid-template-columns", "grid-template-rows", "height", "inline-size", "inset", "justify-content", "justify-items",
         "justify-self", "left", "line-height", "list-style", "list-style-type", "margin", "margin-bottom", "margin-left",
-        "margin-right", "margin-top", "mask", "mask-image", "max-height", "max-width", "min-height", "min-width", "opacity",
+        "margin-right", "margin-top", "mask", "mask-image", "mask-size", "mask-position", "mask-repeat", "mask-origin", "mask-clip",
+        "-webkit-mask", "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "max-height", "max-width", "min-height", "min-width", "opacity",
         "overflow", "overflow-x", "overflow-y", "padding", "padding-bottom", "padding-left", "padding-right", "padding-top",
         "place-content", "place-items", "place-self", "position", "right", "row-gap", "stroke", "stroke-opacity",
         "stroke-width", "text-align", "text-decoration", "text-decoration-line", "text-transform", "text-wrap", "top",
@@ -2685,8 +2686,12 @@ bool match_at(const Selector& s, int idx, const Node* e, int budget) {
 }
 
 
-std::string subst_vars(std::string_view v, const Style& s, int depth) {
-    std::string out;
+namespace {
+// Substitutes the var() functions of v into out (CSS Variables 1, 3). A custom property that is not set is the
+// guaranteed-invalid value, and so is one in a cycle of references (2.3), its fallbacks notwithstanding: a var() of
+// one takes its own fallback, and without one the whole value is invalid (false). `cycle` names the property a
+// reference found the cycle at, while the failure goes back up to it.
+bool subst_into(std::string_view v, const Style& s, std::vector<std::string>& chain, std::string& cycle, std::string& out) {
     size_t i = 0;
     while (i < v.size()) {
         size_t p = v.find("var(", i);
@@ -2704,15 +2709,39 @@ std::string subst_vars(std::string_view v, const Style& s, int depth) {
         std::string_view inner = v.substr(j, k - j);
         size_t comma = inner.find(',');
         std::string name(trim(inner.substr(0, comma)));
-        std::string fallback = comma != npos ? std::string(trim(inner.substr(comma + 1))) : std::string();
-        std::string rep = fallback;
-        if (s.vars)
-            if (const std::string* found = s.vars->find(name)) rep = *found;
-        if (depth < 8 && rep.find("var(") != std::string::npos) rep = subst_vars(rep, s, depth + 1);
-        out += rep;
         i = k < v.size() ? k + 1 : k;
+        if (std::find(chain.begin(), chain.end(), name) != chain.end()) {
+            cycle = name;
+            return false;
+        }
+        const std::string* found = s.vars ? s.vars->find(name) : nullptr;
+        std::string value;
+        bool valid = false;
+        if (found && chain.size() < 32) {
+            chain.push_back(name);
+            valid = subst_into(*found, s, chain, cycle, value);
+            chain.pop_back();
+            if (!valid && !cycle.empty()) {
+                if (cycle != name) return false;  // this one is in the cycle as well
+                cycle.clear();                    // the cycle closes here: the reference to it takes its fallback
+            }
+        }
+        if (!valid) {
+            if (comma == npos) return false;
+            value.clear();
+            if (!subst_into(trim(inner.substr(comma + 1)), s, chain, cycle, value)) return false;
+        }
+        out += value;
     }
-    return out;
+    return true;
+}
+}  // namespace
+
+// The value with its var() functions substituted, or "" when that makes it invalid at computed-value time
+std::string subst_vars(std::string_view v, const Style& s, int) {
+    std::vector<std::string> chain;
+    std::string cycle, out;
+    return subst_into(v, s, chain, cycle, out) ? out : std::string();
 }
 
 bool inherited_prop(std::string_view p) {
@@ -3049,6 +3078,39 @@ uint8_t overflow_of(const Style& s) {
         if (rank(a) > rank(o)) o = a;
     }
     return o;
+}
+
+// mask and its longhands (CSS Masking 1, 7), and their -webkit- forms: background layers in all but their origin,
+// the border box. mask-mode and mask-composite keep their initial values: the alpha of each layer, added.
+void apply_mask(Style& s, std::string_view prop, const std::string& val, float fs) {
+    std::string_view name = prop.substr(prop[0] == '-' ? 8 : 0);  // without "-webkit-"
+    auto bg = std::make_shared<Background>();
+    if (name == "mask") {
+        std::string layers;  // the layers without the mask-mode and mask-composite keywords: background ones
+        for (std::string_view layer : split_top(val, ',')) {
+            std::string kept;
+            for (const std::string& t : tokens(layer))
+                if (!in(lower(t), {"alpha", "luminance", "match-source", "add", "subtract", "intersect", "exclude", "no-clip"}))
+                    kept += (kept.empty() ? "" : " ") + t;
+            layers += (layers.empty() ? "" : ", ") + kept;
+        }
+        Color color;
+        bool hasColor = false;
+        if (!parse_background(layers, fs, *bg, color, hasColor) || hasColor) return;
+    } else if (name == "mask-image" || name == "mask-size" || name == "mask-position" || name == "mask-position-x" ||
+               name == "mask-position-y" || name == "mask-repeat" || name == "mask-origin" || name == "mask-clip") {
+        if (s.mask) *bg = *s.mask;
+        std::string value = val;
+        if (name == "mask-origin" || name == "mask-clip") {  // the SVG boxes are the border box for an HTML element
+            for (const char* svgBox : {"fill-box", "stroke-box", "view-box"})
+                for (size_t at; (at = value.find(svgBox)) != std::string::npos;) value.replace(at, std::string_view(svgBox).size(), "border-box");
+        }
+        if (!apply_bg_longhand("background-" + std::string(name.substr(5)), trim(value), fs, *bg)) return;
+    } else {
+        return;
+    }
+    if (bg->origin.empty()) bg->origin.push_back(0);
+    s.mask = std::move(bg);
 }
 
 // The font shorthand sets font-family too, which scripts read back as the list it was given
@@ -3698,6 +3760,8 @@ bool apply_logical(Style& s, const Style& parent, std::string_view prop, std::st
 void apply(Style& s, const Style& parent, std::string_view prop, std::string_view raw) {
     if (apply_logical(s, parent, prop, raw)) return;
     std::string val = raw.find("var(") != npos ? subst_vars(raw, s, 0) : std::string(raw);
+    // a value that var() made invalid is unset (CSS Variables 1, 3.1)
+    if (trim(val).empty() && raw.find("var(") != npos) val = "unset";
     std::string lv = lower(trim(val));
     if (lv.empty()) return;
     if (const KeptKeyword* k = kept_keyword(prop == "-webkit-user-select" ? std::string_view("user-select") : prop)) {
@@ -4079,8 +4143,8 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         else if (prop == "transition-delay") lists->delays = items;
         else if (prop == "transition-timing-function") lists->timings = items;
         s.transitionLists = std::move(lists);
-    } else if (prop == "mask-image" || prop == "-webkit-mask-image" || prop == "mask" || prop == "-webkit-mask") {
-        s.masked = lv != "none";
+    } else if (prop == "mask" || prop == "-webkit-mask" || istarts(prop, "mask-") || istarts(prop, "-webkit-mask-")) {
+        apply_mask(s, prop, val, fs);
     } else if (prop == "clip" || prop == "clip-path") {
         // The "visually hidden" idiom: clip: rect(0 0 0 0) / clip-path: inset(50%).
         std::string z;
@@ -4997,7 +5061,6 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     if (s->opacity0 && !s->animated && !s->animOpacity) s->hidden = true;
     // an element whose opacity runs is painted with it (anim.h); an animated one that starts at 0 is shown as it will end
     s->alpha = parent.alpha * (s->opacity0 || s->animOpacity ? 1.f : s->opacity);
-    if (s->masked) s->bg = Color{};
     // display: contents (CSS Display 3, Appendix B): replaced elements and form controls, which have no children to
     // show in their place, compute to none; the root element is blockified
     if (s->display == Display::Contents) {
@@ -5171,8 +5234,9 @@ void StyleEngine::computePseudo(Node* e, uint8_t kind, Cascade& L) {
         if (s->borderStyle[i] == 0) s->border[i] = 0;
         if (s->borderColor[i].a < 0) s->borderColor[i] = s->color;
     }
-    if (s->opacity0 && !s->animated) s->hidden = true;
-    s->alpha = parent.alpha * (s->opacity0 ? 1.f : s->opacity);
+    // the animations of ::before and ::after do not run yet, so they show their own opacity
+    if (s->opacity0) s->hidden = true;
+    s->alpha = parent.alpha * s->opacity;
     if (s->position == 2 || s->position == 3) {
         if (s->display == Display::Inline || s->display == Display::InlineBlock) s->display = Display::Block;
         else if (s->display == Display::InlineFlex) s->display = Display::Flex;

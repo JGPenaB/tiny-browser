@@ -2599,13 +2599,19 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
         }
         return out;
     }
-    if (name == "background-image" || name == "background-size" || name == "background-position") {
-        if (!s.bgImages || s.bgImages->images.empty()) return name == "background-image" ? "none" : name == "background-size" ? "auto" : "0% 0%";
-        const Background& b = *s.bgImages;
+    // the background layers, and the mask ones (CSS Masking 1, 7), which are written the same way
+    std::string_view layerProp = name;
+    if (layerProp.rfind("-webkit-", 0) == 0) layerProp.remove_prefix(8);
+    bool maskProp = layerProp == "mask-image" || layerProp == "mask-size" || layerProp == "mask-position";
+    if (layerProp == "background-image" || layerProp == "background-size" || layerProp == "background-position" || maskProp) {
+        const std::shared_ptr<const Background>& layers = maskProp ? s.mask : s.bgImages;
+        std::string_view what = layerProp.substr(layerProp.find('-') + 1);  // image, size or position
+        if (!layers || layers->images.empty()) return what == "image" ? "none" : what == "size" ? "auto" : "0% 0%";
+        const Background& b = *layers;
         std::string out;
         for (size_t i = 0; i < b.images.size(); ++i) {
             if (!out.empty()) out += ", ";
-            if (name == "background-image") {
+            if (what == "image") {
                 const BgImage& im = b.images[i];
                 static const char* const kinds[] = {"none", "url", "linear-gradient", "radial-gradient", "conic-gradient"};
                 if (im.k == BgImage::None) out += "none";
@@ -2616,7 +2622,7 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
                     for (size_t j = 0; j < im.stops.size(); ++j) out += (j ? ", " : "") + rgb(im.stops[j].c) + (im.stops[j].pos.u == Len::Auto ? "" : " " + length(im.stops[j].pos, ""));
                     out += ")";
                 }
-            } else if (name == "background-size") {
+            } else if (what == "size") {
                 const BgSize& z = b.size.empty() ? BgSize{} : b.size[i % b.size.size()];
                 out += z.mode == 1 ? "cover" : z.mode == 2 ? "contain" : z.w.u == Len::Auto && z.h.u == Len::Auto ? "auto" : length(z.w, "auto") + " " + length(z.h, "auto");
             } else {
