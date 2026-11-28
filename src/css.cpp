@@ -1,4 +1,4 @@
-﻿#include "css.h"
+#include "css.h"
 #include "url.h"
 #include "anim.h"
 
@@ -1042,6 +1042,7 @@ bool replaced_like(const Node* n) {
 const char* display_name(Display d) {
     switch (d) {
         case Display::Inline: return "inline";
+        case Display::Contents: return "contents";
         case Display::Block: return "block";
         case Display::ListItem: return "list-item";
         case Display::InlineBlock: return "inline-block";
@@ -2874,7 +2875,8 @@ bool parse_display(const std::string& v, Display& d) {
     else if (v == "inline-grid" || v == "inline grid") d = Display::InlineGrid;
     else if (in(v, {"block", "flow-root", "block flow", "table-caption", "block flow-root"}))
         d = Display::Block;
-    else if (in(v, {"inline", "contents", "inline flow", "ruby", "ruby-text"})) d = Display::Inline;
+    else if (v == "contents") d = Display::Contents;
+    else if (in(v, {"inline", "inline flow", "ruby", "ruby-text"})) d = Display::Inline;
     else if (in(v, {"inline-block", "inline flow-root"})) d = Display::InlineBlock;
     else if (v == "list-item" || v == "block list-item") d = Display::ListItem;
     else if (v == "table" || v == "inline-table") d = Display::Table;
@@ -4842,6 +4844,16 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     // an element whose opacity runs is painted with it (anim.h); an animated one that starts at 0 is shown as it will end
     s->alpha = parent.alpha * (s->opacity0 || s->animOpacity ? 1.f : s->opacity);
     if (s->masked) s->bg = Color{};
+    // display: contents (CSS Display 3, Appendix B): replaced elements and form controls, which have no children to
+    // show in their place, compute to none; the root element is blockified
+    if (s->display == Display::Contents) {
+        if (e->parent && e->parent->type == Node::T::Document) s->display = Display::Block;
+        else if (e->ns == 0 && (replaced_like(e) || e->name == "br" || e->name == "wbr" || e->name == "meter" || e->name == "progress" ||
+                                e->name == "canvas" || e->name == "embed" || e->name == "object" || e->name == "audio" ||
+                                e->name == "iframe" || e->name == "img" || e->name == "video" || e->name == "frame" ||
+                                e->name == "frameset" || e->name == "input" || e->name == "textarea" || e->name == "select"))
+            s->display = Display::None;
+    }
     // Out-of-flow boxes are blockified (CSS 2 9.7); an absolutely positioned box does not float.
     if (s->position == 2 || s->position == 3) s->floatSide = 0;
     if (s->position == 2 || s->position == 3 || s->floatSide) {

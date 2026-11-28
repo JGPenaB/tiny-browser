@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <array>
 #include <functional>
 #include <unordered_map>
@@ -8,7 +8,8 @@
 
 namespace tb {
 
-enum class Display : uint8_t { Inline, Block, ListItem, InlineBlock, None, Table, RowGroup, Row, Cell, Flex, InlineFlex, Grid, InlineGrid };
+// Contents (CSS Display 3, 2.5): the element makes no box; its children's boxes take its place
+enum class Display : uint8_t { Inline, Block, ListItem, InlineBlock, None, Table, RowGroup, Row, Cell, Flex, InlineFlex, Grid, InlineGrid, Contents };
 
 struct MathExpr;
 double eval_math(const MathExpr& e, float base);  // a math function's value with percentages of `base`

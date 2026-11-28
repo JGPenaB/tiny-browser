@@ -59,6 +59,12 @@
      item that cannot grow -->
 <div id="autoColumn" style="display: flex; flex-direction: column; width: 100px"><div id="basisZero" style="flex: 1 1; overflow: auto"><div style="height: 50px"></div></div></div>
 <div style="display: flex; flex-direction: column; width: 100px"><div id="basisCap" style="flex: 0 1 30px; overflow: hidden"><div style="height: 50px"></div></div></div>
+<!-- CSS Display 3, 2.5: display: contents makes no box; the children's boxes take its place, in a grid, a flex
+     container or a line, and inherit from it as before. A replaced element with it is not rendered (Appendix B). -->
+<div style="display: grid; grid-template-columns: 50px 100px; width: 150px"><div id="contentsInGrid" style="display: contents; border: 5px solid"><div id="gc1">a</div><div id="gc2">b</div></div></div>
+<div style="display: flex; width: 200px"><span style="display: contents"><b id="fc1" style="flex: 1">x</b><b id="fc2" style="flex: 1">y</b></span></div>
+<p>a<span style="display: contents; color: rgb(255, 0, 0)"><i id="ic">b</i></span>c</p>
+<img id="contentsImg" style="display: contents" alt="">
 <!-- Flexbox 9.4 step 11: a stretched item is laid out again with its stretched height, which is definite: what is
      positioned from its bottom edge, or sized as a percentage of it, follows that height -->
 <div style="display: flex; height: 60px; width: 200px">
@@ -158,6 +164,11 @@
      [heightOf('stretchedAbs'), heightOf('stretchedPct'), heightOf('pctOfStretched')].join(), '60,30,10');
 
   var widthOf = function (id) { return px($(id).getBoundingClientRect().width); };
+  var leftOf = function (id) { return px($(id).getBoundingClientRect().left); };
+  eq('display: contents in a grid and in a flex container: its children are the items',
+     [widthOf('gc1'), widthOf('gc2'), leftOf('gc2') - leftOf('gc1'), widthOf('fc1'), widthOf('fc2'), widthOf('contentsInGrid')].join(), '50,100,50,100,100,0');
+  eq('display: contents passes inheritance on and reads back; on an img it is none',
+     [getComputedStyle($('ic')).color, getComputedStyle($('contentsInGrid')).display, getComputedStyle($('contentsImg')).display].join(), 'rgb(255, 0, 0),contents,none');
   eq('a flex container is as wide as its items need', [widthOf('hug'), widthOf('grower'), widthOf('rigid30'), widthOf('capped20')].join(), '130,80,30,20');
 
   eq('row items keep the width their content needs', [widthOf('needs80a'), widthOf('needs80b')].join(), '80,80');

@@ -236,6 +236,46 @@ size_t push(Ctx& c, DItem&& d) {
     return c.out.items.size() - 1;
 }
 
+// The nodes an element's child boxes are made for (CSS Display 3, 2.5): its flat-tree children, where an element with
+// display: contents stands for its own children (and its ::before and ::after), as deep as such elements go
+class BoxKids {
+public:
+    explicit BoxKids(const Node* n) : flat_(n) {
+        for (Node* k : flat_)
+            if (isContents(k)) {
+                expand(n, 0);
+                useList_ = true;
+                break;
+            }
+    }
+    size_t size() const { return useList_ ? list_.size() : flat_.size(); }
+    Node* operator[](size_t i) const { return useList_ ? list_[i] : flat_[i]; }
+    struct It {
+        const BoxKids* b;
+        size_t i;
+        Node* operator*() const { return (*b)[i]; }
+        It& operator++() {
+            ++i;
+            return *this;
+        }
+        bool operator!=(const It& o) const { return i != o.i; }
+    };
+    It begin() const { return {this, 0}; }
+    It end() const { return {this, size()}; }
+
+private:
+    static bool isContents(const Node* k) { return k->type == Node::T::Element && k->style && k->style->display == Display::Contents; }
+    void expand(const Node* n, int depth) {
+        for (Node* k : FlatKids(n)) {
+            if (isContents(k) && depth < 64) expand(k, depth + 1);
+            else list_.push_back(k);
+        }
+    }
+    FlatKids flat_;
+    std::vector<Node*> list_;
+    bool useList_ = false;
+};
+
 bool blockLevel(Display d) {
     return d == Display::Block || d == Display::ListItem || d == Display::Table || d == Display::RowGroup ||
            d == Display::Row || d == Display::Cell || d == Display::Flex || d == Display::Grid;
@@ -244,7 +284,7 @@ bool isAbs(const Style* s) { return s->position == 2 || s->position == 3; }
 
 bool containsBlock(const Node* n, int depth = 0) {
     if (depth > 48) return false;
-    for (Node* k : FlatKids(n)) {
+    for (Node* k : BoxKids(n)) {
         if (k->type != Node::T::Element || !k->style) continue;
         Display d = k->style->display;
         if (d == Display::None || isAbs(k->style.get())) continue;
@@ -314,14 +354,14 @@ void addCell(Ctx& c, Box& row, Node* cc, Box* cb) {
 
 void collectRows(Ctx& c, Box& t, Node* n, Box* cb, int depth = 0) {
     Box* anonRow = nullptr;
-    for (Node* e : FlatKids(n)) {
+    for (Node* e : BoxKids(n)) {
         if (e->type != Node::T::Element || !e->style) continue;
         Display d = e->style->display;
         if (d == Display::None || e->name == "caption" || isAbs(e->style.get())) continue;
         if (d == Display::Row) {
             anonRow = nullptr;
             auto r = mk(BK::Row, e);
-            for (Node* cc : FlatKids(e)) {
+            for (Node* cc : BoxKids(e)) {
                 if (cc->type != Node::T::Element || !cc->style || cc->style->display == Display::None) continue;
                 addCell(c, *r, cc, cb);
             }
@@ -347,7 +387,7 @@ void flexKids(Ctx& c, Box& box, Node* e, Box* cb) {
         if (!run.empty() && meaningfulRun(run, false)) box.kids.push_back(anonFor(box, e, std::move(run), cb));
         run.clear();
     };
-    for (Node* n : FlatKids(e)) {
+    for (Node* n : BoxKids(e)) {
         if (n->type == Node::T::Text) {
             run.push_back(n);
             continue;
@@ -409,7 +449,7 @@ void flow(Ctx& c, Box& box, Node* e, Box* cb) {
         }
         run.clear();
     };
-    for (Node* n : FlatKids(e)) {
+    for (Node* n : BoxKids(e)) {
         if (n->type == Node::T::Text) {
             run.push_back(n);
             continue;
@@ -849,7 +889,7 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
         b.items.push_back(std::move(gi));
     };
     gap(3);
-    for (Node* k : FlatKids(n)) walk(c, b, k, s, nlink, n, nbg);
+    for (Node* k : BoxKids(n)) walk(c, b, k, s, nlink, n, nbg);
     gap(1);
 }
 
