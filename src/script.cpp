@@ -593,7 +593,7 @@ struct ScriptHost::Impl {
         if (value) setAttr(n, name, *value);
         else removeAttr(n, name);
         attrChanged(n, name);
-        if (n->name == "img" && (name == "src" || name == "srcset" || name == "data-src")) client.imageSourceChanged(n);
+        if (n->name == "img" && (name == "src" || name == "srcset" || name == "sizes")) client.imageSourceChanged(n);
         // the details element's attribute changed steps (HTML 4.11.1): a toggle event, and the rest of its name group closes
         if (name == "open" && n->ns == 0 && n->name == "details" && r.hadOld != r.hasNew && vm.isCallable(detailsHook)) {
             Value args[2] = {wrap(n), Value::boolean(r.hadOld)};
@@ -1912,6 +1912,11 @@ JSFN(innerHTMLGet) {
     const Node* n = thisNode(ci);
     for (auto& k : (n->content ? n->content.get() : n)->kids) serialize(k.get(), out);
     return val8(ci.vm, out);
+}
+JSFN(imageCurrentSrc) {  // HTMLImageElement.currentSrc (HTML 4.8.4.3): the URL of the source it selected
+    Node* n = thisElem(ci);
+    std::string source = image_source(n);
+    return val8(ci.vm, source.empty() ? source : resolve_url(I(ci.vm).doc.baseUrl, source));
 }
 JSFN(imageInfo) {  // HTMLImageElement: data 0 naturalWidth, 1 naturalHeight, 2 complete
     int w = 0, h = 0;
@@ -4148,6 +4153,7 @@ void ScriptHost::Impl::setup() {
     getter(tagProtos["img"], "naturalWidth", imageInfo, nullptr, 0);
     getter(tagProtos["img"], "naturalHeight", imageInfo, nullptr, 1);
     getter(tagProtos["img"], "complete", imageInfo, nullptr, 2);
+    getter(tagProtos["img"], "currentSrc", imageCurrentSrc, nullptr);
     method(tagProtos["slot"], "assignedNodes", slotAssigned, 0, 0);
     method(tagProtos["slot"], "assignedElements", slotAssigned, 0, 1);
     JSObject* svg = iface("SVGElement", elementProto, {"svg", "g", "path", "circle", "rect", "line", "polyline", "polygon", "ellipse", "text", "tspan", "use", "defs", "symbol", "clippath", "lineargradient", "radialgradient", "stop", "mask", "pattern", "image", "foreignobject"}, {});

@@ -1164,7 +1164,6 @@ prop(HTMLSelectElement, 'length', function () { return this.options.length; });
 prop(HTMLSelectElement, 'selectedIndex', function () { var v = this.value, o = this.options; for (var i = 0; i < o.length; i++) if (o[i].value === v) return i; return o.length ? 0 : -1; }, function (i) { var o = this.options[i]; if (o) this.value = o.value; });
 prop(HTMLSelectElement, 'selectedOptions', function () { var i = this.selectedIndex; return i < 0 ? [] : [this.options[i]]; });
 prop(HTMLOptionElement, 'index', function () { var s = this.closest('select'); return s ? Array.prototype.indexOf.call(s.options, this) : 0; });
-prop(HTMLImageElement, 'currentSrc', function () { return this.src; });
 // img width and height (HTML 4.8.3): the rendered size of an image being rendered, or else its natural size
 ['width', 'height'].forEach(function (d) {
   var natural = d === 'width' ? 'naturalWidth' : 'naturalHeight';

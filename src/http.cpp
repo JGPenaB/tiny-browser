@@ -10,6 +10,7 @@
 #include <mutex>
 #include <thread>
 
+#include "css.h"
 #include "html.h"
 #include "net.h"
 #include "storage.h"
@@ -666,21 +667,153 @@ std::string stylesheet_href(const Node* n) {
     if (!rel || !href || !contains(lower(*rel), "stylesheet") || contains(lower(*rel), "alternate")) return {};
     return *href;
 }
-std::string image_source(const Node* n) {
-    const std::string* src = n->attr("src");
-    std::string s = src ? *src : "";
-    // a tiny inline picture is a placeholder for one that a script would swap in: the real one is named beside it
-    bool placeholder = s.empty() || (istarts(s, "data:image/gif") && s.size() < 200) || (istarts(s, "data:image/svg") && s.size() < 300);
-    if (placeholder)
-        if (auto ds = n->attr("data-src")) s = *ds;
-    if (s.empty())
-        if (auto ss = n->attr("srcset")) {  // the first candidate of the list
-            std::string_view v = trim(*ss);
-            size_t e = 0;
-            while (e < v.size() && !isws(v[e]) && v[e] != ',') ++e;
-            s = std::string(v.substr(0, e));
+namespace {
+std::atomic<float> g_imageVw{1280}, g_imageVh{800};
+
+struct ImageCandidate {
+    std::string url;
+    float density = 0, width = 0;  // an x descriptor, or a w one; neither is 1x
+};
+// A srcset attribute's image candidate strings (HTML 4.8.4.3, parsing a srcset attribute)
+std::vector<ImageCandidate> parse_srcset(std::string_view v) {
+    std::vector<ImageCandidate> out;
+    size_t i = 0;
+    while (i < v.size()) {
+        while (i < v.size() && (isws(v[i]) || v[i] == ',')) ++i;
+        size_t st = i;
+        while (i < v.size() && !isws(v[i])) ++i;
+        std::string url(v.substr(st, i - st));
+        if (url.empty()) break;
+        ImageCandidate c;
+        bool ok = true;
+        if (url.back() == ',') {
+            while (!url.empty() && url.back() == ',') url.pop_back();
+        } else {  // descriptors, up to a comma outside parentheses
+            std::string desc;
+            int paren = 0;
+            for (; i < v.size(); ++i) {
+                if (v[i] == '(') ++paren;
+                else if (v[i] == ')' && paren) --paren;
+                else if (v[i] == ',' && !paren) break;
+                desc += v[i];
+            }
+            for (size_t a = 0; a < desc.size();) {
+                while (a < desc.size() && isws(desc[a])) ++a;
+                size_t b = a;
+                while (b < desc.size() && !isws(desc[b])) ++b;
+                std::string_view d(desc.data() + a, b - a);
+                a = b;
+                if (d.empty()) continue;
+                char unit = (char)tolower((unsigned char)d.back());
+                char* end = nullptr;
+                std::string num(d.substr(0, d.size() - 1));
+                double n = strtod(num.c_str(), &end);
+                bool number = !num.empty() && end == num.c_str() + num.size() && n > 0;
+                if (unit == 'x' && number && !c.density && !c.width) c.density = (float)n;
+                else if (unit == 'w' && number && !c.density && !c.width) c.width = (float)n;
+                else if (unit != 'h') ok = false;
+            }
         }
-    return s;
+        if (ok && !url.empty()) {
+            c.url = url;
+            out.push_back(std::move(c));
+        }
+    }
+    return out;
+}
+// The sizes attribute (HTML 4.8.4.3, parsing a sizes attribute): the length of the first entry whose media condition matches; 100vw without one
+float source_size(const std::string* sizes) {
+    float vw = g_imageVw.load(), vh = g_imageVh.load();
+    auto length = [&](std::string_view l, float& out) {
+        l = trim(l);
+        char* end = nullptr;
+        std::string s(l);
+        double n = strtod(s.c_str(), &end);
+        if (end == s.c_str()) return false;
+        std::string unit = lower(std::string(end));
+        float k = unit == "px" ? 1 : unit == "vw" ? vw / 100 : unit == "vh" ? vh / 100 : unit == "em" || unit == "rem" ? 16 : unit.empty() && n == 0 ? 0 : -1;
+        if (k < 0) return false;
+        out = (float)n * k;
+        return out >= 0;
+    };
+    std::vector<std::string_view> entries;  // the comma-separated entries, commas inside parentheses left alone
+    if (sizes) {
+        std::string_view all(*sizes);
+        int paren = 0;
+        size_t from = 0;
+        for (size_t k = 0; k <= all.size(); ++k) {
+            if (k < all.size() && all[k] == '(') ++paren;
+            else if (k < all.size() && all[k] == ')' && paren) --paren;
+            else if (k == all.size() || (all[k] == ',' && !paren)) {
+                entries.push_back(all.substr(from, k - from));
+                from = k + 1;
+            }
+        }
+    }
+    for (std::string_view entry : entries) {
+            std::string_view e = trim(entry);
+            size_t close = e.rfind(')');
+            std::string_view cond = close == std::string::npos ? std::string_view() : e.substr(0, close + 1);
+            std::string_view len = close == std::string::npos ? e : e.substr(close + 1);
+            float px;
+            if (!length(len, px)) continue;
+            if (cond.empty() || media_matches(cond, MediaEnv{vw, vh, 1})) return px;
+        }
+    return vw;
+}
+// The candidate whose density is the smallest that is at least one image pixel per CSS pixel, else the densest
+std::string best_candidate(std::vector<ImageCandidate> cands, const std::string* sizes) {
+    if (cands.empty()) return {};
+    float slot = 0;
+    for (auto& c : cands)
+        if (c.width) {
+            if (!slot) slot = std::max(1.f, source_size(sizes));
+            c.density = c.width / slot;
+        } else if (!c.density)
+            c.density = 1;
+    const ImageCandidate* best = nullptr;
+    for (auto& c : cands)
+        if (c.density >= 1 && (!best || c.density < best->density)) best = &c;
+    if (!best)
+        for (auto& c : cands)
+            if (!best || c.density > best->density) best = &c;
+    return best->url;
+}
+bool supported_image_type(std::string_view type) {
+    std::string t = lower(std::string(trim(type)));
+    return t.empty() || t == "image/png" || t == "image/jpeg" || t == "image/jpg" || t == "image/gif" || t == "image/webp" ||
+           t == "image/bmp" || t == "image/x-icon" || t == "image/vnd.microsoft.icon" || t == "image/svg+xml" || t == "image/tiff";
+}
+}  // namespace
+
+void image_viewport(float width, float height) {
+    g_imageVw = width;
+    g_imageVh = height;
+}
+
+std::string image_source(const Node* n) {
+    // a <picture>'s <source> elements before the img come first (4.8.1)
+    if (n->parent && n->parent->type == Node::T::Element && n->parent->name == "picture")
+        for (auto& k : n->parent->kids) {
+            if (k.get() == n) break;
+            if (k->type != Node::T::Element || k->name != "source") continue;
+            const std::string* srcset = k->attr("srcset");
+            if (!srcset) continue;
+            if (const std::string* media = k->attr("media"); media && !media_matches(*media, MediaEnv{g_imageVw.load(), g_imageVh.load(), 1})) continue;
+            if (const std::string* type = k->attr("type"); type && !supported_image_type(*type)) continue;
+            std::string chosen = best_candidate(parse_srcset(*srcset), k->attr("sizes"));
+            if (!chosen.empty()) return chosen;
+        }
+    const std::string* src = n->attr("src");
+    if (const std::string* srcset = n->attr("srcset")) {
+        std::vector<ImageCandidate> cands = parse_srcset(*srcset);
+        bool anyWidth = false, has1x = false;
+        for (auto& c : cands) anyWidth = anyWidth || c.width, has1x = has1x || (!c.width && (c.density == 0 || c.density == 1));
+        if (src && !src->empty() && !anyWidth && !has1x) cands.push_back({*src, 1, 0});  // src is the 1x candidate
+        std::string chosen = best_candidate(std::move(cands), n->attr("sizes"));
+        if (!chosen.empty()) return chosen;
+    }
+    return src ? *src : std::string();
 }
 
 // Whether bytes are an SVG file: markup whose first element, after any XML declaration, comments and doctype, is svg

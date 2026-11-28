@@ -15,6 +15,11 @@
 <p><img id="pic" src="pic.svg"> <img id="ratio" src="ratio.svg" style="width: 24px">
 <img id="data" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Crect width='10' height='10' fill='rgb(0,128,0)'/%3E%3C/svg%3E"></p>
 <div id="bg"></div>
+<!-- HTML 4.8.4.3: selecting an image source. srcset over src, densities from w descriptors and sizes, a picture's
+     first source whose media and type fit; data-src is not part of it -->
+<p><img id="pick1" src="ratio.svg" srcset="pic.svg 1x"> <img id="pick2" srcset="ratio.svg 100w, pic.svg 2000w" sizes="(max-width: 10px) 900px, 50px">
+<picture><source srcset="pic.svg" media="(max-width: 10px)"><source srcset="pic.svg#a" type="image/x-unknown"><source srcset="ratio.svg#b"><img id="pick3" src="pic.svg"></picture>
+<img id="pick4" src="pic.svg" data-src="ratio.svg"></p>
 <div id="results"></div>
 <script>
   var pass = 0, fail = 0;
@@ -45,6 +50,8 @@
     eq('and presentation attributes', pixel(pic, 30, 10), '0 0 255 255');
     eq('what it does not paint is transparent', pixel(pic, 21, 1), '0 0 0 0');
     eq('use refers to its defs', pixel(ratio, 75, 75), '0 255 0 255');
+    var cur = function (id) { var s = $(id).currentSrc; return s.slice(s.lastIndexOf('/') + 1); };
+    eq('the source an img selects', ['pick1', 'pick2', 'pick3', 'pick4'].map(cur).join(), 'pic.svg,ratio.svg,ratio.svg#b,pic.svg');
     document.title = 'SVG pictures test: ' + pass + ' passed, ' + fail + ' failed';
     console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
   });

@@ -1765,6 +1765,7 @@ public:
         if (p.layoutW < 0 || p.doc->restyleAll || (p.hasMedia && widthChanged)) restyle(p, vw);
         else if (p.doc->restyleSome && !restyleChanged(p)) restyle(p, vw);
         p.scrollDirty = false;
+        image_viewport(vw, contentRect().h());  // what srcset and sizes are chosen for
         bindImages(p);
         double t0 = now_ms();
         LayoutInput in;

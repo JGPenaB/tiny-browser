@@ -61,7 +61,11 @@ struct NetEntry {
 };
 
 // What the page's own elements ask to be loaded. Both give "" when there is nothing to load.
-std::string image_source(const Node* img);        // an <img>'s picture: src, or what stands in for a placeholder; not resolved
+// An <img>'s picture as the HTML Standard selects it (4.8.4.3): the first <source> of its <picture> whose media
+// and type fit, else its own srcset, the candidate whose density best fits one device pixel per CSS pixel, else its
+// src. Not resolved. Media conditions and sizes are evaluated for the viewport image_viewport() last set.
+std::string image_source(const Node* img);
+void image_viewport(float width, float height);
 std::string stylesheet_href(const Node* link);    // a <link rel=stylesheet> for the screen: its href; not resolved
 
 // Everything a navigation produces off the UI thread: parsed DOM, parsed stylesheets, decoded images.
