@@ -60,6 +60,8 @@
 <div class="g" id="center"><div id="cc1"></div><div></div></div>
 <div class="g" id="margins"><div id="mg"></div></div>
 <div class="g h20" id="negative"><div class="z" id="z"></div></div>
+<!-- CSS Sizing 3, 5.2: max-width clamps what an item asks of its track, so a wide item with max-width and auto margins fills an fr column -->
+<div style="display: grid; grid-template-columns: 100px 1fr; width: 400px"><div style="grid-column-start: 2; box-sizing: border-box; width: 1120px; max-width: 250px; margin: 0 auto; height: 10px" id="clampedItem"></div></div>
 <div id="results"></div>
 <script>
   var pass = 0, fail = 0;
@@ -85,6 +87,7 @@
   eq('auto-placement goes on in the next row, with row and column gaps', [box('flow4'), box('flow5')].join(' '), '0,30,120,20 140,30,120,20');
   eq('spans and line numbers, negative ones from the end', [box('sa'), box('sb'), box('sc'), box('sd')].join(' '), '0,0,200,20 100,20,200,20 0,40,400,20 300,0,100,20');
   eq('named areas from grid-template', [box('head'), box('side'), box('main'), box('foot')].join(' '), '0,0,400,30 0,30,100,50 100,30,300,50 0,80,400,20');
+  eq('max-width clamps what an item asks of an fr track', box('clampedItem'), '125,0,250,10');
   eq('repeat(auto-fill) makes as many columns as fit', [box('fill1'), box('fill2')].join(' '), '0,0,127,20 137,0,127,20');
   eq('repeat(auto-fit) lets the empty ones collapse', [box('fit1'), box('fit2')].join(' '), '0,0,195,20 205,0,195,20');
   eq('grid-auto-rows sizes the rows auto-placement adds', box('imp3'), '0,50,100,50');

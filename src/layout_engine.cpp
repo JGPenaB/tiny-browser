@@ -1422,13 +1422,17 @@ void intrinsic(Ctx& c, Box& b) {
         } else if (b.st->overflow != 0) {
             mn = 0;
         }
+        // CSS Sizing 3, 5.2: both contributions are clamped by max-width and then min-width (what does not fit
+        // overflows the box)
         if (b.st->maxWidth.u == Len::Px) {
-            float w = b.st->maxWidth.v - (b.st->borderBox ? hpbOf(b) : 0);
-            mx = std::min(mx, std::max(mn, w));
+            float w = std::max(0.f, b.st->maxWidth.v - (b.st->borderBox ? hpbOf(b) : 0));
+            mn = std::min(mn, w);
+            mx = std::min(mx, w);
         }
         if (b.st->minWidth.u == Len::Px) {
             float w = b.st->minWidth.v - (b.st->borderBox ? hpbOf(b) : 0);
             mn = std::max(mn, w);
+            mx = std::max(mx, w);
         }
     }
     b.minW = mn + hpb;
