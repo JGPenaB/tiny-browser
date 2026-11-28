@@ -123,7 +123,7 @@ public:
     bool eval(const std::wstring& source, std::wstring& out);
     // Style sheets that scripts made and adopted (CSSOM 6.2, adoptedStyleSheets): the text of each with the tree
     // it styles, a shadow root or null for the document.
-    std::vector<std::pair<const Node*, std::string>> adoptedStyles() const;
+    std::vector<std::pair<const Node*, std::shared_ptr<const std::string>>> adoptedStyles() const;
     // The text a script made of the sheet of a <style> or <link> (CSSOM 6: insertRule, deleteRule, a rule's style), when
     // `source` is still the text that sheet was made from; null otherwise
     const std::string* sheetEdit(const Node* owner, const std::string& source) const;

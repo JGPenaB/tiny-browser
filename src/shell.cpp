@@ -261,6 +261,12 @@ struct Page {
     // The sheet that each connected stylesheet <link> has asked for. Each one is owed a load or error event for
     // its URL, also when the sheet was already here or on its way for another link (HTML 4.6.7, 4.2.4).
     std::unordered_map<Node*, std::string> linkSheetUrl;
+    StyleEngine styles;  // kept from one restyle to the next for its rule index
+    // the sheet of each <style> element as of the last restyle, and the text it was made from: unchanged text needs
+    // neither a lookup by the whole text nor a parse
+    std::unordered_map<const Node*, std::pair<std::string, Sheet*>> styleElementSheets;
+    // the sheet of each text that scripts adopted (ScriptHost::adoptedStyles), kept with the text that keys it
+    std::unordered_map<const std::string*, std::pair<std::shared_ptr<const std::string>, Sheet*>> adoptedSheets;
     std::unordered_map<std::string, std::string> sheetSource;  // the text of each linked sheet that arrived, by URL
     // The sheets of <style> and <link> elements as scripts changed them (CSSOM), parsed once for each text
     struct EditedSheet {
@@ -906,9 +912,8 @@ public:
         Tab& tab;
         PageClient(App& a, Tab& t) : app(a), tab(t) {}
         Page* page() { return tab.page.get(); }
-        void domChanged() override {
+        void domChanged() override {  // the document's restyleAll / restyleSome say what styling it needs
             if (Page* p = page()) {
-                p->layoutW = -1;
                 p->domDirty = true;
             }
             app.invalidate();
@@ -1589,7 +1594,8 @@ public:
     void restyle(Page& p, float vw) {
         double t0 = now_ms();
         userState(p, true);
-        StyleEngine se;
+        StyleEngine& se = p.styles;
+        se.clearSheets();
         se.add(&ua_sheet(), true);
         if (p.doc->quirks) se.add(&quirks_sheet(), true);
         // A sheet comes after the sheets it imports (CSS Cascade 5, 2), which are fetched the first time they are
@@ -1626,7 +1632,12 @@ public:
                 if (n->name == "style") {
                     std::string text = text_content(n);
                     const std::string* edited = p.script ? p.script->sheetEdit(n, text) : nullptr;
-                    sheet = edited ? editedSheet(p, n, *edited, "") : sheetFromText(p, text);  // its media attribute gates it below
+                    if (edited) sheet = editedSheet(p, n, *edited, "");
+                    else {
+                        auto& known = p.styleElementSheets[n];
+                        if (!known.second || known.first != text) known = {text, sheetFromText(p, text)};
+                        sheet = known.second;  // its media attribute gates it below
+                    }
                 } else if (std::string href = stylesheet_href(n); !href.empty()) {
                     std::string url = resolve_url(p.doc->baseUrl, href);
                     linksNow.insert(n);
@@ -1661,23 +1672,74 @@ public:
         for (auto it = p.linkSheetUrl.begin(); it != p.linkSheetUrl.end();) it = linksNow.count(it->first) ? std::next(it) : p.linkSheetUrl.erase(it);
         se.add(&scripting_sheet(), true);
         if (p.script)
-            for (auto& [scope, css] : p.script->adoptedStyles()) addSheet(sheetFromText(p, css), scope, {}, nullptr, 0);
+            for (auto& [scope, css] : p.script->adoptedStyles()) {
+                auto& known = p.adoptedSheets[css.get()];  // the same text object is the same sheet: parsed once
+                if (!known.second) known = {css, sheetFromText(p, *css)};
+                addSheet(known.second, scope, {}, nullptr, 0);
+            }
         ts.setWebFamilies(&p.webFamilies, ((uint64_t)p.fontScope << 32) | (uint32_t)p.webFontsLoaded);
         se.compute(*p.doc, vw, contentRect().h());
         ts.setWebFamilies(nullptr, 0);
+        p.doc->restyleAll = p.doc->restyleSome = false;
+        afterRestyle(p, t0);
+    }
+    // What styling leaves to note: the animated elements, what the rules look at, and the marks of change it has
+    // dealt with (on nodes styling does not visit as well)
+    void afterRestyle(Page& p, double t0) {
         p.animatedNodes.clear();
         for (std::vector<Node*> st{p.doc->root.get()}; !st.empty();) {
             Node* n = st.back();
             st.pop_back();
+            n->styleDirty = false;
             if (n->anim && n->style && (n->style->animations || !n->anim->transitions.empty())) p.animatedNodes.push_back(n);
             for (auto& k : n->kids) st.push_back(k.get());
             if (n->shadow) st.push_back(n->shadow.get());
         }
         p.animEventsPending = !p.animatedNodes.empty();
-        p.userActions = se.userActions();
-        p.hasMedia = se.hasMedia();
-        p.rules = se.ruleCount();
+        p.userActions = p.styles.userActions();
+        p.hasMedia = p.styles.hasMedia();
+        p.rules = p.styles.ruleCount();
         p.tStyle = now_ms() - t0;
+    }
+    // Styles again only round the nodes marked as changed: the subtree of each one's parent, with the sheets and the
+    // rule index of the last full restyle. False when it has to be the whole page (the style engine says when).
+    bool restyleChanged(Page& p) {
+        double t0 = now_ms();
+        std::vector<Node*> roots;
+        bool rootTouched = false;
+        for (std::vector<Node*> st{p.doc->root.get()}; !st.empty();) {
+            Node* n = st.back();
+            st.pop_back();
+            if (n->styleDirty) {
+                Node* e = n->type == Node::T::Element ? n : n->parent;  // a text node's change is its element's
+                Node* r = e && e->type == Node::T::Element ? flat_parent(e) : nullptr;
+                // a changed <style> or <link> changes the rules themselves
+                bool sheet = e && e->type == Node::T::Element && e->ns == 0 && (e->name == "style" || e->name == "link");
+                if (!r || r->type != Node::T::Element || r == p.doc->html || sheet) rootTouched = true;
+                else roots.push_back(r);
+            }
+            for (auto& k : n->kids) st.push_back(k.get());
+            if (n->shadow) st.push_back(n->shadow.get());
+        }
+        if (rootTouched) return false;
+        // the outermost ones only: styling a subtree styles what is inside it
+        std::unordered_set<const Node*> marked(roots.begin(), roots.end());
+        std::vector<Node*> outer;
+        for (Node* r : roots) {
+            bool inside = false;
+            for (Node* a = flat_parent(r); a && !inside; a = flat_parent(a)) inside = marked.count(a) > 0;
+            if (!inside) outer.push_back(r);
+        }
+        std::sort(outer.begin(), outer.end());
+        outer.erase(std::unique(outer.begin(), outer.end()), outer.end());
+        userState(p, true);
+        ts.setWebFamilies(&p.webFamilies, ((uint64_t)p.fontScope << 32) | (uint32_t)p.webFontsLoaded);
+        bool done = p.styles.computeSubtrees(*p.doc, outer);
+        ts.setWebFamilies(nullptr, 0);
+        if (!done) return false;
+        p.doc->restyleSome = false;
+        afterRestyle(p, t0);
+        return true;
     }
 
     void ensureLayout(Tab& t) {
@@ -1693,10 +1755,15 @@ public:
             }
         } hostTime{p};
         float vw = viewportW();
-        if (userState(p, false)) p.layoutW = -1;
+        bool onlyChains = false;
+        if (userState(p, false, &onlyChains)) {
+            if (onlyChains) markChains(p);
+            else p.layoutW = -1;
+        }
         bool widthChanged = std::fabs(p.layoutW - vw) >= 0.5f;
-        if (!widthChanged && !p.scrollDirty) return;
-        if (p.layoutW < 0 || (p.hasMedia && widthChanged)) restyle(p, vw);
+        if (!widthChanged && !p.scrollDirty && !p.doc->restyleAll && !p.doc->restyleSome) return;
+        if (p.layoutW < 0 || p.doc->restyleAll || (p.hasMedia && widthChanged)) restyle(p, vw);
+        else if (p.doc->restyleSome && !restyleChanged(p)) restyle(p, vw);
         p.scrollDirty = false;
         bindImages(p);
         double t0 = now_ms();
@@ -1778,7 +1845,25 @@ public:
     // Puts the user-action state of p into g_userState, for its styles and its scripts' selectors. With `styling`,
     // it is what the styles are about to be computed with; otherwise the answer says whether a state that a rule of
     // the page looks at has changed since they were, so that they must be computed again.
-    bool userState(Page& p, bool styling) {
+    // The hover, active and focus chains changed (and nothing else the rules look at): below the deepest element
+    // the old and the new chain share, which is marked, so that its parent's subtree is styled again. The old chain's
+    // nodes are only compared, never followed: a script may have removed them since.
+    void markChains(Page& p) {
+        const UserState& u = g_userState;
+        auto mark = [&](const std::vector<const Node*>& was, const std::vector<const Node*>& now) {
+            if (was == now) return;
+            size_t i = was.size(), j = now.size();
+            while (i > 0 && j > 0 && was[i - 1] == now[j - 1]) --i, --j;  // the shared ancestors, from the root down
+            if (j < now.size()) const_cast<Node*>(now[j])->styleDirty = true;  // the deepest shared one
+            else if (!now.empty()) const_cast<Node*>(now[0])->styleDirty = true;  // the old chain went deeper
+            else p.doc->restyleAll = true;  // nothing is hovered now: no element to start from
+            p.doc->restyleSome = true;
+        };
+        mark(p.styled.hover, u.hover);
+        mark(p.styled.active, u.active);
+        mark(p.styled.focus, u.focus);
+    }
+    bool userState(Page& p, bool styling, bool* onlyChains = nullptr) {
         UserState& u = g_userState;
         if (!u.checked) {
             u.checked = [this](const Node* n) {
@@ -1814,6 +1899,10 @@ public:
             return false;
         }
         uint8_t uses = p.userActions;
+        if (onlyChains)  // whether what changed is only which elements are hovered, pressed or focused
+            *onlyChains = !(((uses & StyleEngine::UsesFocus) && u.focusVisible != p.styled.focusVisible) ||
+                            ((uses & StyleEngine::UsesFormState) && (p.formGen != p.styledFormGen || focusEmpty != p.styledFocusEmpty)) ||
+                            ((uses & StyleEngine::UsesTarget) && p.url != p.styledUrl));
         return ((uses & StyleEngine::UsesHover) && u.hover != p.styled.hover) ||
                ((uses & StyleEngine::UsesActive) && u.active != p.styled.active) ||
                ((uses & StyleEngine::UsesFocus) && (u.focus != p.styled.focus || u.focusVisible != p.styled.focusVisible)) ||

@@ -38,6 +38,9 @@ struct Node {
     float scrollTop = 0, scrollRange = 0;
     uint8_t ceState = 0;  // custom element state (HTML 4.13.3): 0 not custom, or not yet; 1 custom; 2 its constructor failed
     uint8_t ns = 0;       // the element's namespace: 0 HTML, 1 SVG, 2 MathML (its name stays in lower case)
+    // changed since the last restyle (its attributes, children or text, or the user state it matches): the subtree
+    // of its parent is styled again, which covers its descendants, its siblings and :empty
+    bool styleDirty = false;
 
     Node();
     ~Node();
@@ -64,6 +67,9 @@ struct Document {
     size_t doctypeIndex = 0;
     bool quirks = false;  // no doctype: legacy rendering quirks apply
     Node* fullscreen = nullptr;  // the fullscreen element (WHATWG Fullscreen): the page shows it alone
+    // what the next restyle has to do: everything (a change no element stands for), or the subtrees of the elements
+    // marked styleDirty
+    bool restyleAll = false, restyleSome = false;
 };
 
 std::string text_content(const Node* n);

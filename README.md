@@ -246,7 +246,7 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    and 9.9), `overflow: auto` boxes scroll with the wheel and `scrollTop`, fixed boxes stay in the viewport, and
    scrolling fires `scroll` events at the element or the document (`tests/pages/layout.html`). Known gaps there:
    margins and paddings read as computed values (a percentage or `auto` is not turned into px), boxes scroll
-   only vertically and their thumb cannot be dragged, and there is no `scrollend` event. Still open: incremental restyle/relayout, per-site controls (JavaScript, cookies, images), the security baseline
+   only vertically and their thumb cannot be dragged, and there is no `scrollend` event. Styling after a change is incremental: a script's change to an element, its children or its text, and the pointer moving between elements, style again only the subtree of that element's parent (a `<style>` or `<link>` coming or going, `:has()` rules and counters in generated content still restyle the page), and the rule index is kept while the sheets stay the same. Still open: incremental relayout, per-site controls (JavaScript, cookies, images), the security baseline
    (script time and memory limits, certificate and mixed-content warnings, per-site exceptions), content blocker
    (EasyList-format lists), tab sleeping.
 5. **Milestone 5 - performance, security, graphics:** GPU layer compositor, off-thread layout, HTTP cache, process isolation,

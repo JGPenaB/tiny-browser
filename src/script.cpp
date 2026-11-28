@@ -287,11 +287,14 @@ struct ScriptHost::Impl {
     // each definition's observedAttributes, by its name: only changes of these become reactions (4.13.6, "enqueue a
     // custom element callback reaction"), so other changes put no element on a queue
     std::unordered_map<std::string, std::unordered_set<std::string>> observedAttributes;
-    std::unordered_map<Node*, std::vector<std::string>> adopted;
+    // adoptedStyleSheets of the document node and of shadow roots, as text. One sheet adopted by many trees (as web
+    // components share theirs) is one string, so that the shell parses it once and need not compare texts.
+    std::unordered_map<Node*, std::vector<std::shared_ptr<const std::string>>> adopted;
+    std::unordered_map<std::string, std::weak_ptr<const std::string>> adoptedTexts;
     // the sheets of <style> and <link> elements that scripts changed: the text each was made from, and its text now
     std::unordered_map<const Node*, std::pair<std::string, std::string>> sheetEdits;
     Value sheetHook;           // the prelude's: sends the changed sheets here
-    bool sheetsDirty = false;  // some have changed since  // adoptedStyleSheets of the document node and of shadow roots, as text
+    bool sheetsDirty = false;  // some have changed since
     Value ceHook;  // the prelude's function that carries a reaction out; set when the first element is defined
 
     Impl(Document& d, const std::string& u, Client& c) : doc(d), url(u), client(c) {}
@@ -318,7 +321,24 @@ struct ScriptHost::Impl {
         return V(a);
     }
     Node* docNode() { return doc.root.get(); }
-    void changed() { client.domChanged(); }
+    // A change to the document: `where` is the node it is about (attributes, children or text changed), so that only
+    // the subtree round it is styled again; null for a change no node stands for
+    // Whether a subtree holds a <style> or <link> element: one coming or going changes the rules, and with them
+    // possibly everything
+    static bool holdsSheet(const Node* n) {
+        if (n->type == Node::T::Element && n->ns == 0 && (n->name == "style" || n->name == "link")) return true;
+        for (auto& k : n->kids)
+            if (holdsSheet(k.get())) return true;
+        return false;
+    }
+    void changed(Node* where = nullptr) {
+        if (where) {
+            where->styleDirty = true;
+            doc.restyleSome = true;
+        } else
+            doc.restyleAll = true;
+        client.domChanged();
+    }
     void reportError() {
         Value e = vm.pending;
         vm.pending = Value::undef();
@@ -414,7 +434,7 @@ struct ScriptHost::Impl {
                 }
         parent->kids.insert(parent->kids.begin() + pos, std::move(u));
         reindex(parent);
-        changed();
+        changed(holdsSheet(child) ? nullptr : parent);
         record("childList", parent, child, nullptr, nullptr);
         if (connected(parent)) {
             std::vector<Node*> scripts;
@@ -429,7 +449,7 @@ struct ScriptHost::Impl {
         bool wasConnected = connected(n);
         std::unique_ptr<Node> u = take(n);
         if (u) orphans[n] = std::move(u);
-        changed();
+        changed(holdsSheet(n) ? nullptr : parent);
         record("childList", parent, nullptr, n, nullptr);
         if (wasConnected) noteTree(n, false);
     }
@@ -649,7 +669,7 @@ struct ScriptHost::Impl {
         }
     }
     void attrChanged(Node* n, const std::string& name) {
-        changed();
+        changed(n);
         if (name.size() > 2 && name[0] == 'o' && name[1] == 'n') {  // the content attribute replaces the handler
             if (auto it = handlers.find(n); it != handlers.end()) it->second.erase(name);
             if (n == doc.body && windowForwarded(name))
@@ -795,6 +815,8 @@ struct ScriptHost::Impl {
     // innerHTML's setter (HTML 8.4.1): the HTML fragment parsing algorithm with the element as its context
     void setInner(Node* el, const std::string& html) {
         std::vector<std::unique_ptr<Node>> made = parse_fragment(html, el->isShadowRoot() && el->parent ? el->parent : el, doc.quirks);
+        bool sheets = holdsSheet(el);  // what goes and what comes
+        for (auto& k : made) sheets = sheets || holdsSheet(k.get());
         bool inert = el->content != nullptr;
         if (inert) el = el->content.get();  // a template: the markup becomes its contents, which belong to no page
         // elements made from markup are upgraded once the operation is over, wherever they end up: they are noted
@@ -815,7 +837,7 @@ struct ScriptHost::Impl {
             el->kids.push_back(std::move(k));
         }
         reindex(el);
-        changed();
+        changed(sheets ? nullptr : el);
         bool isConnected = connected(el);
         for (auto& k : el->kids) {
             record("childList", el, k.get(), nullptr, nullptr);
@@ -823,6 +845,7 @@ struct ScriptHost::Impl {
         }
     }
     void setText(Node* n, const std::string& text) {
+        bool sheets = n->type == Node::T::Element && holdsSheet(n);
         if (n->type == Node::T::Text || n->type == Node::T::Comment) {
             n->text = text;
         } else if (n->type == Node::T::Element) {
@@ -834,7 +857,7 @@ struct ScriptHost::Impl {
                 n->append(std::move(t));
             }
         }
-        changed();
+        changed(sheets ? nullptr : n);
         record(n->type == Node::T::Element ? "childList" : "characterData", n, nullptr, nullptr, nullptr);
     }
     Node* clone(const Node* src, bool deep) {
@@ -1285,7 +1308,7 @@ JSFN(ceStateFn) {  // __ceState(element[, state]): reads or sets the custom elem
     if (!n) return Value::i32(0);
     if (ci.argc > 1) {
         n->ceState = (uint8_t)ci.vm.toInt32(ci.args[1]);
-        I(ci.vm).changed();  // :defined may match differently now
+        I(ci.vm).changed(n);  // :defined may match differently now
     }
     return Value::i32(n->ceState);
 }
@@ -1572,7 +1595,7 @@ JSFN(attachShadow) {
     host->shadow->parent = host;
     host->shadow->attrs.push_back({"mode", mode});
     ++g_shadowRoots;
-    im.changed();
+    im.changed(host);
     return im.wrap(host->shadow.get());
 }
 JSFN(shadowRootGet) {  // data: 1 = whatever the mode (for the prelude)
@@ -1612,10 +1635,16 @@ JSFN(adoptFn) {  // __adopt(document or shadow root, [css text...]): the sheets 
     Impl& im = I(vm);
     Node* root = toNode(ci.arg(0));
     if (!root || !ci.arg(1).isObject()) return Value::undef();
-    std::vector<std::string>& list = im.adopted[root];
+    auto& list = im.adopted[root];
     list.clear();
     uint32_t n = vm.lengthOf(ci.arg(1));
-    for (uint32_t i = 0; i < n; ++i) list.push_back(str8(vm, vm.get(ci.arg(1), PropKey::index(i))));
+    for (uint32_t i = 0; i < n; ++i) {
+        std::string text = str8(vm, vm.get(ci.arg(1), PropKey::index(i)));
+        std::weak_ptr<const std::string>& known = im.adoptedTexts[text];
+        std::shared_ptr<const std::string> shared = known.lock();
+        if (!shared) known = shared = std::make_shared<const std::string>(std::move(text));
+        list.push_back(std::move(shared));
+    }
     im.changed();
     return Value::undef();
 }
@@ -1660,7 +1689,7 @@ JSFN(insertMany) {
     if (w == 5) im.clearChildren(n);
     for (int i = 0; i < ci.argc; ++i) im.insert(parent, nodeOrText(ci, ci.args[i]), before);
     if (w == 4) im.remove(n);
-    im.changed();
+    im.changed(parent);
     return Value::undef();
 }
 
@@ -2096,7 +2125,7 @@ JSFN(elementClick) {
         im.client.setFormChecked(n, radio ? true : !im.client.formChecked(n));
         im.fire(n, im.makeEvent("input", true, false));
         im.fire(n, im.makeEvent("change", true, false));
-        im.changed();
+        im.changed(n);
     }
     return Value::undef();
 }
@@ -2131,7 +2160,7 @@ JSFN(valueSet) {
         std::string value = utf16to8(s);
         I(vm).changeAttribute(n, "value", &value);
     }
-    I(vm).changed();
+    I(vm).changed(n);
     return Value::undef();
 }
 JSFN(checkedGet) {
@@ -2147,7 +2176,7 @@ JSFN(checkedSet) {
         std::string empty;
         I(ci.vm).changeAttribute(n, "checked", on ? &empty : nullptr);
     }
-    I(ci.vm).changed();
+    I(ci.vm).changed(n);
     return Value::undef();
 }
 JSFN(formGet) {
@@ -4470,8 +4499,8 @@ void ScriptHost::exitFullscreen() {
         im.reportError();
     }
 }
-std::vector<std::pair<const Node*, std::string>> ScriptHost::adoptedStyles() const {
-    std::vector<std::pair<const Node*, std::string>> out;
+std::vector<std::pair<const Node*, std::shared_ptr<const std::string>>> ScriptHost::adoptedStyles() const {
+    std::vector<std::pair<const Node*, std::shared_ptr<const std::string>>> out;
     for (auto& [root, list] : impl_->adopted)
         for (auto& css : list) out.push_back({root->isShadowRoot() ? root : nullptr, css});
     return out;

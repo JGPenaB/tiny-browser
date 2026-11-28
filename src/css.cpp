@@ -3,6 +3,7 @@
 #include "anim.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -2350,6 +2351,11 @@ void absolutize_urls(std::string& val, const std::string& base) {
 }
 
 }  // namespace
+
+uint64_t next_sheet_serial() {
+    static std::atomic<uint64_t> next{1};
+    return next++;
+}
 
 Sheet parse_sheet(std::string_view css, const std::string& base) {
     Sheet sh;
@@ -4749,17 +4755,9 @@ void StyleEngine::build(float vw, float vh) {
     for (auto& a : sheets_)
         for (auto& [name, kf] : a.sheet->keyframes) keyframes_[name] = kf;
     all_.clear();
-    byAttr_.clear();
-    root_.clear();
+    buckets_.clear();
+    needsFull_ = false;
     userActions_ = 0;
-    byId_.clear();
-    byClass_.clear();
-    byTag_.clear();
-    uni_.clear();
-    pseudoById_.clear();
-    pseudoByClass_.clear();
-    pseudoByTag_.clear();
-    pseudoUni_.clear();
     hasMedia_ = false;
     // The layer order (CSS Cascade 5, 6.4.3): layers in the order their names first appear, each after the layers
     // nested in it; unlayered rules after every layer. Rank 0 is left for presentational hints.
@@ -4813,21 +4811,37 @@ void StyleEngine::build(float vw, float vh) {
             if (last.never) continue;
             userActions_ |= user_actions(r.sel);
             bool gen = last.pseudoElement != 0;
+            Buckets& b = buckets_[ua ? uaScope() : scope];
+            if (!needsFull_) {
+                std::function<bool(const Selector&)> hasHas = [&](const Selector& sel) {
+                    for (auto& c : sel.parts)
+                        for (auto& p : c.pseudos) {
+                            if (p.k == Pseudo::Has) return true;
+                            if (p.list)
+                                for (auto& one : *p.list)
+                                    if (hasHas(one)) return true;
+                        }
+                    return false;
+                };
+                needsFull_ = hasHas(r.sel);
+                for (const Decl& d : *r.decls) needsFull_ = needsFull_ || (d.prop == "content" && d.val.find("counter") != std::string::npos);
+            }
+            b.anyPseudo = b.anyPseudo || gen;
             std::vector<RuleKey> keys;
             if (gen || !rule_keys(last, keys)) {
-                if (!last.id.empty()) (gen ? pseudoById_ : byId_)[last.id].push_back(idx);
-                else if (!last.classes.empty()) (gen ? pseudoByClass_ : byClass_)[last.classes[0]].push_back(idx);
-                else if (!last.tag.empty()) (gen ? pseudoByTag_ : byTag_)[last.tag].push_back(idx);
-                else (gen ? pseudoUni_ : uni_).push_back(idx);
+                if (!last.id.empty()) (gen ? b.pseudoById : b.byId)[last.id].push_back(idx);
+                else if (!last.classes.empty()) (gen ? b.pseudoByClass : b.byClass)[last.classes[0]].push_back(idx);
+                else if (!last.tag.empty()) (gen ? b.pseudoByTag : b.byTag)[last.tag].push_back(idx);
+                else (gen ? b.pseudoUni : b.uni).push_back(idx);
                 continue;
             }
             for (auto& [kind, k] : keys) {
                 switch (kind) {
-                    case 0: byId_[k].push_back(idx); break;
-                    case 1: byClass_[k].push_back(idx); break;
-                    case 2: byTag_[k].push_back(idx); break;
-                    case 3: byAttr_[k].push_back(idx); break;
-                    default: root_.push_back(idx); break;
+                    case 0: b.byId[k].push_back(idx); break;
+                    case 1: b.byClass[k].push_back(idx); break;
+                    case 2: b.byTag[k].push_back(idx); break;
+                    case 3: b.byAttr[k].push_back(idx); break;
+                    default: b.root.push_back(idx); break;
                 }
             }
         }
@@ -4838,7 +4852,15 @@ void StyleEngine::compute(Document& d, float vw, float vh) {
     g_vw = vw;
     g_vh = vh;
     g_rootFont = 16;
-    build(vw, vh);
+    std::vector<std::tuple<uint64_t, bool, const Node*, std::string, std::string>> from;
+    from.reserve(sheets_.size());
+    for (auto& a : sheets_) from.emplace_back(a.sheet->serial, a.ua, a.scope, a.layer, a.media ? a.media->text : std::string());
+    if (from != builtFrom_ || vw != builtW_ || vh != builtH_) {
+        build(vw, vh);
+        builtFrom_ = std::move(from);
+        builtW_ = vw;
+        builtH_ = vh;
+    }
     Style root;
     root.family = resolve_family("serif");
     counters_.clear();
@@ -4846,7 +4868,49 @@ void StyleEngine::compute(Document& d, float vw, float vh) {
     if (d.html) computeTree(d.html, root);
 }
 
+bool StyleEngine::computeSubtrees(Document& d, const std::vector<Node*>& roots) {
+    if (needsFull_ || builtW_ < 0 || !d.html || !d.html->style) return false;
+    for (Node* r : roots) {
+        Node* parent = flat_parent(r);
+        if (!parent || parent->type != Node::T::Element || !parent->style) return false;
+    }
+    g_vw = builtW_;
+    g_vh = builtH_;
+    g_rootFont = d.html->style->fontSize;
+    for (Node* r : roots) {
+        Node* parent = flat_parent(r);
+        noneDepth_ = 0;  // inside a display: none element there are no counters or generated content
+        for (Node* a = parent; a && a->type == Node::T::Element && !noneDepth_; a = flat_parent(a))
+            if (a->style && a->style->display == Display::None) noneDepth_ = 1;
+        counters_.clear();
+        depth_ = 0;
+        computeTree(r, *parent->style);
+        noneDepth_ = 0;
+    }
+    counters_.clear();
+    depth_ = 0;
+    renumber(d.html);
+    return true;
+}
+
+void StyleEngine::renumber(Node* e) {
+    Style& s = *e->style;
+    if (s.display == Display::None) return;
+    int was = s.listItem;
+    applyCounters(s, s.display == Display::ListItem, depth_);
+    if (e->marker && s.listItem != was && !e->marker->kids.empty())
+        e->marker->kids[0]->text = counter_text(s.listItem, s.listStyle) + (list_style_numeric(s.listStyle) ? ". " : " ");
+    if (e->before && e->before->style) applyCounters(*e->before->style, false, depth_ + 1);
+    ++depth_;
+    for (Node* k : FlatKids(e))
+        if (k->type == Node::T::Element && k->style && k != e->before.get() && k != e->after.get() && k != e->marker.get()) renumber(k);
+    if (e->after && e->after->style) applyCounters(*e->after->style, false, depth_);
+    --depth_;
+    while (!counters_.empty() && counters_.back().depth > depth_) counters_.pop_back();
+}
+
 void StyleEngine::computeTree(Node* e, const Style& parent) {
+    e->styleDirty = false;
     computeElem(e, parent);
     if (e->name == "html") g_rootFont = e->style->fontSize;
     if (e->style->display == Display::None) {
@@ -4988,29 +5052,47 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     auto s = std::make_unique<Style>();
     inherit(*s, parent);
 
-    cand_.clear();
-    auto addAll = [&](const std::unordered_map<std::string, std::vector<uint32_t>>& m, const std::string& k) {
-        auto it = m.find(k);
-        if (it != m.end()) cand_.insert(cand_.end(), it->second.begin(), it->second.end());
-    };
-    if (!e->id.empty()) addAll(byId_, e->id);
-    for (auto& c : e->classes) addAll(byClass_, c);
-    addAll(byTag_, e->name);
-    for (auto& [name, value] : e->attrs) addAll(byAttr_, name);
-    if (e->parent && e->parent->type == Node::T::Document) cand_.insert(cand_.end(), root_.begin(), root_.end());
-    cand_.insert(cand_.end(), uni_.begin(), uni_.end());
-    std::sort(cand_.begin(), cand_.end());
-    cand_.erase(std::unique(cand_.begin(), cand_.end()), cand_.end());
-
-    std::vector<std::pair<uint64_t, const Decl*>> L;
-    std::vector<Decl> H;
-    hints(e, H);
-    for (auto& d : H) L.push_back({key(1, 0, 0), &d});
     // A sheet of a shadow tree styles the elements of that tree, its host (:host) and the host's children
     // (::slotted()); the document's sheets style everything else. User-agent rules apply everywhere.
     const Node* own = g_shadowRoots ? shadow_root_of(e) : nullptr;
     const Node* asHost = e->shadow.get();
     const Node* asSlotted = e->parent && e->parent->shadow ? e->parent->shadow.get() : nullptr;
+    // the rules that may match, from the buckets of those trees; their order does not matter, as the cascade sorts
+    cand_.clear();
+    if (seen_.size() < all_.size()) seen_.resize(all_.size(), 0);
+    if (++stamp_ == 0) {
+        std::fill(seen_.begin(), seen_.end(), 0);
+        stamp_ = 1;
+    }
+    auto addList = [&](const std::vector<uint32_t>& list) {
+        for (uint32_t i : list)
+            if (seen_[i] != stamp_) {
+                seen_[i] = stamp_;
+                cand_.push_back(i);
+            }
+    };
+    auto addAll = [&](const std::unordered_map<std::string, std::vector<uint32_t>>& m, const std::string& k) {
+        auto it = m.find(k);
+        if (it != m.end()) addList(it->second);
+    };
+    const Node* reach[4] = {uaScope(), own, asHost, asSlotted};
+    for (int r = 0; r < 4; ++r) {
+        if (r >= 2 && !reach[r]) continue;
+        auto found = buckets_.find(reach[r]);
+        if (found == buckets_.end()) continue;
+        const Buckets& b = found->second;
+        if (!e->id.empty()) addAll(b.byId, e->id);
+        for (auto& c : e->classes) addAll(b.byClass, c);
+        addAll(b.byTag, e->name);
+        for (auto& [name, value] : e->attrs) addAll(b.byAttr, name);
+        if (e->parent && e->parent->type == Node::T::Document) addList(b.root);
+        addList(b.uni);
+    }
+
+    std::vector<std::pair<uint64_t, const Decl*>> L;
+    std::vector<Decl> H;
+    hints(e, H);
+    for (auto& d : H) L.push_back({key(1, 0, 0), &d});
     for (uint32_t idx : cand_) {
         const IR& ir = all_[idx];
         int role = ir.ua || ir.scope == own ? 0 : asHost && ir.scope == asHost ? 1 : asSlotted && ir.scope == asSlotted ? 2 : -1;
@@ -5114,16 +5196,23 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     // ::before and ::after (CSS 2 12.1): their rules cascade like the element's own, over its style
     e->before.reset();
     e->after.reset();
-    if (pseudoById_.empty() && pseudoByClass_.empty() && pseudoByTag_.empty() && pseudoUni_.empty()) return;
     if (e->style->display == Display::None || noneDepth_ > 0 || replaced_like(e)) return;
     cand_.clear();
-    if (!e->id.empty()) addAll(pseudoById_, e->id);
-    for (auto& c : e->classes) addAll(pseudoByClass_, c);
-    addAll(pseudoByTag_, e->name);
-    cand_.insert(cand_.end(), pseudoUni_.begin(), pseudoUni_.end());
+    if (++stamp_ == 0) {
+        std::fill(seen_.begin(), seen_.end(), 0);
+        stamp_ = 1;
+    }
+    for (int r = 0; r < 4; ++r) {
+        if (r >= 2 && !reach[r]) continue;
+        auto found = buckets_.find(reach[r]);
+        if (found == buckets_.end() || !found->second.anyPseudo) continue;
+        const Buckets& b = found->second;
+        if (!e->id.empty()) addAll(b.pseudoById, e->id);
+        for (auto& c : e->classes) addAll(b.pseudoByClass, c);
+        addAll(b.pseudoByTag, e->name);
+        addList(b.pseudoUni);
+    }
     if (cand_.empty()) return;
-    std::sort(cand_.begin(), cand_.end());
-    cand_.erase(std::unique(cand_.begin(), cand_.end()), cand_.end());
     Cascade P[3];
     for (uint32_t idx : cand_) {
         const IR& ir = all_[idx];

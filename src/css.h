@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <functional>
+#include <tuple>
 #include <map>
 #include <unordered_map>
 
@@ -392,7 +393,11 @@ struct FontFace {
     std::vector<std::pair<std::string, std::string>> src;  // url (resolved against the sheet's own) and format, or "local:" + name
     std::string unicodeRange;                             // as written; empty for all of Unicode
 };
+uint64_t next_sheet_serial();
 struct Sheet {
+    // tells sheets apart, also a new one made where a freed one was: the style engine keeps its rule index while the
+    // sheets it was built from are the same
+    uint64_t serial = next_sheet_serial();
     std::vector<Rule> rules;
     std::vector<std::pair<std::string, std::shared_ptr<const Keyframes>>> keyframes;  // @keyframes, in sheet order
     std::vector<FontFace> fontFaces;
@@ -458,6 +463,11 @@ public:
         sheets_.push_back({s, ua, scope, std::move(layer), media});
     }
     void compute(Document& d, float vw, float vh);
+    void clearSheets() { sheets_.clear(); }  // for the next compute, which keeps the rule index if they come back the same
+    // Styles the subtrees of `roots` again, each under its parent's style as it is, with the rule index of the last
+    // compute, then numbers the document's list items again. False, with nothing done, where that cannot give what
+    // compute would: rules with :has(), which looks down and across, or generated content that shows counters.
+    bool computeSubtrees(Document& d, const std::vector<Node*>& roots);
     bool hasMedia() const { return hasMedia_; }
     size_t ruleCount() const { return all_.size(); }
     // Which kinds of UserState the rules in force look at, so that the shell restyles only when one of them changes
@@ -480,6 +490,10 @@ private:
         const MediaQuery* media;
     };
     void build(float vw, float vh);
+    static const Node* uaScope() {  // the bucket of user-agent rules: an address no node has, never followed
+        static const char tag = 0;
+        return reinterpret_cast<const Node*>(&tag);
+    }
     void computeTree(Node* e, const Style& parent);
     void computeElem(Node* e, const Style& parent);
     using Cascade = std::vector<std::pair<uint64_t, const Decl*>>;
@@ -494,19 +508,34 @@ private:
         int depth;
     };
     void applyCounters(Style& s, bool listItem, int depth);
+    void renumber(Node* e);  // the counters of e's subtree applied again in tree order, list markers updated
+    bool needsFull_ = false;  // a rule that computeSubtrees cannot honour (see there)
     bool generatedText(Node* e, const Style& s, std::string& out);
     std::vector<Counter> counters_;
     int depth_ = 0;
     int noneDepth_ = 0;  // inside a display: none element: computed values, but no counters or generated content
 
     std::vector<Added> sheets_;
+    // what the rule index was last built from (build): each sheet's serial, origin, scope, layer and media gate, and
+    // the viewport the media queries were evaluated for. The same again needs no new index.
+    std::vector<std::tuple<uint64_t, bool, const Node*, std::string, std::string>> builtFrom_;
+    float builtW_ = -1, builtH_ = -1;
     std::vector<IR> all_;
-    std::unordered_map<std::string, std::vector<uint32_t>> byId_, byClass_, byTag_, byAttr_;
-    std::vector<uint32_t> uni_, root_;  // the rules every element is tried against; those only the root is
-    // the rules for ::before and ::after, indexed the same way
-    std::unordered_map<std::string, std::vector<uint32_t>> pseudoById_, pseudoByClass_, pseudoByTag_;
-    std::vector<uint32_t> pseudoUni_;
+    // The rules by what their last compound needs (an id, its first class, a tag, an attribute), kept apart for the
+    // tree whose sheets they come from, the user agent's on their own: an element looks only in the buckets of the
+    // trees whose rules can reach it, which on a page of web components is a small part of all the rules
+    struct Buckets {
+        std::unordered_map<std::string, std::vector<uint32_t>> byId, byClass, byTag, byAttr;
+        std::vector<uint32_t> uni, root;  // the rules every element is tried against; those only the root is
+        // the rules for ::before and ::after, indexed the same way
+        std::unordered_map<std::string, std::vector<uint32_t>> pseudoById, pseudoByClass, pseudoByTag;
+        std::vector<uint32_t> pseudoUni;
+        bool anyPseudo = false;
+    };
+    std::unordered_map<const Node*, Buckets> buckets_;  // by the shadow root a sheet styles: null for the document
     std::vector<uint32_t> cand_;
+    std::vector<uint32_t> seen_;  // the candidate stamp each rule last had, so that one in several buckets is tried once
+    uint32_t stamp_ = 0;
     bool hasMedia_ = false;
     uint8_t userActions_ = 0;
 };

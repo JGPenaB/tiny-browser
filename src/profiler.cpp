@@ -9,6 +9,8 @@
 #include <timeapi.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <atomic>
 #include <string>
 #include <thread>
@@ -20,6 +22,8 @@
 #pragma comment(lib, "winmm.lib")
 
 namespace tb {
+
+std::string takeSamples();
 
 namespace {
 
@@ -36,10 +40,23 @@ void sampler(DWORD target) {
     HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, target);
     if (!t) return;
     timeBeginPeriod(1);
+    // TB_NATIVE_PROFILE_STALL_MS: a task still running after this long (one sample a millisecond) has its profile
+    // appended to TB_NATIVE_PROFILE_STALL_FILE (or stderr), for a task that never ends
+    static const int stall = getenv("TB_NATIVE_PROFILE_STALL_MS") ? atoi(getenv("TB_NATIVE_PROFILE_STALL_MS")) : 0;
     for (;;) {
         Sleep(1);
         if (g_paused.load()) continue;
         int at = g_count.load();
+        if (stall > 0 && at >= stall) {
+            std::string report = takeSamples();
+            const char* path = getenv("TB_NATIVE_PROFILE_STALL_FILE");  // stderr goes nowhere in a windowed program
+            if (FILE* f = path ? fopen(path, "a") : stderr) {
+                fprintf(f, "stalled task, native profile: %s\n", report.c_str());
+                if (f == stderr) fflush(f);
+                else fclose(f);
+            }
+            continue;
+        }
         if (at >= kSamples) continue;
         if (SuspendThread(t) == (DWORD)-1) continue;
         CONTEXT ctx{};
@@ -93,9 +110,14 @@ void profiler_start() {
     std::thread(sampler, me).detach();
 }
 
-void profiler_reset() { g_count.store(0); }
+// with TB_NATIVE_PROFILE_STALL_MS the samples run on across tasks, so a loop of short tasks shows up as well
+void profiler_reset() {
+    if (!getenv("TB_NATIVE_PROFILE_STALL_MS")) g_count.store(0);
+}
 
-std::string profiler_take() {
+std::string profiler_take() { return takeSamples(); }
+
+std::string takeSamples() {
     if (!g_ring) return {};
     g_paused.store(true);
     Sleep(3);  // a sample under way finishes
