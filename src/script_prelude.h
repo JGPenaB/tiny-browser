@@ -19,9 +19,10 @@ delete G.__domException;
 
 // ---- event targets that are not DOM nodes (XMLHttpRequest, AbortSignal, MessagePort...)
 // DOM 2.7: listeners are kept per type, once each for a callback and capture; options once, passive and signal
-var listenerLists = new WeakMap(), immediatelyStopped = new WeakSet();
-var nativeStopImmediate = Event.prototype.stopImmediatePropagation;
-Event.prototype.stopImmediatePropagation = function () { immediatelyStopped.add(this); return nativeStopImmediate.call(this); };
+var listenerLists = new WeakMap(), immediatelyStopped = new WeakSet(), propagationStopped = new WeakSet(), listenerThrew = new WeakSet();
+var nativeStopImmediate = Event.prototype.stopImmediatePropagation, nativeStopPropagation = Event.prototype.stopPropagation;
+Event.prototype.stopImmediatePropagation = function () { immediatelyStopped.add(this); propagationStopped.add(this); return nativeStopImmediate.call(this); };
+Event.prototype.stopPropagation = function () { propagationStopped.add(this); return nativeStopPropagation.call(this); };
 function flattenOptions(options) { return typeof options === 'boolean' ? options : !!(options && options.capture); }
 class EventTarget {
   addEventListener(type, callback, options) {
@@ -44,31 +45,40 @@ class EventTarget {
     for (var i = 0; i < list.length; i++)
       if (list[i].callback === callback && list[i].capture === capture) { list[i].removed = true; list.splice(i, 1); return; }
   }
+  // DOM 2.9: the path is this target and each "get the parent" (_parentFor) of the one before; capture listeners
+  // run from the top down to the target, then the target's, then on the way back up when the event bubbles
   dispatchEvent(e) {
     if (!(e instanceof Event)) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
+    var path = [this];
+    for (var p = this._parentFor && this._parentFor(e); p; p = p._parentFor && p._parentFor(e)) path.push(p);
     e.target = this;
-    e.currentTarget = this;
-    e.eventPhase = 2;
-    var h = this['on' + e.type];
-    if (typeof h === 'function') { try { if (h.call(this, e) === false) e.preventDefault(); } catch (err) { reportException(err); } }
-    var map = listenerLists.get(this), list = map && map.get(e.type);
-    if (list)
-      for (var l of list.slice()) {
-        if (l.removed || immediatelyStopped.has(e)) continue;
-        if (l.once) this.removeEventListener(e.type, l.callback, { capture: l.capture });
-        try {
-          if (typeof l.callback === 'function') l.callback.call(this, e);
-          else {
-            var he = l.callback.handleEvent;
-            if (typeof he !== 'function') throw new TypeError("'handleEvent' property of event listener should be a function");
-            he.call(l.callback, e);
-          }
-        } catch (err) { reportException(err); }
-      }
+    for (var i = path.length - 1; i > 0 && !propagationStopped.has(e); i--) invokeListeners(path[i], e, 1);
+    if (!propagationStopped.has(e)) invokeListeners(this, e, 2);
+    if (e.bubbles) for (var j = 1; j < path.length && !propagationStopped.has(e); j++) invokeListeners(path[j], e, 3);
     e.eventPhase = 0;
     e.currentTarget = null;
     return !e.defaultPrevented;
   }
+}
+function invokeListeners(target, e, phase) {
+  e.currentTarget = target;
+  e.eventPhase = phase;
+  var h = phase === 1 ? null : target['on' + e.type];
+  if (typeof h === 'function') { try { if (h.call(target, e) === false) e.preventDefault(); } catch (err) { listenerThrew.add(e); reportException(err); } }
+  var map = listenerLists.get(target), list = map && map.get(e.type);
+  if (list)
+    for (var l of list.slice()) {
+      if (l.removed || immediatelyStopped.has(e) || (phase === 1 && !l.capture) || (phase === 3 && l.capture)) continue;
+      if (l.once) target.removeEventListener(e.type, l.callback, { capture: l.capture });
+      try {
+        if (typeof l.callback === 'function') l.callback.call(target, e);
+        else {
+          var he = l.callback.handleEvent;
+          if (typeof he !== 'function') throw new TypeError("'handleEvent' property of event listener should be a function");
+          he.call(l.callback, e);
+        }
+      } catch (err) { listenerThrew.add(e); reportException(err); }
+    }
 }
 function reportException(err) { if (typeof G.reportError === 'function') G.reportError(err); else console.error(err); }
 Object.setPrototypeOf(Node.prototype, EventTarget.prototype);
@@ -3395,6 +3405,904 @@ navNative.hooks({
   }
 });
 Object.defineProperty(G, 'navigation', { get: function () { return navigation; }, configurable: true, enumerable: true });
+)JS"
+R"JS(
+// ---- IndexedDB (W3C Indexed Database API 3.0). An origin's databases are kept here, in memory, for as long as the
+// document lives: they are not written to disk yet. Requests run as tasks in the order they were made; transactions
+// whose scopes overlap run one at a time when either one writes; a transaction is active while the task that made it,
+// or the event of one of its requests, and the microtasks after them run, and it commits once it is inactive with no
+// requests left. A transaction that writes keeps a copy of its stores to go back to if it aborts.
+var idbKey = {};
+function idbError(name, message) { return new DOMException(message, name); }
+function idbFail(what, iface, message, name) { return idbError(name, "Failed to execute '" + what + "' on '" + iface + "': " + message); }
+
+// -- keys (2.2): numbers, dates, strings, binary and arrays of keys, compared in that order of types
+class KDate { constructor(ms) { this.ms = ms; } }
+class KBin { constructor(bytes) { this.bytes = bytes; } }
+var NOKEY = {};
+function keyRank(k) { return typeof k === 'number' ? 1 : k instanceof KDate ? 2 : typeof k === 'string' ? 3 : k instanceof KBin ? 4 : 5; }
+function compareKeys(a, b) {
+  var ra = keyRank(a), rb = keyRank(b);
+  if (ra !== rb) return ra < rb ? -1 : 1;
+  if (ra === 1 || ra === 3) return a < b ? -1 : a > b ? 1 : 0;
+  if (ra === 2) return a.ms < b.ms ? -1 : a.ms > b.ms ? 1 : 0;
+  var x = ra === 4 ? a.bytes : a, y = ra === 4 ? b.bytes : b;
+  for (var i = 0; i < Math.min(x.length, y.length); i++) {
+    var c = ra === 4 ? (x[i] < y[i] ? -1 : x[i] > y[i] ? 1 : 0) : compareKeys(x[i], y[i]);
+    if (c) return c;
+  }
+  return x.length < y.length ? -1 : x.length > y.length ? 1 : 0;
+}
+// convert a value to a key (2.2), NOKEY when it is not one
+function toKey(v, seen) {
+  if (typeof v === 'number') return isNaN(v) ? NOKEY : v;
+  if (typeof v === 'string') return v;
+  if (v === null || typeof v !== 'object') return NOKEY;
+  if (brand(Date.prototype.getTime, v)) { var ms = Date.prototype.getTime.call(v); return isNaN(ms) ? NOKEY : new KDate(ms); }
+  if (brand(abLength, v)) return v.detached ? NOKEY : new KBin(new Uint8Array(v.slice(0)));
+  if (ArrayBuffer.isView(v)) return v.buffer.detached ? NOKEY : new KBin(new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength)));
+  if (!Array.isArray(v)) return NOKEY;
+  seen = seen || [];
+  if (seen.indexOf(v) >= 0) return NOKEY;
+  seen.push(v);
+  var out = [];
+  for (var i = 0; i < v.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(v, i)) return NOKEY;
+    var k = toKey(v[i], seen);
+    if (k === NOKEY) return NOKEY;
+    out.push(k);
+  }
+  return out;
+}
+function fromKey(k) {
+  if (typeof k !== 'object') return k;
+  if (k instanceof KDate) return new Date(k.ms);
+  if (k instanceof KBin) return k.bytes.slice().buffer;
+  return k.map(fromKey);
+}
+function requireKey(v, what, iface) {
+  var k = toKey(v);
+  if (k === NOKEY) throw idbFail(what, iface, 'The parameter is not a valid key.', 'DataError');
+  return k;
+}
+
+// -- key ranges (2.9)
+class IDBKeyRange {
+  constructor(key, lower, upper, lowerOpen, upperOpen) {
+    if (key !== idbKey) throw new TypeError('Illegal constructor');
+    Object.defineProperties(this, { _l: { value: lower }, _u: { value: upper }, _lo: { value: lowerOpen }, _uo: { value: upperOpen } });
+  }
+  get lower() { return this._l === undefined ? undefined : fromKey(this._l); }
+  get upper() { return this._u === undefined ? undefined : fromKey(this._u); }
+  get lowerOpen() { return this._lo; }
+  get upperOpen() { return this._uo; }
+  includes(key) { return rangeHas(this, requireKey(key, 'includes', 'IDBKeyRange')); }
+  static only(value) { var k = requireKey(value, 'only', 'IDBKeyRange'); return new IDBKeyRange(idbKey, k, k, false, false); }
+  static lowerBound(lower, open) { return new IDBKeyRange(idbKey, requireKey(lower, 'lowerBound', 'IDBKeyRange'), undefined, !!open, true); }
+  static upperBound(upper, open) { return new IDBKeyRange(idbKey, undefined, requireKey(upper, 'upperBound', 'IDBKeyRange'), true, !!open); }
+  static bound(lower, upper, lowerOpen, upperOpen) {
+    var l = requireKey(lower, 'bound', 'IDBKeyRange'), u = requireKey(upper, 'bound', 'IDBKeyRange'), c = compareKeys(l, u);
+    if (c > 0 || (c === 0 && (lowerOpen || upperOpen))) throw idbFail('bound', 'IDBKeyRange', 'The lower key is greater than the upper key.', 'DataError');
+    return new IDBKeyRange(idbKey, l, u, !!lowerOpen, !!upperOpen);
+  }
+}
+var unbounded = new IDBKeyRange(idbKey, undefined, undefined, false, false);
+function rangeHas(r, k) {
+  if (r._l !== undefined) { var c = compareKeys(r._l, k); if (c > 0 || (c === 0 && r._lo)) return false; }
+  if (r._u !== undefined) { var d = compareKeys(r._u, k); if (d < 0 || (d === 0 && r._uo)) return false; }
+  return true;
+}
+// convert a value to a key range (2.9): null and undefined are every key when nullOk
+function toRange(v, nullOk, what, iface) {
+  if (v instanceof IDBKeyRange) return v;
+  if (v === undefined || v === null) {
+    if (nullOk) return unbounded;
+    throw idbFail(what, iface, 'No key or key range specified.', 'DataError');
+  }
+  var k = requireKey(v, what, iface);
+  return new IDBKeyRange(idbKey, k, k, false, false);
+}
+
+// -- key paths (2.5): '' is the value itself; identifiers joined by dots; or a list of those
+var identifierPart = /^[$_\p{ID_Start}][$‌‍\p{ID_Continue}]*$/u;
+function validKeyPath(p) {
+  if (typeof p === 'string') return p === '' || p.split('.').every(function (s) { return identifierPart.test(s); });
+  return Array.isArray(p) && p.length > 0 && p.every(function (s) { return typeof s === 'string' && validKeyPath(s); });
+}
+function keyPathOption(p) { return p === undefined || p === null ? null : Array.isArray(p) ? p.map(String) : String(p); }
+// evaluate a key path on a value (2.5.1): what it names, or NOKEY
+function evaluateKeyPath(value, path) {
+  if (Array.isArray(path)) {
+    var list = [];
+    for (var p of path) {
+      var k = toKey(evaluateKeyPath(value, p));
+      if (k === NOKEY) return NOKEY;
+      list.push(fromKey(k));
+    }
+    return list;
+  }
+  if (path === '') return value;
+  var v = value;
+  for (var id of path.split('.')) {
+    if (typeof v === 'string' && id === 'length') v = v.length;
+    else if (Array.isArray(v) && id === 'length') v = v.length;
+    else if (v instanceof Blob && (id === 'size' || id === 'type')) v = v[id];
+    else if (typeof File === 'function' && v instanceof File && (id === 'name' || id === 'lastModified')) v = v[id];
+    else if (v === null || typeof v !== 'object' || !Object.prototype.hasOwnProperty.call(v, id)) return NOKEY;
+    else v = v[id];
+  }
+  return v;
+}
+function keyFromPath(value, path) { var v = evaluateKeyPath(value, path); return v === NOKEY ? NOKEY : toKey(v); }
+// the keys a record has in an index (2.6): none, one, or for a multiEntry index each valid key of an array, once
+function indexKeys(ix, value) {
+  var v = evaluateKeyPath(value, ix.keyPath);
+  if (v === NOKEY) return [];
+  if (!ix.multiEntry || !Array.isArray(v)) { var k = toKey(v); return k === NOKEY ? [] : [k]; }
+  var keys = [];
+  for (var i = 0; i < v.length; i++) {
+    var sub = toKey(v[i]);
+    if (sub !== NOKEY && !keys.some(function (x) { return compareKeys(x, sub) === 0; })) keys.push(sub);
+  }
+  return keys;
+}
+// check that a key could be injected into a value (2.5.3), and inject it
+function canInject(value, path) {
+  var ids = path.split('.'), v = value;
+  for (var i = 0; i < ids.length - 1; i++) {
+    if (v === null || typeof v !== 'object') return false;
+    if (!Object.prototype.hasOwnProperty.call(v, ids[i])) return true;
+    v = v[ids[i]];
+  }
+  return v !== null && typeof v === 'object';
+}
+function injectKey(value, path, key) {
+  var ids = path.split('.'), v = value;
+  for (var i = 0; i < ids.length - 1; i++) {
+    if (!Object.prototype.hasOwnProperty.call(v, ids[i])) v[ids[i]] = {};
+    v = v[ids[i]];
+  }
+  v[ids[ids.length - 1]] = fromKey(key);
+}
+
+// -- what a database holds: object stores of records sorted by key, and their indexes of [index key, primary key]
+function storeData(name, keyPath, autoIncrement) { return { name: name, keyPath: keyPath, autoIncrement: autoIncrement, generator: 1, records: [], indexes: new Map() }; }
+function indexData(name, keyPath, unique, multiEntry) { return { name: name, keyPath: keyPath, unique: unique, multiEntry: multiEntry, entries: [] }; }
+// the first position whose element is not below the probe (before(element) says whether it is below)
+function lowerPos(list, before) {
+  var lo = 0, hi = list.length;
+  while (lo < hi) { var mid = (lo + hi) >> 1; if (before(list[mid])) lo = mid + 1; else hi = mid; }
+  return lo;
+}
+function recordPos(sd, k) { return lowerPos(sd.records, function (r) { return compareKeys(r.k, k) < 0; }); }
+function findRecord(sd, k) { var i = recordPos(sd, k); return i < sd.records.length && compareKeys(sd.records[i].k, k) === 0 ? i : -1; }
+function entryCompare(a, k, p) { return compareKeys(a.k, k) || compareKeys(a.p, p); }
+function addIndexEntries(ix, keys, p) {
+  for (var k of keys) ix.entries.splice(lowerPos(ix.entries, function (e) { return entryCompare(e, k, p) < 0; }), 0, { k: k, p: p });
+}
+function removeEntries(ix, p) { ix.entries = ix.entries.filter(function (e) { return compareKeys(e.p, p) !== 0; }); }
+// what a store holds, to put back in place if a transaction aborts (handles keep the same objects)
+function snapshotStore(sd) {
+  var ixs = Array.from(sd.indexes.values());
+  return { sd: sd, name: sd.name, records: sd.records.slice(), generator: sd.generator, indexes: new Map(sd.indexes),
+    entries: ixs.map(function (ix) { return [ix, ix.name, ix.entries.slice()]; }) };
+}
+function restoreStore(s) {
+  Object.assign(s.sd, { name: s.name, records: s.records, generator: s.generator, indexes: s.indexes });
+  for (var e of s.entries) { e[0].name = e[1]; e[0].entries = e[2]; }
+}
+// store a record (5.? "store a record into an object store"); the value is already a clone
+function storeRecord(sd, value, key, noOverwrite) {
+  if (key === undefined) {
+    if (sd.generator > 9007199254740992) throw idbError('ConstraintError', 'The key generator has reached its maximum value.');
+    key = sd.generator++;
+    if (sd.keyPath !== null) injectKey(value, sd.keyPath, key);
+  } else if (sd.autoIncrement && typeof key === 'number' && key >= sd.generator) {
+    sd.generator = Math.floor(Math.min(key, 9007199254740992)) + 1;
+  }
+  var at = findRecord(sd, key);
+  if (at >= 0 && noOverwrite) throw idbError('ConstraintError', 'Key already exists in the object store.');
+  var keysOf = new Map();
+  for (var ix of sd.indexes.values()) {
+    var keys = indexKeys(ix, value);
+    if (ix.unique)
+      for (var k of keys) {
+        var i = lowerPos(ix.entries, function (e) { return compareKeys(e.k, k) < 0; });
+        if (i < ix.entries.length && compareKeys(ix.entries[i].k, k) === 0 && compareKeys(ix.entries[i].p, key) !== 0)
+          throw idbError('ConstraintError', "Unable to add key to index '" + ix.name + "': at least one key does not satisfy the uniqueness requirements.");
+      }
+    keysOf.set(ix, keys);
+  }
+  if (at >= 0) {
+    sd.records[at] = { k: key, v: value };
+    for (var ix2 of sd.indexes.values()) removeEntries(ix2, key);
+  } else {
+    sd.records.splice(recordPos(sd, key), 0, { k: key, v: value });
+  }
+  for (var [ix3, ks] of keysOf) addIndexEntries(ix3, ks, key);
+  return key;
+}
+function deleteRange(sd, range) {
+  var gone = sd.records.filter(function (r) { return rangeHas(range, r.k); });
+  if (!gone.length) return;
+  sd.records = sd.records.filter(function (r) { return !rangeHas(range, r.k); });
+  for (var ix of sd.indexes.values()) ix.entries = ix.entries.filter(function (e) { return !rangeHas(range, e.p); });
+}
+)JS"
+R"JS(
+// -- requests (4.1), and events at them that go on to their transaction and its connection
+class IDBRequest extends EventTarget {
+  constructor(key, source, tx) {
+    if (key !== idbKey) throw new TypeError('Illegal constructor');
+    super();
+    Object.defineProperties(this, { _source: { value: source, writable: true }, _tx: { value: tx, writable: true }, _done: { value: false, writable: true },
+      _result: { value: undefined, writable: true }, _error: { value: null, writable: true } });
+    this.onsuccess = null; this.onerror = null;
+  }
+  get result() { if (!this._done) throw idbError('InvalidStateError', "Failed to read the 'result' property from 'IDBRequest': The request has not finished."); return this._result; }
+  get error() { if (!this._done) throw idbError('InvalidStateError', "Failed to read the 'error' property from 'IDBRequest': The request has not finished."); return this._error; }
+  get source() { return this._source; }
+  get transaction() { return this._tx; }
+  get readyState() { return this._done ? 'done' : 'pending'; }
+  _parentFor() { return this._tx; }
+}
+class IDBOpenDBRequest extends IDBRequest {
+  constructor(key) { super(key, null, null); this.onblocked = null; this.onupgradeneeded = null; }
+}
+class IDBVersionChangeEvent extends Event {
+  constructor(type, init) {
+    super(type, init);
+    var o = init && init.oldVersion !== undefined ? Number(init.oldVersion) : 0, n = init && init.newVersion !== undefined && init.newVersion !== null ? Number(init.newVersion) : null;
+    Object.defineProperty(this, 'oldVersion', { value: o, enumerable: true });
+    Object.defineProperty(this, 'newVersion', { value: n, enumerable: true });
+  }
+}
+function settleRequest(req, result, error) { req._done = true; req._result = error ? undefined : result; req._error = error || null; }
+// success or error at a request, its transaction active meanwhile (5.? "fire a success event", "fire an error event")
+function fireAtRequest(tx, req) {
+  var failed = req._error !== null, e = new Event(failed ? 'error' : 'success', { bubbles: failed, cancelable: failed });
+  if (tx) activate(tx);
+  var notCanceled = req.dispatchEvent(e);
+  if (!tx || tx._state === 'finished') return;
+  if (listenerThrew.has(e)) abortTx(tx, idbError('AbortError', 'Uncaught exception in an event handler.'));
+  else if (failed && notCanceled) abortTx(tx, req._error);
+}
+
+// -- transactions (2.7)
+class IDBTransaction extends EventTarget {
+  constructor(key, db, scope, mode, durability) {
+    if (key !== idbKey) throw new TypeError('Illegal constructor');
+    super();
+    Object.defineProperties(this, { _db: { value: db }, _scope: { value: scope }, _mode: { value: mode }, _durability: { value: durability || 'default' },
+      _state: { value: 'active', writable: true }, _active: { value: true, writable: true }, _started: { value: false, writable: true },
+      _busy: { value: false, writable: true }, _queue: { value: [] }, _stores: { value: new Map() }, _error: { value: null, writable: true },
+      _saved: { value: null, writable: true }, _onFinish: { value: null, writable: true }, _commitAsked: { value: false, writable: true },
+      _deactivating: { value: false, writable: true } });
+    this.onabort = null; this.oncomplete = null; this.onerror = null;
+  }
+  get db() { return this._db; }
+  get mode() { return this._mode; }
+  get durability() { return this._durability; }
+  get error() { return this._error; }
+  get objectStoreNames() { return stringList(this._mode === 'versionchange' ? Array.from(this._db._data.stores.keys()) : this._scope); }
+  objectStore(name) {
+    if (this._state === 'finished') throw idbFail('objectStore', 'IDBTransaction', 'The transaction has finished.', 'InvalidStateError');
+    name = String(name);
+    var sd = this._db._data.stores.get(name);
+    if (!sd || (this._mode !== 'versionchange' && this._scope.indexOf(name) < 0)) throw idbFail('objectStore', 'IDBTransaction', 'The specified object store was not found.', 'NotFoundError');
+    if (!this._stores.has(sd)) this._stores.set(sd, new IDBObjectStore(idbKey, this, sd));
+    return this._stores.get(sd);
+  }
+  abort() {
+    if (this._state === 'finished') throw idbFail('abort', 'IDBTransaction', 'The transaction has finished.', 'InvalidStateError');
+    abortTx(this, null);
+  }
+  commit() {
+    if (this._state === 'finished') throw idbFail('commit', 'IDBTransaction', 'The transaction has finished.', 'InvalidStateError');
+    if (!this._active) throw idbFail('commit', 'IDBTransaction', 'The transaction is not active.', 'InvalidStateError');
+    this._commitAsked = true;
+    pumpTx(this);
+  }
+  _parentFor() { return this._db; }
+}
+// active now, and until the task after the microtasks that follow
+function activate(tx) {
+  tx._active = true;
+  if (tx._deactivating) return;
+  tx._deactivating = true;
+  setTimeout(function () { tx._deactivating = false; tx._active = false; pumpTx(tx); }, 0);
+}
+function checkWritable(store, what) {
+  checkUsable(store, what);
+  if (store._tx._mode === 'readonly') throw idbFail(what, 'IDBObjectStore', 'The transaction is read-only.', 'ReadOnlyError');
+}
+function checkUsable(handle, what) {  // a store or index handle: not deleted, its transaction active
+  var iface = handle instanceof IDBIndex ? 'IDBIndex' : 'IDBObjectStore', tx = handle instanceof IDBIndex ? handle._store._tx : handle._tx;
+  if (handle._deleted || (handle instanceof IDBIndex && handle._store._deleted)) throw idbFail(what, iface, 'The ' + (iface === 'IDBIndex' ? 'index' : 'object store') + ' has been deleted.', 'InvalidStateError');
+  if (tx._state === 'finished' || !tx._active) throw idbFail(what, iface, 'The transaction is not active.', 'TransactionInactiveError');
+}
+// asynchronously execute a request (5.6): op runs in its turn and gives the result or throws its error
+function txRequest(tx, source, op, req) {
+  req = req || new IDBRequest(idbKey, source, tx);
+  tx._queue.push({ req: req, op: op });
+  pumpTx(tx);
+  return req;
+}
+function pumpTx(tx) {
+  if (tx._state === 'finished' || !tx._started || tx._busy) return;
+  if (!tx._queue.length) {
+    if (!tx._active || tx._commitAsked) commitTx(tx);
+    return;
+  }
+  tx._busy = true;
+  setTimeout(function () {
+    tx._busy = false;
+    if (tx._state === 'finished') return;
+    var item = tx._queue.shift(), result, error = null;
+    try { result = item.op(); } catch (e) { error = e; }
+    settleRequest(item.req, result, error);
+    fireAtRequest(tx, item.req);
+    pumpTx(tx);
+  }, 0);
+}
+function commitTx(tx) {
+  tx._state = 'finished';
+  tx._saved = null;
+  tx.dispatchEvent(new Event('complete'));
+  if (tx._onFinish) tx._onFinish(false);
+  txDone(tx);
+}
+function abortTx(tx, error) {
+  if (tx._state === 'finished') return;
+  tx._state = 'finished';
+  tx._error = error;
+  var data = tx._db._data;
+  if (tx._saved) {  // the stores as they were (and for a version change, which stores there were)
+    if (tx._mode === 'versionchange') data.stores = tx._saved.stores;
+    (tx._saved.snaps || tx._saved).forEach(restoreStore);
+    tx._saved = null;
+  }
+  var pending = tx._queue.splice(0);
+  setTimeout(function () {
+    for (var item of pending) {
+      settleRequest(item.req, undefined, idbError('AbortError', 'The transaction was aborted, so the request cannot be fulfilled.'));
+      item.req.dispatchEvent(new Event('error', { bubbles: true, cancelable: true }));
+    }
+    tx.dispatchEvent(new Event('abort', { bubbles: true }));
+    if (tx._onFinish) tx._onFinish(true);
+    txDone(tx);
+  }, 0);
+}
+// scheduling (2.7.2): a transaction starts when no earlier unfinished one overlaps it where either writes
+function canStart(tx) {
+  for (var other of tx._db._data.txs) {
+    if (other === tx) return true;
+    if (other._state === 'finished') continue;
+    if (other._mode === 'versionchange' || tx._mode === 'versionchange') return false;
+    if ((other._mode === 'readwrite' || tx._mode === 'readwrite') && other._scope.some(function (n) { return tx._scope.indexOf(n) >= 0; })) return false;
+  }
+  return true;
+}
+function startTransactions(data) {
+  data.txs = data.txs.filter(function (t) { return t._state !== 'finished'; });
+  for (var tx of data.txs) {
+    if (tx._started || !canStart(tx)) continue;
+    tx._started = true;
+    if (tx._mode === 'readwrite') tx._saved = tx._scope.map(function (n) { return snapshotStore(data.stores.get(n)); });
+    pumpTx(tx);
+  }
+}
+function txDone(tx) {
+  var data = tx._db._data;
+  startTransactions(data);
+  closeIfDone(tx._db);
+}
+
+// -- connections (2.1)
+function stringList(names) {
+  var list = names.slice().sort(), out = Object.create(DOMStringList.prototype);
+  Object.defineProperty(out, '_list', { value: list });
+  list.forEach(function (n, i) { Object.defineProperty(out, i, { value: n, enumerable: true }); });
+  return out;
+}
+class DOMStringList {
+  constructor() { throw new TypeError('Illegal constructor'); }
+  get length() { return this._list.length; }
+  item(i) { i = i >>> 0; return i < this._list.length ? this._list[i] : null; }
+  contains(s) { return this._list.indexOf(String(s)) >= 0; }
+  [Symbol.iterator]() { return this._list[Symbol.iterator](); }
+}
+var idbDatabases = new Map();  // name: { name, version, stores, connections, txs, queue }
+class IDBDatabase extends EventTarget {
+  constructor(key, data) {
+    if (key !== idbKey) throw new TypeError('Illegal constructor');
+    super();
+    Object.defineProperties(this, { _data: { value: data }, _version: { value: data.version, writable: true }, _closePending: { value: false, writable: true },
+      _closed: { value: false, writable: true }, _upgradeTx: { value: null, writable: true } });
+    this.onabort = null; this.onclose = null; this.onerror = null; this.onversionchange = null;
+    data.connections.push(this);
+  }
+  get name() { return this._data.name; }
+  get version() { return this._version; }
+  get objectStoreNames() { return stringList(Array.from(this._data.stores.keys())); }
+  createObjectStore(name, options) {
+    var tx = upgradeOf(this, 'createObjectStore');
+    name = String(name);
+    var keyPath = keyPathOption(options && options.keyPath), auto = !!(options && options.autoIncrement);
+    if (keyPath !== null && !validKeyPath(keyPath)) throw idbFail('createObjectStore', 'IDBDatabase', 'The keyPath option is not a valid key path.', 'SyntaxError');
+    if (this._data.stores.has(name)) throw idbFail('createObjectStore', 'IDBDatabase', 'An object store with the specified name already exists.', 'ConstraintError');
+    if (auto && (keyPath === '' || Array.isArray(keyPath))) throw idbFail('createObjectStore', 'IDBDatabase', 'The autoIncrement option was set but the keyPath option was empty or an array.', 'InvalidAccessError');
+    var sd = storeData(name, keyPath, auto);
+    this._data.stores.set(name, sd);
+    return tx.objectStore(name);
+  }
+  deleteObjectStore(name) {
+    var tx = upgradeOf(this, 'deleteObjectStore');
+    name = String(name);
+    var sd = this._data.stores.get(name);
+    if (!sd) throw idbFail('deleteObjectStore', 'IDBDatabase', 'The specified object store was not found.', 'NotFoundError');
+    this._data.stores.delete(name);
+    var handle = tx._stores.get(sd);
+    if (handle) { handle._deleted = true; for (var ix of handle._indexes.values()) ix._deleted = true; }
+  }
+  transaction(storeNames, mode, options) {
+    if (this._upgradeTx && this._upgradeTx._state !== 'finished') throw idbFail('transaction', 'IDBDatabase', 'A version change transaction is running.', 'InvalidStateError');
+    if (this._closePending) throw idbFail('transaction', 'IDBDatabase', 'The database connection is closing.', 'InvalidStateError');
+    var names = typeof storeNames === 'string' ? [storeNames] : Array.from(storeNames, String);
+    names = names.filter(function (n, i) { return names.indexOf(n) === i; }).sort();
+    for (var n of names) if (!this._data.stores.has(n)) throw idbFail('transaction', 'IDBDatabase', 'One of the specified object stores was not found.', 'NotFoundError');
+    if (!names.length) throw idbFail('transaction', 'IDBDatabase', 'The storeNames parameter was empty.', 'InvalidAccessError');
+    mode = mode === undefined ? 'readonly' : String(mode);
+    if (mode !== 'readonly' && mode !== 'readwrite') throw new TypeError("Failed to execute 'transaction' on 'IDBDatabase': The provided value '" + mode + "' is not a valid enum value of type IDBTransactionMode.");
+    var durability = options && options.durability !== undefined ? String(options.durability) : 'default';
+    if (['default', 'strict', 'relaxed'].indexOf(durability) < 0) throw new TypeError("Failed to execute 'transaction' on 'IDBDatabase': The provided value '" + durability + "' is not a valid enum value of type IDBTransactionDurability.");
+    var tx = new IDBTransaction(idbKey, this, names, mode, durability);
+    activate(tx);
+    this._data.txs.push(tx);
+    startTransactions(this._data);
+    return tx;
+  }
+  close() { this._closePending = true; closeIfDone(this); }
+  _parentFor() { return null; }
+}
+function upgradeOf(db, what) {
+  var tx = db._upgradeTx;
+  if (!tx || tx._state === 'finished') throw idbFail(what, 'IDBDatabase', 'The database is not running a version change transaction.', 'InvalidStateError');
+  if (!tx._active) throw idbFail(what, 'IDBDatabase', 'The transaction is not active.', 'TransactionInactiveError');
+  return tx;
+}
+// a connection closes once asked to and its transactions are done; an upgrade or a deletion may be waiting for that
+function closeIfDone(db) {
+  if (db._closed || !db._closePending) return;
+  if (db._data.txs.some(function (t) { return t._db === db && t._state !== 'finished'; })) return;
+  db._closed = true;
+  db._data.connections = db._data.connections.filter(function (c) { return c !== db; });
+  var waiting = db._data.waitingForClose;
+  if (waiting && !db._data.connections.length) { db._data.waitingForClose = null; waiting(); }
+}
+)JS"
+R"JS(
+// -- object stores (4.5) and indexes (4.6)
+function countArg(count, what, iface) {
+  if (count === undefined) return 0;
+  count = Number(count);
+  if (!isFinite(count) || count < 0 || count > 4294967295) throw new TypeError("Failed to execute '" + what + "' on '" + iface + "': Value is outside the 'unsigned long' value range.");
+  return Math.floor(count);
+}
+function directionArg(d, what, iface) {
+  d = d === undefined ? 'next' : String(d);
+  if (['next', 'nextunique', 'prev', 'prevunique'].indexOf(d) < 0) throw new TypeError("Failed to execute '" + what + "' on '" + iface + "': The provided value '" + d + "' is not a valid enum value of type IDBCursorDirection.");
+  return d;
+}
+// what get, getAll, count and the cursors read: the records of a store, or an index's [index key, primary key, record]
+function storeRows(sd, range) { return sd.records.filter(function (r) { return rangeHas(range, r.k); }).map(function (r) { return { k: r.k, p: r.k, r: r }; }); }
+function indexRows(sd, ix, range) {
+  return ix.entries.filter(function (e) { return rangeHas(range, e.k); }).map(function (e) { return { k: e.k, p: e.p, r: sd.records[findRecord(sd, e.p)] }; });
+}
+class IDBObjectStore {
+  constructor(key, tx, data) {
+    if (key !== idbKey) throw new TypeError('Illegal constructor');
+    Object.defineProperties(this, { _tx: { value: tx }, _data: { value: data }, _deleted: { value: false, writable: true }, _indexes: { value: new Map() } });
+  }
+  get name() { return this._data.name; }
+  set name(v) {
+    v = String(v);
+    var tx = this._tx;
+    if (tx._mode !== 'versionchange' || this._deleted) throw idbError('InvalidStateError', "Failed to set the 'name' property on 'IDBObjectStore': The object store cannot be renamed now.");
+    if (!tx._active) throw idbError('TransactionInactiveError', "Failed to set the 'name' property on 'IDBObjectStore': The transaction is not active.");
+    if (v === this._data.name) return;
+    var stores = tx._db._data.stores;
+    if (stores.has(v)) throw idbError('ConstraintError', "Failed to set the 'name' property on 'IDBObjectStore': An object store with the specified name already exists.");
+    stores.delete(this._data.name);
+    this._data.name = v;
+    stores.set(v, this._data);
+  }
+  get keyPath() { var p = this._data.keyPath; return Array.isArray(p) ? p.slice() : p; }
+  get indexNames() { return stringList(Array.from(this._data.indexes.keys())); }
+  get transaction() { return this._tx; }
+  get autoIncrement() { return this._data.autoIncrement; }
+  put(value, key) { return writeRecord(this, value, key, key !== undefined, false, 'put'); }
+  add(value, key) { return writeRecord(this, value, key, key !== undefined, true, 'add'); }
+  delete(query) {
+    checkWritable(this, 'delete');
+    var range = toRange(query, false, 'delete', 'IDBObjectStore'), sd = this._data;
+    return txRequest(this._tx, this, function () { deleteRange(sd, range); return undefined; });
+  }
+  clear() {
+    checkWritable(this, 'clear');
+    var sd = this._data;
+    return txRequest(this._tx, this, function () { sd.records = []; for (var ix of sd.indexes.values()) ix.entries = []; return undefined; });
+  }
+  get(query) { checkUsable(this, 'get'); return readRows(this, toRange(query, false, 'get', 'IDBObjectStore'), 'value'); }
+  getKey(query) { checkUsable(this, 'getKey'); return readRows(this, toRange(query, false, 'getKey', 'IDBObjectStore'), 'key'); }
+  getAll(query, count) { checkUsable(this, 'getAll'); return readRows(this, toRange(query, true, 'getAll', 'IDBObjectStore'), 'values', countArg(count, 'getAll', 'IDBObjectStore')); }
+  getAllKeys(query, count) { checkUsable(this, 'getAllKeys'); return readRows(this, toRange(query, true, 'getAllKeys', 'IDBObjectStore'), 'keys', countArg(count, 'getAllKeys', 'IDBObjectStore')); }
+  count(query) { checkUsable(this, 'count'); return readRows(this, toRange(query, true, 'count', 'IDBObjectStore'), 'count'); }
+  openCursor(query, direction) { return openCursor(this, query, direction, false, 'openCursor'); }
+  openKeyCursor(query, direction) { return openCursor(this, query, direction, true, 'openKeyCursor'); }
+  createIndex(name, keyPath, options) {
+    var tx = this._tx;
+    if (tx._mode !== 'versionchange') throw idbFail('createIndex', 'IDBObjectStore', 'The database is not running a version change transaction.', 'InvalidStateError');
+    if (this._deleted) throw idbFail('createIndex', 'IDBObjectStore', 'The object store has been deleted.', 'InvalidStateError');
+    if (!tx._active) throw idbFail('createIndex', 'IDBObjectStore', 'The transaction is not active.', 'TransactionInactiveError');
+    name = String(name);
+    var sd = this._data;
+    if (sd.indexes.has(name)) throw idbFail('createIndex', 'IDBObjectStore', "An index with the specified name already exists.", 'ConstraintError');
+    keyPath = keyPathOption(keyPath);
+    if (keyPath === null || !validKeyPath(keyPath)) throw idbFail('createIndex', 'IDBObjectStore', 'The keyPath argument contains an invalid key path.', 'SyntaxError');
+    var unique = !!(options && options.unique), multiEntry = !!(options && options.multiEntry);
+    if (multiEntry && Array.isArray(keyPath)) throw idbFail('createIndex', 'IDBObjectStore', 'The keyPath argument was an array and the multiEntry option is true.', 'InvalidAccessError');
+    var ix = indexData(name, keyPath, unique, multiEntry), clash = false;
+    for (var r of sd.records) {
+      var keys = indexKeys(ix, r.v);
+      if (unique && keys.some(function (k) { return ix.entries.some(function (e) { return compareKeys(e.k, k) === 0; }); })) clash = true;
+      addIndexEntries(ix, keys, r.k);
+    }
+    sd.indexes.set(name, ix);
+    if (clash) setTimeout(function () { abortTx(tx, idbError('ConstraintError', "Unable to add key to index '" + name + "': at least one key does not satisfy the uniqueness requirements.")); }, 0);
+    return this.index(name);
+  }
+  index(name) {
+    if (this._deleted) throw idbFail('index', 'IDBObjectStore', 'The object store has been deleted.', 'InvalidStateError');
+    if (this._tx._state === 'finished') throw idbFail('index', 'IDBObjectStore', 'The transaction has finished.', 'InvalidStateError');
+    var ix = this._data.indexes.get(String(name));
+    if (!ix) throw idbFail('index', 'IDBObjectStore', 'The specified index was not found.', 'NotFoundError');
+    if (!this._indexes.has(ix)) this._indexes.set(ix, new IDBIndex(idbKey, this, ix));
+    return this._indexes.get(ix);
+  }
+  deleteIndex(name) {
+    var tx = this._tx;
+    if (tx._mode !== 'versionchange') throw idbFail('deleteIndex', 'IDBObjectStore', 'The database is not running a version change transaction.', 'InvalidStateError');
+    if (this._deleted) throw idbFail('deleteIndex', 'IDBObjectStore', 'The object store has been deleted.', 'InvalidStateError');
+    if (!tx._active) throw idbFail('deleteIndex', 'IDBObjectStore', 'The transaction is not active.', 'TransactionInactiveError');
+    var ix = this._data.indexes.get(String(name));
+    if (!ix) throw idbFail('deleteIndex', 'IDBObjectStore', 'The specified index was not found.', 'NotFoundError');
+    this._data.indexes.delete(ix.name);
+    var handle = this._indexes.get(ix);
+    if (handle) handle._deleted = true;
+  }
+}
+function writeRecord(store, value, key, keyGiven, noOverwrite, what) {
+  checkWritable(store, what);
+  var sd = store._data, k;
+  if (sd.keyPath !== null && keyGiven) throw idbFail(what, 'IDBObjectStore', 'The object store uses in-line keys and the key parameter was provided.', 'DataError');
+  if (sd.keyPath === null && !sd.autoIncrement && !keyGiven) throw idbFail(what, 'IDBObjectStore', 'The object store uses out-of-line keys and has no key generator and the key parameter was not provided.', 'DataError');
+  if (keyGiven) k = requireKey(key, what, 'IDBObjectStore');
+  var tx = store._tx, clone;
+  tx._active = false;  // (cloning runs no script of the page against the transaction)
+  try { clone = structuredCopy(value, []); } finally { tx._active = true; }
+  if (sd.keyPath !== null) {
+    var v = evaluateKeyPath(clone, sd.keyPath);
+    if (v !== NOKEY) {
+      k = toKey(v);
+      if (k === NOKEY) throw idbFail(what, 'IDBObjectStore', "Evaluating the object store's key path yielded a value that is not a valid key.", 'DataError');
+    } else if (!sd.autoIncrement) {
+      throw idbFail(what, 'IDBObjectStore', "Evaluating the object store's key path did not yield a value.", 'DataError');
+    } else if (!canInject(clone, sd.keyPath)) {
+      throw idbFail(what, 'IDBObjectStore', "A generated key could not be inserted into the value.", 'DataError');
+    }
+  }
+  return txRequest(tx, store, function () { return fromKey(storeRecord(sd, clone, k, noOverwrite)); });
+}
+function readRows(handle, range, want, count) {
+  var isIndex = handle instanceof IDBIndex, sd = isIndex ? handle._store._data : handle._data, ix = isIndex ? handle._data : null;
+  var tx = isIndex ? handle._store._tx : handle._tx;
+  return txRequest(tx, handle, function () {
+    var rows = isIndex ? indexRows(sd, ix, range) : storeRows(sd, range);
+    if (want === 'count') return rows.length;
+    if (want === 'value') return rows.length ? structuredCopy(rows[0].r.v, []) : undefined;
+    if (want === 'key') return rows.length ? fromKey(rows[0].p) : undefined;
+    if (count) rows = rows.slice(0, count);
+    return rows.map(function (row) { return want === 'values' ? structuredCopy(row.r.v, []) : fromKey(row.p); });
+  });
+}
+class IDBIndex {
+  constructor(key, store, data) {
+    if (key !== idbKey) throw new TypeError('Illegal constructor');
+    Object.defineProperties(this, { _store: { value: store }, _data: { value: data }, _deleted: { value: false, writable: true } });
+  }
+  get name() { return this._data.name; }
+  set name(v) {
+    v = String(v);
+    var tx = this._store._tx, ixs = this._store._data.indexes;
+    if (tx._mode !== 'versionchange' || this._deleted) throw idbError('InvalidStateError', "Failed to set the 'name' property on 'IDBIndex': The index cannot be renamed now.");
+    if (!tx._active) throw idbError('TransactionInactiveError', "Failed to set the 'name' property on 'IDBIndex': The transaction is not active.");
+    if (v === this._data.name) return;
+    if (ixs.has(v)) throw idbError('ConstraintError', "Failed to set the 'name' property on 'IDBIndex': An index with the specified name already exists.");
+    ixs.delete(this._data.name);
+    this._data.name = v;
+    ixs.set(v, this._data);
+  }
+  get objectStore() { return this._store; }
+  get keyPath() { var p = this._data.keyPath; return Array.isArray(p) ? p.slice() : p; }
+  get multiEntry() { return this._data.multiEntry; }
+  get unique() { return this._data.unique; }
+  get(query) { checkUsable(this, 'get'); return readRows(this, toRange(query, false, 'get', 'IDBIndex'), 'value'); }
+  getKey(query) { checkUsable(this, 'getKey'); return readRows(this, toRange(query, false, 'getKey', 'IDBIndex'), 'key'); }
+  getAll(query, count) { checkUsable(this, 'getAll'); return readRows(this, toRange(query, true, 'getAll', 'IDBIndex'), 'values', countArg(count, 'getAll', 'IDBIndex')); }
+  getAllKeys(query, count) { checkUsable(this, 'getAllKeys'); return readRows(this, toRange(query, true, 'getAllKeys', 'IDBIndex'), 'keys', countArg(count, 'getAllKeys', 'IDBIndex')); }
+  count(query) { checkUsable(this, 'count'); return readRows(this, toRange(query, true, 'count', 'IDBIndex'), 'count'); }
+  openCursor(query, direction) { return openCursor(this, query, direction, false, 'openCursor'); }
+  openKeyCursor(query, direction) { return openCursor(this, query, direction, true, 'openKeyCursor'); }
+}
+)JS"
+R"JS(
+// -- cursors (4.7): a position in a store or an index, moved by iterating (5.? "iterate a cursor")
+class IDBCursor {
+  constructor(key, source, direction, keyOnly, range, req) {
+    if (key !== idbKey) throw new TypeError('Illegal constructor');
+    Object.defineProperties(this, { _source: { value: source }, _direction: { value: direction }, _keyOnly: { value: keyOnly }, _range: { value: range },
+      _req: { value: req }, _key: { value: undefined, writable: true }, _pk: { value: undefined, writable: true }, _value: { value: undefined, writable: true },
+      _got: { value: false, writable: true } });
+  }
+  get source() { return this._source; }
+  get direction() { return this._direction; }
+  get key() { return this._key === undefined ? undefined : fromKey(this._key); }
+  get primaryKey() { return this._pk === undefined ? undefined : fromKey(this._pk); }
+  get request() { return this._req; }
+  advance(count) {
+    count = Number(count);
+    if (!isFinite(count) || count < 0 || count > 4294967295) throw new TypeError("Failed to execute 'advance' on 'IDBCursor': Value is outside the 'unsigned long' value range.");
+    count = Math.floor(count);
+    if (count === 0) throw new TypeError("Failed to execute 'advance' on 'IDBCursor': A count argument with value 0 (zero) was supplied, must be greater than 0.");
+    cursorCheck(this, 'advance');
+    cursorMove(this, count, undefined, undefined);
+  }
+  continue(key) {
+    cursorCheck(this, 'continue');
+    var k;
+    if (key !== undefined) {
+      k = requireKey(key, 'continue', 'IDBCursor');
+      var c = compareKeys(k, this._key), fwd = this._direction === 'next' || this._direction === 'nextunique';
+      if (fwd ? c <= 0 : c >= 0) throw idbFail('continue', 'IDBCursor', 'The parameter is ' + (fwd ? 'less' : 'greater') + ' than or equal to this cursor’s position.', 'DataError');
+    }
+    cursorMove(this, 1, k, undefined);
+  }
+  continuePrimaryKey(key, primaryKey) {
+    cursorCheck(this, 'continuePrimaryKey');
+    if (!(this._source instanceof IDBIndex)) throw idbFail('continuePrimaryKey', 'IDBCursor', "The cursor's source is not an index.", 'InvalidAccessError');
+    if (this._direction !== 'next' && this._direction !== 'prev') throw idbFail('continuePrimaryKey', 'IDBCursor', "The cursor's direction is not 'next' or 'prev'.", 'InvalidAccessError');
+    var k = requireKey(key, 'continuePrimaryKey', 'IDBCursor'), p = requireKey(primaryKey, 'continuePrimaryKey', 'IDBCursor');
+    var c = compareKeys(k, this._key), fwd = this._direction === 'next';
+    if (fwd ? c < 0 || (c === 0 && compareKeys(p, this._pk) <= 0) : c > 0 || (c === 0 && compareKeys(p, this._pk) >= 0))
+      throw idbFail('continuePrimaryKey', 'IDBCursor', "The parameter is not beyond this cursor's position.", 'DataError');
+    cursorMove(this, 1, k, p);
+  }
+  update(value) {
+    var store = cursorStore(this);
+    cursorWriteCheck(this, 'update');
+    var sd = store._data, clone, pk = this._pk, tx = store._tx;
+    tx._active = false;
+    try { clone = structuredCopy(value, []); } finally { tx._active = true; }
+    if (sd.keyPath !== null) {
+      var k = keyFromPath(clone, sd.keyPath);
+      if (k === NOKEY || compareKeys(k, pk) !== 0) throw idbFail('update', 'IDBCursor', "The effective object store of this cursor uses in-line keys and evaluating the key path of the value parameter results in a different value than the cursor's effective key.", 'DataError');
+    }
+    return txRequest(tx, this, function () { return fromKey(storeRecord(sd, clone, pk, false)); });
+  }
+  delete() {
+    var store = cursorStore(this);
+    cursorWriteCheck(this, 'delete');
+    var sd = store._data, pk = this._pk;
+    return txRequest(store._tx, this, function () { deleteRange(sd, new IDBKeyRange(idbKey, pk, pk, false, false)); return undefined; });
+  }
+}
+class IDBCursorWithValue extends IDBCursor {
+  get value() { return this._value; }
+}
+function cursorStore(cursor) { return cursor._source instanceof IDBIndex ? cursor._source._store : cursor._source; }
+function cursorCheck(cursor, what) {
+  var store = cursorStore(cursor), tx = store._tx;
+  if (tx._state === 'finished' || !tx._active) throw idbFail(what, 'IDBCursor', 'The transaction is not active.', 'TransactionInactiveError');
+  if (store._deleted || cursor._source._deleted) throw idbFail(what, 'IDBCursor', "The cursor's source or effective object store has been deleted.", 'InvalidStateError');
+  if (!cursor._got) throw idbFail(what, 'IDBCursor', 'The cursor is being iterated or has iterated past its end.', 'InvalidStateError');
+}
+function cursorWriteCheck(cursor, what) {
+  var store = cursorStore(cursor), tx = store._tx;
+  if (tx._state === 'finished' || !tx._active) throw idbFail(what, 'IDBCursor', 'The transaction is not active.', 'TransactionInactiveError');
+  if (tx._mode === 'readonly') throw idbFail(what, 'IDBCursor', 'The record may not be ' + (what === 'update' ? 'updated' : 'deleted') + ' inside a read-only transaction.', 'ReadOnlyError');
+  if (store._deleted || cursor._source._deleted) throw idbFail(what, 'IDBCursor', "The cursor's source or effective object store has been deleted.", 'InvalidStateError');
+  if (!cursor._got || cursor._keyOnly) throw idbFail(what, 'IDBCursor', "The cursor is being iterated or has iterated past its end, or it is a key cursor.", 'InvalidStateError');
+}
+function cursorMove(cursor, count, key, primaryKey) {
+  cursor._got = false;
+  cursor._req._done = false;
+  txRequest(cursorStore(cursor)._tx, cursor._source, function () { return iterate(cursor, count, key, primaryKey); }, cursor._req);
+}
+// iterate a cursor: the next row in its direction past its position (and at or past key, [key, primaryKey]), count times
+function iterate(cursor, count, key, primaryKey) {
+  var src = cursor._source, isIndex = src instanceof IDBIndex, sd = cursorStore(cursor)._data;
+  var rows = isIndex ? indexRows(sd, src._data, cursor._range) : storeRows(sd, cursor._range);
+  var dir = cursor._direction, fwd = dir === 'next' || dir === 'nextunique', unique = dir === 'nextunique' || dir === 'prevunique';
+  var pos = cursor._key, opos = cursor._pk, found = null;
+  for (var step = 0; step < count; step++) {
+    found = null;
+    var ordered = fwd ? rows : rows.slice().reverse();
+    for (var i = 0; i < ordered.length; i++) {
+      var row = ordered[i];
+      if (key !== undefined) {
+        var ck = compareKeys(row.k, key);
+        if (fwd ? ck < 0 : ck > 0) continue;
+        if (primaryKey !== undefined && ck === 0 && (fwd ? compareKeys(row.p, primaryKey) < 0 : compareKeys(row.p, primaryKey) > 0)) continue;
+      }
+      if (pos !== undefined) {
+        var c = compareKeys(row.k, pos);
+        if (unique || !isIndex ? (fwd ? c <= 0 : c >= 0) : (fwd ? c < 0 || (c === 0 && compareKeys(row.p, opos) <= 0) : c > 0 || (c === 0 && compareKeys(row.p, opos) >= 0))) continue;
+      }
+      found = row;
+      if (dir === 'prevunique') {  // the first record of that key, the one with the lowest primary key
+        var j = rows.indexOf(row);
+        while (j > 0 && compareKeys(rows[j - 1].k, row.k) === 0) j--;
+        found = rows[j];
+      }
+      break;
+    }
+    if (!found) break;
+    pos = found.k;
+    opos = found.p;
+    key = primaryKey = undefined;
+  }
+  if (!found) { cursor._key = cursor._pk = cursor._value = undefined; return null; }
+  cursor._key = found.k;
+  cursor._pk = found.p;
+  cursor._value = cursor._keyOnly ? undefined : structuredCopy(found.r.v, []);
+  cursor._got = true;
+  return cursor;
+}
+function openCursor(handle, query, direction, keyOnly, what) {
+  var iface = handle instanceof IDBIndex ? 'IDBIndex' : 'IDBObjectStore';
+  checkUsable(handle, what);
+  var range = toRange(query, true, what, iface);
+  direction = directionArg(direction, what, iface);
+  var tx = handle instanceof IDBIndex ? handle._store._tx : handle._tx, req = new IDBRequest(idbKey, handle, tx);
+  var cursor = new (keyOnly ? IDBCursor : IDBCursorWithValue)(idbKey, handle, direction, keyOnly, range, req);
+  return txRequest(tx, handle, function () { return iterate(cursor, 1, undefined, undefined); }, req);
+}
+
+// -- the factory (4.4): opening (5.1), upgrading (5.4) and deleting (5.2) databases, one request at a time per name
+function databaseNamed(name) {
+  var data = idbDatabases.get(name);
+  if (!data) idbDatabases.set(name, data = { name: name, version: 0, stores: new Map(), connections: [], txs: [], queue: [], waitingForClose: null });
+  return data;
+}
+function enqueueForName(name, run) {  // the connection queue: run(done) when the requests before it are done
+  var data = databaseNamed(name);
+  data.queue.push(run);
+  if (data.queue.length === 1) setTimeout(function () { run(nextInQueue.bind(null, data)); }, 0);
+}
+function nextInQueue(data) {
+  data.queue.shift();
+  if (data.queue.length) { var run = data.queue[0]; setTimeout(function () { run(nextInQueue.bind(null, data)); }, 0); }
+}
+// fire versionchange at the open connections, then blocked at the request if any stay open; go on once they close
+function closeOthers(data, req, oldVersion, newVersion, then) {
+  for (var c of data.connections.slice()) if (!c._closePending) c.dispatchEvent(new IDBVersionChangeEvent('versionchange', { oldVersion: oldVersion, newVersion: newVersion }));
+  if (!data.connections.length) { then(); return; }
+  if (data.connections.some(function (c) { return !c._closePending; })) req.dispatchEvent(new IDBVersionChangeEvent('blocked', { oldVersion: oldVersion, newVersion: newVersion }));
+  data.waitingForClose = then;
+}
+function openDatabase(req, name, version, done) {
+  var data = databaseNamed(name), created = data.version === 0;
+  if (version === undefined) version = data.version || 1;
+  if (data.version > version) {
+    settleRequest(req, undefined, idbError('VersionError', 'The requested version (' + version + ') is less than the existing version (' + data.version + ').'));
+    req.dispatchEvent(new Event('error', { bubbles: true, cancelable: true }));
+    done();
+    return;
+  }
+  if (data.version === version) {
+    settleRequest(req, new IDBDatabase(idbKey, data), null);
+    req.dispatchEvent(new Event('success'));
+    done();
+    return;
+  }
+  closeOthers(data, req, data.version, version, function () {
+    var conn = new IDBDatabase(idbKey, data), old = data.version, tx = new IDBTransaction(idbKey, conn, [], 'versionchange');
+    tx._saved = { stores: new Map(data.stores), snaps: Array.from(data.stores.values(), snapshotStore) };
+    tx._started = true;
+    conn._upgradeTx = tx;
+    conn._version = data.version = version;
+    data.txs.push(tx);
+    settleRequest(req, conn, null);
+    req._tx = tx;
+    tx._onFinish = function (aborted) {
+      conn._upgradeTx = null;
+      req._tx = null;
+      if (aborted) {
+        data.version = old;
+        conn._version = old;
+        conn._closePending = conn._closed = true;
+        data.connections = data.connections.filter(function (c) { return c !== conn; });
+        if (created) idbDatabases.delete(name);
+        settleRequest(req, undefined, idbError('AbortError', 'Version change transaction was aborted in upgradeneeded event handler.'));
+        req.dispatchEvent(new Event('error', { bubbles: true, cancelable: true }));
+      } else {
+        req.dispatchEvent(new Event('success'));
+      }
+      done();
+    };
+    var e = new IDBVersionChangeEvent('upgradeneeded', { oldVersion: old, newVersion: version });
+    activate(tx);
+    req.dispatchEvent(e);
+    if (listenerThrew.has(e)) abortTx(tx, idbError('AbortError', 'Uncaught exception in an event handler.'));
+    pumpTx(tx);
+  });
+}
+function idbAllowed(what) {
+  if (location.protocol === 'data:' || location.origin === 'null' && location.protocol !== 'file:')
+    throw idbFail(what, 'IDBFactory', 'access to the Indexed Database API is denied in this context.', 'SecurityError');
+}
+class IDBFactory {
+  constructor(key) { if (key !== idbKey) throw new TypeError('Illegal constructor'); }
+  open(name, version) {
+    if (arguments.length < 1) throw new TypeError("Failed to execute 'open' on 'IDBFactory': 1 argument required, but only 0 present.");
+    name = String(name);
+    if (version !== undefined) {
+      version = Number(version);
+      if (!isFinite(version) || version < 0 || version > 9007199254740991) throw new TypeError("Failed to execute 'open' on 'IDBFactory': Value is outside the 'unsigned long long' value range.");
+      version = Math.floor(version);
+      if (version === 0) throw new TypeError("Failed to execute 'open' on 'IDBFactory': The version provided must not be 0.");
+    }
+    idbAllowed('open');
+    var req = new IDBOpenDBRequest(idbKey);
+    enqueueForName(name, function (done) { openDatabase(req, name, version, done); });
+    return req;
+  }
+  deleteDatabase(name) {
+    if (arguments.length < 1) throw new TypeError("Failed to execute 'deleteDatabase' on 'IDBFactory': 1 argument required, but only 0 present.");
+    name = String(name);
+    idbAllowed('deleteDatabase');
+    var req = new IDBOpenDBRequest(idbKey);
+    enqueueForName(name, function (done) {
+      var data = databaseNamed(name), old = data.version;
+      closeOthers(data, req, old, null, function () {
+        idbDatabases.delete(name);
+        settleRequest(req, undefined, null);
+        req.dispatchEvent(new IDBVersionChangeEvent('success', { oldVersion: old, newVersion: null }));
+        done();
+      });
+    });
+    return req;
+  }
+  databases() {
+    try { idbAllowed('databases'); } catch (e) { return Promise.reject(e); }
+    var list = [];
+    for (var d of idbDatabases.values()) if (d.version > 0) list.push({ name: d.name, version: d.version });
+    return Promise.resolve(list);
+  }
+  cmp(first, second) {
+    if (arguments.length < 2) throw new TypeError("Failed to execute 'cmp' on 'IDBFactory': 2 arguments required, but only " + arguments.length + ' present.');
+    return compareKeys(requireKey(first, 'cmp', 'IDBFactory'), requireKey(second, 'cmp', 'IDBFactory'));
+  }
+}
+var indexedDBFactory = new IDBFactory(idbKey);
+Object.defineProperty(G, 'indexedDB', { get: function () { return indexedDBFactory; }, enumerable: true, configurable: true });
+[['IDBFactory', IDBFactory], ['IDBDatabase', IDBDatabase], ['IDBTransaction', IDBTransaction], ['IDBObjectStore', IDBObjectStore], ['IDBIndex', IDBIndex],
+ ['IDBCursor', IDBCursor], ['IDBCursorWithValue', IDBCursorWithValue], ['IDBKeyRange', IDBKeyRange], ['IDBRequest', IDBRequest],
+ ['IDBOpenDBRequest', IDBOpenDBRequest], ['IDBVersionChangeEvent', IDBVersionChangeEvent], ['DOMStringList', DOMStringList]].forEach(function (e) {
+  Object.defineProperty(e[1].prototype, Symbol.toStringTag, { value: e[0], configurable: true });
+  Object.defineProperty(G, e[0], { value: e[1], writable: true, configurable: true });
+});
 )JS"
 R"JS(
 var exported = { IntersectionObserver: IntersectionObserver, IntersectionObserverEntry: IntersectionObserverEntry, ResizeObserver: ResizeObserver,

@@ -1,0 +1,196 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>IndexedDB test</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; margin: 16px; font-size: 14px; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+</style>
+</head>
+<body>
+<p>IndexedDB (W3C Indexed Database API 3.0). Served by <code>tests/server.py</code>: open
+<code>http://localhost:8765/pages/indexeddb.html</code>.</p>
+<div id="results"></div>
+<script>
+  var pass = 0, fail = 0;
+  var results = document.getElementById('results');
+  function log(name, ok, detail) {
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' (' + detail + ')' : '');
+    results.appendChild(row);
+    console.log(row.textContent);
+  }
+  function eq(name, actual, expected) { log(name, actual === expected, actual === expected ? '' : 'got ' + JSON.stringify(actual) + ', want ' + JSON.stringify(expected)); }
+  function thrown(f) { try { f(); return 'none'; } catch (e) { return e.name; } }
+  function result(req) { return new Promise(function (resolve, reject) { req.onsuccess = function () { resolve(req.result); }; req.onerror = function () { reject(req.error); }; }); }
+  function done(tx) { return new Promise(function (resolve, reject) { tx.oncomplete = resolve; tx.onabort = function () { reject(tx.error); }; }); }
+  var name = 'tb-test-' + Math.random().toString(36).slice(2);
+
+  async function run() {
+    // ---- keys and key ranges
+    eq('cmp orders numbers, dates, strings, binary, arrays', [indexedDB.cmp(1, 'a'), indexedDB.cmp(new Date(0), 5), indexedDB.cmp('b', 'a'), indexedDB.cmp(new Uint8Array([1]), 'z'),
+      indexedDB.cmp([1], new Uint8Array([9])), indexedDB.cmp([1, 2], [1]), indexedDB.cmp('a', 'a')].join(), '-1,1,1,1,1,1,0');
+    eq('not keys: NaN, null, objects, an invalid date', [thrown(function () { indexedDB.cmp(NaN, 1); }), thrown(function () { indexedDB.cmp(null, 1); }),
+      thrown(function () { indexedDB.cmp({}, 1); }), thrown(function () { indexedDB.cmp(new Date(NaN), 1); })].join(), 'DataError,DataError,DataError,DataError');
+    var r = IDBKeyRange.bound(1, 5, true, false);
+    eq('key ranges', [r.lower, r.upper, r.lowerOpen, r.upperOpen, r.includes(1), r.includes(5), IDBKeyRange.only('x').includes('x'),
+      IDBKeyRange.lowerBound(3).upper, thrown(function () { IDBKeyRange.bound(5, 1); }), thrown(function () { IDBKeyRange.bound(1, 1, true); })].join(),
+      '1,5,true,false,false,true,true,,DataError,DataError');
+    eq('interfaces', [indexedDB instanceof IDBFactory, typeof IDBCursorWithValue, Object.prototype.toString.call(indexedDB), thrown(function () { new IDBRequest(); })].join(),
+      'true,function,[object IDBFactory],TypeError');
+
+    // ---- opening a new database: upgradeneeded, then success
+    var events = [], open = indexedDB.open(name, 1), upgradeTx = null;
+    open.onupgradeneeded = function (e) {
+      events.push('upgradeneeded:' + e.oldVersion + ':' + e.newVersion);
+      var db = open.result;
+      upgradeTx = open.transaction;
+      var books = db.createObjectStore('books', { keyPath: 'isbn' });
+      books.createIndex('by_author', 'author');
+      books.createIndex('by_title', 'title', { unique: true });
+      books.createIndex('by_tag', 'tags', { multiEntry: true });
+      db.createObjectStore('auto', { keyPath: 'id', autoIncrement: true });
+      db.createObjectStore('plain');
+      events.push('stores:' + Array.from(db.objectStoreNames).join('|'));
+      events.push('errors:' + [thrown(function () { db.createObjectStore('plain'); }), thrown(function () { db.createObjectStore('x', { keyPath: 'a b' }); }),
+        thrown(function () { db.createObjectStore('y', { keyPath: '', autoIncrement: true }); })].join('|'));
+    };
+    var db = await result(open);
+    eq('open: upgradeneeded with the versions, the stores made there, then success', events.concat(['success:' + db.version]).join(' '),
+      'upgradeneeded:0:1 stores:auto|books|plain errors:ConstraintError|SyntaxError|InvalidAccessError success:1');
+    eq('the version change transaction', [upgradeTx.mode, open.transaction, open.readyState].join(), 'versionchange,,done');
+
+    // ---- writing
+    var tx = db.transaction(['books', 'auto', 'plain'], 'readwrite'), books = tx.objectStore('books');
+    eq('a transaction', [tx.mode, Array.from(tx.objectStoreNames).join('|'), tx.objectStore('books') === books, tx.db === db].join(), 'readwrite,auto|books|plain,true,true');
+    books.put({ isbn: 3, title: 'C', author: 'fred', tags: ['x', 'y', 'x'] });
+    books.put({ isbn: 1, title: 'A', author: 'fred', tags: ['y'] });
+    books.put({ isbn: 2, title: 'B', author: 'barney', tags: 'z' });
+    var dup = books.add({ isbn: 1, title: 'D', author: 'wilma' }), dupError = '';
+    dup.onerror = function (e) { dupError = dup.error.name; e.preventDefault(); };
+    var unique = books.put({ isbn: 4, title: 'A', author: 'betty' }), uniqueError = '';
+    unique.onerror = function (e) { uniqueError = unique.error.name; e.preventDefault(); };
+    var auto = tx.objectStore('auto'), k1 = auto.add({ name: 'one' }), k2 = auto.add({ name: 'two' }), k10 = auto.put({ id: 10, name: 'ten' }), k11 = auto.add({ name: 'eleven' });
+    tx.objectStore('plain').put('value', 'key');
+    eq('errors thrown at once', [thrown(function () { books.put({ isbn: 9 }, 9); }), thrown(function () { tx.objectStore('plain').put('v'); }),
+      thrown(function () { books.put({ isbn: function () {} }); }), thrown(function () { books.put({ title: 'no key' }); }), thrown(function () { tx.objectStore('nope'); })].join(),
+      'DataError,DataError,DataCloneError,DataError,NotFoundError');
+    await done(tx);
+    eq('add of an existing key and a unique index clash fail; the rest is written', [dupError, uniqueError].join(), 'ConstraintError,ConstraintError');
+    eq('the key generator, and keys put into the values', [k1.result, k2.result, k10.result, k11.result].join(), '1,2,10,11');
+
+    // ---- reading
+    tx = db.transaction(['books', 'auto', 'plain']);
+    books = tx.objectStore('books');
+    var reads = [books.get(2), books.getAll(), books.getAllKeys(IDBKeyRange.lowerBound(2)), books.count(), books.getAll(null, 2), books.index('by_author').getAll('fred'),
+      books.index('by_author').getAllKeys('fred'), books.index('by_tag').getAllKeys('y'), books.index('by_tag').count('x'), tx.objectStore('auto').get(11), tx.objectStore('plain').get('key'), books.get(99)];
+    eq('a read-only transaction refuses to write', thrown(function () { books.put({ isbn: 7 }); }), 'ReadOnlyError');
+    await done(tx);
+    eq('get, getAll, getAllKeys, count', [reads[0].result.title, reads[1].result.map(function (b) { return b.title; }).join('|'), reads[2].result.join('|'), reads[3].result,
+      reads[4].result.length].join(), 'B,A|B|C,2|3,3,2');
+    eq('indexes, and a multiEntry index', [reads[5].result.map(function (b) { return b.isbn; }).join('|'), reads[6].result.join('|'), reads[7].result.join('|'), reads[8].result].join(), '1|3,1|3,1|3,1');
+    eq('values come back as copies, with the generated key', [JSON.stringify(reads[9].result), reads[10].result, reads[11].result].join(), '{"name":"eleven","id":11},value,');
+
+    // ---- cursors
+    tx = db.transaction('books', 'readwrite');
+    books = tx.objectStore('books');
+    var seen = [];
+    await new Promise(function (resolve) {
+      books.openCursor().onsuccess = function (e) {
+        var c = e.target.result;
+        if (!c) { resolve(); return; }
+        seen.push(c.key + ':' + c.value.title);
+        if (c.key === 2) c.update(Object.assign(c.value, { title: 'B2' }));
+        c.continue();
+      };
+    });
+    var prev = [];
+    await new Promise(function (resolve) {
+      books.index('by_author').openKeyCursor(null, 'prevunique').onsuccess = function (e) {
+        var c = e.target.result;
+        if (!c) { resolve(); return; }
+        prev.push(c.key + '>' + c.primaryKey);
+        c.continue();
+      };
+    });
+    var jumped = [];
+    await new Promise(function (resolve) {
+      books.openCursor(null, 'next').onsuccess = function (e) {
+        var c = e.target.result;
+        if (!c) { resolve(); return; }
+        jumped.push(c.key);
+        if (c.key === 1) c.continue(3); else c.advance(1);
+      };
+    });
+    var del = await new Promise(function (resolve) {
+      books.openCursor(IDBKeyRange.only(3)).onsuccess = function (e) { var c = e.target.result; resolve(c.delete()); };
+    });
+    await result(del);
+    var left = await result(books.getAllKeys());
+    var titleAfter = await result(books.get(2));
+    eq('a cursor walks the records in key order and updates them', [seen.join(' '), titleAfter.title].join(' / '), '1:A 2:B 3:C / B2');
+    eq('prevunique on an index: each key once, from the top, its first record', prev.join(' '), 'fred>1 barney>2');
+    eq('continue(key) and advance()', jumped.join(), '1,3');
+    eq('a cursor deletes', left.join(), '1,2');
+    await done(tx);
+
+    // ---- promises in a transaction: it stays active while the microtasks after an event run
+    tx = db.transaction('plain', 'readwrite');
+    var plain = tx.objectStore('plain');
+    var got = await result(plain.get('key'));
+    await result(plain.put(got + '!', 'key2'));
+    var chained = await result(plain.get('key2'));
+    await done(tx);
+    eq('requests chained with await in one transaction', chained, 'value!');
+
+    // ---- aborting rolls back; errors go request, transaction, database
+    tx = db.transaction('plain', 'readwrite');
+    plain = tx.objectStore('plain');
+    var abortedPut = plain.put('gone', 'k3'), order = [];
+    abortedPut.onerror = function () { order.push('request:' + abortedPut.error.name); };
+    tx.onabort = function () { order.push('abort:' + (tx.error === null)); };
+    tx.abort();
+    await new Promise(function (resolve) { setTimeout(resolve, 50); });
+    var after = await result(db.transaction('plain').objectStore('plain').get('k3'));
+    eq('abort(): the pending request fails, the transaction aborts, nothing is written', [order.join(' '), String(after)].join(' / '), 'request:AbortError abort:true / undefined');
+    tx = db.transaction('books', 'readwrite');
+    var bubbled = [];
+    db.onerror = function (e) { bubbled.push('db:' + e.target.error.name + ':' + e.eventPhase); };
+    tx.onerror = function (e) { bubbled.push('tx:' + e.eventPhase); };
+    tx.addEventListener('error', function () { bubbled.push('tx capture'); }, true);
+    var bad = tx.objectStore('books').add({ isbn: 1, title: 'again' });
+    bad.onerror = function (e) { bubbled.push('request:' + e.eventPhase); };
+    var txError = await done(tx).then(function () { return 'complete'; }, function (e) { return e.name; });
+    db.onerror = null;
+    eq('an error event goes capture, target, bubble; not prevented, it aborts the transaction', bubbled.join(' ') + ' / ' + txError,
+      'tx capture request:2 tx:3 db:ConstraintError:3 / ConstraintError');
+    var late = db.transaction('plain'), lateStore = late.objectStore('plain');
+    await new Promise(function (resolve) { setTimeout(resolve, 0); });
+    eq('a transaction is inactive in a later task, and one without requests has finished', [thrown(function () { lateStore.get('key'); }), thrown(function () { late.objectStore('plain'); })].join(),
+      'TransactionInactiveError,InvalidStateError');
+
+    // ---- a new version: the old connection is told and closes; the upgrade goes on
+    var told = '';
+    db.onversionchange = function (e) { told = e.oldVersion + '->' + e.newVersion; db.close(); };
+    var open2 = indexedDB.open(name, 2), old2 = -1;
+    open2.onupgradeneeded = function (e) { old2 = e.oldVersion; open2.result.deleteObjectStore('auto'); };
+    var db2 = await result(open2);
+    eq('versionchange at the old connection, then the upgrade', [told, old2, db2.version, Array.from(db2.objectStoreNames).join('|')].join(), '1->2,1,2,books|plain');
+    var lower = await result(indexedDB.open(name, 1)).then(function () { return 'opened'; }, function (e) { return e.name; });
+    eq('opening an older version', lower, 'VersionError');
+    var listed = (await indexedDB.databases()).filter(function (d) { return d.name === name; }).map(function (d) { return d.version; }).join();
+    db2.close();
+    var deleting = indexedDB.deleteDatabase(name), delEvent = await new Promise(function (resolve) { deleting.onsuccess = resolve; });
+    var listedAfter = (await indexedDB.databases()).filter(function (d) { return d.name === name; }).length;
+    eq('databases() and deleteDatabase', [listed, delEvent.oldVersion, delEvent.newVersion, listedAfter].join(), '2,2,,0');
+  }
+  run().catch(function (e) { log('IndexedDB', false, String(e && e.stack || e)); }).then(function () {
+    document.title = 'IndexedDB test: ' + pass + ' passed, ' + fail + ' failed';
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  });
+</script>
+</body>
+</html>

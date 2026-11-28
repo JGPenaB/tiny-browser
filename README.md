@@ -57,7 +57,8 @@ A script stopped for running too long leaves its stack in the console.
 
 The page tests are in `tests/pages/`. Each prints `PASS` and `FAIL` lines and a `SUMMARY` into `<out.png>.txt`.
 `dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html` and `video.html` are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
-come from the test server (`http://localhost:8765/pages/...`), as does `navigation.html` (the Navigation API). `layout.html` also wants
+come from the test server (`http://localhost:8765/pages/...`), as do `navigation.html` (the Navigation API) and
+`indexeddb.html` (`--do "wait:1500"`). `layout.html` also wants
 `--do "wheel:300,300,-120;click:300,300;click:300,122;click:620,124"`: the wheel must log `WHEEL 100 of 100`, the
 first click `CLICK wheel 6`, the second click, which lands on a row that was scrolled out of view, nothing, and the
 third, on a span inside a button, `BUTTON submitted by iconButton`. `animations.html` wants `--do "wait:900"`. `video.html` wants `--do "wait:14000"` and the clips that
@@ -152,6 +153,15 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    monitoring): playback stalls where the data runs out, with `waiting`, and goes on with `canplay` and `playing`
    when it comes. YouTube's watch page plays its videos this way (H.264 and AAC).
    Not there yet: WebM (VP9, Opus) and AV1, encrypted media (EME), text tracks, `audioTracks`/`videoTracks`.
+   IndexedDB (W3C Indexed Database API 3.0, `tests/pages/indexeddb.html`, which a reference browser passes too):
+   databases and their versions with `upgradeneeded`, `versionchange` and `blocked`, object stores with key paths and
+   key generators, unique and multiEntry indexes, key ranges and the key order, cursors in every direction with
+   `continue`, `advance`, `continuePrimaryKey`, `update` and `delete`, and transactions as the spec runs them: active
+   while their task, request events and the microtasks after them run, committed once inactive with nothing left,
+   scheduled so that overlapping ones run in turn when one writes, rolled back when aborted, with error events that go
+   from the request to the transaction and the connection. Values are stored and read back as structured clones.
+   Not there yet: the databases live only as long as the document (nothing is written to disk), and they are not
+   shared with other documents of the same origin.
    Streams (WHATWG Streams, `tests/pages/streams.html`): readable streams with default and byte controllers, BYOB
    readers and `byobRequest`, writable and transform streams with backpressure, `pipeTo`/`pipeThrough`, `tee`, async
    iteration and `ReadableStream.from`, `TextEncoderStream`/`TextDecoderStream`, and bodies as streams (`Response.body`,
