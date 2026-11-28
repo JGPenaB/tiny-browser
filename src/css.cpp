@@ -1426,7 +1426,9 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 // treated as always true: there is no scoping root but the document, text runs left to right, and
                 // form controls are not validated
                 continue;
-            } else if (in(name, {"visited", "indeterminate", "invalid", "out-of-range", "fullscreen", "modal", "popover-open", "playing",
+            } else if (name == "fullscreen") {
+                p.k = Pseudo::Fullscreen;
+            } else if (in(name, {"visited", "indeterminate", "invalid", "out-of-range", "modal", "popover-open", "playing",
                                  "paused", "autofill", "user-invalid", "picture-in-picture", "open", "closed"})) {
                 p.k = Pseudo::Never;  // states that never hold here (a link is never reported as visited: Selectors 4, 8.1)
             } else {
@@ -2607,6 +2609,9 @@ bool match_compound(const Compound& c, const Node* e) {
             }
             case Pseudo::Target:
                 if (!g_userState.target || g_userState.target != e) return false;
+                break;
+            case Pseudo::Fullscreen:
+                if (!g_userState.fullscreen || g_userState.fullscreen != e) return false;
                 break;
             case Pseudo::Lang: {  // the nearest lang attribute, matched as a language range prefix (Selectors 4, 7.2)
                 std::string lang;

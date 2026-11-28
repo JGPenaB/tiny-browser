@@ -57,6 +57,7 @@ struct Document {
     Node* body = nullptr;
     size_t nodeCount = 0;
     bool quirks = false;  // no doctype: legacy rendering quirks apply
+    Node* fullscreen = nullptr;  // the fullscreen element (WHATWG Fullscreen): the page shows it alone
 };
 
 std::string text_content(const Node* n);

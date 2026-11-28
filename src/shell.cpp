@@ -38,6 +38,8 @@ article,aside,footer,header,hgroup,main,nav,section,figure,figcaption,details,su
 head,script,style,title,meta,link,template,base,datalist,param,noembed,area,map,source,track,option,math,col,colgroup{display:none}
 dialog:not([open]),audio:not([controls]),input[type=hidden]{display:none}
 video{object-fit:contain}
+:not(:root):fullscreen{position:fixed!important;inset:0!important;margin:0!important;box-sizing:border-box!important;min-width:0!important;max-width:none!important;min-height:0!important;max-height:none!important;width:100%!important;height:100%!important;transform:none!important;object-fit:contain}
+iframe:fullscreen{border:none!important;padding:0!important}
 li{display:list-item}
 table{display:table}
 thead,tbody,tfoot{display:table-row-group}
@@ -270,6 +272,33 @@ static void for_each_element(Node* root, F&& fn) {
 class App : public WidgetPainter {
 public:
     HWND hwnd = nullptr;
+    // A page element is fullscreen (Fullscreen 4): the window covers its monitor without a frame, and the tabs,
+    // toolbar and bookmarks go away until the page leaves fullscreen or the user presses Esc
+    bool pageFullscreen = false;
+    WINDOWPLACEMENT windowedPlacement{sizeof(WINDOWPLACEMENT)};
+    LONG windowedStyle = 0;
+    void setPageFullscreen(bool on) {
+        if (on == pageFullscreen) return;
+        pageFullscreen = on;
+        if (hwnd && IsWindowVisible(hwnd)) {
+            if (on) {
+                GetWindowPlacement(hwnd, &windowedPlacement);
+                windowedStyle = GetWindowLongW(hwnd, GWL_STYLE);
+                MONITORINFO mi{sizeof(MONITORINFO)};
+                GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+                SetWindowLongW(hwnd, GWL_STYLE, windowedStyle & ~WS_OVERLAPPEDWINDOW);
+                SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                             mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            } else {
+                SetWindowLongW(hwnd, GWL_STYLE, windowedStyle);
+                SetWindowPlacement(hwnd, &windowedPlacement);
+                SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            }
+        }
+        for (auto& t : tabs)
+            if (t->page) t->page->layoutW = -1;
+        invalidate();
+    }
     bool headless = false;
     Gpu gpu;
     TextSystem ts;
@@ -368,7 +397,7 @@ public:
     }
 
     // ------------------------------------------------------------------ geometry
-    float chromeH() const { return kTabH + kToolH + kBmH; }
+    float chromeH() const { return pageFullscreen ? 0 : kTabH + kToolH + kBmH; }
     RectF contentRect() const { return {0, chromeH(), W - (devOpen ? kDevW : 0), H}; }
     float tabW() const {
         float n = (float)std::max<size_t>(1, tabs.size());
@@ -809,6 +838,9 @@ public:
             bgra = im.px.data();
             id = it->second;
             return !istarts(from, "data:") && Url::parse(from).origin() != Url::parse(p->url).origin() ? 2 : 1;
+        }
+        void fullscreenChanged(bool on) override {
+            if (&tab == app.cur() || !on) app.setPageFullscreen(on);
         }
         void canvasPainted(Node* canvas, int w, int h, std::vector<uint8_t>&& bgra) override {
             Page* p = page();
@@ -1286,6 +1318,8 @@ public:
     void ensureLayout(Tab& t) {
         if (!t.page || !t.page->doc) return;
         Page& p = *t.page;
+        // fullscreen belongs to the page in front that asked for it: another tab or a new page ends it
+        if (pageFullscreen && &t == cur() && !p.doc->fullscreen) setPageFullscreen(false);
         struct HostTime {  // what this takes is not the page script's time, if a script is waiting for it
             Page& p;
             uint64_t start = GetTickCount64();
@@ -1405,6 +1439,7 @@ public:
         bool textual = fk == WidgetKind::Text || fk == WidgetKind::Password || fk == WidgetKind::TextArea;
         u.focusVisible = front && focus && (focusFromKey || textual);  // the heuristic of Selectors 4, 10.4
         u.target = styling ? fragmentElement(p) : p.styled.target;  // looked for again only when the URL changes
+        u.fullscreen = p.doc ? p.doc->fullscreen : nullptr;
         bool focusEmpty = front && focus && textual && stateOf(p, focus).value.empty();
         if (styling) {
             p.styled = u;
@@ -2145,7 +2180,7 @@ public:
         Tab* t = cur();
         if (t) ensureLayout(*t);
         drawContent(rt, gen);
-        drawChrome(rt);
+        if (!pageFullscreen) drawChrome(rt);
         if (devOpen) drawDev(rt);
     }
 
@@ -2717,7 +2752,7 @@ public:
         }
         if (!addrRect().hit(x, y)) addrFocus = false;
         conFocus = false;
-        if (y < kTabH) {
+        if (!pageFullscreen && y < kTabH) {
             for (int i = 0; i < (int)tabs.size(); ++i) {
                 if (tabClose(i).hit(x, y) || (middle && tabRect(i).hit(x, y))) {
                     closeTab(i);
@@ -2737,7 +2772,7 @@ public:
             invalidate();
             return;
         }
-        if (y < kTabH + kToolH) {
+        if (!pageFullscreen && y < kTabH + kToolH) {
             if (btn(0).hit(x, y)) goBack();
             else if (btn(1).hit(x, y)) goFwd();
             else if (btn(2).hit(x, y)) {
@@ -3175,6 +3210,11 @@ public:
     bool onKey(WPARAM vk, bool alt) {
         bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
         Tab* t = cur();
+        if (vk == VK_ESCAPE && pageFullscreen) {
+            if (t && t->page && t->page->script) t->page->script->exitFullscreen();
+            setPageFullscreen(false);
+            return true;
+        }
         if (alt) {
             if (vk == VK_LEFT) goBack();
             else if (vk == VK_RIGHT) goFwd();

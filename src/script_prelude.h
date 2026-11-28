@@ -4305,6 +4305,133 @@ Object.defineProperty(G, 'indexedDB', { get: function () { return indexedDBFacto
 });
 )JS"
 R"JS(
+// ---- Fullscreen (WHATWG Fullscreen): one element at a time, which the page then shows alone over a black backdrop
+// while the window covers the screen. (No user activation is asked for: nothing records it yet.)
+var fullscreenEl = null, fullscreenNative = G.__fullscreen;
+G.__fullscreenHook(function () { leaveFullscreen(); });  // the user left (Esc), or the element left the tree
+delete G.__fullscreen; delete G.__fullscreenHook;
+function fullscreenEvent(target, type) { target.dispatchEvent(new Event(type, { bubbles: true, composed: true })); }
+// fully exit fullscreen: the element is no longer shown alone; fullscreenchange at it, or at the document when it
+// left the tree, in a task
+function leaveFullscreen(then) {
+  var el = fullscreenEl;
+  if (!el) return false;
+  fullscreenEl = null;
+  fullscreenNative(null);
+  setTimeout(function () { fullscreenEvent(el.isConnected ? el : document, 'fullscreenchange'); if (then) then(); }, 0);
+  return true;
+}
+Element.prototype.requestFullscreen = function requestFullscreen(options) {
+  var el = this;
+  return new Promise(function (resolve, reject) {
+    var ui = options && options.navigationUI !== undefined ? String(options.navigationUI) : 'auto';
+    if (['auto', 'show', 'hide'].indexOf(ui) < 0) throw new TypeError("Failed to execute 'requestFullscreen' on 'Element': The provided value '" + ui + "' is not a valid enum value of type FullscreenNavigationUI.");
+    // the fullscreen element ready check: in this document, an HTML element (or svg, or math), not a dialog
+    var ready = el.isConnected && el.ownerDocument === document && el.localName !== 'dialog' &&
+                (el.namespaceURI === 'http://www.w3.org/1999/xhtml' || el.localName === 'svg' || el.localName === 'math');
+    setTimeout(function () {
+      if (!ready) {
+        fullscreenEvent(el.isConnected ? el : document, 'fullscreenerror');
+        reject(new TypeError("Failed to execute 'requestFullscreen' on 'Element': Fullscreen request denied."));
+        return;
+      }
+      if (fullscreenEl !== el) {
+        fullscreenEl = el;
+        fullscreenNative(el);
+        fullscreenEvent(el, 'fullscreenchange');
+      }
+      resolve();
+    }, 0);
+  });
+};
+Document.prototype.exitFullscreen = function exitFullscreen() {
+  return new Promise(function (resolve, reject) {
+    if (!leaveFullscreen(resolve)) reject(new TypeError("Failed to execute 'exitFullscreen' on 'Document': Document not active"));
+  });
+};
+// what a document or shadow root reports: the fullscreen element, or the shadow host in its tree that holds it
+function fullscreenIn(root) {
+  for (var el = fullscreenEl; el; el = el.getRootNode().host) if (el.getRootNode() === root) return el;
+  return null;
+}
+Object.defineProperty(Document.prototype, 'fullscreenElement', { get: function () { return fullscreenIn(this); }, enumerable: true, configurable: true });
+Object.defineProperty(ShadowRoot.prototype, 'fullscreenElement', { get: function () { return fullscreenIn(this); }, enumerable: true, configurable: true });
+Object.defineProperty(Document.prototype, 'fullscreenEnabled', { get: function () { return true; }, enumerable: true, configurable: true });
+Object.defineProperty(Document.prototype, 'fullscreen', { get: function () { return fullscreenEl !== null; }, enumerable: true, configurable: true });
+)JS"
+R"JS(
+// ---- Media Capabilities (W3C): whether a configuration can be decoded, from what the players take. Encoding (no
+// MediaRecorder or WebRTC here) never can.
+var capsKey = {};
+function capsMime(contentType, kind) {  // a valid audio or video MIME type (2.1.4): one codec, named when not implied
+  var parts = String(contentType).split(';').map(function (x) { return x.trim(); }), essence = parts[0].toLowerCase(), m = /^([a-z]+)\/[a-z0-9.+-]+$/.exec(essence);
+  if (!m || (m[1] !== kind && m[1] !== 'application')) return false;
+  var params = parts.slice(1).filter(function (x) { return x; });
+  if (params.length !== 1) return false;
+  var eq = params[0].indexOf('='), name = params[0].slice(0, eq).trim().toLowerCase(), value = params[0].slice(eq + 1).trim().replace(/^"|"$/g, '');
+  return eq > 0 && name === 'codecs' && value !== '' && value.indexOf(',') < 0;
+}
+function capsCheck(config, what, types) {
+  var fail = function (m) { throw new TypeError("Failed to execute '" + what + "' on 'MediaCapabilities': " + m); };
+  if (!config || typeof config !== 'object') fail('parameter 1 is not of type \'' + (what === 'decodingInfo' ? 'MediaDecodingConfiguration' : 'MediaEncodingConfiguration') + "'.");
+  if (config.type === undefined) fail("required member type is undefined.");
+  if (types.indexOf(String(config.type)) < 0) fail("The provided value '" + config.type + "' is not a valid enum value of type " + (what === 'decodingInfo' ? 'MediaDecodingType' : 'MediaEncodingType') + '.');
+  if (!config.video && !config.audio) fail('The configuration dictionary has neither audio nor video config specified.');
+  if (config.video) {
+    ['contentType', 'width', 'height', 'bitrate', 'framerate'].forEach(function (k) { if (config.video[k] === undefined) fail('required member ' + k + ' is undefined.'); });
+    var fr = Number(config.video.framerate);
+    if (!isFinite(fr) || fr <= 0) fail('The framerate is not a positive finite number.');
+    if (!capsMime(config.video.contentType, 'video')) fail("The provided value '" + config.video.contentType + "' is not a valid video MIME type.");
+  }
+  if (config.audio) {
+    if (config.audio.contentType === undefined) fail('required member contentType is undefined.');
+    if (!capsMime(config.audio.contentType, 'audio')) fail("The provided value '" + config.audio.contentType + "' is not a valid audio MIME type.");
+  }
+}
+class MediaCapabilities {
+  constructor(key) { if (key !== capsKey) throw new TypeError('Illegal constructor'); }
+  decodingInfo(config) {
+    try { capsCheck(config, 'decodingInfo', ['file', 'media-source', 'webrtc']); } catch (e) { return Promise.reject(e); }
+    var type = String(config.type), can = function (c) {
+      if (!c) return true;
+      if (type === 'media-source') return MediaSource.isTypeSupported(c.contentType);
+      return type === 'file' && document.createElement('video').canPlayType(c.contentType) !== '';
+    };
+    var supported = !config.keySystemConfiguration && can(config.video) && can(config.audio);
+    return Promise.resolve({ supported: supported, smooth: supported, powerEfficient: supported, keySystemAccess: null });
+  }
+  encodingInfo(config) {
+    try { capsCheck(config, 'encodingInfo', ['record', 'webrtc']); } catch (e) { return Promise.reject(e); }
+    return Promise.resolve({ supported: false, smooth: false, powerEfficient: false });
+  }
+}
+var mediaCapabilities = new MediaCapabilities(capsKey);
+Object.defineProperty(navigator, 'mediaCapabilities', { get: function () { return mediaCapabilities; }, enumerable: true, configurable: true });
+
+// ---- User-Agent Client Hints (WICG): what navigator.userAgent says, as data; in secure contexts only
+var uaKey = {}, uaBrands = Object.freeze([Object.freeze({ brand: 'Not.A/Brand', version: '99' }), Object.freeze({ brand: 'TinyBrowser', version: '0' })]);
+class NavigatorUAData {
+  constructor(key) { if (key !== uaKey) throw new TypeError('Illegal constructor'); }
+  get brands() { return uaBrands; }
+  get mobile() { return false; }
+  get platform() { return 'Windows'; }
+  getHighEntropyValues(hints) {
+    var all = { architecture: 'x86', bitness: '64', formFactors: ['Desktop'], model: '', platformVersion: '10.0.0', uaFullVersion: '0.3.0', wow64: false,
+      fullVersionList: [{ brand: 'Not.A/Brand', version: '99.0.0.0' }, { brand: 'TinyBrowser', version: '0.3.0' }] };
+    var out = { brands: uaBrands, mobile: false, platform: 'Windows' };
+    try { for (var h of hints) if (Object.prototype.hasOwnProperty.call(all, h)) out[h] = all[h]; } catch (e) { return Promise.reject(new TypeError("Failed to execute 'getHighEntropyValues' on 'NavigatorUAData': The provided value cannot be converted to a sequence.")); }
+    return Promise.resolve(out);
+  }
+  toJSON() { return { brands: uaBrands, mobile: false, platform: 'Windows' }; }
+}
+var uaData = new NavigatorUAData(uaKey);
+if (G.isSecureContext) Object.defineProperty(navigator, 'userAgentData', { get: function () { return uaData; }, enumerable: true, configurable: true });
+[['MediaCapabilities', MediaCapabilities], ['NavigatorUAData', NavigatorUAData]].forEach(function (e) {
+  Object.defineProperty(e[1].prototype, Symbol.toStringTag, { value: e[0], configurable: true });
+  if (e[0] !== 'NavigatorUAData' || G.isSecureContext) Object.defineProperty(G, e[0], { value: e[1], writable: true, configurable: true });
+});
+)JS"
+R"JS(
 var exported = { IntersectionObserver: IntersectionObserver, IntersectionObserverEntry: IntersectionObserverEntry, ResizeObserver: ResizeObserver,
   ResizeObserverEntry: ResizeObserverEntry, CSSStyleSheet: CSSStyleSheet, DOMException: DOMException, EventTarget: EventTarget, AbortController: AbortController, AbortSignal: AbortSignal, URL: URL, URLSearchParams: URLSearchParams,
   Blob: Blob, File: File, FormData: FormData, Headers: Headers, Request: Request, Response: Response, fetch: fetch, XMLHttpRequest: XMLHttpRequest,

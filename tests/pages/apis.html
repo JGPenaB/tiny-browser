@@ -197,6 +197,38 @@ EventTarget, the scheduler, Web Locks, Trusted Types, view transitions and the m
        errName(function () { navigator.mediaSession.setActionHandler('dance', null); })].join(), 'T,true,TypeError');
   });
 
+  attempt('Media Capabilities', function () {
+    var mc = navigator.mediaCapabilities, v = function (type) { return { contentType: type, width: 640, height: 360, bitrate: 500000, framerate: 30 }; };
+    var name = function (p) { return p.then(function (r) { return String(r.supported); }, function (e) { return e.name; }); };
+    soon(function (done) {
+      Promise.all([
+        name(mc.decodingInfo({ type: 'media-source', video: v('video/mp4; codecs="avc1.42E01E"') })),
+        name(mc.decodingInfo({ type: 'file', audio: { contentType: 'audio/mp4; codecs="mp4a.40.2"' } })),
+        name(mc.decodingInfo({ type: 'media-source', video: v('video/mp4; codecs="nope"') })),
+        name(mc.decodingInfo({ type: 'media-source', video: v('video/mp4') })),
+        name(mc.decodingInfo({ type: 'media-source', video: v('video/mp4; codecs="avc1.42E01E, mp4a.40.2"') })),
+        name(mc.decodingInfo({ type: 'media-source' })),
+        name(mc.decodingInfo({ type: 'tape', audio: { contentType: 'audio/mp4; codecs="mp4a.40.2"' } })),
+        name(mc.decodingInfo({ type: 'file', video: { contentType: 'video/mp4; codecs="avc1.42E01E"', width: 1, height: 1, bitrate: 1 } }))
+      ]).then(function (r) {
+        // (Media Capabilities 2.3.3: a container that allows several codecs needs exactly one in codecs, or the configuration
+        // is not valid; Chromium resolves those two with supported: false instead)
+        eq('decodingInfo: what plays, and TypeError for configurations that are not valid', r.join(), 'true,true,false,TypeError,TypeError,TypeError,TypeError,TypeError');
+      }).then(done);
+    });
+  });
+  attempt('User-Agent Client Hints', function () {
+    if (!isSecureContext) { eq('navigator.userAgentData only in secure contexts', navigator.userAgentData, undefined); return; }
+    var ua = navigator.userAgentData;
+    soon(function (done) {
+      ua.getHighEntropyValues(['bitness', 'architecture', 'nonsense']).then(function (h) {
+        eq('navigator.userAgentData', [Array.isArray(ua.brands), ua.brands.length > 0, typeof ua.mobile, ua.platform, h.bitness, h.architecture, 'nonsense' in h,
+          Array.isArray(h.brands), JSON.stringify(ua.toJSON()) === JSON.stringify({ brands: ua.brands, mobile: ua.mobile, platform: ua.platform })].join(),
+          'true,true,boolean,Windows,64,x86,false,true,true');
+      }).then(done);
+    });
+  });
+
   Promise.all(later).then(function () {
     document.title = 'Web APIs test: ' + pass + ' passed, ' + fail + ' failed';
     console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');

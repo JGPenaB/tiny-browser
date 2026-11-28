@@ -238,6 +238,8 @@ struct ScriptHost::Impl {
     std::unordered_set<Node*> slotTreeSet;
     std::unordered_map<Node*, std::vector<Node*>> slotWas;  // (pointers only compared, never followed)
     Value slotCheckFn;
+    Value fullscreenHook;     // the prelude's: called with "exit" (the user left) or "removed" (the element left the tree)
+    Value fullscreenGoneFn;
     JSObject* observerProto = nullptr;
     Value pageScripts;                  // the prelude's object that runs module scripts
     std::vector<ScriptSource> deferred;  // scripts that wait for the document to be parsed
@@ -512,6 +514,13 @@ struct ScriptHost::Impl {
     // ---- MutationObserver
     void record(const char* type, Node* target, Node* added, Node* removed, const std::string* attrName) {
         noteSlots(type, target, attrName);
+        if (removed && doc.fullscreen) {  // the fullscreen element left the tree: fullscreen ends (Fullscreen 3, removing steps)
+            for (Node* n = doc.fullscreen; n; n = n->parent)
+                if (n == removed) {
+                    vm.enqueueJob({3, fullscreenGoneFn, Value::undef(), Value::undef()});
+                    break;
+                }
+        }
         if (observers.empty()) return;
         for (auto& ob : observers) {
             bool hit = false;
@@ -2984,6 +2993,27 @@ JSFN(mutationTakeRecords) {
     a->elems.swap(ob->records);
     return V(a);
 }
+JSFN(fullscreenSet) {  // __fullscreen(element or null): what the page shows alone, and whether the window covers the screen
+    Impl& im = I(ci.vm);
+    Node* el = toNode(ci.arg(0));
+    bool was = im.doc.fullscreen != nullptr;
+    im.doc.fullscreen = el;
+    im.changed();
+    if (was != (el != nullptr)) im.client.fullscreenChanged(el != nullptr);
+    return Value::undef();
+}
+JSFN(fullscreenHookSet) {
+    I(ci.vm).fullscreenHook = ci.arg(0);
+    return Value::undef();
+}
+JSFN(fullscreenGone) {
+    Impl& im = I(ci.vm);
+    if (im.doc.fullscreen && !isConnected(im.doc.fullscreen) && ci.vm.isCallable(im.fullscreenHook)) {
+        Value arg = ci.vm.strv("removed");
+        ci.vm.call(im.fullscreenHook, Value::undef(), &arg, 1);
+    }
+    return Value::undef();
+}
 JSFN(checkSlots) {  // the microtask of "signal a slot change": slotchange at each slot whose assigned nodes changed
     Vm& vm = ci.vm;
     Impl& im = I(vm);
@@ -3218,6 +3248,8 @@ void ScriptHost::Impl::setup() {
         g.mark(cloneFn);
         g.mark(deliverFn);
         g.mark(slotCheckFn);
+        g.mark(fullscreenHook);
+        g.mark(fullscreenGoneFn);
         for (Value t : slotTrees) g.mark(t);
         g.mark(pageScripts);
         g.mark(ceHook);
@@ -3571,6 +3603,9 @@ void ScriptHost::Impl::setup() {
     vm.defFn(observerProto, "takeRecords", mutationTakeRecords, 0);
     deliverFn = V(vm.newNative(deliverMutations, "deliverMutations", 0));
     slotCheckFn = V(vm.newNative(checkSlots, "checkSlots", 0));
+    fullscreenGoneFn = V(vm.newNative(fullscreenGone, "fullscreenGone", 0));
+    vm.defFn(G, "__fullscreen", fullscreenSet, 1);
+    vm.defFn(G, "__fullscreenHook", fullscreenHookSet, 1);
     for (const char* n : {"PerformanceObserver"}) {  // exists so that feature checks pass; it never reports anything
         JSObject* p = vm.newObject();
         for (const char* m : {"observe", "unobserve", "disconnect"}) vm.defFn(p, m, noopFn, 1);
@@ -3599,7 +3634,7 @@ void ScriptHost::Impl::setup() {
             "onanimationcancel", "ontransitionrun", "ontransitionstart", "ontransitionend", "ontransitioncancel",
             "onpointerdown", "onpointerup", "onpointermove", "onpointerover", "onpointerout", "onpointerenter",
             "onpointerleave", "onpointercancel", "ongotpointercapture", "onlostpointercapture", "onselectstart",
-            "onselectionchange"};
+            "onselectionchange", "onfullscreenchange", "onfullscreenerror"};
         static const char* const window[] = {"onafterprint", "onbeforeprint", "onbeforeunload", "onhashchange",
                                              "onlanguagechange", "onmessage", "onmessageerror", "onoffline", "ononline",
                                              "onpagehide", "onpagereveal", "onpageshow", "onpageswap", "onpopstate",
@@ -3826,6 +3861,17 @@ bool ScriptHost::busy() const {
 }
 
 bool ScriptHost::stopped() const { return impl_->dead; }
+void ScriptHost::exitFullscreen() {
+    Impl& im = *impl_;
+    if (im.dead || !im.vm.isCallable(im.fullscreenHook)) return;
+    Entry entry(im);
+    Value arg = im.vm.strv("exit");
+    try {
+        im.vm.call(im.fullscreenHook, Value::undef(), &arg, 1);
+    } catch (JSThrow&) {
+        im.reportError();
+    }
+}
 std::vector<std::pair<const Node*, std::string>> ScriptHost::adoptedStyles() const {
     std::vector<std::pair<const Node*, std::string>> out;
     for (auto& [root, list] : impl_->adopted)

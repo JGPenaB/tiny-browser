@@ -314,7 +314,7 @@ struct Pseudo {
         FirstChild, LastChild, OnlyChild, Root, Link, Empty, NthChild, NthLastChild, FirstOfType, LastOfType, Not, Defined, Host, Slotted,
         // Selectors 4: of-type counting (14.4), selector lists (4), user actions (10), input states (13), the target (9.2)
         NthOfType, NthLastOfType, OnlyOfType, Is, Has, Hover, Active, Focus, FocusWithin, FocusVisible, Checked, Disabled, Enabled,
-        Required, Optional, ReadOnly, ReadWrite, PlaceholderShown, Target, Lang, Never, HasAnchor
+        Required, Optional, ReadOnly, ReadWrite, PlaceholderShown, Target, Fullscreen, Lang, Never, HasAnchor
     };
     K k = FirstChild;
     int a = 0, b = 0;
@@ -385,6 +385,7 @@ struct UserState {
     std::vector<const Node*> focus;   // the focused element, then its ancestors
     bool focusVisible = false;        // the focus came from the keyboard, or is in a text control
     const Node* target = nullptr;     // the element the URL's fragment names
+    const Node* fullscreen = nullptr; // the document's fullscreen element (Fullscreen 4: :fullscreen)
     // the live checkedness and emptiness of a form control, which can differ from its attributes
     std::function<bool(const Node*)> checked;
     std::function<bool(const Node*)> valueEmpty;

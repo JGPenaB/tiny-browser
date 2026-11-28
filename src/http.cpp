@@ -324,7 +324,7 @@ size_t CookieJar::count() {
 
 namespace {
 
-const wchar_t* kUserAgent = L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) TinyBrowser/0.2";
+const wchar_t* kUserAgent = L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) TinyBrowser/0.3";
 
 HINTERNET session() {
     static HINTERNET s = [] {

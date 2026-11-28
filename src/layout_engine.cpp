@@ -3002,8 +3002,16 @@ LayoutOut layout_document(const LayoutInput& in) {
     }
     Ctx c{in, out};
     Node* html = in.doc->html;
+    // Fullscreen 4: a fullscreen element is the top layer over its black ::backdrop, covering the viewport, so it is
+    // laid out as the page's root and nothing else shows
+    Node* top = nullptr;
+    for (Node* n = in.doc->fullscreen; n && !top; n = n->parent)
+        if (n == in.doc->root.get() && in.doc->fullscreen->style) top = in.doc->fullscreen;
+    if (top) html = top;
     const Style* hs = html->style.get();
-    if (!hs->bg.transparent())
+    if (top)
+        out.canvas = {0, 0, 0, 1};
+    else if (!hs->bg.transparent())
         out.canvas = hs->bg;
     else if (in.doc->body && in.doc->body->style && !in.doc->body->style->bg.transparent())
         out.canvas = in.doc->body->style->bg;

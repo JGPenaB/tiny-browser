@@ -1,0 +1,74 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Fullscreen test</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; margin: 16px; font-size: 14px; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+  #stage { width: 200px; height: 100px; background: #1a73e8; color: white; }
+  #stage:fullscreen { background: #0b8043; }
+</style>
+</head>
+<body>
+<p>The Fullscreen API (WHATWG Fullscreen). At the end the green box is fullscreen: it covers the whole window, without
+the tabs and the toolbar. A browser that asks for a click before going fullscreen fails the requests here.</p>
+<div id="stage">stage</div>
+<div id="host"></div>
+<div id="results"></div>
+<script>
+  var pass = 0, fail = 0;
+  var results = document.getElementById('results');
+  function log(name, ok, detail) {
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' (' + detail + ')' : '');
+    results.appendChild(row);
+    console.log(row.textContent);
+  }
+  function eq(name, actual, expected) { log(name, actual === expected, actual === expected ? '' : 'got ' + JSON.stringify(actual) + ', want ' + JSON.stringify(expected)); }
+  function outcome(p) { return p.then(function () { return 'resolved'; }, function (e) { return e.name; }); }
+
+  async function run() {
+    var stage = document.getElementById('stage'), events = [];
+    document.addEventListener('fullscreenchange', function (e) { events.push('change:' + (e.target.id || e.target.nodeName)); });
+    document.addEventListener('fullscreenerror', function (e) { events.push('error:' + (e.target.id || e.target.nodeName)); });
+    eq('before', [document.fullscreenEnabled, document.fullscreenElement, document.fullscreen].join(), 'true,,false');
+    eq('exitFullscreen with nothing fullscreen', await outcome(document.exitFullscreen()), 'TypeError');
+    eq('a detached element cannot go fullscreen', await outcome(document.createElement('div').requestFullscreen()), 'TypeError');
+    eq('an error event for it, at the document', events.join(), 'error:#document');
+    events.length = 0;
+
+    var r = await outcome(stage.requestFullscreen());
+    eq('requestFullscreen resolves; fullscreenchange at the element, bubbling', [r, events.join()].join(' '), 'resolved change:stage');
+    var cs = getComputedStyle(stage);
+    eq('the fullscreen element', [document.fullscreenElement === stage, document.fullscreen, stage.matches(':fullscreen'), cs.position, cs.backgroundColor].join(),
+      'true,true,true,fixed,rgb(11, 128, 67)');
+    eq('it covers the viewport', [stage.getBoundingClientRect().width === innerWidth, stage.getBoundingClientRect().height === innerHeight].join(), 'true,true');
+    events.length = 0;
+    eq('exitFullscreen', [await outcome(document.exitFullscreen()), document.fullscreenElement, events.join()].join(' '), 'resolved  change:stage');
+
+    // in a shadow tree: the document sees the host, the shadow root the element
+    var host = document.getElementById('host'), inner = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('p'));
+    await outcome(inner.requestFullscreen());
+    eq('an element in a shadow tree', [document.fullscreenElement === host, host.shadowRoot.fullscreenElement === inner].join(), 'true,true');
+    await outcome(document.exitFullscreen());
+
+    // removing the fullscreen element ends fullscreen, and the event goes to the document
+    var gone = document.body.appendChild(document.createElement('div'));
+    await outcome(gone.requestFullscreen());
+    events.length = 0;
+    gone.remove();
+    await new Promise(function (resolve) { setTimeout(resolve, 50); });
+    eq('removed: fullscreen ends', [document.fullscreenElement, events.join()].join(' '), ' change:#document');
+
+    await outcome(stage.requestFullscreen());  // left fullscreen for the screenshot
+  }
+  run().catch(function (e) { log('fullscreen', false, String(e && e.stack || e)); }).then(function () {
+    document.title = 'Fullscreen test: ' + pass + ' passed, ' + fail + ' failed';
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  });
+</script>
+</body>
+</html>

@@ -56,7 +56,7 @@ the page's scripts spent the time: 1 ms samples of the script position, and the 
 A script stopped for running too long leaves its stack in the console.
 
 The page tests are in `tests/pages/`. Each prints `PASS` and `FAIL` lines and a `SUMMARY` into `<out.png>.txt`.
-`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html` and `video.html` are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
+`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html`, `video.html` and `fullscreen.html` are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
 come from the test server (`http://localhost:8765/pages/...`), as do `navigation.html` (the Navigation API) and
 `indexeddb.html` (`--do "wait:1500"`). `layout.html` also wants
 `--do "wheel:300,300,-120;click:300,300;click:300,122;click:620,124"`: the wheel must log `WHEEL 100 of 100`, the
@@ -162,6 +162,12 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    from the request to the transaction and the connection. Values are stored and read back as structured clones.
    Not there yet: the databases live only as long as the document (nothing is written to disk), and they are not
    shared with other documents of the same origin.
+   Fullscreen (WHATWG Fullscreen, `tests/pages/fullscreen.html`): `requestFullscreen()`, `exitFullscreen()`,
+   `fullscreenElement` (retargeted out of shadow trees), `:fullscreen` and the events; the fullscreen element is laid
+   out alone as the top layer over a black backdrop, the window covers its monitor without the tabs and toolbar, and
+   Esc leaves. No user activation is asked for yet. Media Capabilities (`navigator.mediaCapabilities.decodingInfo()`,
+   answered from what the players and Media Source Extensions take) and User-Agent Client Hints
+   (`navigator.userAgentData`, with this browser's own brand) are there too.
    Streams (WHATWG Streams, `tests/pages/streams.html`): readable streams with default and byte controllers, BYOB
    readers and `byobRequest`, writable and transform streams with backpressure, `pipeTo`/`pipeThrough`, `tee`, async
    iteration and `ReadableStream.from`, `TextEncoderStream`/`TextDecoderStream`, and bodies as streams (`Response.body`,
