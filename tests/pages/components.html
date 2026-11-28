@@ -163,6 +163,19 @@
   eq('shadow: :host() with a selector', cs(inner, 'fontStyle'), 'italic');
   var box = function (el) { return el.getBoundingClientRect(); };
   eq('shadow: the flat tree is what is laid out', (box(unassigned).width === 0) + ':' + (box(bold).width > 0) + ':' + (box(root.getElementById('fb')).width > 0) + ':' + (box(span).top < box(bold).top) + ':' + (box(inner).height > 0), 'true:true:true:true:true');
+  // a slot passed on into another component's slot shows what it was given (DOM 4.2.2.3, find flattened slottables)
+  var outer = document.createElement('div');
+  outer.innerHTML = '<span slot="x" id="fwd">forwarded</span>';
+  var innerComp = document.createElement('span');
+  innerComp.attachShadow({ mode: 'open' }).innerHTML = '<b><slot name="y"></slot></b>';
+  var outerRoot = outer.attachShadow({ mode: 'open' });
+  outerRoot.appendChild(innerComp);
+  var passOn = document.createElement('slot');
+  passOn.name = 'x'; passOn.slot = 'y';
+  innerComp.appendChild(passOn);
+  document.body.appendChild(outer);
+  eq('shadow: a slot assigned to another slot passes on what it shows', [box(document.getElementById('fwd')).width > 0, innerComp.shadowRoot.querySelector('slot').assignedNodes({ flatten: true })[0] === document.getElementById('fwd')].join(), 'true,true');
+  outer.remove();
   eq('shadow: refusals', [thrown(function () { sh1.attachShadow({ mode: 'open' }); }), thrown(function () { document.createElement('a').attachShadow({ mode: 'open' }); }),
     thrown(function () { document.createElement('div').attachShadow({}); }), thrown(function () { document.createElement('div').attachShadow(); })].join(), 'NotSupportedError,NotSupportedError,TypeError,TypeError');
   var sh2 = document.getElementById('sh2'), closedRoot = sh2.attachShadow({ mode: 'closed' });

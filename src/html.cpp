@@ -82,16 +82,29 @@ void assigned_nodes(const Node* slot, std::vector<Node*>& out) {
     for (auto& k : root->parent->kids)
         if (k->type != Node::T::Comment && slot_name_of(k.get()) == name) out.push_back(k.get());
 }
-static void flatten_into(const Node* from, std::vector<Node*>& out, int depth) {
-    for (auto& k : from->kids) {
-        if (k->type == Node::T::Element && k->name == "slot" && depth < 16 && shadow_root_of(k.get())) {
-            size_t before = out.size();
-            assigned_nodes(k.get(), out);
-            if (out.size() == before) flatten_into(k.get(), out, depth + 1);  // nothing assigned: the slot's own content
-        } else
-            out.push_back(k.get());
+static void flatten_into(const Node* from, std::vector<Node*>& out, int depth);
+// "Find flattened slottables" (DOM 4.2.2.3): what a slot shows. A slot that is itself assigned to a slot of another
+// shadow tree (a component passing on what it was given) stands for what it shows in turn.
+static void flattened_slottables(const Node* slot, std::vector<Node*>& out, int depth) {  // see dom.h
+    std::vector<Node*> assigned;
+    assigned_nodes(slot, assigned);
+    if (assigned.empty()) {  // nothing assigned: the slot's own content
+        flatten_into(slot, out, depth + 1);
+        return;
+    }
+    for (Node* a : assigned) {
+        if (a->type == Node::T::Element && a->name == "slot" && depth < 16 && shadow_root_of(a)) flattened_slottables(a, out, depth + 1);
+        else out.push_back(a);
     }
 }
+static void flatten_into(const Node* from, std::vector<Node*>& out, int depth) {
+    for (auto& k : from->kids) {
+        if (k->type == Node::T::Element && k->name == "slot" && depth < 16 && shadow_root_of(k.get())) flattened_slottables(k.get(), out, depth);
+        else out.push_back(k.get());
+    }
+}
+void flattened_slottables(const Node* slot, std::vector<Node*>& out) { flattened_slottables(slot, out, 0); }
+
 FlatKids::FlatKids(const Node* n) {
     bool generated = n->before || n->after;
     if (g_shadowRoots == 0 && !generated) {

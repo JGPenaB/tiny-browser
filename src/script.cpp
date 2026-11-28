@@ -1469,9 +1469,8 @@ JSFN(slotAssigned) {  // assignedNodes(options) and, with data 1, assignedElemen
     Node* slot = thisElem(ci);
     bool flatten = ci.arg(0).isObject() && vm.toBool(vm.get(ci.arg(0), "flatten"));
     std::vector<Node*> found, out;
-    assigned_nodes(slot, found);
-    if (found.empty() && flatten)
-        for (Node* k : FlatKids(slot)) found.push_back(k);
+    if (flatten) flattened_slottables(slot, found);
+    else assigned_nodes(slot, found);
     for (Node* n : found)
         if (ci.callee->data.asInt() != 1 || n->type == Node::T::Element) out.push_back(n);
     JSArray* a = vm.newArray();
