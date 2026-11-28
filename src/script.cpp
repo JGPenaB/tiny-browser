@@ -232,6 +232,12 @@ struct ScriptHost::Impl {
     std::vector<std::unique_ptr<Observer>> observers;
     bool observersScheduled = false;
     Value deliverFn;
+    // slotchange (DOM 4.2.2.5, "signal a slot change"): a mutation marks the shadow trees whose slots it may concern
+    // (held by their wrappers until then), and a microtask compares their slots' assigned nodes with what they were
+    std::vector<Value> slotTrees;
+    std::unordered_set<Node*> slotTreeSet;
+    std::unordered_map<Node*, std::vector<Node*>> slotWas;  // (pointers only compared, never followed)
+    Value slotCheckFn;
     JSObject* observerProto = nullptr;
     Value pageScripts;                  // the prelude's object that runs module scripts
     std::vector<ScriptSource> deferred;  // scripts that wait for the document to be parsed
@@ -485,8 +491,27 @@ struct ScriptHost::Impl {
         if (n->ceState == 1) reactions.push_back(std::move(r));
     }
 
+    void noteSlots(const char* type, Node* target, const std::string* attrName) {
+        if (!g_shadowRoots) return;  // no shadow trees, no slots to signal
+        std::vector<Node*> roots;
+        if (!strcmp(type, "childList")) {
+            if (target->shadow) roots.push_back(target->shadow.get());  // a host's children: what its slots get
+            roots.push_back(target->isShadowRoot() ? target : shadow_root_of(target));  // slots come or go
+        } else if (attrName && *attrName == "slot" && target->parent && target->parent->shadow) {
+            roots.push_back(target->parent->shadow.get());
+        } else if (attrName && *attrName == "name" && target->name == "slot") {
+            roots.push_back(shadow_root_of(target));
+        }
+        for (Node* root : roots) {
+            if (!root || !slotTreeSet.insert(root).second) continue;
+            slotTrees.push_back(wrap(root));
+            if (slotTrees.size() == 1) vm.enqueueJob({3, slotCheckFn, Value::undef(), Value::undef()});
+        }
+    }
+
     // ---- MutationObserver
     void record(const char* type, Node* target, Node* added, Node* removed, const std::string* attrName) {
+        noteSlots(type, target, attrName);
         if (observers.empty()) return;
         for (auto& ob : observers) {
             bool hit = false;
@@ -2959,6 +2984,40 @@ JSFN(mutationTakeRecords) {
     a->elems.swap(ob->records);
     return V(a);
 }
+JSFN(checkSlots) {  // the microtask of "signal a slot change": slotchange at each slot whose assigned nodes changed
+    Vm& vm = ci.vm;
+    Impl& im = I(vm);
+    std::vector<Value> trees;
+    trees.swap(im.slotTrees);
+    im.slotTreeSet.clear();
+    std::vector<Node*> changed;
+    for (Value t : trees) {
+        std::vector<Node*> stack{toNode(t)};
+        while (!stack.empty()) {
+            Node* n = stack.back();
+            stack.pop_back();
+            if (!n) continue;
+            if (n->type == Node::T::Element && n->name == "slot") {
+                std::vector<Node*> now;
+                assigned_nodes(n, now);
+                std::vector<Node*>& was = im.slotWas[n];
+                if (now != was) {
+                    was = std::move(now);
+                    changed.push_back(n);
+                }
+            }
+            for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) stack.push_back(it->get());
+        }
+    }
+    for (Node* slot : changed) {
+        try {
+            im.fire(slot, im.makeEvent("slotchange", true, false));
+        } catch (JSThrow&) {
+            im.reportError();
+        }
+    }
+    return Value::undef();
+}
 JSFN(deliverMutations) {
     Vm& vm = ci.vm;
     Impl& im = I(vm);
@@ -3158,6 +3217,8 @@ void ScriptHost::Impl::setup() {
         g.mark(domException);
         g.mark(cloneFn);
         g.mark(deliverFn);
+        g.mark(slotCheckFn);
+        for (Value t : slotTrees) g.mark(t);
         g.mark(pageScripts);
         g.mark(ceHook);
         g.mark(fragmentProto);
@@ -3509,6 +3570,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(observerProto, "disconnect", mutationDisconnect, 0);
     vm.defFn(observerProto, "takeRecords", mutationTakeRecords, 0);
     deliverFn = V(vm.newNative(deliverMutations, "deliverMutations", 0));
+    slotCheckFn = V(vm.newNative(checkSlots, "checkSlots", 0));
     for (const char* n : {"PerformanceObserver"}) {  // exists so that feature checks pass; it never reports anything
         JSObject* p = vm.newObject();
         for (const char* m : {"observe", "unobserve", "disconnect"}) vm.defFn(p, m, noopFn, 1);

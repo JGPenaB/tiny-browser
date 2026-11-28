@@ -1943,6 +1943,7 @@ float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float
 
     if (col) {
         float gap = s.gapRow, y = iy;
+        const bool definiteH = lower >= 0 && lower == upper;  // (else the container is as tall as its items make it)
         struct CI {
             Box* b;
             Mark m0, m1;
@@ -1967,12 +1968,24 @@ float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float
             }
             if (st && it->forcedW >= 0 && st->maxWidth.definite())
                 it->forcedW = std::min(it->forcedW, st->maxWidth.resolve(W) + (st->borderBox ? 0 : hpbOf(*it)));
-            if (st) {
-                const Len& hb = st->flexBasis.u == Len::Px ? st->flexBasis : st->height;
-                if (hb.u == Len::Px && !it->replaced) it->forcedH = hb.v + (st->borderBox ? 0 : vpbOf(*it));
+            float cap = -1, floor = -1;
+            if (st && !it->replaced) {
+                bool byBasis = st->flexBasis.u == Len::Px;
+                const Len& hb = byBasis ? st->flexBasis : st->height;
+                float basis = hb.v + (st->borderBox ? 0 : vpbOf(*it));
+                if (hb.u == Len::Px && (definiteH || !byBasis)) {
+                    it->forcedH = basis;
+                } else if (hb.u == Len::Px) {
+                    // Flexbox 9.9.1: in a container whose height is not definite an item counts with its content
+                    // height; its flex basis only caps one that cannot grow and floors one that cannot shrink
+                    if (st->flexGrow <= 0) cap = basis;
+                    if (st->flexShrink <= 0) floor = basis;
+                }
             }
             Mark a = mark(c);
             layoutBox(c, *it, ix, y + it->m[0], W);
+            if (cap >= 0 && it->h > cap) setHeight(c, *it, cap);
+            else if (floor >= 0 && it->h < floor) setHeight(c, *it, floor);
             float freeX = W - (it->m[3] + it->w + it->m[1]), dx = 0;
             if (freeX > 0.01f) {
                 if (mlA && mrA) dx = freeX / 2;

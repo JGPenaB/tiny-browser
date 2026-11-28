@@ -225,6 +225,23 @@
   mo2.observe(probe, { subtree: true, childList: true, attributeFilter: ['title'] });
   probeText.data = 'b'; probe.id = 'unwatched'; probe.title = 'watched'; probe.appendChild(document.createElement('hr'));
   Promise.resolve().then(function () { eq('observers get only what they asked for', kinds.join(), 'attributes:title,childList:DIV'); mo2.disconnect(); });
+  // ---- slotchange (DOM 4.2.2.5): a slot whose assigned nodes change hears of it in a microtask, and the event bubbles
+  setTimeout(function () {  // (after the observer checks above, which watch the body)
+    var slotHost = document.body.appendChild(document.createElement('div')), movable = document.createElement('i'), heard = [];
+    slotHost.appendChild(document.createElement('b'));
+    movable.slot = 'x';
+    slotHost.appendChild(movable);
+    var slotTree = slotHost.attachShadow({ mode: 'open' });
+    slotTree.addEventListener('slotchange', function (e) { heard.push((e.target.getAttribute('name') || 'default') + (e.bubbles ? '^' : '')); });
+    slotTree.innerHTML = '<slot></slot><slot name="x"></slot><slot name="empty"></slot>';
+    Promise.resolve().then(function () {
+      eq('slotchange for the slots that got nodes', heard.join(), 'default^,x^');
+      heard.length = 0;
+      movable.slot = 'empty';
+      slotHost.appendChild(document.createTextNode('more'));
+      Promise.resolve().then(function () { eq('slotchange when nodes move between slots or come', heard.sort().join(), 'default^,empty^,x^'); slotHost.remove(); });
+    });
+  }, 0);
   // ---- observers of position and size
   var far = document.createElement('div'), near = document.createElement('div'), gone = document.createElement('div');
   far.style.cssText = 'margin-top: 5000px; height: 20px'; near.style.cssText = 'height: 20px; width: 50px'; gone.style.display = 'none';

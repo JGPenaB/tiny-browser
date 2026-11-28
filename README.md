@@ -124,7 +124,7 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    every service) are there too.
 4. **Milestone 4 - DOM + Web APIs (in progress; required by Google results, YouTube and Reddit):** done so far: DOM
    bindings and events, classic and module scripts (import maps, `defer`, `nomodule`), timers + event loop, `fetch`/XHR with
-   CORS, storage, cookies, MutationObserver, template contents, custom elements, shadow DOM (slots, scoped styles with
+   CORS, storage, cookies, MutationObserver, template contents, custom elements, shadow DOM (slots and `slotchange`, scoped styles with
    `:host` and `::slotted()`, declarative shadow roots, style sheets made by script and adopted). These are checked by
    `tests/pages/components.html`, whose expectations were compared with a reference browser. Style sheets and pictures
    that a script adds after the page was loaded are fetched in the background and applied when they arrive, with `load`
@@ -181,7 +181,7 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    not depend on its content (CSS 2 section 10.5), the legacy `-webkit-box` properties map onto flexbox as the
    Compatibility Standard says and `-webkit-line-clamp` shows a vertical `-webkit-box`'s first lines (CSS Overflow 4;
    no ellipsis yet), `max-height` and `min-height` bound a box as CSS 2 section 10.7
-   says, column flex containers shrink their items and flex containers size themselves to their items (Flexbox 9.7
+   says, a column flex container of automatic height is as tall as its items' contents (Flexbox 9.9.1), column flex containers shrink their items and flex containers size themselves to their items (Flexbox 9.7
    and 9.9), `overflow: auto` boxes scroll with the wheel and `scrollTop`, fixed boxes stay in the viewport, and
    scrolling fires `scroll` events at the element or the document (`tests/pages/layout.html`). Known gaps there:
    margins, paddings and insets read as computed values (a percentage or `auto` is not turned into px), boxes scroll

@@ -50,6 +50,10 @@
 <div id="roomy" style="display: flex; flex-direction: column; max-height: 500px; width: 300px">
   <div id="roomyItem" style="overflow: auto"><div class="row">fits</div></div>
 </div>
+<!-- Flexbox 9.9.1: a column whose height is not definite is as tall as its items' contents; a flex basis caps only an
+     item that cannot grow -->
+<div id="autoColumn" style="display: flex; flex-direction: column; width: 100px"><div id="basisZero" style="flex: 1 1; overflow: auto"><div style="height: 50px"></div></div></div>
+<div style="display: flex; flex-direction: column; width: 100px"><div id="basisCap" style="flex: 0 1 30px; overflow: hidden"><div style="height: 50px"></div></div></div>
 
 <!-- Flexbox 9.9: a container is as wide as its items' contents. A flex-basis counts only as a cap for an item that
      cannot grow and as a floor for one that cannot shrink. -->
@@ -130,6 +134,8 @@
   eq('capped column: the item after the shrunk ones moves up', px(topOf('foot') - topOf('column')), 170);
   eq('definite column: each item stops at its minimum', [heightOf('fixedColumn'), heightOf('rigid'), heightOf('soft'), heightOf('softer')].join(), '120,100,50,0');
   eq('a column with room to spare shrinks nothing', [heightOf('roomy'), heightOf('roomyItem')].join(), '50,50');
+  eq('an auto-height column counts a flex: 1 1 item at its content height', [heightOf('autoColumn'), heightOf('basisZero')].join(), '50,50');
+  eq('a flex basis caps an item that cannot grow', heightOf('basisCap'), 30);
 
   var widthOf = function (id) { return px($(id).getBoundingClientRect().width); };
   eq('a flex container is as wide as its items need', [widthOf('hug'), widthOf('grower'), widthOf('rigid30'), widthOf('capped20')].join(), '130,80,30,20');
