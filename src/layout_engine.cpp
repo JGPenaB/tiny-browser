@@ -1914,6 +1914,17 @@ bool hasGrowKid(const Box& b) {
         if (k->kind != BK::Anon && k->kind != BK::Marker && k->st && k->st->flexGrow > 0) return true;
     return false;
 }
+// Whether the layout of what is inside a box depends on the box's height: positioned boxes it is the containing
+// block of that are placed from its bottom edge or sized from its height, or children with percentage heights.
+// Such a flex item, once stretched, is laid out again with its stretched height (Flexbox 9.4 step 11).
+bool dependsOnHeight(const Box& b) {
+    auto pct = [](const Style* st) { return st->height.u == Len::Pct || st->minHeight.u == Len::Pct || st->maxHeight.u == Len::Pct; };
+    for (auto& a : b.abs)
+        if (const Style* st = a->st; st && (st->inset[2].u != Len::Auto || st->inset[0].u == Len::Pct || pct(st))) return true;
+    for (auto& k : b.kids)
+        if (k->kind != BK::Anon && k->kind != BK::Marker && k->st && pct(k->st)) return true;
+    return false;
+}
 
 // Flexbox: single- and multi-line rows, columns, grow/shrink, gaps, justify-content, align-items, auto margins.
 // `lower` is the main (column) or cross (row) size the container must reach and `upper` the one it may not pass; -1
@@ -2237,13 +2248,14 @@ float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float
             if (single && lower > lineH) lineH = lower;
         };
         pass();
-        // A stretched column container that distributes space needs a second pass with its final height.
+        // A stretched item whose contents depend on its height (a column container that distributes space, or one
+        // with positioned boxes or percentage heights inside) needs a second pass with its final height.
         bool redo = false;
         for (size_t i = a; i < e; ++i) {
             FI& f = fi[i];
             Box* it = f.b;
             if (lineH - f.outerH <= 0.5f || alignOf(it) != 0 || (f.st && f.st->height.definite())) continue;
-            if (it->kind == BK::Flex && it->st && it->st->flexDir >= 2 && (it->st->justify != 0 || hasGrowKid(*it))) {
+            if ((it->kind == BK::Flex && it->st && it->st->flexDir >= 2 && (it->st->justify != 0 || hasGrowKid(*it))) || dependsOnHeight(*it)) {
                 forcedH[i - a] = lineH - it->m[0] - it->m[2];
                 redo = true;
             }
@@ -3007,6 +3019,7 @@ LayoutOut layout_document(const LayoutInput& in) {
     Node* top = nullptr;
     for (Node* n = in.doc->fullscreen; n && !top; n = n->parent)
         if (n == in.doc->root.get() && in.doc->fullscreen->style) top = in.doc->fullscreen;
+    if (top == html) top = nullptr;  // the root element itself (as YouTube asks for) is laid out over its canvas as always
     if (top) html = top;
     const Style* hs = html->style.get();
     if (top)

@@ -66,6 +66,25 @@
     var missed = once(missing);
     document.head.appendChild(missing);
     eq('a sheet that is not found fires error', await missed, 'error');
+    // every stylesheet link gets its event, also when the sheet is already here or still on its way for another
+    var sameHref = link.href, second = document.createElement('link'), third = document.createElement('link');
+    second.rel = third.rel = 'stylesheet';
+    second.href = sameHref;
+    var secondLoaded = once(second);
+    document.head.appendChild(second);
+    var slowHref = '/res/late.css?delay=300&css=' + encodeURIComponent('.unused { color: red; }');
+    var fourth = document.createElement('link'), fifth = document.createElement('link');
+    fourth.rel = fifth.rel = 'stylesheet';
+    fourth.href = fifth.href = slowHref;
+    var both = Promise.all([once(fourth), once(fifth)]);
+    document.head.appendChild(fourth);
+    getComputedStyle(target).color;  // the first link asks for the sheet; the second comes while it is on its way
+    document.head.appendChild(fifth);
+    third.href = '/nowhere.css';
+    var thirdFailed = once(third);
+    document.head.appendChild(third);
+    eq('a link to a sheet that is already here, on its way, or already missing still fires its event',
+       [await secondLoaded, (await both).join('+'), await thirdFailed].join(), 'load,load+load,error');
 
     // ---- pictures
     var img = document.createElement('img');

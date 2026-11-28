@@ -174,6 +174,10 @@ struct Page {
     std::unordered_set<std::string> fontRequested;
     std::unordered_map<std::string, std::vector<Node*>> waiting;  // the elements to tell when a late resource arrives
     std::vector<std::pair<Node*, bool>> lateEvents;               // load (true) or error events owed to elements
+    // The sheet that each connected stylesheet <link> has asked for. Each one is owed a load or error event for
+    // its URL, also when the sheet was already here or on its way for another link (HTML 4.6.7, 4.2.4).
+    std::unordered_map<Node*, std::string> linkSheetUrl;
+    std::unordered_set<std::string> sheetFailed;  // the linked sheets that did not arrive
     std::function<void()> wake;                                   // any thread: asks the UI thread to look at `late`
     int lateCount = 0;
     std::vector<NetEntry> net;
@@ -873,8 +877,19 @@ public:
         }
     };
 
+    // Whether a document has event handler content attributes (HTML 8.1.8.1), such as onclick: they are scripts too
+    static bool hasHandlerAttributes(const Node* root) {
+        for (std::vector<const Node*> st{root}; !st.empty();) {
+            const Node* n = st.back();
+            st.pop_back();
+            for (auto& [name, value] : n->attrs)
+                if (name.size() > 2 && name[0] == 'o' && name[1] == 'n') return true;
+            for (auto& k : n->kids) st.push_back(k.get());
+        }
+        return false;
+    }
     void startScripts(Tab& t, const std::vector<ScriptSource>& scripts) {
-        if (scripts.empty() || !t.page) return;
+        if (!t.page || !t.page->doc || (scripts.empty() && !hasHandlerAttributes(t.page->doc->root.get()))) return;
         Page& p = *t.page;
         p.sclient = std::make_unique<PageClient>(*this, t);
         p.script = std::make_unique<ScriptHost>(*p.doc, p.url, *p.sclient);
@@ -1114,8 +1129,15 @@ public:
 
     // ---- style sheets and pictures that are asked for after the page was loaded
     void requestLate(Page& p, const std::string& url, bool image) {
-        p.lateQueue.push_back({url, (uint8_t)(image ? 1 : 0)});
+        queueLate(p, url, image ? 1 : 0);
         startLate(p);
+    }
+    // Style sheets and fonts are fetched before pictures, as browsers give them a higher priority: what styles the
+    // page (and what scripts wait for, through a sheet's load event) does not queue behind a page full of pictures
+    void queueLate(Page& p, const std::string& url, uint8_t kind) {
+        auto at = p.lateQueue.end();
+        if (kind != 1) at = std::find_if(p.lateQueue.begin(), p.lateQueue.end(), [](const auto& q) { return q.second == 1; });
+        p.lateQueue.insert(at, {url, kind});
     }
     // The @font-face rules of a sheet: each family gets a name of the page's own, and the file of each face that
     // covers Latin text is fetched (the first source in a format DirectWrite reads)
@@ -1138,7 +1160,7 @@ public:
                 if (std::find(fams.begin(), fams.end(), name) == fams.end()) fams.push_back(name);
                 if (fams.size() == 1 && !p.fontRequested.count(url)) {
                     p.fontRequested.insert(url);
-                    p.lateQueue.push_back({url, (uint8_t)2});
+                    queueLate(p, url, 2);
                     startLate(p);
                 }
                 break;
@@ -1242,8 +1264,10 @@ public:
             } else if (d.image) {
                 p->imgByUrl[d.url] = (int)p->images.size();
                 p->images.push_back(std::move(d.picture));
-            } else
+            } else {
                 p->sheetCache["u:" + d.url] = d.ok ? std::move(d.sheet) : std::make_unique<Sheet>();
+                if (!d.ok) p->sheetFailed.insert(d.url);
+            }
             auto w = p->waiting.find(d.url);
             if (w == p->waiting.end()) continue;
             for (Node* n : w->second) events.push_back({n, d.ok});
@@ -1339,6 +1363,7 @@ public:
         // The page's sheets, in tree order: every <style>, and every linked sheet that has arrived, wherever it is
         // now. One inside a shadow tree styles that tree only.
         std::deque<MediaQuery> mediaAttrs;  // kept until the styles are computed: the engine points into it
+        std::unordered_set<Node*> linksNow;
         std::vector<Node*> st{p.doc->root.get()};
         while (!st.empty()) {
             Node* n = st.back();
@@ -1349,12 +1374,20 @@ public:
                     if (style_for_screen(n)) sheet = sheetFromText(p, text_content(n));
                 } else if (std::string href = stylesheet_href(n); !href.empty()) {
                     std::string url = resolve_url(p.doc->baseUrl, href);
+                    linksNow.insert(n);
+                    std::string& asked = p.linkSheetUrl[n];
+                    bool owed = asked != url;
+                    asked = url;
                     auto it = p.sheetCache.find("u:" + url);
-                    if (it != p.sheetCache.end()) sheet = it->second.get();
-                    else {
+                    if (it == p.sheetCache.end()) {
                         p.sheetCache["u:" + url] = nullptr;
                         p.waiting[url].push_back(n);
                         requestLate(p, url, false);
+                    } else if (!it->second) {
+                        if (owed) p.waiting[url].push_back(n);  // on its way for another link
+                    } else {
+                        sheet = it->second.get();
+                        if (owed) p.lateEvents.push_back({n, !p.sheetFailed.count(url)});
                     }
                 }
                 if (sheet) {
@@ -1366,6 +1399,8 @@ public:
             if (n->shadow) st.push_back(n->shadow.get());
             for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
         }
+        // a link that has left the document asks again when it comes back
+        for (auto it = p.linkSheetUrl.begin(); it != p.linkSheetUrl.end();) it = linksNow.count(it->first) ? std::next(it) : p.linkSheetUrl.erase(it);
         if (p.script) se.add(&scripting_sheet(), true);
         if (p.script)
             for (auto& [scope, css] : p.script->adoptedStyles()) addSheet(sheetFromText(p, css), scope, {}, nullptr, 0);
@@ -3681,11 +3716,17 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
             swscanf_s(arg.c_str(), L"%f,%f,%d", &x, &y, &delta);
             app.onWheel(x, y, delta);
         } else if (op == L"wait") {  // time passes as in a window: timers, loads and media players are served meanwhile
-            double end = now_ms() + _wtoi(arg.c_str());
+            double end = now_ms() + _wtoi(arg.c_str()), nextFrame = 0;
             while (now_ms() < end) {
                 if (Tab* c = app.cur()) {
                     app.runScriptTimers(*c);
                     app.animationEvents(*c);
+                    // a window paints about 60 times a second, and with that styles the page: linked sheets are
+                    // asked for then, and the load events of those already here are owed from then on
+                    if (now_ms() >= nextFrame) {
+                        app.ensureLayout(*c);
+                        nextFrame = now_ms() + 16;
+                    }
                 }
                 Sleep(5);
             }

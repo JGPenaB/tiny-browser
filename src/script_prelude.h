@@ -83,7 +83,37 @@ function invokeListeners(target, e, phase) {
     }
 }
 function reportException(err) { if (typeof G.reportError === 'function') G.reportError(err); else console.error(err); }
+// Nodes and the window inherit EventTarget's operations (DOM 2.7) like every other target, but the engine keeps
+// their listeners, since it fires their events: the operations hand those targets over to it.
+var windowProto = Object.create(EventTarget.prototype);
+Object.setPrototypeOf(G, windowProto);
 Object.setPrototypeOf(Node.prototype, EventTarget.prototype);
+Object.setPrototypeOf(Node, EventTarget);
+(function () {
+  var engine = G.__domEvents, P = EventTarget.prototype;
+  delete G.__domEvents;
+  var own = { add: P.addEventListener, remove: P.removeEventListener, dispatch: P.dispatchEvent };
+  function inEngine(target) { return target === undefined || target === null || engine.isTarget(target); }
+  var operations = {
+    addEventListener(type, callback) {
+      var options = arguments[2];
+      if (!inEngine(this)) return own.add.call(this, type, callback, options);
+      var signal = options && typeof options === 'object' ? options.signal : undefined;
+      if (signal && signal.aborted) return;
+      engine.addEventListener.call(this, type, callback, options);
+      if (signal && callback) {
+        var target = this == null ? G : this;
+        signal.addEventListener('abort', function () { engine.removeEventListener.call(target, type, callback, options); });
+      }
+    },
+    removeEventListener(type, callback) {
+      var options = arguments[2];
+      return inEngine(this) ? engine.removeEventListener.call(this, type, callback, options) : own.remove.call(this, type, callback, options);
+    },
+    dispatchEvent(event) { return inEngine(this) ? engine.dispatchEvent.call(this, event) : own.dispatch.call(this, event); }
+  };
+  for (var name of Object.keys(operations)) Object.defineProperty(P, name, { value: operations[name], writable: true, enumerable: true, configurable: true });
+})();
 
 class AbortSignal extends EventTarget {
   constructor() { super(); this.aborted = false; this.reason = undefined; this.onabort = null; }
@@ -478,9 +508,9 @@ Object.defineProperty(Document.prototype, 'implementation', { get: function () {
 Object.defineProperty(Document.prototype, 'styleSheets', { get: function () { return []; }, configurable: true });
 Object.defineProperty(Document.prototype, 'fonts', { get: function () { return { ready: Promise.resolve(), status: 'loaded', check: function () { return true; }, load: function () { return Promise.resolve([]); }, addEventListener: function () {}, removeEventListener: function () {} }; }, configurable: true });
 Object.defineProperty(Document.prototype, 'scrollingElement', { get: function () { return document.documentElement; }, configurable: true });
-HTMLElement.prototype.animate = function () { return { cancel: function () {}, finish: function () {}, play: function () {}, pause: function () {}, finished: Promise.resolve(), addEventListener: function () {}, removeEventListener: function () {} }; };
-HTMLElement.prototype.getAnimations = function () { return []; };
-HTMLElement.prototype.setPointerCapture = HTMLElement.prototype.releasePointerCapture = HTMLElement.prototype.scrollTo = HTMLElement.prototype.scroll = HTMLElement.prototype.scrollBy = HTMLElement.prototype.requestFullscreen = function () {};
+Element.prototype.animate = function () { return { cancel: function () {}, finish: function () {}, play: function () {}, pause: function () {}, finished: Promise.resolve(), addEventListener: function () {}, removeEventListener: function () {} }; };
+Element.prototype.getAnimations = function () { return []; };
+Element.prototype.setPointerCapture = Element.prototype.releasePointerCapture = Element.prototype.scrollTo = Element.prototype.scroll = Element.prototype.scrollBy = function () {};
 Object.defineProperty(HTMLElement.prototype, 'isContentEditable', { get: function () { return false; }, configurable: true });
 )JS"
 R"JS(
@@ -1158,7 +1188,6 @@ E.removeAttributeNS = function (ns, n) { this.removeAttribute(n); };
 E.hasAttributeNS = function (ns, n) { return this.hasAttribute(n); };
 E.getAttributeNode = function (n) { var v = this.getAttribute(n); return v === null ? null : { name: n, value: v, specified: true, ownerElement: this }; };
 E.getElementsByTagNameNS = function (ns, n) { return this.getElementsByTagName(n); };
-E.msMatchesSelector = E.mozMatchesSelector = E.matches;
 E.scrollIntoViewIfNeeded = E.scrollIntoView;
 Object.defineProperty(E, 'namespaceURI', { get: function () { return 'http://www.w3.org/1999/xhtml'; }, configurable: true });
 Object.defineProperty(E, 'prefix', { get: function () { return null; }, configurable: true });
@@ -1174,8 +1203,32 @@ prop(HTMLIFrameElement, 'contentWindow', function () { return null; }); prop(HTM
   prop(HTMLAnchorElement, part, function () { try { return new URL(this.href)[part]; } catch (e) { return ''; } }, function (v) { try { var u = new URL(this.href); u[part] = v; this.href = u.href; } catch (e) {} });
 });
 prop(CharacterData, 'length', function () { return this.data.length; });
-Text.prototype.splitText = function (at) { var rest = document.createTextNode(this.data.slice(at)); this.data = this.data.slice(0, at); if (this.parentNode) this.parentNode.insertBefore(rest, this.nextSibling); return rest; };
-Text.prototype.appendData = function (s) { this.data += s; };
+// "replace data" (DOM 4.10): offset and count are unsigned longs, and an offset past the end is an IndexSizeError
+function dataRange(node, offset, count, what) {
+  offset = offset >>> 0; count = count >>> 0;
+  if (offset > node.data.length) throw new DOMException("Failed to execute '" + what + "' on 'CharacterData': The offset " + offset + " is greater than the node's length (" + node.data.length + ").", 'IndexSizeError');
+  return [offset, Math.min(count, node.data.length - offset)];
+}
+Object.assign(CharacterData.prototype, {
+  appendData(data) { this.data += String(data); },
+  insertData(offset, data) { var r = dataRange(this, offset, 0, 'insertData'); this.data = this.data.slice(0, r[0]) + String(data) + this.data.slice(r[0]); },
+  deleteData(offset, count) { var r = dataRange(this, offset, count, 'deleteData'); this.data = this.data.slice(0, r[0]) + this.data.slice(r[0] + r[1]); },
+  replaceData(offset, count, data) { var r = dataRange(this, offset, count, 'replaceData'); this.data = this.data.slice(0, r[0]) + String(data) + this.data.slice(r[0] + r[1]); },
+  substringData(offset, count) { var r = dataRange(this, offset, count, 'substringData'); return this.data.slice(r[0], r[0] + r[1]); }
+});
+Text.prototype.splitText = function (at) {
+  var r = dataRange(this, at, 0, 'splitText'), rest = document.createTextNode(this.data.slice(r[0]));
+  this.data = this.data.slice(0, r[0]);
+  if (this.parentNode) this.parentNode.insertBefore(rest, this.nextSibling);
+  return rest;
+};
+// the data of the contiguous Text nodes around this one, in tree order
+prop(Text, 'wholeText', function () {
+  var first = this, last = this, text = '';
+  while (first.previousSibling && first.previousSibling.nodeType === 3) first = first.previousSibling;
+  while (last.nextSibling && last.nextSibling.nodeType === 3) last = last.nextSibling;
+  for (var n = first; ; n = n.nextSibling) { text += n.data; if (n === last) return text; }
+});
 
 )JS"
 R"JS(
@@ -1189,8 +1242,6 @@ function named(name, instance) {
   return ctor;
 }
 named('Navigator', navigator); named('Location', location); named('Screen', screen); named('Performance', performance);
-var windowProto = Object.create(EventTarget.prototype);
-Object.setPrototypeOf(G, windowProto);
 named('Window').prototype = windowProto;
 ['Range', 'Selection', 'NamedNodeMap', 'Attr', 'DocumentType', 'ProcessingInstruction', 'CDATASection', 'XMLDocument', 'MediaQueryList', 'StyleSheet',
  'CSSRule', 'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'DOMRectList', 'DataTransfer', 'FileList', 'ValidityState', 'Touch',
@@ -1252,7 +1303,7 @@ R"JS(
 G.Image = function Image(w, h) { var i = document.createElement('img'); if (w !== undefined) i.width = w; if (h !== undefined) i.height = h; return i; };
 G.Audio = function Audio(src) { var a = document.createElement('audio'); if (src) a.src = src; return a; };
 G.Option = function Option(text, value) { var o = document.createElement('option'); if (text !== undefined) o.textContent = text; if (value !== undefined) o.value = value; return o; };
-G.Image.prototype = G.Audio.prototype = G.Option.prototype = HTMLElement.prototype;
+G.Image.prototype = HTMLImageElement.prototype; G.Audio.prototype = HTMLAudioElement.prototype; G.Option.prototype = HTMLOptionElement.prototype;
 
 function emptyList() { var a = []; a.item = function () { return null; }; a.namedItem = function () { return null; }; a.refresh = function () {}; return a; }
 navigator.plugins = emptyList(); navigator.mimeTypes = emptyList();
@@ -2819,7 +2870,8 @@ R"JS(
 var shadowOf = G.__shadowOf;  // shadowOf.call(element): its shadow root, open or closed
 delete G.__shadowOf;
 var ceHook = G.__ceHook, ceState = G.__ceState, isConstructor = G.__isConstructor;  // ceState(element[, state]): 0 not custom (yet), 1 custom, 2 failed
-delete G.__ceHook; delete G.__ceState; delete G.__isConstructor;
+var ceObserved = G.__ceObserved;  // ceObserved(name, attributes): the engine notes changes of only these
+delete G.__ceHook; delete G.__ceState; delete G.__isConstructor; delete G.__ceObserved;
 var reflectApply = Reflect.apply, reflectConstruct = Reflect.construct, setPrototypeOf = Object.setPrototypeOf;
 var nativeCreateElement = Document.prototype.createElement;
 var definitions = new Map(), byConstructor = new Map(), definitionOf = new WeakMap(), waitingForName = new Map();
@@ -2980,6 +3032,7 @@ CustomElementRegistry.prototype = {
       if (disabled !== undefined) for (var feature of disabled) if (String(feature) === 'shadow') def.noShadow = true;
       def.formAssociated = !!ctor.formAssociated;
     } finally { defining = false; }
+    if (def.attributeChanged) ceObserved(name, Array.from(def.observed));
     definitions.set(name, def);
     byConstructor.set(ctor, def);
     ceHook(react);  // from here on the engine notes what happens to custom elements

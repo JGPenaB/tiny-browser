@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Handler attributes test</title>
+</head>
+<!-- HTML 8.1.8.1: event handler content attributes are scripts of their own. This page has no <script> element,
+     only them: the load handler clicks the button, whose click handler writes the result. -->
+<body onload="document.getElementById('go').click();
+              var ok = document.getElementById('out').textContent === 'clicked';
+              document.title = 'Handler attributes test: ' + (ok ? '1 passed, 0 failed' : '0 passed, 1 failed');
+              console.log((ok ? 'PASS' : 'FAIL') + ' handler attributes run on a page without script elements');
+              console.log('SUMMARY ' + (ok ? '1 passed, 0 failed' : '0 passed, 1 failed'));">
+<button id="go" onclick="document.getElementById('out').textContent = 'clicked'">go</button>
+<p id="out"></p>
+</body>
+</html>

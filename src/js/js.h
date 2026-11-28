@@ -572,6 +572,7 @@ struct RealmFields {
              *generatorProto = nullptr, *dateProto = nullptr, *regexpProto = nullptr, *mapIterProto = nullptr, *setIterProto = nullptr,
              *stringIterProto = nullptr, *globalLex = nullptr;
     JSObject* errorProtos[7] = {};
+    JSObject* errorConstructor = nullptr;  // %Error%, whose stackTraceLimit says how many frames a stack shows
     JSObject* typedProtos[12] = {};
     Value typedCtors[12];
     JSObject *arrayBufferProto = nullptr, *dataViewProto = nullptr, *sharedBufferProto = nullptr;

@@ -106,7 +106,9 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
-        elif u.path == "/res/late.css":  # a style sheet with the text given in ?css=
+        elif u.path == "/res/late.css":  # a style sheet with the text given in ?css=, after ?delay= milliseconds
+            if "delay" in q:
+                time.sleep(int(q["delay"][0]) / 1000)
             self.send_raw(q.get("css", [""])[0], "text/css")
         elif u.path.startswith("/api/"):
             self.api("GET", u, "")

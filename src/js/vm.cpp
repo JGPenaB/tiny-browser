@@ -517,6 +517,7 @@ static void markRealm(Gc& g, RealmFields& r) {
                         r.generatorFunctionProto, r.asyncGeneratorFunctionProto, r.asyncFunctionProto})
         g.mark(p);
     for (JSObject* p : r.errorProtos) g.mark(p);
+    g.mark(r.errorConstructor);
     for (JSObject* p : r.typedProtos) g.mark(p);
     for (JSObject* p : r.intrinsicProtos) g.mark(p);
     for (Value v : r.typedCtors) g.mark(v);
@@ -561,8 +562,13 @@ void Vm::markRoots(Gc& g) {
 // ---------------------------------------------------------------------------- errors
 std::u16string Vm::captureStack() {
     std::u16string s;
+    // as many frames as Error.stackTraceLimit says (V8's extension, which pages raise to see deeper stacks)
+    int limit = 10;
+    PropDesc d;
+    if (errorConstructor && getOwnDesc(errorConstructor, PropKey::of(atom("stackTraceLimit")), d))
+        limit = d.hasValue && d.value.isNumber() ? (int)std::clamp(toNumber(d.value), 0.0, 200.0) : 0;
     int n = 0;
-    for (size_t i = frames.size(); i-- > 0 && n < 14; ++n) {
+    for (size_t i = frames.size(); i-- > 0 && n < limit; ++n) {
         Frame& f = frames[i];
         size_t at = f.pc - f.code->code.data();
         if (at > 0) --at;

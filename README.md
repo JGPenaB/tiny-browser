@@ -56,7 +56,7 @@ the page's scripts spent the time: 1 ms samples of the script position, and the 
 A script stopped for running too long leaves its stack in the console.
 
 The page tests are in `tests/pages/`. Each prints `PASS` and `FAIL` lines and a `SUMMARY` into `<out.png>.txt`.
-`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html`, `video.html`, `fullscreen.html` and `pointer.html` (`--do "move:200,262;click:200,262;move:600,262"`) are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
+`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html`, `video.html`, `fullscreen.html`, `handlers.html` and `pointer.html` (`--do "move:200,262;click:200,262;move:600,262"`) are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
 come from the test server (`http://localhost:8765/pages/...`), as do `navigation.html` (the Navigation API),
 `indexeddb.html` (`--do "wait:1500"`) and `workers.html` (`--do "wait:3000"`). `layout.html` also wants
 `--do "wheel:300,300,-120;click:300,300;click:300,122;click:620,124"`: the wheel must log `WHEEL 100 of 100`, the
@@ -125,11 +125,18 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    every service) are there too.
 4. **Milestone 4 - DOM + Web APIs (in progress; required by Google results, YouTube and Reddit):** done so far: DOM
    bindings and events, classic and module scripts (import maps, `defer`, `nomodule`), timers + event loop, `fetch`/XHR with
-   CORS, storage, cookies, MutationObserver, template contents, custom elements, shadow DOM (slots and `slotchange`, scoped styles with
-   `:host` and `::slotted()`, declarative shadow roots, style sheets made by script and adopted). These are checked by
+   CORS, storage, cookies, MutationObserver, template contents, custom elements (their callbacks run on the custom element
+   reactions stack: each `[CEReactions]` operation runs the reactions it caused, others wait for a microtask, and only
+   observed attributes queue `attributeChangedCallback`), shadow DOM (slots and `slotchange`, scoped styles with
+   `:host` and `::slotted()`, declarative shadow roots, style sheets made by script and adopted). The interfaces are laid out
+   as WebIDL says: each member is on its own interface's prototype (`style`, `focus()` and the `on*` handlers on
+   `HTMLElement` and `SVGElement`, `EventTarget`'s operations inherited by nodes and the window, `CharacterData` apart from
+   `Text` and `Comment`), and interface objects inherit from their parents (`tests/pages/dom.html`). Event handler
+   attributes run on pages that have no `<script>` (`tests/pages/handlers.html`). These are checked by
    `tests/pages/components.html`, whose expectations were compared with a reference browser. Style sheets and pictures
    that a script adds after the page was loaded are fetched in the background and applied when they arrive, with `load`
-   and `error` events (`tests/pages/late.html`, served by `tests/server.py`), and IntersectionObserver and
+   and `error` events for every stylesheet link, also when its sheet was already loaded for another; sheets and fonts are
+   fetched before pictures (`tests/pages/late.html`, served by `tests/server.py`), and IntersectionObserver and
    ResizeObserver report for real. The Navigation API (`window.navigation`: entries, keys and ids, its own state,
    `navigate()`, `reload()`, `traverseTo()`, `back()`, `forward()`, `updateCurrentEntry()`, the navigate event with
    `intercept()` for links, location changes, `pushState` and fragments, `currententrychange`, `navigatesuccess`,
@@ -153,7 +160,7 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    source of our own that hands the media engine its samples, waiting for data where the buffered ranges end. A
    MediaSource element's `readyState` follows what is buffered at the current position (MSE's SourceBuffer
    monitoring): playback stalls where the data runs out, with `waiting`, and goes on with `canplay` and `playing`
-   when it comes. YouTube's watch page plays its videos this way (H.264 and AAC).
+   when it comes. YouTube's watch page plays its videos this way (H.264 and AAC), in its two-column layout.
    Not there yet: WebM (VP9, Opus) and AV1, encrypted media (EME), text tracks, `audioTracks`/`videoTracks`.
    IndexedDB (W3C Indexed Database API 3.0, `tests/pages/indexeddb.html`, which a reference browser passes too):
    databases and their versions with `upgradeneeded`, `versionchange` and `blocked`, object stores with key paths and
@@ -166,8 +173,9 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    shared with other documents of the same origin.
    Fullscreen (WHATWG Fullscreen, `tests/pages/fullscreen.html`): `requestFullscreen()`, `exitFullscreen()`,
    `fullscreenElement` (retargeted out of shadow trees), `:fullscreen` and the events; the fullscreen element is laid
-   out alone as the top layer over a black backdrop, the window covers its monitor without the tabs and toolbar, and
-   Esc leaves. No user activation is asked for yet. Media Capabilities (`navigator.mediaCapabilities.decodingInfo()`,
+   out alone as the top layer over a black backdrop (the root element, which YouTube's player asks for, keeps the
+   page's own background), the window covers its monitor without the tabs and toolbar, and Esc leaves. YouTube's
+   fullscreen button works. No user activation is asked for yet. Media Capabilities (`navigator.mediaCapabilities.decodingInfo()`,
    answered from what the players and Media Source Extensions take) and User-Agent Client Hints
    (`navigator.userAgentData`, with this browser's own brand) are there too.
    Dedicated workers (HTML 10.2, `tests/pages/workers.html`, which a reference browser passes too): classic and module
@@ -202,11 +210,14 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    origin can be drawn but make the canvas unreadable, as the standard says. `tests/pages/canvas.html` (41 checks,
    compared with a reference browser); Chart.js charts render. Not there yet: conic gradients (drawn in their first
    colour), `filter`, text direction from the element. CSS follows the W3C specifications, as JavaScript follows ECMA-262:
-   `getComputedStyle` returns resolved values (CSSOM), percentage heights are of a containing block whose height does
+   `getComputedStyle` returns resolved values (CSSOM), shorthands such as `margin`, `border`, `border-radius` and `flex`
+   serialized from their longhands, percentage heights are of a containing block whose height does
    not depend on its content (CSS 2 section 10.5), the legacy `-webkit-box` properties map onto flexbox as the
    Compatibility Standard says and `-webkit-line-clamp` shows a vertical `-webkit-box`'s first lines (CSS Overflow 4;
    no ellipsis yet), `max-height` and `min-height` bound a box as CSS 2 section 10.7
-   says, a column flex container of automatic height is as tall as its items' contents (Flexbox 9.9.1), column flex containers shrink their items and flex containers size themselves to their items (Flexbox 9.7
+   says, a column flex container of automatic height is as tall as its items' contents (Flexbox 9.9.1), a stretched flex
+   item is laid out again with its stretched height, so positioned boxes and percentage heights inside follow it
+   (Flexbox 9.4 step 11), column flex containers shrink their items and flex containers size themselves to their items (Flexbox 9.7
    and 9.9), `overflow: auto` boxes scroll with the wheel and `scrollTop`, fixed boxes stay in the viewport, and
    scrolling fires `scroll` events at the element or the document (`tests/pages/layout.html`). Known gaps there:
    margins, paddings and insets read as computed values (a percentage or `auto` is not turned into px), boxes scroll

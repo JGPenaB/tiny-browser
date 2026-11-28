@@ -59,6 +59,15 @@
      item that cannot grow -->
 <div id="autoColumn" style="display: flex; flex-direction: column; width: 100px"><div id="basisZero" style="flex: 1 1; overflow: auto"><div style="height: 50px"></div></div></div>
 <div style="display: flex; flex-direction: column; width: 100px"><div id="basisCap" style="flex: 0 1 30px; overflow: hidden"><div style="height: 50px"></div></div></div>
+<!-- Flexbox 9.4 step 11: a stretched item is laid out again with its stretched height, which is definite: what is
+     positioned from its bottom edge, or sized as a percentage of it, follows that height -->
+<div style="display: flex; height: 60px; width: 200px">
+  <div style="position: relative; flex: 1"><div id="stretchedAbs" style="position: absolute; top: 0; bottom: 0; left: 0; right: 0"><div id="stretchedPct" style="height: 50%"></div></div></div>
+</div>
+<div style="display: flex; width: 200px">
+  <div style="width: 50px"><div style="height: 40px"></div></div>
+  <div style="flex: 1"><div id="pctOfStretched" style="height: 25%"></div></div>
+</div>
 
 <!-- Flexbox 9.9: a container is as wide as its items' contents. A flex-basis counts only as a cap for an item that
      cannot grow and as a floor for one that cannot shrink. -->
@@ -145,6 +154,8 @@
   eq('a column with room to spare shrinks nothing', [heightOf('roomy'), heightOf('roomyItem')].join(), '50,50');
   eq('an auto-height column counts a flex: 1 1 item at its content height', [heightOf('autoColumn'), heightOf('basisZero')].join(), '50,50');
   eq('a flex basis caps an item that cannot grow', heightOf('basisCap'), 30);
+  eq('a stretched item gives its height to positioned boxes and percentage heights inside',
+     [heightOf('stretchedAbs'), heightOf('stretchedPct'), heightOf('pctOfStretched')].join(), '60,30,10');
 
   var widthOf = function (id) { return px($(id).getBoundingClientRect().width); };
   eq('a flex container is as wide as its items need', [widthOf('hug'), widthOf('grower'), widthOf('rigid30'), widthOf('capped20')].join(), '130,80,30,20');

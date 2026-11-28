@@ -177,8 +177,9 @@ struct ScriptHost::Impl {
     std::vector<Timer> timers;
     std::unordered_map<std::string, std::vector<Selector>> selectorCache;
     Store localStore, sessionStore;
-    JSObject *nodeProto = nullptr, *elementProto = nullptr, *documentProto = nullptr, *textProto = nullptr, *eventProto = nullptr,
-             *classListProto = nullptr, *styleProto = nullptr, *computedProto = nullptr, *nodeListProto = nullptr, *storageProto = nullptr;
+    JSObject *nodeProto = nullptr, *elementProto = nullptr, *htmlProto = nullptr, *documentProto = nullptr, *charDataProto = nullptr,
+             *textProto = nullptr, *commentProto = nullptr, *eventProto = nullptr, *classListProto = nullptr, *styleProto = nullptr,
+             *computedProto = nullptr, *nodeListProto = nullptr, *storageProto = nullptr;
     Value currentScript = Value::null();
     uint64_t taskStart = 0;  // when the outermost Entry began
     // The session history entries that belong to this document (HTML 7.4.1), each with its URL and its classic
@@ -274,7 +275,17 @@ struct ScriptHost::Impl {
         std::string name, oldValue, newValue;
         bool hadOld = false, hasNew = false;
     };
-    std::deque<Reaction> reactions;
+    // The custom element reactions stack (4.13.6): each element's own reaction queue; the element queue of each
+    // [CEReactions] operation under way, innermost last, which only that operation's reactions go into; and the
+    // backup element queue, for what happens outside such an operation, which a microtask works through
+    std::unordered_map<Node*, std::deque<Reaction>> reactionQueues;
+    std::vector<std::vector<Node*>> elementQueues;
+    std::vector<Node*> backupQueue;
+    bool backupQueued = false;
+    Value backupQueueFn;
+    // each definition's observedAttributes, by its name: only changes of these become reactions (4.13.6, "enqueue a
+    // custom element callback reaction"), so other changes put no element on a queue
+    std::unordered_map<std::string, std::unordered_set<std::string>> observedAttributes;
     std::unordered_map<Node*, std::vector<std::string>> adopted;  // adoptedStyleSheets of the document node and of shadow roots, as text
     Value ceHook;  // the prelude's function that carries a reaction out; set when the first element is defined
 
@@ -289,9 +300,9 @@ struct ScriptHost::Impl {
         h->ptr = n;
         if (n->type == Node::T::Element) {
             auto tp = tagProtos.find(n->name);
-            h->proto = tp != tagProtos.end() ? tp->second : n->isShadowRoot() ? shadowProto : isFragment(n) ? fragmentProto : elementProto;
+            h->proto = tp != tagProtos.end() ? tp->second : n->isShadowRoot() ? shadowProto : isFragment(n) ? fragmentProto : htmlProto;
         } else
-            h->proto = n->type == Node::T::Document ? documentProto : textProto;
+            h->proto = n->type == Node::T::Document ? documentProto : n->type == Node::T::Comment ? commentProto : textProto;
         wrappers[n] = h;
         return V(h);
     }
@@ -470,25 +481,69 @@ struct ScriptHost::Impl {
                 for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
                 continue;
             }
-            if (n->ceState == 1) reactions.push_back({n, entering ? 0 : 1});
-            else if (entering && n->ceState == 0 && maybeCustom(n)) reactions.push_back({n, 3});
+            if (n->ceState == 1) enqueueReaction({n, entering ? 0 : 1});
+            else if (entering && n->ceState == 0 && maybeCustom(n)) enqueueReaction({n, 3});
             for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
             if (n->shadow) st.push_back(n->shadow.get());  // a shadow tree enters and leaves with its host
         }
     }
-    // Elements are served in the order they were first noted, and each gets everything noted for it at once:
-    // that is how the standard's element queue with a reaction queue per element comes out (4.13.6).
-    void flushReactions() {
-        while (!reactions.empty() && !dead) {
-            Node* n = reactions.front().node;
+    // "Enqueue an element on the appropriate element queue"
+    void enqueueReaction(Reaction r) {
+        Node* n = r.node;
+        reactionQueues[n].push_back(std::move(r));
+        if (!elementQueues.empty()) {
+            elementQueues.back().push_back(n);
+            return;
+        }
+        backupQueue.push_back(n);
+        if (!backupQueued) {
+            backupQueued = true;
+            vm.enqueueJob({3, backupQueueFn, Value::undef(), Value::undef()});
+        }
+    }
+    // "Invoke custom element reactions": each element in turn gets everything in its reaction queue, including
+    // what it is given meanwhile (a queue that is the backup one may also grow while this runs)
+    void invokeReactions(std::vector<Node*>& queue) {
+        for (size_t i = 0; i < queue.size() && !dead; ++i) {
+            Node* n = queue[i];
             for (;;) {
-                auto it = std::find_if(reactions.begin(), reactions.end(), [n](const Reaction& x) { return x.node == n; });
-                if (it == reactions.end() || dead) break;
-                Reaction r = std::move(*it);
-                reactions.erase(it);
+                auto it = reactionQueues.find(n);
+                if (it == reactionQueues.end() || dead) break;
+                if (it->second.empty()) {
+                    reactionQueues.erase(it);
+                    break;
+                }
+                Reaction r = std::move(it->second.front());
+                it->second.pop_front();
                 carryOut(r);
             }
         }
+    }
+    // A [CEReactions] operation: its own element queue while it runs, whose reactions run once it is over, whether
+    // it returns or throws
+    template <class F>
+    void withReactions(F&& operation) {
+        if (!ceHook.isObject()) {
+            operation();
+            return;
+        }
+        elementQueues.emplace_back();
+        auto done = [&] {
+            std::vector<Node*> queue = std::move(elementQueues.back());
+            elementQueues.pop_back();
+            invokeReactions(queue);
+        };
+        try {
+            operation();
+        } catch (JSThrow&) {
+            Value thrown = vm.pending;
+            std::vector<Value> keep{thrown};
+            RootScope roots(vm, keep);
+            done();
+            vm.pending = keep[0];
+            throw;
+        }
+        done();
     }
     void carryOut(const Reaction& r) {
         std::vector<Value> args{Value::i32(r.kind), wrap(r.node)};
@@ -514,7 +569,10 @@ struct ScriptHost::Impl {
         else removeAttr(n, name);
         attrChanged(n, name);
         if (n->name == "img" && (name == "src" || name == "srcset" || name == "data-src")) client.imageSourceChanged(n);
-        if (n->ceState == 1) reactions.push_back(std::move(r));
+        if (n->ceState == 1) {
+            auto observed = observedAttributes.find(n->name);
+            if (observed != observedAttributes.end() && observed->second.count(name)) enqueueReaction(std::move(r));
+        }
     }
 
     void noteSlots(const char* type, Node* target, const std::string* attrName) {
@@ -750,7 +808,7 @@ struct ScriptHost::Impl {
         // as they are made, before anything is taken out (HTML 13.2.6.1, an element for a token of a fragment)
         if (ctx && ceHook.isObject() && !inert)
             eachElementOf(ctx, [&](Node* e) {
-                if (maybeCustom(e)) reactions.push_back({e, 3});
+                if (maybeCustom(e)) enqueueReaction({e, 3});
             });
         clearChildren(el);
         if (ctx) {
@@ -795,7 +853,7 @@ struct ScriptHost::Impl {
         n->attrs = src->attrs;
         n->classes = src->classes;
         Node* raw = adopt(std::move(n));
-        if (ceHook.isObject() && maybeCustom(raw)) reactions.push_back({raw, 3});
+        if (ceHook.isObject() && maybeCustom(raw)) enqueueReaction({raw, 3});
         if (src->content) raw->content = deep ? take(clone(src->content.get(), true)) : fragment();
         if (deep)
             for (auto& k : src->kids) {
@@ -1198,26 +1256,31 @@ void removeAttr(Node* n, const std::string& name) {
 // A DOM operation after which the reactions of custom elements run ([CEReactions], HTML 4.13.6)
 template <NativeFn fn>
 Value ce(CallInfo& ci) {
-    Impl& im = I(ci.vm);
-    if (!im.ceHook.isObject()) return fn(ci);
     std::vector<Value> keep(1);
     RootScope roots(ci.vm, keep);
-    try {
-        keep[0] = fn(ci);
-    } catch (JSThrow&) {
-        keep[0] = ci.vm.pending;
-        im.flushReactions();
-        ci.vm.pending = keep[0];
-        throw;
-    }
-    im.flushReactions();
+    I(ci.vm).withReactions([&] { keep[0] = fn(ci); });
     return keep[0];
+}
+JSFN(processBackupQueue) {  // "process the backup element queue", a microtask
+    Impl& im = I(ci.vm);
+    im.invokeReactions(im.backupQueue);
+    im.backupQueue.clear();
+    im.backupQueued = false;
+    return Value::undef();
 }
 JSFN(ceHookSet) {  // __ceHook(fn): the prelude's function for reactions; from now on they are noted
     I(ci.vm).ceHook = ci.arg(0);
     return Value::undef();
 }
 JSFN(isConstructorFn) { return Value::boolean(ci.vm.isConstructor(ci.arg(0))); }  // __isConstructor(value)
+JSFN(ceObservedFn) {  // __ceObserved(name, attributes): a definition's observed attributes
+    Vm& vm = ci.vm;
+    auto& set = I(vm).observedAttributes[str8(vm, ci.arg(0))];
+    Value list = ci.arg(1);
+    int64_t length = list.isObject() ? (int64_t)vm.toNumber(vm.get(list, "length")) : 0;
+    for (int64_t i = 0; i < length; ++i) set.insert(str8(vm, vm.get(list, PropKey::index((uint32_t)i))));
+    return Value::undef();
+}
 JSFN(ceStateFn) {  // __ceState(element[, state]): reads or sets the custom element state
     Node* n = toNode(ci.arg(0));
     if (!n) return Value::i32(0);
@@ -2141,8 +2204,8 @@ bool styleHookGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
 }
 bool styleHookSet(Vm& vm, JSObject* o, PropKey k, Value v) {
     if (ownsKey(o, k)) return false;
-    setStyleProp(I(vm), (Node*)((JSHost*)o)->ptr, cssName(k.str()->s), v.isNullish() ? "" : str8(vm, v));
-    I(vm).flushReactions();  // an assignment is no call of a native function: the reactions it caused run here
+    // [CEReactions] like the operations: an assignment is no call of a native function, so it gets its own queue here
+    I(vm).withReactions([&] { setStyleProp(I(vm), (Node*)((JSHost*)o)->ptr, cssName(k.str()->s), v.isNullish() ? "" : str8(vm, v)); });
     return true;
 }
 const HostHooks kStyleHooks{styleHookGet, styleHookSet, nullptr, nullptr};
@@ -2195,14 +2258,12 @@ bool dataHookGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
 bool dataHookSet(Vm& vm, JSObject* o, PropKey k, Value v) {
     if (!k.isString()) return false;
     std::string value = str8(vm, v);
-    I(vm).changeAttribute((Node*)((JSHost*)o)->ptr, dataAttr(k), &value);
-    I(vm).flushReactions();
+    I(vm).withReactions([&] { I(vm).changeAttribute((Node*)((JSHost*)o)->ptr, dataAttr(k), &value); });
     return true;
 }
 bool dataHookDel(Vm& vm, JSObject* o, PropKey k) {
     if (!k.isString()) return false;
-    I(vm).changeAttribute((Node*)((JSHost*)o)->ptr, dataAttr(k), nullptr);
-    I(vm).flushReactions();
+    I(vm).withReactions([&] { I(vm).changeAttribute((Node*)((JSHost*)o)->ptr, dataAttr(k), nullptr); });
     return true;
 }
 void dataHookKeys(Vm& vm, JSObject* o, std::vector<PropKey>& out) {
@@ -2262,7 +2323,8 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
         snprintf(buf, sizeof buf, "calc(%g%% + %gpx)", l.v, l.off);
         return buf;
     };
-    auto rgb = [&](const Color& c) {  // rgb(r, g, b), or rgba() when not opaque
+    auto rgb = [&](const Color& given) {  // rgb(r, g, b), or rgba() when not opaque; currentcolor is the element's color
+        const Color& c = given.a < 0 ? s.color : given;
         int r = int(c.r * 255 + .5f), g = int(c.g * 255 + .5f), bl = int(c.b * 255 + .5f);
         if (c.a >= 0.999f) snprintf(buf, sizeof buf, "rgb(%d, %d, %d)", r, g, bl);
         else snprintf(buf, sizeof buf, "rgba(%d, %d, %d, %g)", r, g, bl, c.a < 0 ? 0.0 : (double)c.a);
@@ -2282,7 +2344,38 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
         if (name == std::string("padding-") + sides[i]) return length(s.padding[i], "0px");
         if (name == std::string("border-") + sides[i] + "-width") return number(s.border[i], "px");
         if (name == std::string("border-") + sides[i] + "-color") return rgb(s.borderColor[i]);
+        if (name == std::string("border-") + sides[i] + "-style") return oneOf(s.borderStyle[i], {"none", "solid", "dashed", "dotted", "double", "groove"});
     }
+    // Shorthands (CSSOM 6.7.3): serialized from their longhands, in the shortest form that gives them all back
+    auto fourSides = [&](const std::string& prefix, const std::string& suffix) {
+        std::string v[4];
+        for (int i = 0; i < 4; ++i) v[i] = resolvedValue(n, s, prefix + sides[i] + suffix);
+        if (v[1] != v[3]) return v[0] + " " + v[1] + " " + v[2] + " " + v[3];
+        if (v[0] != v[2]) return v[0] + " " + v[1] + " " + v[2];
+        return v[0] == v[1] ? v[0] : v[0] + " " + v[1];
+    };
+    if (name == "margin" || name == "padding") return fourSides(name + "-", "");
+    if (name == "inset") return fourSides("", "");
+    if (name == "border-width" || name == "border-style" || name == "border-color") return fourSides("border-", name.substr(6));
+    auto borderSide = [&](int i) {
+        std::string side = std::string("border-") + sides[i];
+        return resolvedValue(n, s, side + "-width") + " " + resolvedValue(n, s, side + "-style") + " " + resolvedValue(n, s, side + "-color");
+    };
+    for (int i = 0; i < 4; ++i)
+        if (name == std::string("border-") + sides[i]) return borderSide(i);
+    if (name == "border") {  // only when the four sides are alike
+        std::string top = borderSide(0);
+        for (int i = 1; i < 4; ++i)
+            if (borderSide(i) != top) return {};
+        return top;
+    }
+    // the style keeps one radius for all four corners
+    if (name == "border-radius" || name == "border-top-left-radius" || name == "border-top-right-radius" || name == "border-bottom-right-radius" ||
+        name == "border-bottom-left-radius")
+        return number(s.radius, "px");
+    if (name == "flex") return cssNumber(s.flexGrow) + " " + cssNumber(s.flexShrink) + " " + length(s.flexBasis, "auto");
+    if (name == "flex-basis") return length(s.flexBasis, "auto");
+    if (name == "flex-flow") return resolvedValue(n, s, "flex-direction") + " " + resolvedValue(n, s, "flex-wrap");
     if (name == "width" || name == "height") {
         bool horizontal = name == "width";
         // the property does not apply to an inline box that is not replaced, and without a box there is no used value
@@ -2401,6 +2494,10 @@ const void* targetKey(CallInfo& ci, Node*& node) {
     if (node) return node;
     if (ci.thisv.isNullish() || (ci.thisv.isObject() && ci.thisv.asObject() == ci.vm.global)) return &I(ci.vm);
     illegal(ci, "the right kind of object");
+}
+JSFN(isDomTarget) {
+    Value v = ci.arg(0);
+    return Value::boolean(toNode(v) || (v.isObject() && v.asObject() == ci.vm.global));
 }
 JSFN(addEventListener) {
     Vm& vm = ci.vm;
@@ -3434,6 +3531,7 @@ void ScriptHost::Impl::setup() {
         g.mark(cloneFn);
         g.mark(deliverFn);
         g.mark(slotCheckFn);
+        g.mark(backupQueueFn);
         g.mark(fullscreenHook);
         g.mark(fullscreenGoneFn);
         g.mark(workerHooks);
@@ -3451,7 +3549,9 @@ void ScriptHost::Impl::setup() {
             g.mark(ob->callback);
             for (Value v : ob->records) g.mark(v);
         }
-        for (JSObject* p : {nodeProto, elementProto, documentProto, textProto, eventProto, classListProto, styleProto, computedProto, nodeListProto, storageProto}) g.mark(p);
+        for (JSObject* p : {nodeProto, elementProto, htmlProto, documentProto, charDataProto, textProto, commentProto, eventProto, classListProto, styleProto,
+                            computedProto, nodeListProto, storageProto})
+            g.mark(p);
     });
     JSObject* G = vm.global;
     auto getter = [&](JSObject* o, const char* name, NativeFn get, NativeFn set = nullptr, int data = 0, int data2 = 0) {
@@ -3474,12 +3574,17 @@ void ScriptHost::Impl::setup() {
     };
 
     // ---- EventTarget + Node
-    nodeProto = vm.newObject();
-    for (JSObject* o : {nodeProto, G}) {
-        method(o, "addEventListener", addEventListener, 2);
-        method(o, "removeEventListener", removeEventListener, 2);
-        method(o, "dispatchEvent", dispatchEventFn, 1);
+    // EventTarget's operations for nodes and the window, whose listeners are kept here (the prelude's
+    // EventTarget.prototype methods hand these targets over to them)
+    {
+        JSObject* domEvents = vm.newObject();
+        method(domEvents, "addEventListener", addEventListener, 2);
+        method(domEvents, "removeEventListener", removeEventListener, 2);
+        method(domEvents, "dispatchEvent", dispatchEventFn, 1);
+        method(domEvents, "isTarget", isDomTarget, 1);
+        vm.def(G, "__domEvents", V(domEvents), PF_ALL);
     }
+    nodeProto = vm.newObject();
     getter(nodeProto, "nodeType", nodeType);
     getter(nodeProto, "nodeName", nodeName);
     getter(nodeProto, "nodeValue", nodeValueGet, nodeValueSet);
@@ -3511,9 +3616,9 @@ void ScriptHost::Impl::setup() {
     method(nodeProto, "getElementById", getElementById, 1);
     method(nodeProto, "getElementsByTagName", getElementsByTagName, 1);
     method(nodeProto, "getElementsByClassName", getElementsByClassName, 1);
-    const char* consts[] = {"ELEMENT_NODE", "TEXT_NODE", "COMMENT_NODE", "DOCUMENT_NODE", "DOCUMENT_FRAGMENT_NODE"};
-    int constVals[] = {1, 3, 8, 9, 11};
-    for (int i = 0; i < 5; ++i) vm.def(nodeProto, consts[i], Value::i32(constVals[i]), 0);
+    const char* consts[] = {"ELEMENT_NODE", "ATTRIBUTE_NODE", "TEXT_NODE", "CDATA_SECTION_NODE", "ENTITY_REFERENCE_NODE", "ENTITY_NODE",
+                            "PROCESSING_INSTRUCTION_NODE", "COMMENT_NODE", "DOCUMENT_NODE", "DOCUMENT_TYPE_NODE", "DOCUMENT_FRAGMENT_NODE", "NOTATION_NODE"};
+    for (int i = 0; i < 12; ++i) vm.def(nodeProto, consts[i], Value::i32(i + 1), PF_E);
 
     nodeListProto = vm.newObject(vm.arrayProto);
     method(nodeListProto, "item", nodeListItem, 1);
@@ -3532,7 +3637,6 @@ void ScriptHost::Impl::setup() {
     getter(elementProto, "attributes", attributesGet);
     getter(elementProto, "innerHTML", innerHTMLGet, ce<innerHTMLSet>);
     getter(elementProto, "outerHTML", outerHTMLGet, ce<outerHTMLSet>);
-    getter(elementProto, "innerText", textContentGet, ce<textContentSet>);
     method(elementProto, "insertAdjacentHTML", ce<insertAdjacent>, 2, 0);
     method(elementProto, "insertAdjacentElement", ce<insertAdjacent>, 2, 1);
     method(elementProto, "insertAdjacentText", ce<insertAdjacent>, 2, 2);
@@ -3547,15 +3651,23 @@ void ScriptHost::Impl::setup() {
     } metrics[] = {{"offsetWidth", 0, 0}, {"offsetHeight", 1, 0}, {"offsetLeft", 2, 0}, {"offsetTop", 3, 0}, {"clientWidth", 0, 0},
                    {"clientHeight", 1, 1}, {"scrollWidth", 0, 0}, {"scrollHeight", 5, 0}, {"clientLeft", 4, 0}, {"clientTop", 4, 0},
                    {"scrollLeft", 4, 0}};
-    for (auto& m : metrics) getter(elementProto, m.name, metric, m.which == 4 ? noopFn : nullptr, m.which, m.root);
-    getter(elementProto, "offsetParent", offsetParent);
+    // CSSOM View: the client and scroll metrics are Element's, the offset ones HTMLElement's
+    htmlProto = vm.newObject(elementProto);
+    for (auto& m : metrics)
+        getter(std::string(m.name).rfind("offset", 0) == 0 ? htmlProto : elementProto, m.name, metric, m.which == 4 ? noopFn : nullptr, m.which, m.root);
+    getter(htmlProto, "offsetParent", offsetParent);
     method(elementProto, "scrollIntoView", scrollIntoView, 0);
-    method(elementProto, "focus", elementFocus, 0);
-    method(elementProto, "blur", elementBlur, 0);
-    method(elementProto, "click", elementClick, 0);
     getter(elementProto, "classList", classListGet);
-    getter(elementProto, "style", styleGet, ce<styleSet>);
-    getter(elementProto, "dataset", datasetGet);
+    getter(htmlProto, "innerText", textContentGet, ce<textContentSet>);
+    method(htmlProto, "click", elementClick, 0);
+    // HTMLOrSVGElement and ElementCSSInlineStyle, which SVGElement has too (below)
+    auto htmlOrSvg = [&](JSObject* proto) {
+        method(proto, "focus", elementFocus, 0);
+        method(proto, "blur", elementBlur, 0);
+        getter(proto, "style", styleGet, ce<styleSet>);
+        getter(proto, "dataset", datasetGet);
+    };
+    htmlOrSvg(htmlProto);
     struct RP {
         const char* prop;
         const char* attr;
@@ -3570,9 +3682,11 @@ void ScriptHost::Impl::setup() {
             vm.defineAccessor(proto, PropKey::of(vm.atom(r.prop)), V(g), V(s), PF_C | PF_E);
         }
     };
-    reflect(elementProto, {{"id", "id", 0}, {"className", "class", 0}, {"title", "title", 0}, {"lang", "lang", 0}, {"dir", "dir", 0},
-                           {"hidden", "hidden", 1}, {"tabIndex", "tabindex", 3}, {"draggable", "draggable", 1}, {"slot", "slot", 0},
-                           {"role", "role", 0}, {"nonce", "nonce", 0}, {"accessKey", "accesskey", 0}});
+    reflect(elementProto, {{"id", "id", 0}, {"className", "class", 0}, {"slot", "slot", 0}, {"role", "role", 0}});
+    reflect(htmlProto, {{"title", "title", 0}, {"lang", "lang", 0}, {"dir", "dir", 0}, {"hidden", "hidden", 1}, {"draggable", "draggable", 1},
+                        {"accessKey", "accesskey", 0}, {"inputMode", "inputmode", 0}, {"enterKeyHint", "enterkeyhint", 0}});
+    auto htmlOrSvgReflected = [&](JSObject* proto) { reflect(proto, {{"tabIndex", "tabindex", 3}, {"nonce", "nonce", 0}, {"autofocus", "autofocus", 1}}); };
+    htmlOrSvgReflected(htmlProto);
 
     classListProto = vm.newObject();
     const char* clOps[] = {"add", "remove", "toggle", "contains", "replace"};
@@ -3594,7 +3708,9 @@ void ScriptHost::Impl::setup() {
 
     // ---- Document and text nodes
     documentProto = vm.newObject(nodeProto);
-    textProto = vm.newObject(nodeProto);
+    charDataProto = vm.newObject(nodeProto);
+    textProto = vm.newObject(charDataProto);
+    commentProto = vm.newObject(charDataProto);
     getter(documentProto, "documentElement", docElementGet, nullptr, 0);
     getter(documentProto, "head", docElementGet, nullptr, 1);
     getter(documentProto, "body", docElementGet, nullptr, 2);
@@ -3690,8 +3806,8 @@ void ScriptHost::Impl::setup() {
     struct {
         const char* name;
         JSObject* proto;
-    } ctors[] = {{"Node", nodeProto}, {"Element", elementProto}, {"HTMLElement", elementProto}, {"Document", documentProto},
-                 {"HTMLDocument", documentProto}, {"Text", textProto}, {"Comment", textProto}, {"CharacterData", textProto},
+    } ctors[] = {{"Node", nodeProto}, {"Element", elementProto}, {"HTMLElement", htmlProto}, {"Document", documentProto},
+                 {"HTMLDocument", documentProto}, {"CharacterData", charDataProto}, {"Text", textProto}, {"Comment", commentProto},
                  {"DocumentFragment", fragmentProto}, {"NodeList", nodeListProto}, {"HTMLCollection", nodeListProto}};
     for (auto& c : ctors) {
         std::string n = c.name;
@@ -3699,18 +3815,27 @@ void ScriptHost::Impl::setup() {
         JSNative* made = makeCtor(vm, c.name, n == "HTMLElement" ? htmlElementCtor : nodeKind >= 0 ? nodeCtor : illegalCtor, 0, c.proto);
         if (nodeKind >= 0) made->data = Value::i32(nodeKind);
         if (std::string(c.name) != "Node") continue;
-        for (int i = 0; i < 5; ++i) vm.def(made, consts[i], Value::i32(constVals[i]), 0);
-        const char* positions[] = {"DOCUMENT_POSITION_DISCONNECTED", "DOCUMENT_POSITION_PRECEDING", "DOCUMENT_POSITION_FOLLOWING", "DOCUMENT_POSITION_CONTAINS", "DOCUMENT_POSITION_CONTAINED_BY"};
-        int bits[] = {1, 2, 4, 8, 16};
-        for (int i = 0; i < 5; ++i) {
-            vm.def(made, positions[i], Value::i32(bits[i]), 0);
-            vm.def(nodeProto, positions[i], Value::i32(bits[i]), 0);
+        for (int i = 0; i < 12; ++i) vm.def(made, consts[i], Value::i32(i + 1), PF_E);
+        const char* positions[] = {"DOCUMENT_POSITION_DISCONNECTED", "DOCUMENT_POSITION_PRECEDING", "DOCUMENT_POSITION_FOLLOWING",
+                                   "DOCUMENT_POSITION_CONTAINS", "DOCUMENT_POSITION_CONTAINED_BY", "DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC"};
+        for (int i = 0; i < 6; ++i) {
+            vm.def(made, positions[i], Value::i32(1 << i), PF_E);
+            vm.def(nodeProto, positions[i], Value::i32(1 << i), PF_E);
         }
     }
-    getter(textProto, "data", nodeValueGet, nodeValueSet);
+    // WebIDL 3.7.1: an interface object's [[Prototype]] is the interface object it inherits from (Node's,
+    // EventTarget, comes from the prelude)
+    auto inherit = [&](const char* name) {
+        Value c = vm.get(V(G), name);
+        JSObject* parent = c.isObject() ? vm.get(c, "prototype").asObject()->proto : nullptr;
+        Value pc = parent ? vm.get(V(parent), "constructor") : Value::undef();
+        if (pc.isObject()) c.asObject()->proto = pc.asObject();
+    };
+    for (const char* n : {"Element", "HTMLElement", "Document", "CharacterData", "Text", "Comment", "DocumentFragment"}) inherit(n);
+    getter(charDataProto, "data", nodeValueGet, nodeValueSet);
     auto iface = [&](const char* name, JSObject* parent, const std::vector<const char*>& tags, std::initializer_list<RP> props) {
         JSObject* proto = vm.newObject(parent);
-        makeCtor(vm, name, illegalCtor, 0, proto);
+        makeCtor(vm, name, illegalCtor, 0, proto)->proto = vm.get(V(parent), "constructor").asObject();
         for (const char* t : tags) tagProtos[t] = proto;
         reflect(proto, props);
         return proto;
@@ -3720,43 +3845,43 @@ void ScriptHost::Impl::setup() {
         getter(proto, "form", formGet);
         if (checkable) getter(proto, "checked", checkedGet, ce<checkedSet>);
     };
-    iface("HTMLAnchorElement", elementProto, {"a"}, {{"href", "href", 2}, {"target", "target", 0}, {"rel", "rel", 0}, {"download", "download", 0}, {"hreflang", "hreflang", 0}, {"type", "type", 0}, {"referrerPolicy", "referrerpolicy", 0}, {"name", "name", 0}});
-    iface("HTMLAreaElement", elementProto, {"area"}, {{"href", "href", 2}, {"target", "target", 0}, {"alt", "alt", 0}});
-    iface("HTMLImageElement", elementProto, {"img"}, {{"src", "src", 2}, {"alt", "alt", 0}, {"width", "width", 3}, {"height", "height", 3}, {"srcset", "srcset", 0}, {"sizes", "sizes", 0}, {"loading", "loading", 0}, {"decoding", "decoding", 0}, {"crossOrigin", "crossorigin", 0}, {"referrerPolicy", "referrerpolicy", 0}, {"useMap", "usemap", 0}, {"name", "name", 0}});
-    iface("HTMLScriptElement", elementProto, {"script"}, {{"src", "src", 2}, {"type", "type", 0}, {"async", "async", 1}, {"defer", "defer", 1}, {"charset", "charset", 0}, {"crossOrigin", "crossorigin", 0}, {"integrity", "integrity", 0}, {"noModule", "nomodule", 1}, {"referrerPolicy", "referrerpolicy", 0}, {"htmlFor", "for", 0}, {"event", "event", 0}});
-    iface("HTMLLinkElement", elementProto, {"link"}, {{"href", "href", 2}, {"rel", "rel", 0}, {"media", "media", 0}, {"type", "type", 0}, {"as", "as", 0}, {"crossOrigin", "crossorigin", 0}, {"integrity", "integrity", 0}, {"sizes", "sizes", 0}, {"disabled", "disabled", 1}, {"hreflang", "hreflang", 0}, {"referrerPolicy", "referrerpolicy", 0}});
-    iface("HTMLMetaElement", elementProto, {"meta"}, {{"name", "name", 0}, {"content", "content", 0}, {"httpEquiv", "http-equiv", 0}, {"charset", "charset", 0}});
-    iface("HTMLStyleElement", elementProto, {"style"}, {{"media", "media", 0}, {"type", "type", 0}, {"disabled", "disabled", 1}});
-    iface("HTMLBaseElement", elementProto, {"base"}, {{"href", "href", 2}, {"target", "target", 0}});
-    control(iface("HTMLInputElement", elementProto, {"input"}, {{"type", "type", 0}, {"name", "name", 0}, {"placeholder", "placeholder", 0}, {"disabled", "disabled", 1}, {"required", "required", 1}, {"readOnly", "readonly", 1}, {"maxLength", "maxlength", 3}, {"minLength", "minlength", 3}, {"size", "size", 3}, {"multiple", "multiple", 1}, {"autofocus", "autofocus", 1}, {"min", "min", 0}, {"max", "max", 0}, {"step", "step", 0}, {"pattern", "pattern", 0}, {"accept", "accept", 0}, {"autocomplete", "autocomplete", 0}, {"alt", "alt", 0}, {"src", "src", 2}, {"defaultValue", "value", 0}, {"defaultChecked", "checked", 1}, {"inputMode", "inputmode", 0}}), true);
-    control(iface("HTMLTextAreaElement", elementProto, {"textarea"}, {{"name", "name", 0}, {"placeholder", "placeholder", 0}, {"disabled", "disabled", 1}, {"required", "required", 1}, {"readOnly", "readonly", 1}, {"rows", "rows", 3}, {"cols", "cols", 3}, {"maxLength", "maxlength", 3}, {"wrap", "wrap", 0}, {"autofocus", "autofocus", 1}, {"autocomplete", "autocomplete", 0}}), false);
-    control(iface("HTMLSelectElement", elementProto, {"select"}, {{"name", "name", 0}, {"disabled", "disabled", 1}, {"required", "required", 1}, {"multiple", "multiple", 1}, {"size", "size", 3}, {"autofocus", "autofocus", 1}, {"autocomplete", "autocomplete", 0}}), false);
-    control(iface("HTMLOptionElement", elementProto, {"option"}, {{"selected", "selected", 1}, {"defaultSelected", "selected", 1}, {"disabled", "disabled", 1}, {"label", "label", 0}}), false);
-    control(iface("HTMLButtonElement", elementProto, {"button"}, {{"type", "type", 0}, {"name", "name", 0}, {"disabled", "disabled", 1}, {"autofocus", "autofocus", 1}, {"formAction", "formaction", 2}, {"formMethod", "formmethod", 0}}), false);
-    JSObject* formProto = iface("HTMLFormElement", elementProto, {"form"}, {{"action", "action", 2}, {"method", "method", 0}, {"enctype", "enctype", 0}, {"encoding", "enctype", 0}, {"target", "target", 0}, {"name", "name", 0}, {"noValidate", "novalidate", 1}, {"acceptCharset", "accept-charset", 0}, {"autocomplete", "autocomplete", 0}});
+    iface("HTMLAnchorElement", htmlProto, {"a"}, {{"href", "href", 2}, {"target", "target", 0}, {"rel", "rel", 0}, {"download", "download", 0}, {"hreflang", "hreflang", 0}, {"type", "type", 0}, {"referrerPolicy", "referrerpolicy", 0}, {"name", "name", 0}});
+    iface("HTMLAreaElement", htmlProto, {"area"}, {{"href", "href", 2}, {"target", "target", 0}, {"alt", "alt", 0}});
+    iface("HTMLImageElement", htmlProto, {"img"}, {{"src", "src", 2}, {"alt", "alt", 0}, {"width", "width", 3}, {"height", "height", 3}, {"srcset", "srcset", 0}, {"sizes", "sizes", 0}, {"loading", "loading", 0}, {"decoding", "decoding", 0}, {"crossOrigin", "crossorigin", 0}, {"referrerPolicy", "referrerpolicy", 0}, {"useMap", "usemap", 0}, {"name", "name", 0}});
+    iface("HTMLScriptElement", htmlProto, {"script"}, {{"src", "src", 2}, {"type", "type", 0}, {"async", "async", 1}, {"defer", "defer", 1}, {"charset", "charset", 0}, {"crossOrigin", "crossorigin", 0}, {"integrity", "integrity", 0}, {"noModule", "nomodule", 1}, {"referrerPolicy", "referrerpolicy", 0}, {"htmlFor", "for", 0}, {"event", "event", 0}});
+    iface("HTMLLinkElement", htmlProto, {"link"}, {{"href", "href", 2}, {"rel", "rel", 0}, {"media", "media", 0}, {"type", "type", 0}, {"as", "as", 0}, {"crossOrigin", "crossorigin", 0}, {"integrity", "integrity", 0}, {"sizes", "sizes", 0}, {"disabled", "disabled", 1}, {"hreflang", "hreflang", 0}, {"referrerPolicy", "referrerpolicy", 0}});
+    iface("HTMLMetaElement", htmlProto, {"meta"}, {{"name", "name", 0}, {"content", "content", 0}, {"httpEquiv", "http-equiv", 0}, {"charset", "charset", 0}});
+    iface("HTMLStyleElement", htmlProto, {"style"}, {{"media", "media", 0}, {"type", "type", 0}, {"disabled", "disabled", 1}});
+    iface("HTMLBaseElement", htmlProto, {"base"}, {{"href", "href", 2}, {"target", "target", 0}});
+    control(iface("HTMLInputElement", htmlProto, {"input"}, {{"type", "type", 0}, {"name", "name", 0}, {"placeholder", "placeholder", 0}, {"disabled", "disabled", 1}, {"required", "required", 1}, {"readOnly", "readonly", 1}, {"maxLength", "maxlength", 3}, {"minLength", "minlength", 3}, {"size", "size", 3}, {"multiple", "multiple", 1}, {"min", "min", 0}, {"max", "max", 0}, {"step", "step", 0}, {"pattern", "pattern", 0}, {"accept", "accept", 0}, {"autocomplete", "autocomplete", 0}, {"alt", "alt", 0}, {"src", "src", 2}, {"defaultValue", "value", 0}, {"defaultChecked", "checked", 1}}), true);
+    control(iface("HTMLTextAreaElement", htmlProto, {"textarea"}, {{"name", "name", 0}, {"placeholder", "placeholder", 0}, {"disabled", "disabled", 1}, {"required", "required", 1}, {"readOnly", "readonly", 1}, {"rows", "rows", 3}, {"cols", "cols", 3}, {"maxLength", "maxlength", 3}, {"wrap", "wrap", 0}, {"autocomplete", "autocomplete", 0}}), false);
+    control(iface("HTMLSelectElement", htmlProto, {"select"}, {{"name", "name", 0}, {"disabled", "disabled", 1}, {"required", "required", 1}, {"multiple", "multiple", 1}, {"size", "size", 3}, {"autocomplete", "autocomplete", 0}}), false);
+    control(iface("HTMLOptionElement", htmlProto, {"option"}, {{"selected", "selected", 1}, {"defaultSelected", "selected", 1}, {"disabled", "disabled", 1}, {"label", "label", 0}}), false);
+    control(iface("HTMLButtonElement", htmlProto, {"button"}, {{"type", "type", 0}, {"name", "name", 0}, {"disabled", "disabled", 1}, {"formAction", "formaction", 2}, {"formMethod", "formmethod", 0}}), false);
+    JSObject* formProto = iface("HTMLFormElement", htmlProto, {"form"}, {{"action", "action", 2}, {"method", "method", 0}, {"enctype", "enctype", 0}, {"encoding", "enctype", 0}, {"target", "target", 0}, {"name", "name", 0}, {"noValidate", "novalidate", 1}, {"acceptCharset", "accept-charset", 0}, {"autocomplete", "autocomplete", 0}});
     method(formProto, "submit", formSubmit, 0, 0);
     method(formProto, "requestSubmit", formSubmit, 0, 1);
-    iface("HTMLLabelElement", elementProto, {"label"}, {{"htmlFor", "for", 0}});
-    iface("HTMLFieldSetElement", elementProto, {"fieldset"}, {{"name", "name", 0}, {"disabled", "disabled", 1}});
-    iface("HTMLIFrameElement", elementProto, {"iframe", "frame"}, {{"src", "src", 2}, {"name", "name", 0}, {"width", "width", 0}, {"height", "height", 0}, {"allow", "allow", 0}, {"sandbox", "sandbox", 0}, {"srcdoc", "srcdoc", 0}, {"loading", "loading", 0}, {"referrerPolicy", "referrerpolicy", 0}, {"allowFullscreen", "allowfullscreen", 1}, {"frameBorder", "frameborder", 0}, {"scrolling", "scrolling", 0}});
-    iface("HTMLCanvasElement", elementProto, {"canvas"}, {{"width", "width", 3}, {"height", "height", 3}});
-    JSObject* media = iface("HTMLMediaElement", elementProto, {}, {{"src", "src", 2}, {"controls", "controls", 1}, {"autoplay", "autoplay", 1}, {"loop", "loop", 1}, {"muted", "muted", 1}, {"defaultMuted", "muted", 1}, {"preload", "preload", 0}, {"crossOrigin", "crossorigin", 0}});
+    iface("HTMLLabelElement", htmlProto, {"label"}, {{"htmlFor", "for", 0}});
+    iface("HTMLFieldSetElement", htmlProto, {"fieldset"}, {{"name", "name", 0}, {"disabled", "disabled", 1}});
+    iface("HTMLIFrameElement", htmlProto, {"iframe", "frame"}, {{"src", "src", 2}, {"name", "name", 0}, {"width", "width", 0}, {"height", "height", 0}, {"allow", "allow", 0}, {"sandbox", "sandbox", 0}, {"srcdoc", "srcdoc", 0}, {"loading", "loading", 0}, {"referrerPolicy", "referrerpolicy", 0}, {"allowFullscreen", "allowfullscreen", 1}, {"frameBorder", "frameborder", 0}, {"scrolling", "scrolling", 0}});
+    iface("HTMLCanvasElement", htmlProto, {"canvas"}, {{"width", "width", 3}, {"height", "height", 3}});
+    JSObject* media = iface("HTMLMediaElement", htmlProto, {}, {{"src", "src", 2}, {"controls", "controls", 1}, {"autoplay", "autoplay", 1}, {"loop", "loop", 1}, {"muted", "muted", 1}, {"defaultMuted", "muted", 1}, {"preload", "preload", 0}, {"crossOrigin", "crossorigin", 0}});
     iface("HTMLVideoElement", media, {"video"}, {{"poster", "poster", 2}, {"width", "width", 3}, {"height", "height", 3}, {"playsInline", "playsinline", 1}});
     iface("HTMLAudioElement", media, {"audio"}, {});
-    iface("HTMLSourceElement", elementProto, {"source"}, {{"src", "src", 2}, {"type", "type", 0}, {"srcset", "srcset", 0}, {"sizes", "sizes", 0}, {"media", "media", 0}});
-    iface("HTMLTrackElement", elementProto, {"track"}, {{"src", "src", 2}, {"kind", "kind", 0}, {"srclang", "srclang", 0}, {"label", "label", 0}, {"default", "default", 1}});
-    iface("HTMLEmbedElement", elementProto, {"embed"}, {{"src", "src", 2}, {"type", "type", 0}, {"width", "width", 0}, {"height", "height", 0}});
-    iface("HTMLObjectElement", elementProto, {"object"}, {{"data", "data", 2}, {"type", "type", 0}, {"name", "name", 0}, {"width", "width", 0}, {"height", "height", 0}});
-    iface("HTMLTableCellElement", elementProto, {"td", "th"}, {{"colSpan", "colspan", 3}, {"rowSpan", "rowspan", 3}, {"headers", "headers", 0}, {"scope", "scope", 0}});
-    iface("HTMLDetailsElement", elementProto, {"details"}, {{"open", "open", 1}});
-    iface("HTMLDialogElement", elementProto, {"dialog"}, {{"open", "open", 1}});
-    iface("HTMLOListElement", elementProto, {"ol"}, {{"start", "start", 3}, {"reversed", "reversed", 1}, {"type", "type", 0}});
-    iface("HTMLLIElement", elementProto, {"li"}, {{"value", "value", 3}});
-    iface("HTMLProgressElement", elementProto, {"progress", "meter"}, {{"value", "value", 3}, {"max", "max", 3}});
-    iface("HTMLSlotElement", elementProto, {"slot"}, {{"name", "name", 0}});
-    iface("HTMLTimeElement", elementProto, {"time"}, {{"dateTime", "datetime", 0}});
-    iface("HTMLDataElement", elementProto, {"data"}, {{"value", "value", 0}});
-    iface("HTMLQuoteElement", elementProto, {"blockquote", "q"}, {{"cite", "cite", 2}});
+    iface("HTMLSourceElement", htmlProto, {"source"}, {{"src", "src", 2}, {"type", "type", 0}, {"srcset", "srcset", 0}, {"sizes", "sizes", 0}, {"media", "media", 0}});
+    iface("HTMLTrackElement", htmlProto, {"track"}, {{"src", "src", 2}, {"kind", "kind", 0}, {"srclang", "srclang", 0}, {"label", "label", 0}, {"default", "default", 1}});
+    iface("HTMLEmbedElement", htmlProto, {"embed"}, {{"src", "src", 2}, {"type", "type", 0}, {"width", "width", 0}, {"height", "height", 0}});
+    iface("HTMLObjectElement", htmlProto, {"object"}, {{"data", "data", 2}, {"type", "type", 0}, {"name", "name", 0}, {"width", "width", 0}, {"height", "height", 0}});
+    iface("HTMLTableCellElement", htmlProto, {"td", "th"}, {{"colSpan", "colspan", 3}, {"rowSpan", "rowspan", 3}, {"headers", "headers", 0}, {"scope", "scope", 0}});
+    iface("HTMLDetailsElement", htmlProto, {"details"}, {{"open", "open", 1}});
+    iface("HTMLDialogElement", htmlProto, {"dialog"}, {{"open", "open", 1}});
+    iface("HTMLOListElement", htmlProto, {"ol"}, {{"start", "start", 3}, {"reversed", "reversed", 1}, {"type", "type", 0}});
+    iface("HTMLLIElement", htmlProto, {"li"}, {{"value", "value", 3}});
+    iface("HTMLProgressElement", htmlProto, {"progress", "meter"}, {{"value", "value", 3}, {"max", "max", 3}});
+    iface("HTMLSlotElement", htmlProto, {"slot"}, {{"name", "name", 0}});
+    iface("HTMLTimeElement", htmlProto, {"time"}, {{"dateTime", "datetime", 0}});
+    iface("HTMLDataElement", htmlProto, {"data"}, {{"value", "value", 0}});
+    iface("HTMLQuoteElement", htmlProto, {"blockquote", "q"}, {{"cite", "cite", 2}});
     struct {
         const char* name;
         std::vector<const char*> tags;
@@ -3769,7 +3894,7 @@ void ScriptHost::Impl::setup() {
         {"HTMLPictureElement", {"picture"}}, {"HTMLDataListElement", {"datalist"}}, {"HTMLLegendElement", {"legend"}},
         {"HTMLOptGroupElement", {"optgroup"}}, {"HTMLMenuElement", {"menu"}}, {"HTMLUnknownElement", {}},
     };
-    for (auto& pl : plain) iface(pl.name, elementProto, pl.tags, {});
+    for (auto& pl : plain) iface(pl.name, htmlProto, pl.tags, {});
     getter(tagProtos["template"], "content", templateContent);
     getter(tagProtos["img"], "naturalWidth", imageInfo, nullptr, 0);
     getter(tagProtos["img"], "naturalHeight", imageInfo, nullptr, 1);
@@ -3777,6 +3902,8 @@ void ScriptHost::Impl::setup() {
     method(tagProtos["slot"], "assignedNodes", slotAssigned, 0, 0);
     method(tagProtos["slot"], "assignedElements", slotAssigned, 0, 1);
     JSObject* svg = iface("SVGElement", elementProto, {"svg", "g", "path", "circle", "rect", "line", "polyline", "polygon", "ellipse", "text", "tspan", "use", "defs", "symbol", "clippath", "lineargradient", "radialgradient", "stop", "mask", "pattern", "image", "foreignobject"}, {});
+    htmlOrSvg(svg);
+    htmlOrSvgReflected(svg);
     for (const char* n : {"SVGSVGElement", "SVGGraphicsElement", "SVGPathElement"}) {
         JSNative* c = vm.newNative(illegalCtor, n, 0);
         c->oflags |= OF_CTOR;
@@ -3785,7 +3912,6 @@ void ScriptHost::Impl::setup() {
     }
     makeCtor(vm, "DOMTokenList", illegalCtor, 0, classListProto);
     makeCtor(vm, "CSSStyleDeclaration", illegalCtor, 0, styleProto);
-    vm.def(elementProto, "constructor", vm.get(V(G), "HTMLElement"));
     observerProto = vm.newObject();
     makeCtor(vm, "MutationObserver", mutationObserverCtor, 1, observerProto);
     vm.def(G, "WebKitMutationObserver", vm.get(V(G), "MutationObserver"));
@@ -3794,6 +3920,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(observerProto, "takeRecords", mutationTakeRecords, 0);
     deliverFn = V(vm.newNative(deliverMutations, "deliverMutations", 0));
     slotCheckFn = V(vm.newNative(checkSlots, "checkSlots", 0));
+    backupQueueFn = V(vm.newNative(processBackupQueue, "processBackupQueue", 0));
     fullscreenGoneFn = V(vm.newNative(fullscreenGone, "fullscreenGone", 0));
     vm.defFn(G, "__fullscreen", fullscreenSet, 1);
     vm.defFn(G, "__fullscreenHook", fullscreenHookSet, 1);
@@ -3844,7 +3971,7 @@ void ScriptHost::Impl::setup() {
             "onanimationcancel", "ontransitionrun", "ontransitionstart", "ontransitionend", "ontransitioncancel",
             "onpointerdown", "onpointerup", "onpointermove", "onpointerover", "onpointerout", "onpointerenter",
             "onpointerleave", "onpointercancel", "ongotpointercapture", "onlostpointercapture", "onselectstart",
-            "onselectionchange", "onfullscreenchange", "onfullscreenerror"};
+            "onselectionchange"};
         static const char* const window[] = {"onafterprint", "onbeforeprint", "onbeforeunload", "onhashchange",
                                              "onlanguagechange", "onmessage", "onmessageerror", "onoffline", "ononline",
                                              "onpagehide", "onpagereveal", "onpageshow", "onpageswap", "onpopstate",
@@ -3855,9 +3982,14 @@ void ScriptHost::Impl::setup() {
                               PF_C | PF_E);
         };
         for (const char* n : global) {
-            handler(elementProto, n);
+            handler(htmlProto, n);
+            handler(svg, n);
             handler(documentProto, n);
             handler(G, n);
+        }
+        for (const char* n : {"onfullscreenchange", "onfullscreenerror"}) {
+            handler(elementProto, n);
+            handler(documentProto, n);
         }
         for (const char* n : window) handler(G, n);
         handler(documentProto, "onreadystatechange");
@@ -4003,20 +4135,24 @@ void ScriptHost::Impl::setup() {
     // What only nodes with children have (DOM 4.2.6 ParentNode, and the lookups of documents and elements) was
     // registered on Node.prototype above. Text and comment nodes must not have it: pages tell the kinds of node
     // apart by asking for querySelectorAll.
+    enum { OnElement = 1, OnDocument = 2, OnFragment = 4, OnCharData = 8, Parent = OnElement | OnDocument | OnFragment, Child = OnElement | OnCharData };
     struct {
         const char* name;
-        bool onElement, onDocument, onFragment;
-    } parentOnly[] = {{"querySelector", true, true, true},       {"querySelectorAll", true, true, true},     {"children", true, true, true},
-                      {"childElementCount", true, true, true},   {"firstElementChild", true, true, true},    {"lastElementChild", true, true, true},
-                      {"append", true, true, true},              {"prepend", true, true, true},              {"replaceChildren", true, true, true},
-                      {"getElementById", false, true, true},     {"getElementsByTagName", true, true, false}, {"getElementsByClassName", true, true, false}};
-    for (auto& m : parentOnly) {
+        int on;
+    } notOnNode[] = {{"querySelector", Parent},         {"querySelectorAll", Parent},     {"children", Parent},
+                     {"childElementCount", Parent},     {"firstElementChild", Parent},    {"lastElementChild", Parent},
+                     {"append", Parent},                {"prepend", Parent},              {"replaceChildren", Parent},
+                     {"getElementById", OnDocument | OnFragment}, {"getElementsByTagName", OnElement | OnDocument},
+                     {"getElementsByClassName", OnElement | OnDocument}, {"before", Child}, {"after", Child}, {"replaceWith", Child},
+                     {"remove", Child}, {"nextElementSibling", Child}, {"previousElementSibling", Child}};
+    for (auto& m : notOnNode) {
         PropKey key = PropKey::of(vm.atom(m.name));
         PropDesc d;
         if (!vm.getOwnDesc(nodeProto, key, d)) continue;
-        if (m.onElement) vm.defineOwnDesc(elementProto, key, d);
-        if (m.onDocument) vm.defineOwnDesc(documentProto, key, d);
-        if (m.onFragment) vm.defineOwnDesc(fragmentProto, key, d);
+        if (m.on & OnElement) vm.defineOwnDesc(elementProto, key, d);
+        if (m.on & OnDocument) vm.defineOwnDesc(documentProto, key, d);
+        if (m.on & OnFragment) vm.defineOwnDesc(fragmentProto, key, d);
+        if (m.on & OnCharData) vm.defineOwnDesc(charDataProto, key, d);
         vm.del(nodeProto, key);
     }
     vm.def(vm.get(V(G), "PerformanceObserver").asObject(), "supportedEntryTypes", V(vm.newArray()), PF_E);
@@ -4029,6 +4165,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__reportError", reportErrorFn, 1);
     vm.defFn(G, "__ceHook", ceHookSet, 1);
     vm.defFn(G, "__ceState", ceStateFn, 2);
+    vm.defFn(G, "__ceObserved", ceObservedFn, 2);
     vm.defFn(G, "__upgradeCandidates", upgradeCandidatesFn, 2);
     vm.defFn(G, "__isConstructor", isConstructorFn, 1);
     vm.defFn(G, "__scrollTop", scrollTopFn, 2);

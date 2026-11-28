@@ -1732,7 +1732,7 @@ void Vm::setupGlobals() {
         JSNative* c = makeCtor(vm, kErrorNames[i], errorCtor, i == 7 ? 2 : 1, proto);
         c->data = Value::i32(i);
         c->data2 = V(proto);
-        if (i == 0) errorC = c;
+        if (i == 0) errorConstructor = errorC = c;
         else c->proto = errorC;
         def(proto, "name", strv(kErrorNames[i]));
         def(proto, "message", V(a.empty));

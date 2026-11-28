@@ -131,6 +131,9 @@
   eq('resolved: border-box size', resolved('resolved', 'boxSizing width height maxWidth minHeight'), 'border-box 100px 30px 300px 12px');
   eq('resolved: content-box size', resolved('padded', 'width paddingLeft borderLeftWidth'), '80px 5px 3px');
   eq('resolved: edges', resolved('resolved', 'marginTop marginBottom marginLeft paddingTop paddingRight borderTopWidth borderTopColor'), '1px 3px 7px 4px 6px 2px rgb(255, 0, 0)');
+  eq('resolved: shorthands, serialized from their longhands (CSSOM 6.7.3)',
+     [resolved('resolved', 'margin padding border borderWidth borderStyle'), resolved('box', 'margin borderRadius border flex flexFlow inset')].join('|'),
+     '1px 0px 3px 7px 4px 6px 2px solid rgb(255, 0, 0) 2px solid|0px 0px 0px none rgb(0, 0, 0) 0 1 auto row nowrap auto');
   eq('resolved: text', resolved('resolved', 'overflow textAlign whiteSpace lineHeight opacity'), 'hidden center nowrap 20px 0.5');
   eq('resolved: custom property', getComputedStyle(document.getElementById('resolved')).getPropertyValue('--tone'), 'teal');
   eq('resolved: width does not apply to an inline box', resolved('inlineBox', 'display width'), 'inline 50px');
@@ -219,6 +222,50 @@
     var cleared = d.onclick;
     eq('event handlers: null at first, compiled once from the attribute, set by script, replaced by the attribute again',
        [before, compiled, window.__handlerRan, calls.join(), cleared].join('|'), ',,true,true,false|true|11|set|');
+  })();
+  // WebIDL 3.7: each interface's members are on its own prototype, which inherits from its parent's, and so do
+  // the interface objects (pages build on this: they look up what a native Element has by its prototype's names)
+  (function () {
+    var own = function (C, name) { return Object.prototype.hasOwnProperty.call(C.prototype, name); };
+    var where = function (name) {
+      return ['EventTarget', 'Node', 'Element', 'HTMLElement', 'SVGElement', 'CharacterData', 'Text', 'Document'].filter(function (n) { return own(window[n], name); }).join('/');
+    };
+    eq('members are on the interface that defines them',
+       ['addEventListener', 'appendChild', 'before', 'children', 'id', 'clientWidth', 'style', 'offsetWidth', 'focus', 'onclick', 'onfullscreenchange', 'data', 'splitText', 'title'].map(where).join(),
+       'EventTarget,Node,Element/CharacterData,Element/Document,Element,Element,HTMLElement/SVGElement,HTMLElement,HTMLElement/SVGElement,HTMLElement/SVGElement/Document,Element/Document,CharacterData,Text,HTMLElement/Document');
+    eq('interface objects and prototypes inherit along the interfaces',
+       [Object.getPrototypeOf(HTMLDivElement) === HTMLElement, Object.getPrototypeOf(HTMLElement) === Element, Object.getPrototypeOf(Element) === Node,
+        Object.getPrototypeOf(Node) === EventTarget, Object.getPrototypeOf(Text.prototype) === CharacterData.prototype,
+        Object.getPrototypeOf(Comment.prototype) === CharacterData.prototype, Object.getPrototypeOf(SVGElement.prototype) === Element.prototype,
+        window.hasOwnProperty('addEventListener'), Image.prototype === HTMLImageElement.prototype, Node.DOCUMENT_TYPE_NODE, Node.prototype.NOTATION_NODE].join(),
+       'true,true,true,true,true,true,true,false,true,10,12');
+    var svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), custom = document.createElement('x-thing');
+    eq('what each kind of element is', [svgEl instanceof SVGElement, svgEl instanceof HTMLElement, custom instanceof HTMLElement,
+        document.createComment('c') instanceof Text, typeof svgEl.style.cssText].join(), 'true,false,true,false,string');
+    // EventTarget's operations, inherited, still work for nodes and the window, with options.signal too
+    var aborts = new AbortController(), fired = [];
+    var target = document.createElement('div');
+    target.addEventListener('ping', function () { fired.push('signal'); }, { signal: aborts.signal });
+    target.addEventListener('ping', function () { fired.push('plain'); });
+    target.dispatchEvent(new Event('ping'));
+    aborts.abort();
+    target.dispatchEvent(new Event('ping'));
+    var onWindow = function () { fired.push('window'); };
+    addEventListener('ping', onWindow);
+    window.dispatchEvent(new Event('ping'));
+    removeEventListener('ping', onWindow);
+    window.dispatchEvent(new Event('ping'));
+    eq('listeners on nodes and the window through EventTarget.prototype; a signal takes one away', fired.join(), 'signal,plain,plain,window');
+    // DOM 4.10: CharacterData's operations, and Text's wholeText (4.11)
+    var t = document.createTextNode('hello world'), sib = document.createElement('p');
+    t.insertData(5, ',');
+    t.replaceData(0, 1, 'J');
+    t.deleteData(6, 1);
+    sib.appendChild(document.createTextNode('<'));
+    sib.appendChild(t);
+    sib.appendChild(document.createTextNode('>'));
+    eq('insertData, replaceData, deleteData, substringData, wholeText; an offset past the end is an IndexSizeError',
+       [t.data, t.substringData(0, 5), t.wholeText, ctorError(function () { t.substringData(99, 1); })].join('|'), 'Jello,world|Jello|<Jello,world>|IndexSizeError');
   })();
   // HTML 7.2.2: window and top are [LegacyUnforgeable], self is [Replaceable]
   (function () {
