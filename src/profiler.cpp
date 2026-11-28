@@ -1,0 +1,127 @@
+// A sampling profiler of the browser's own code, a debugging aid turned on by TB_NATIVE_PROFILE: a thread stops the
+// thread that runs page scripts about once a millisecond, notes its call stack (unwound with the exe's own unwind
+// tables) and lets it go on. Nothing is allocated while the thread is stopped, as it may hold the heap's lock.
+// Names come from the program database next to the exe.
+#include "profiler.h"
+
+#include <windows.h>
+#include <dbghelp.h>
+#include <timeapi.h>
+
+#include <algorithm>
+#include <atomic>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#pragma comment(lib, "dbghelp.lib")
+#pragma comment(lib, "winmm.lib")
+
+namespace tb {
+
+namespace {
+
+constexpr int kDepth = 48, kSamples = 1 << 16;
+struct Sample {
+    int n = 0;
+    DWORD64 pc[kDepth];
+};
+Sample* g_ring = nullptr;
+std::atomic<int> g_count{0};  // samples written since the last take
+std::atomic<bool> g_paused{false};
+
+void sampler(DWORD target) {
+    HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, target);
+    if (!t) return;
+    timeBeginPeriod(1);
+    for (;;) {
+        Sleep(1);
+        if (g_paused.load()) continue;
+        int at = g_count.load();
+        if (at >= kSamples) continue;
+        if (SuspendThread(t) == (DWORD)-1) continue;
+        CONTEXT ctx{};
+        ctx.ContextFlags = CONTEXT_FULL;
+        Sample& s = g_ring[at];
+        s.n = 0;
+        if (GetThreadContext(t, &ctx)) {
+            for (int i = 0; i < kDepth && ctx.Rip; ++i) {
+                s.pc[s.n++] = ctx.Rip;
+                DWORD64 base = 0;
+                PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(ctx.Rip, &base, nullptr);
+                if (fn) {
+                    void* handler = nullptr;
+                    DWORD64 frame = 0;
+                    RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, fn, &ctx, &handler, &frame, nullptr);
+                } else {  // a leaf function: the return address is on top of the stack
+                    if (!ctx.Rsp) break;
+                    ctx.Rip = *(DWORD64*)ctx.Rsp;
+                    ctx.Rsp += 8;
+                }
+            }
+        }
+        ResumeThread(t);
+        g_count.store(at + 1);
+    }
+}
+
+std::string nameOf(DWORD64 pc, std::unordered_map<DWORD64, std::string>& cache) {
+    auto it = cache.find(pc);
+    if (it != cache.end()) return it->second;
+    char buf[sizeof(SYMBOL_INFO) + 512] = {};
+    SYMBOL_INFO* sym = (SYMBOL_INFO*)buf;
+    sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+    sym->MaxNameLen = 511;
+    DWORD64 disp = 0;
+    std::string name = SymFromAddr(GetCurrentProcess(), pc, &disp, sym) ? std::string(sym->Name) : "?";
+    cache[pc] = name;
+    return name;
+}
+
+}  // namespace
+
+void profiler_start() {
+    static bool started = false;
+    if (started || !getenv("TB_NATIVE_PROFILE")) return;
+    started = true;
+    g_ring = new Sample[kSamples];
+    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+    SymInitialize(GetCurrentProcess(), nullptr, TRUE);
+    DWORD me = GetCurrentThreadId();
+    std::thread(sampler, me).detach();
+}
+
+void profiler_reset() { g_count.store(0); }
+
+std::string profiler_take() {
+    if (!g_ring) return {};
+    g_paused.store(true);
+    Sleep(3);  // a sample under way finishes
+    int n = g_count.load();
+    std::unordered_map<DWORD64, std::string> cache;
+    std::unordered_map<std::string, int> self, total;
+    for (int i = 0; i < n; ++i) {
+        Sample& s = g_ring[i];
+        if (!s.n) continue;
+        ++self[nameOf(s.pc[0], cache)];
+        std::unordered_set<std::string> seen;
+        for (int k = 0; k < s.n; ++k) {
+            std::string f = nameOf(s.pc[k], cache);
+            if (seen.insert(f).second) ++total[f];
+        }
+    }
+    g_count.store(0);
+    g_paused.store(false);
+    auto top = [](std::unordered_map<std::string, int>& m, size_t count) {
+        std::vector<std::pair<std::string, int>> v(m.begin(), m.end());
+        std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second > b.second; });
+        std::string out;
+        for (size_t i = 0; i < v.size() && i < count; ++i) out += "\n  " + std::to_string(v[i].second) + "  " + v[i].first;
+        return out;
+    };
+    return std::to_string(n) + " samples; own time:" + top(self, 30) + "\nwith what they call:" + top(total, 40);
+}
+
+}  // namespace tb

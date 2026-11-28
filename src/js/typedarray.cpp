@@ -1471,27 +1471,247 @@ bool bytesOf(Value v, const uint8_t*& p, size_t& n) {
     }
     return false;
 }
+// TextEncoder and TextDecoder (WHATWG Encoding 8). The decoder keeps the bytes of a character a chunk ended in the
+// middle of, for decode(..., { stream: true }); UTF-8 errors become U+FFFD one maximal subpart at a time (4.2).
+struct EncodingInfo {
+    const char* name;
+    UINT codepage;  // 0: decoded here (UTF-8, UTF-16, x-user-defined)
+    const char* labels;  // space separated
+};
+const EncodingInfo kEncodings[] = {
+    {"utf-8", 0, "unicode-1-1-utf-8 unicode11utf8 unicode20utf8 utf-8 utf8 x-unicode20utf8"},
+    {"utf-16le", 0, "csunicode iso-10646-ucs-2 ucs-2 unicode unicodefeff utf-16 utf-16le"},
+    {"utf-16be", 0, "unicodefffe utf-16be"},
+    {"windows-1252", 1252, "ansi_x3.4-1968 ascii cp1252 cp819 csisolatin1 ibm819 iso-8859-1 iso-ir-100 iso8859-1 iso88591 iso_8859-1 iso_8859-1:1987 l1 latin1 us-ascii windows-1252 x-cp1252"},
+    {"iso-8859-2", 28592, "csisolatin2 iso-8859-2 iso-ir-101 iso8859-2 iso88592 iso_8859-2 iso_8859-2:1987 l2 latin2"},
+    {"iso-8859-5", 28595, "csisolatincyrillic cyrillic iso-8859-5 iso-ir-144 iso8859-5 iso88595 iso_8859-5 iso_8859-5:1988"},
+    {"iso-8859-7", 28597, "csisolatingreek ecma-118 elot_928 greek greek8 iso-8859-7 iso-ir-126 iso8859-7 iso88597 iso_8859-7 iso_8859-7:1987 sun_eu_greek"},
+    {"iso-8859-8", 28598, "csiso88598e csisolatinhebrew hebrew iso-8859-8 iso-8859-8-e iso-ir-138 iso8859-8 iso88598 iso_8859-8 iso_8859-8:1988 visual"},
+    {"iso-8859-15", 28605, "csisolatin9 iso-8859-15 iso8859-15 iso885915 iso_8859-15 l9"},
+    {"koi8-r", 20866, "cskoi8r koi koi8 koi8-r koi8_r"},
+    {"koi8-u", 21866, "koi8-ru koi8-u"},
+    {"macintosh", 10000, "csmacintosh mac macintosh x-mac-roman"},
+    {"windows-1250", 1250, "cp1250 windows-1250 x-cp1250"},
+    {"windows-1251", 1251, "cp1251 windows-1251 x-cp1251"},
+    {"windows-1253", 1253, "cp1253 windows-1253 x-cp1253"},
+    {"windows-1254", 1254, "cp1254 csisolatin5 iso-8859-9 iso-ir-148 iso8859-9 iso88599 iso_8859-9 iso_8859-9:1989 l5 latin5 windows-1254 x-cp1254"},
+    {"windows-1255", 1255, "cp1255 windows-1255 x-cp1255"},
+    {"windows-1256", 1256, "cp1256 windows-1256 x-cp1256"},
+    {"windows-1257", 1257, "cp1257 windows-1257 x-cp1257"},
+    {"windows-1258", 1258, "cp1258 windows-1258 x-cp1258"},
+    {"windows-874", 874, "dos-874 iso-8859-11 iso8859-11 iso885911 tis-620 windows-874"},
+    {"gbk", 936, "chinese csgb2312 csiso58gb231280 gb2312 gb_2312 gb_2312-80 gbk iso-ir-58 x-gbk"},
+    {"gb18030", 54936, "gb18030"},
+    {"big5", 950, "big5 big5-hkscs cn-big5 csbig5 x-x-big5"},
+    {"euc-jp", 51932, "cseucpkdfmtjapanese euc-jp x-euc-jp"},
+    {"shift_jis", 932, "csshiftjis ms932 ms_kanji shift-jis shift_jis sjis windows-31j x-sjis"},
+    {"euc-kr", 949, "cseuckr csksc56011987 euc-kr iso-ir-149 korean ks_c_5601-1987 ks_c_5601-1989 ksc5601 ksc_5601 windows-949"},
+    {"x-user-defined", 0, "x-user-defined"},
+};
+const EncodingInfo* encodingFor(std::string label) {  // "get an encoding" (4.2): ASCII whitespace trimmed, ASCII lowercase
+    size_t a = label.find_first_not_of(" \t\n\f\r"), b = label.find_last_not_of(" \t\n\f\r");
+    label = a == std::string::npos ? std::string() : label.substr(a, b - a + 1);
+    for (auto& ch : label) ch = (char)tolower((unsigned char)ch);
+    for (const EncodingInfo& e : kEncodings) {
+        std::string_view all = e.labels;
+        size_t i = 0;
+        while (i < all.size()) {
+            size_t j = all.find(' ', i);
+            if (j == std::string_view::npos) j = all.size();
+            if (all.substr(i, j - i) == label) return &e;
+            i = j + 1;
+        }
+    }
+    return nullptr;
+}
+struct DecoderObj : JSObject {
+    const EncodingInfo* enc = nullptr;
+    bool fatal = false, ignoreBOM = false, bomSeen = false;
+    std::string pending;  // bytes of an unfinished character
+};
+DecoderObj* thisDecoder(CallInfo& ci) {
+    DecoderObj* d = ci.thisv.isObject() ? dynamic_cast<DecoderObj*>(ci.thisv.asObject()) : nullptr;
+    if (!d) ci.vm.throwError(Err::TypeError, "Illegal invocation: not a TextDecoder");
+    return d;
+}
+// UTF-8 (Encoding 8.1.1), maximal subparts as U+FFFD; `flush`: the end of the stream, nothing more will come.
+// Returns false at the first error when fatal.
+bool decodeUtf8(std::string& in, bool flush, bool fatal, std::u16string& out) {
+    size_t i = 0, n = in.size();
+    const uint8_t* p = (const uint8_t*)in.data();
+    while (i < n) {
+        uint8_t b = p[i];
+        if (b < 0x80) { out += (char16_t)b; ++i; continue; }
+        int need = 0;
+        uint32_t cp = 0;
+        uint8_t lo = 0x80, hi = 0xBF;
+        if (b >= 0xC2 && b <= 0xDF) need = 1, cp = b & 0x1F;
+        else if (b >= 0xE0 && b <= 0xEF) need = 2, cp = b & 0x0F, lo = b == 0xE0 ? 0xA0 : 0x80, hi = b == 0xED ? 0x9F : 0xBF;
+        else if (b >= 0xF0 && b <= 0xF4) need = 3, cp = b & 0x07, lo = b == 0xF0 ? 0x90 : 0x80, hi = b == 0xF4 ? 0x8F : 0xBF;
+        else {
+            if (fatal) return false;
+            out += u'�';
+            ++i;
+            continue;
+        }
+        size_t k = 1;
+        bool bad = false;
+        for (; k <= (size_t)need; ++k) {
+            if (i + k >= n) break;
+            uint8_t c = p[i + k];
+            if (c < (k == 1 ? lo : 0x80) || c > (k == 1 ? hi : 0xBF)) { bad = true; break; }
+            cp = (cp << 6) | (c & 0x3F);
+        }
+        if (!bad && k <= (size_t)need) {  // the chunk ended inside the character
+            if (!flush) { in.erase(0, i); return true; }
+            if (fatal) return false;
+            out += u'�';
+            i = n;
+            break;
+        }
+        if (bad) {
+            if (fatal) return false;
+            out += u'�';
+            i += k;  // the bytes before the offending one are one maximal subpart
+            continue;
+        }
+        if (cp >= 0x10000) {
+            cp -= 0x10000;
+            out += (char16_t)(0xD800 + (cp >> 10));
+            out += (char16_t)(0xDC00 + (cp & 0x3FF));
+        } else
+            out += (char16_t)cp;
+        i += need + 1;
+    }
+    in.clear();
+    return true;
+}
+JSFN(textDecoderCtor) {
+    Vm& vm = ci.vm;
+    if (!ci.isConstruct()) vm.throwError(Err::TypeError, "Failed to construct 'TextDecoder': Please use the 'new' operator.");
+    std::string label = ci.arg(0).isUndef() ? "utf-8" : utf16to8(vm.toStr16(ci.arg(0)));
+    const EncodingInfo* enc = encodingFor(label);
+    if (!enc || std::string_view(enc->name) == "replacement") vm.throwError(Err::RangeError, "Failed to construct 'TextDecoder': The encoding label provided ('%s') is invalid.", label.c_str());
+    DecoderObj* d = vm.alloc<DecoderObj>();
+    d->proto = vm.protoFromNewTarget(ci.newTarget, ci.callee->data2.asObject());
+    d->enc = enc;
+    Value opts = ci.arg(1);
+    if (opts.isObject()) {
+        d->fatal = vm.toBool(vm.get(opts, "fatal"));
+        d->ignoreBOM = vm.toBool(vm.get(opts, "ignoreBOM"));
+    }
+    return V(d);
+}
+JSFN(textDecoderEncoding) { return ci.vm.strv(thisDecoder(ci)->enc->name); }
+JSFN(textDecoderFatal) { return Value::boolean(thisDecoder(ci)->fatal); }
+JSFN(textDecoderIgnoreBOM) { return Value::boolean(thisDecoder(ci)->ignoreBOM); }
+JSFN(textDecode) {
+    Vm& vm = ci.vm;
+    DecoderObj* d = thisDecoder(ci);
+    const uint8_t* p = nullptr;
+    size_t n = 0;
+    if (!ci.arg(0).isUndef() && !bytesOf(ci.arg(0), p, n)) vm.throwError(Err::TypeError, "Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
+    bool stream = ci.arg(1).isObject() && vm.toBool(vm.get(ci.arg(1), "stream"));
+    std::string in = d->pending;
+    if (n) in.append((const char*)p, n);
+    d->pending.clear();
+    std::u16string out;
+    std::string_view name = d->enc->name;
+    if (name == "utf-8") {
+        if (!decodeUtf8(in, !stream, d->fatal, out)) {
+            d->bomSeen = false;
+            vm.throwError(Err::TypeError, "Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid.");
+        }
+        d->pending = in;
+    } else if (name == "utf-16le" || name == "utf-16be") {
+        bool be = name == "utf-16be";
+        size_t whole = in.size() & ~(size_t)1;
+        for (size_t i = 0; i < whole; i += 2) {
+            uint8_t a = (uint8_t)in[i], b = (uint8_t)in[i + 1];
+            out += (char16_t)(be ? (a << 8 | b) : (b << 8 | a));
+        }
+        d->pending = in.substr(whole);
+        // a high surrogate at the end waits for its partner; unpaired ones become U+FFFD
+        std::u16string fixed;
+        for (size_t i = 0; i < out.size(); ++i) {
+            char16_t c = out[i];
+            if (c >= 0xD800 && c <= 0xDBFF) {
+                if (i + 1 < out.size() && out[i + 1] >= 0xDC00 && out[i + 1] <= 0xDFFF) { fixed += c; fixed += out[++i]; continue; }
+                if (i + 1 == out.size() && stream) { d->pending = std::string(in.data() + whole - 2, 2) + d->pending; break; }
+            }
+            if (c >= 0xD800 && c <= 0xDFFF) {
+                if (d->fatal) vm.throwError(Err::TypeError, "Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid.");
+                c = u'�';
+            }
+            fixed += c;
+        }
+        out = fixed;
+        if (!stream && !d->pending.empty()) {
+            if (d->fatal) vm.throwError(Err::TypeError, "Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid.");
+            out += u'�';
+            d->pending.clear();
+        }
+    } else if (name == "x-user-defined") {
+        for (unsigned char b : in) out += b < 0x80 ? (char16_t)b : (char16_t)(0xF780 + b - 0x80);
+    } else {  // the legacy encodings, through the Windows code page of the same table
+        UINT cp = d->enc->codepage;
+        size_t use = in.size();
+        if (stream && use && IsDBCSLeadByteEx(cp, (BYTE)in.back())) --use;  // a double-byte character cut in two
+        if (use) {
+            int m = MultiByteToWideChar(cp, d->fatal ? MB_ERR_INVALID_CHARS : 0, in.data(), (int)use, nullptr, 0);
+            if (m <= 0 && d->fatal) vm.throwError(Err::TypeError, "Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid.");
+            out.resize(std::max(0, m));
+            if (m > 0) MultiByteToWideChar(cp, 0, in.data(), (int)use, (wchar_t*)out.data(), m);
+        }
+        d->pending = in.substr(use);
+    }
+    // the byte order mark, once at the start of the stream, unless asked to keep it
+    if (!d->bomSeen && !out.empty()) {
+        d->bomSeen = true;
+        if (!d->ignoreBOM && out[0] == u'﻿' && (name == "utf-8" || name == "utf-16le" || name == "utf-16be")) out.erase(0, 1);
+    }
+    if (!stream) d->bomSeen = false, d->pending.clear();
+    return vm.strv(std::move(out));
+}
 JSFN(textEncoderCtor) {
     Vm& vm = ci.vm;
-    JSObject* o = vm.newObject(vm.protoFromNewTarget(ci.newTarget, ci.callee->data2.asObject()));
-    vm.def(o, "encoding", vm.strv("utf-8"), PF_ALL);
-    return V(o);
+    if (!ci.isConstruct()) vm.throwError(Err::TypeError, "Failed to construct 'TextEncoder': Please use the 'new' operator.");
+    return V(vm.newObject(vm.protoFromNewTarget(ci.newTarget, ci.callee->data2.asObject())));
 }
-JSFN(textEncode) {
+JSFN(textEncoderEncoding) { return ci.vm.strv("utf-8"); }
+JSFN(textEncode) {  // the argument as a USVString: lone surrogates become U+FFFD, which WideCharToMultiByte also does
     Vm& vm = ci.vm;
     std::string bytes = ci.arg(0).isUndef() ? std::string() : utf16to8(vm.toStr16(ci.arg(0)));
     JSTypedArray* t = newTypedArray(vm, TA::U8, (uint32_t)bytes.size());
     if (!bytes.empty()) memcpy(t->buffer->data(), bytes.data(), bytes.size());
     return V(t);
 }
-JSFN(textDecode) {
+JSFN(textEncodeInto) {  // encodeInto(source, destination): as many whole characters as fit (8.2.2)
     Vm& vm = ci.vm;
-    const uint8_t* p = nullptr;
-    size_t n = 0;
-    if (ci.arg(0).isUndef()) return V(vm.a.empty);
-    if (!bytesOf(ci.arg(0), p, n)) vm.throwError(Err::TypeError, "TextDecoder.decode: the argument is not an ArrayBuffer or a view");
-    if (n >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) p += 3, n -= 3;
-    return vm.strv(utf8to16(std::string_view((const char*)p, n)));
+    const std::u16string& s = vm.toStr16(ci.arg(0));
+    JSTypedArray* t = asTyped(ci.arg(1));
+    if (!t || t->type != TA::U8) vm.throwError(Err::TypeError, "Failed to execute 'encodeInto' on 'TextEncoder': parameter 2 is not of type 'Uint8Array'.");
+    uint8_t* out = t->buffer->data() + t->offset;
+    size_t room = (size_t)typedLength(t), written = 0, read = 0;
+    for (size_t i = 0; i < s.size();) {
+        uint32_t cp = s[i];
+        size_t units = 1;
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < s.size() && s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF) cp = 0x10000 + ((cp - 0xD800) << 10) + (s[i + 1] - 0xDC00), units = 2;
+        else if (cp >= 0xD800 && cp <= 0xDFFF) cp = 0xFFFD;
+        size_t len = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+        if (written + len > room) break;
+        if (len == 1) out[written] = (uint8_t)cp;
+        else if (len == 2) out[written] = (uint8_t)(0xC0 | cp >> 6), out[written + 1] = (uint8_t)(0x80 | (cp & 0x3F));
+        else if (len == 3) out[written] = (uint8_t)(0xE0 | cp >> 12), out[written + 1] = (uint8_t)(0x80 | (cp >> 6 & 0x3F)), out[written + 2] = (uint8_t)(0x80 | (cp & 0x3F));
+        else out[written] = (uint8_t)(0xF0 | cp >> 18), out[written + 1] = (uint8_t)(0x80 | (cp >> 12 & 0x3F)), out[written + 2] = (uint8_t)(0x80 | (cp >> 6 & 0x3F)), out[written + 3] = (uint8_t)(0x80 | (cp & 0x3F));
+        written += len;
+        read += units;
+        i += units;
+    }
+    JSObject* r = vm.newObject();
+    vm.def(r, "read", Value::num((double)read), PF_ALL);
+    vm.def(r, "written", Value::num((double)written), PF_ALL);
+    return V(r);
 }
 JSFN(cryptoGetRandomValues) {
     Vm& vm = ci.vm;
@@ -1698,10 +1918,15 @@ void setupTypedArrays(Vm& vm) {
     // TextEncoder / TextDecoder (UTF-8)
     JSObject* encProto = vm.newObject();
     makeCtor(vm, "TextEncoder", textEncoderCtor, 0, encProto)->data2 = V(encProto);
-    vm.defFn(encProto, "encode", textEncode, 1);
+    vm.defFn(encProto, "encode", textEncode, 0);
+    vm.defFn(encProto, "encodeInto", textEncodeInto, 2);
+    vm.defGetter(encProto, "encoding", textEncoderEncoding);
     JSObject* decProto = vm.newObject();
-    makeCtor(vm, "TextDecoder", textEncoderCtor, 0, decProto)->data2 = V(decProto);
-    vm.defFn(decProto, "decode", textDecode, 1);
+    makeCtor(vm, "TextDecoder", textDecoderCtor, 0, decProto)->data2 = V(decProto);
+    vm.defFn(decProto, "decode", textDecode, 0);
+    vm.defGetter(decProto, "encoding", textDecoderEncoding);
+    vm.defGetter(decProto, "fatal", textDecoderFatal);
+    vm.defGetter(decProto, "ignoreBOM", textDecoderIgnoreBOM);
 
     JSObject* crypto = vm.newObject();
     vm.def(vm.global, "crypto", V(crypto));

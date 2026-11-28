@@ -1,0 +1,180 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Streams test</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; margin: 16px; font-size: 14px; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+</style>
+</head>
+<body>
+<p>WHATWG Streams: readable, writable and transform streams, byte streams, piping, teeing, text streams, and
+Response, Request and Blob bodies as streams.</p>
+<div id="results"></div>
+<script>
+  var pass = 0, fail = 0;
+  var results = document.getElementById('results');
+  function log(name, ok, detail) {
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' (' + detail + ')' : '');
+    results.appendChild(row);
+    console.log(row.textContent);
+  }
+  function eq(name, actual, expected) { log(name, actual === expected, actual === expected ? '' : 'got ' + JSON.stringify(actual) + ', want ' + JSON.stringify(expected)); }
+  function readAll(stream) {
+    var reader = stream.getReader(), out = [];
+    return (function next() { return reader.read().then(function (r) { if (r.done) return out; out.push(r.value); return next(); }); })();
+  }
+  var tests = [];
+  function test(name, fn) { tests.push(function () { return Promise.resolve().then(fn).catch(function (e) { log(name, false, 'threw ' + e); }); }); }
+
+  test('start, enqueue, close', function () {
+    var s = new ReadableStream({ start: function (c) { c.enqueue('a'); c.enqueue('b'); c.close(); } });
+    var r = s.getReader(), t = '';
+    try { s.getReader(); } catch (e) { t = e.name; }
+    return Promise.all([r.read(), r.read(), r.read()]).then(function (v) {
+      eq('a stream reads what was enqueued, then done; a second reader is a TypeError',
+         [v[0].value, v[1].value, v[2].done, s.locked, t].join(), 'a,b,true,true,TypeError');
+    });
+  });
+  test('pull and strategy', function () {
+    var pulls = 0, ctl;
+    var s = new ReadableStream({ start: function (c) { ctl = c; }, pull: function (c) { pulls++; c.enqueue(pulls); if (pulls === 3) c.close(); } }, { highWaterMark: 0 });
+    var before = pulls;
+    return readAll(s).then(function (chunks) {
+      eq('pull is called as reads need it, with highWaterMark 0 not before', [before, chunks.join(), ctl.desiredSize].join('|'), '0|1,2,3|0');
+    });
+  });
+  test('desiredSize', function () {
+    var c;
+    new ReadableStream({ start: function (x) { c = x; } }, { highWaterMark: 3, size: function (ch) { return ch.length; } });
+    var a = c.desiredSize;
+    c.enqueue('ab');
+    eq('desiredSize counts the sizes queued', [a, c.desiredSize].join(), '3,1');
+  });
+  test('cancel and error', function () {
+    var reason;
+    var s = new ReadableStream({ cancel: function (r) { reason = r; } });
+    return s.cancel('enough').then(function () {
+      var e = new ReadableStream({ start: function (c) { c.error(new RangeError('bad')); } });
+      return e.getReader().read().then(function () { return 'read'; }, function (err) { return err.name; }).then(function (res) {
+        eq('cancel reaches the source; an errored stream rejects reads', [reason, res].join(), 'enough,RangeError');
+      });
+    });
+  });
+  // ReadableStream.from is in the standard; the reference browser used to check this page did not have it yet
+  test('async iteration and from', function () {
+    var got = [];
+    var it = ReadableStream.from([1, 2, 3])[Symbol.asyncIterator]();
+    function step() { return it.next().then(function (r) { if (!r.done) { got.push(r.value); return step(); } }); }
+    return step().then(function () { eq('ReadableStream.from and async iteration', got.join(), '1,2,3'); });
+  });
+  test('tee', function () {
+    var s = new ReadableStream({ start: function (c) { c.enqueue(1); c.enqueue(2); c.close(); } });
+    var two = s.tee();
+    return Promise.all([readAll(two[0]), readAll(two[1])]).then(function (r) { eq('both branches of tee get every chunk', r[0].join() + '|' + r[1].join(), '1,2|1,2'); });
+  });
+  test('pipeTo', function () {
+    var written = [], closed = false;
+    var w = new WritableStream({ write: function (ch) { written.push(ch); }, close: function () { closed = true; } });
+    var s = new ReadableStream({ start: function (c) { c.enqueue('x'); c.enqueue('y'); c.close(); } });
+    return s.pipeTo(w).then(function () { eq('pipeTo writes every chunk and closes the sink', [written.join(), closed, s.locked, w.locked].join(), 'x,y,true,false,false'); });
+  });
+  test('pipeThrough', function () {
+    var up = new TransformStream({ transform: function (ch, c) { c.enqueue(ch.toUpperCase()); }, flush: function (c) { c.enqueue('!'); } });
+    var s = new ReadableStream({ start: function (c) { c.enqueue('a'); c.enqueue('b'); c.close(); } });
+    return readAll(s.pipeThrough(up)).then(function (r) { eq('pipeThrough a TransformStream, with its flush', r.join(), 'A,B,!'); });
+  });
+  test('writable backpressure', function () {
+    var w = new WritableStream({ write: function () { return new Promise(function (r) { setTimeout(r, 10); }); } }, { highWaterMark: 2 });
+    var writer = w.getWriter(), sizes = [writer.desiredSize];
+    writer.write(1); sizes.push(writer.desiredSize);
+    writer.write(2); writer.write(3); sizes.push(writer.desiredSize);
+    return writer.close().then(function () {
+      var e = '';
+      return writer.write(4).catch(function (err) { e = err.name; }).then(function () {
+        eq('desiredSize follows the queue; a closed stream refuses writes', [sizes.join(), writer.desiredSize, e].join('|'), '2,1,-1|0|TypeError');
+      });
+    });
+  });
+  test('abort', function () {
+    var aborted;
+    var w = new WritableStream({ abort: function (r) { aborted = r; } });
+    return w.abort('stop').then(function () {
+      return w.getWriter().write(1).then(function () { return 'written'; }, function (e) { return e; }).then(function (r) {
+        eq('abort reaches the sink and the stream stays errored', [aborted, r].join(), 'stop,stop');
+      });
+    });
+  });
+  test('text streams', function () {
+    var bytes = new TextEncoder().encode('héllo €');
+    var s = new ReadableStream({ start: function (c) { c.enqueue(bytes.slice(0, 2)); c.enqueue(bytes.slice(2, 9)); c.enqueue(bytes.slice(9)); c.close(); } });
+    return readAll(s.pipeThrough(new TextDecoderStream())).then(function (parts) {
+      var t = new ReadableStream({ start: function (c) { c.enqueue('a\uD83D'); c.enqueue('\uDE00b'); c.close(); } });
+      return readAll(t.pipeThrough(new TextEncoderStream())).then(function (chunks) {
+        var all = []; chunks.forEach(function (c) { all = all.concat(Array.from(c)); });
+        eq('TextDecoderStream joins split characters; TextEncoderStream joins split surrogates', [parts.join(''), new TextDecoder().decode(new Uint8Array(all))].join('|'), 'héllo €|a😀b');
+      });
+    });
+  });
+  test('byte streams', function () {
+    var s = new ReadableStream({ type: 'bytes', start: function (c) { c.enqueue(new Uint8Array([1, 2, 3, 4, 5, 6])); c.close(); } });
+    var r = s.getReader({ mode: 'byob' });
+    return r.read(new Uint8Array(4)).then(function (a) {
+      return r.read(new Uint8Array(4)).then(function (b) {
+        return r.read(new Uint8Array(4)).then(function (c) {
+          eq('a BYOB reader reads into its own buffers', [Array.from(a.value).join(''), Array.from(b.value).join(''), c.done, r instanceof ReadableStreamBYOBReader].join('|'), '1234|56|true|true');
+        });
+      });
+    });
+  });
+  test('byobRequest', function () {
+    var s = new ReadableStream({ type: 'bytes', autoAllocateChunkSize: undefined,
+      pull: function (c) { var req = c.byobRequest; req.view[0] = 9; req.view[1] = 8; req.respond(2); c.close(); } });
+    return s.getReader({ mode: 'byob' }).read(new Uint8Array(8)).then(function (r) { eq('a source writes into the reader\'s buffer through byobRequest', Array.from(r.value).join(), '9,8'); });
+  });
+  test('bodies', function () {
+    var res = new Response('hello');
+    var body = res.body;
+    return readAll(body).then(function (chunks) {
+      var t = '';
+      return res.text().catch(function (e) { t = e.name; }).then(function () {
+        eq('Response.body is a byte stream; reading it uses the body up', [body instanceof ReadableStream, chunks[0] instanceof Uint8Array, new TextDecoder().decode(chunks[0]), res.bodyUsed, t].join(), 'true,true,hello,true,TypeError');
+        var fromStream = new Response(new ReadableStream({ start: function (c) { c.enqueue(new TextEncoder().encode('st')); c.enqueue(new TextEncoder().encode('ream')); c.close(); } }));
+        return fromStream.clone().text().then(function (a) {
+          return fromStream.text().then(function (b) {
+            return readAll(new Blob(['blob']).stream()).then(function (bc) {
+              eq('a Response made from a stream, its clone, and Blob.stream()', [a, b, new TextDecoder().decode(bc[0]), new Response(null).body].join(), 'stream,stream,blob,');
+            });
+          });
+        });
+      });
+    });
+  });
+  test('encoding', function () {
+    var d1252 = new TextDecoder('latin1'), u16 = new TextDecoder('utf-16le'), fatal = new TextDecoder('utf-8', { fatal: true }), t = '';
+    try { fatal.decode(new Uint8Array([0xff])); } catch (e) { t = e.name; }
+    var bad = '';
+    try { new TextDecoder('nope'); } catch (e) { bad = e.name; }
+    var into = new Uint8Array(5), res = new TextEncoder().encodeInto('a€b', into);
+    eq('TextDecoder labels, BOMs, errors and encodeInto (Encoding)', [d1252.encoding, d1252.decode(new Uint8Array([0x80, 0x41])), u16.decode(new Uint8Array([0xff, 0xfe, 0x41, 0, 0x42, 0])),
+       new TextDecoder().decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x68, 0xe2, 0x82])), new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x68])).length,
+       t, bad, res.read + ':' + res.written, Array.from(into).join('.')].join('|'),
+       'windows-1252|€A|AB|h�|2|TypeError|RangeError|3:5|97.226.130.172.98');
+  });
+  test('fetch body', function () {
+    return fetch('data:text/plain,abc').then(function (r) { return readAll(r.body); }).then(function (chunks) {
+      eq('a fetched body can be read as a stream', new TextDecoder().decode(chunks[0]), 'abc');
+    });
+  });
+
+  tests.reduce(function (p, t) { return p.then(t); }, Promise.resolve()).then(function () {
+    document.title = 'Streams test: ' + pass + ' passed, ' + fail + ' failed';
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  });
+</script>
+</body>
+</html>

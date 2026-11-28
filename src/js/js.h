@@ -853,6 +853,15 @@ public:
     bool terminated = false;
     uint16_t pollTicks = 0;
     void pollInterrupt();
+    // Sampling profiler (TB_PROFILE, a debugging aid): a thread raises profileDue every millisecond, and the next
+    // call or loop turn notes where the script is (a native being called, the function and line it is called from)
+    static std::atomic<bool> profileDue;
+    std::unordered_map<std::u16string, uint32_t> profileHits;
+    void profileSample(const struct JSNative* native);
+    static bool profiling;  // TB_PROFILE: native calls and collections are also timed
+    std::unordered_map<const struct JSNative*, std::pair<double, uint32_t>> nativeTime;  // ms, calls (time includes what they call)
+    double gcTime = 0;
+    Value callNativeTimed(struct JSNative* n, struct CallInfo& ci);
     bool traceThrows = false;  // debugging aid: report every exception to the console when it is thrown
     JSObject* freshError = nullptr;
     std::unordered_map<std::u16string_view, JSString*> atomTable;

@@ -17,6 +17,7 @@
 #include "anim.h"
 #include "script_prelude.h"
 #include "url.h"
+#include "profiler.h"
 #include "webgl.h"
 
 namespace tb {
@@ -174,6 +175,7 @@ struct ScriptHost::Impl {
     JSObject *nodeProto = nullptr, *elementProto = nullptr, *documentProto = nullptr, *textProto = nullptr, *eventProto = nullptr,
              *classListProto = nullptr, *styleProto = nullptr, *computedProto = nullptr, *nodeListProto = nullptr, *storageProto = nullptr;
     Value currentScript = Value::null();
+    uint64_t taskStart = 0;  // when the outermost Entry began
     // The session history entries that belong to this document (HTML 7.4.1), each with its URL and its classic
     // history API state. The shell keeps the tab's whole history and says which of these is the current one.
     struct SessionEntry {
@@ -995,16 +997,52 @@ using Impl = ScriptHost::Impl;
 
 // Every entry from the browser into page script goes through one of these: it arms the time limit, and when
 // the outermost one ends it runs promise callbacks and gives the garbage collector a chance.
+Node* toNode(Value v);
 struct Entry {
     Impl& im;
     explicit Entry(Impl& i) : im(i) {
         // 8 seconds; TB_SCRIPT_DEADLINE_MS (a debugging aid) gives slowed-down runs more
         static const uint64_t limit = getenv("TB_SCRIPT_DEADLINE_MS") ? std::max(1000ull, strtoull(getenv("TB_SCRIPT_DEADLINE_MS"), nullptr, 10)) : 8000;
-        if (im.depth++ == 0) im.vm.deadlineTick = GetTickCount64() + limit;
+        if (im.depth++ == 0) {
+            im.vm.deadlineTick = GetTickCount64() + limit;
+            im.taskStart = GetTickCount64();
+        }
     }
     ~Entry() {
         if (--im.depth) return;
         im.vm.runMicrotasks();
+        // TB_SLOW_TASK_MS (a debugging aid): tasks that took at least this long are named in the console
+        static const uint64_t slow = getenv("TB_SLOW_TASK_MS") ? strtoull(getenv("TB_SLOW_TASK_MS"), nullptr, 10) : 0;
+        if (slow && GetTickCount64() - im.taskStart >= slow) {
+            Node* n = toNode(im.currentScript);
+            const std::string* src = n ? n->attr("src") : nullptr;
+            std::string what = src ? *src : n ? "an inline script" : "a callback";
+            im.client.consoleMessage(1, L"slow task: " + std::to_wstring(GetTickCount64() - im.taskStart) + L" ms, " + std::wstring(what.begin(), what.end()));
+            if (!im.vm.profileHits.empty()) {  // TB_PROFILE: where its time went, most samples first
+                std::vector<std::pair<std::u16string, uint32_t>> hits(im.vm.profileHits.begin(), im.vm.profileHits.end());
+                std::sort(hits.begin(), hits.end(), [](auto& a, auto& b) { return a.second > b.second; });
+                std::u16string out = u"profile (1 ms samples):";
+                for (size_t k = 0; k < hits.size() && k < 30; ++k) out += u"\n  " + utf8to16(std::to_string(hits[k].second)) + u"  " + hits[k].first;
+                im.client.consoleMessage(1, std::wstring(out.begin(), out.end()));
+            }
+            if (!im.vm.nativeTime.empty()) {  // TB_PROFILE: the natives that took longest, and the collector
+                std::vector<std::pair<const JSNative*, std::pair<double, uint32_t>>> t(im.vm.nativeTime.begin(), im.vm.nativeTime.end());
+                std::sort(t.begin(), t.end(), [](auto& a, auto& b) { return a.second.first > b.second.first; });
+                std::string out = "native time (ms, calls), collector " + std::to_string((int)im.vm.gcTime) + " ms:";
+                for (size_t k = 0; k < t.size() && k < 25; ++k)
+                    out += std::string(1, (char)10) + "  " + std::to_string((int)t[k].second.first) + "  " + std::to_string(t[k].second.second) + "  " +
+                           (t[k].first->name ? utf16to8(t[k].first->name->s) : std::string("?"));
+                im.client.consoleMessage(1, std::wstring(out.begin(), out.end()));
+            }
+        }
+        if (slow && GetTickCount64() - im.taskStart >= slow) {  // TB_NATIVE_PROFILE: where the browser's own code spent it
+            std::string p = profiler_take();
+            if (!p.empty()) im.client.consoleMessage(1, L"native profile: " + std::wstring(p.begin(), p.end()));
+        } else
+            profiler_reset();
+        im.vm.profileHits.clear();
+        im.vm.nativeTime.clear();
+        im.vm.gcTime = 0;
         canvas2d_present(im.vm);  // what the script drew is shown once it has returned
         webgl_present(im.vm);
         im.vm.deadlineTick = 0;
@@ -1126,6 +1164,28 @@ JSFN(ceStateFn) {  // __ceState(element[, state]): reads or sets the custom elem
         I(ci.vm).changed();  // :defined may match differently now
     }
     return Value::i32(n->ceState);
+}
+// __upgradeCandidates(root, name): the elements under root, shadow trees included and in shadow-including tree order,
+// that wait for a custom element definition (state 0), of that local name when one is given (HTML 4.13.4, define())
+JSFN(upgradeCandidatesFn) {
+    Node* root = toNode(ci.arg(0));
+    JSArray* out = ci.vm.newArray();
+    if (!root) return V(out);
+    bool any = ci.arg(1).isUndef();
+    std::string name = any ? std::string() : str8(ci.vm, ci.arg(1));
+    Impl& im = I(ci.vm);
+    std::vector<Node*> stack;
+    auto pushKids = [&](Node* n) { for (size_t i = n->kids.size(); i-- > 0;) stack.push_back(n->kids[i].get()); };
+    pushKids(root);
+    while (!stack.empty()) {
+        Node* n = stack.back();
+        stack.pop_back();
+        if (n->type != Node::T::Element) continue;
+        if (n->ceState == 0 && (any || n->name == name)) out->elems.push_back(im.wrap(n));
+        pushKids(n);  // its children come after its shadow tree
+        if (n->shadow) pushKids(n->shadow.get());
+    }
+    return V(out);
 }
 JSFN(htmlElementCtor) {  // [HTMLConstructor] (HTML 3.2.3): only a custom element's constructor gets through
     Impl& im = I(ci.vm);
@@ -3069,6 +3129,7 @@ void drainNet(Impl& im) {
 
 // ---------------------------------------------------------------------------- setup
 void ScriptHost::Impl::setup() {
+    profiler_start();
     vm.hostData = this;
     vm.traceThrows = getenv("TB_TRACE_THROWS") != nullptr;
     vm.onConsole = [this](int level, const std::u16string& s) { client.consoleMessage(level, std::wstring(s.begin(), s.end())); };
@@ -3658,6 +3719,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__reportError", reportErrorFn, 1);
     vm.defFn(G, "__ceHook", ceHookSet, 1);
     vm.defFn(G, "__ceState", ceStateFn, 2);
+    vm.defFn(G, "__upgradeCandidates", upgradeCandidatesFn, 2);
     vm.defFn(G, "__isConstructor", isConstructorFn, 1);
     vm.defFn(G, "__scrollTop", scrollTopFn, 2);
     vm.defFn(G, "__cssSupports", cssSupportsFn, 1);

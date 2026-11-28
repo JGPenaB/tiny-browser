@@ -47,8 +47,15 @@ notch down) and typing, so pages can be tested without a window; cookies stay in
 `python tests/server.py` runs a local test site on http://localhost:8765 with GET/POST forms, cookies, a redirect and
 layout samples.
 
+Debugging aids, as environment variables: `TB_INJECT_JS` (a script run before the page's own), `TB_TRACE_THROWS=1`
+(every exception, with its stack, in the console), `TB_SCRIPT_DEADLINE_MS` (more than the 8 seconds a script task may
+run), `TB_SLOW_TASK_MS=N` (tasks that take N ms or more are named in the console), and with it `TB_PROFILE=1` (where
+the page's scripts spent the time: 1 ms samples of the script position, and the time of every native call) and
+`TB_NATIVE_PROFILE=1` (1 ms samples of the browser's own call stacks, named from the program database beside the exe).
+A script stopped for running too long leaves its stack in the console.
+
 The page tests are in `tests/pages/`. Each prints `PASS` and `FAIL` lines and a `SUMMARY` into `<out.png>.txt`.
-`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html` and `apis.html` are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
+`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html` and `streams.html` are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
 come from the test server (`http://localhost:8765/pages/...`), as does `navigation.html` (the Navigation API). `layout.html` also wants
 `--do "wheel:300,300,-120;click:300,300;click:300,122;click:620,124"`: the wheel must log `WHEEL 100 of 100`, the
 first click `CLICK wheel 6`, the second click, which lands on a row that was scrolled out of view, nothing, and the
@@ -128,6 +135,12 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    `scheduler.yield()`, `TaskController`), Web Locks (within the document), Trusted Types (policies; nothing requires
    them, as no Content-Security-Policy is enforced), view transitions (the update runs; the transition is skipped),
    the media session, and `isSecureContext` for https, file and loopback hosts.
+   Streams (WHATWG Streams, `tests/pages/streams.html`): readable streams with default and byte controllers, BYOB
+   readers and `byobRequest`, writable and transform streams with backpressure, `pipeTo`/`pipeThrough`, `tee`, async
+   iteration and `ReadableStream.from`, `TextEncoderStream`/`TextDecoderStream`, and bodies as streams (`Response.body`,
+   `Request.body`, `Blob.stream()`, responses and requests made from streams). `TextDecoder` takes every label of the
+   Encoding standard (legacy encodings through the Windows code pages), streams, `fatal` and `ignoreBOM`;
+   `TextEncoder.encodeInto` is there. Not there yet: `CompressionStream`/`DecompressionStream`.
    WebGL 1 (`canvas.getContext("webgl")`, Khronos WebGL 1.0) draws on the GPU's own OpenGL driver: each context renders
    into a framebuffer object of the canvas's size, GLSL ES 1.00 shaders are given to the driver as GLSL 1.20, and what a
    script drew is read back when it returns and shown as the canvas's picture (a canvas is a replaced element as big as

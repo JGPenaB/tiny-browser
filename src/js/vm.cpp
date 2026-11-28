@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <malloc.h>
+#include <thread>
 
 #include "builtins.h"
 #include "bytecode.h"
@@ -124,7 +125,19 @@ void Gc::sweep() {
     }
 }
 
+// milliseconds, for TB_PROFILE
+static double nowMs() {
+    static LARGE_INTEGER f = [] { LARGE_INTEGER x; QueryPerformanceFrequency(&x); return x; }();
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return c.QuadPart * 1000.0 / f.QuadPart;
+}
 void Gc::collect() {
+    double t0 = Vm::profiling ? nowMs() : 0;
+    struct Timed {
+        Vm& vm; double t0;
+        ~Timed() { if (Vm::profiling) vm.gcTime += nowMs() - t0; }
+    } timed{vm_, t0};
     ++collections_;
     vm_.markRoots(*this);
     scanStack();
@@ -340,6 +353,11 @@ void Vm::checkStack() {
 }
 
 Vm::Vm() {
+    static bool sampler = [] {
+        if (getenv("TB_PROFILE")) std::thread([] { for (;;) { Sleep(1); profileDue.store(true, std::memory_order_relaxed); } }).detach();
+        return true;
+    }();
+    (void)sampler;
     stack.resize(1 << 19);
     stackTop = stack.data();
     stackEnd = stack.data() + stack.size() - 512;
@@ -1727,9 +1745,10 @@ Value Vm::call(Value fn, Value thisv, const Value* args, int argc) {
             case Cls::Native: {
                 DepthGuard guard(*this);
                 JSNative* n = (JSNative*)o;
+                if (profileDue.load(std::memory_order_relaxed)) profileSample(n);
                 RealmScope realm(*this, n->realm);
                 CallInfo ci{*this, thisv, (Value*)args, argc, Value::undef(), n};
-                return n->fn(ci);
+                return profiling ? callNativeTimed(n, ci) : n->fn(ci);
             }
             case Cls::Bound: {
                 JSBound* b = (JSBound*)o;
@@ -1887,8 +1906,39 @@ bool Vm::run(std::u16string_view src, const std::string& file, std::u16string* r
     return ok;
 }
 
+std::atomic<bool> Vm::profileDue{false};
+bool Vm::profiling = getenv("TB_PROFILE") != nullptr;
+Value Vm::callNativeTimed(JSNative* n, CallInfo& ci) {
+    double t0 = nowMs();
+    struct Done {
+        Vm& vm; JSNative* n; double t0;
+        ~Done() { auto& e = vm.nativeTime[n]; e.first += nowMs() - t0; ++e.second; }
+    } done{*this, n, t0};
+    return n->fn(ci);
+}
+void Vm::profileSample(const JSNative* native) {
+    profileDue.store(false, std::memory_order_relaxed);
+    std::u16string key;
+    if (native) key = u"[" + (native->name ? native->name->s : std::u16string(u"native")) + u"] ";
+    for (size_t i = frames.size(), n = 0; i-- > 0 && n < 2; ++n) {
+        Frame& f = frames[i];
+        size_t at = f.pc - f.code->code.data();
+        if (at > 0) --at;
+        uint32_t line = at < f.code->lines.size() ? f.code->lines[at] : 0;
+        std::string file = f.code->file;
+        if (file.size() > 40) file = "..." + file.substr(file.size() - 37);
+        if (n) key += u" < ";
+        key += (f.code->name && !f.code->name->s.empty()) ? f.code->name->s : std::u16string(u"?");
+        key += u" (" + utf8to16(file) + u":" + ascii16(std::to_string(line)) + u")";
+    }
+    ++profileHits[key];
+}
+
 void Vm::pollInterrupt() {
-    if (!terminated && deadlineTick && GetTickCount64() > deadlineTick) terminated = true;
+    if (!terminated && deadlineTick && GetTickCount64() > deadlineTick) {
+        terminated = true;
+        if (onConsole) onConsole(3, u"The script that ran too long was stopped here:" + captureStack());  // for the devtools console
+    }
     if (terminated) throwError(Err::Error, "Script stopped: it ran for too long");
 }
 
@@ -3268,6 +3318,7 @@ Value Vm::runFrames(size_t base) {
                         if (t < pc) {
                             if (gc.shouldCollect()) gc.collect();
                             if (++pollTicks == 0) pollInterrupt();
+                            if (profileDue.load(std::memory_order_relaxed)) profileSample(nullptr);
                         }
                         pc = t;
                         break;
@@ -3338,14 +3389,16 @@ Value Vm::runFrames(size_t base) {
                                 if (!p->isGenerator && !p->isAsync && !p->isClassCtor && f->realm == currentRealm) {
                                     if (gc.shouldCollect()) gc.collect();
                                     if (++pollTicks == 0) pollInterrupt();
+                                    if (profileDue.load(std::memory_order_relaxed)) profileSample(nullptr);
                                     pushFrame(f, b2, i.c, Value::undef(), regs + i.a, false, false);
                                     LOAD_FRAME();
                                     break;
                                 }
                             } else if (co->cls == Cls::Native && co->realm == currentRealm) {
                                 JSNative* n = (JSNative*)co;
+                                if (profileDue.load(std::memory_order_relaxed)) profileSample(n);
                                 CallInfo ci{*this, b2[1], b2 + 2, i.c, Value::undef(), n};
-                                Value r = n->fn(ci);
+                                Value r = profiling ? callNativeTimed(n, ci) : n->fn(ci);
                                 regs[i.a] = r;
                                 break;
                             }
