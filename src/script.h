@@ -62,6 +62,8 @@ public:
         virtual void canvasPainted(Node* canvas, int w, int h, std::vector<uint8_t>&& bgra) {}
         // An element went fullscreen or the page left fullscreen: the window covers the screen, or no longer
         virtual void fullscreenChanged(bool on) {}
+        // The elements at a viewport point, the one painted on top first (CSSOM View 5, elementsFromPoint)
+        virtual std::vector<Node*> elementsAt(float x, float y) { return {}; }
     };
 
     ScriptHost(Document& doc, const std::string& url, Client& client);

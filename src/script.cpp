@@ -3181,6 +3181,12 @@ JSFN(fullscreenSet) {  // __fullscreen(element or null): what the page shows alo
     if (was != (el != nullptr)) im.client.fullscreenChanged(el != nullptr);
     return Value::undef();
 }
+JSFN(elementsAtFn) {  // __elementsAt(x, y): the elements at a viewport point, topmost first
+    Impl& im = I(ci.vm);
+    JSArray* a = ci.vm.newArray();
+    for (Node* n : im.client.elementsAt((float)ci.vm.toNumber(ci.arg(0)), (float)ci.vm.toNumber(ci.arg(1)))) a->elems.push_back(im.wrap(n));
+    return V(a);
+}
 JSFN(fullscreenHookSet) {
     I(ci.vm).fullscreenHook = ci.arg(0);
     return Value::undef();
@@ -3790,6 +3796,7 @@ void ScriptHost::Impl::setup() {
     fullscreenGoneFn = V(vm.newNative(fullscreenGone, "fullscreenGone", 0));
     vm.defFn(G, "__fullscreen", fullscreenSet, 1);
     vm.defFn(G, "__fullscreenHook", fullscreenHookSet, 1);
+    vm.defFn(G, "__elementsAt", elementsAtFn, 2);
     {
         JSObject* w = vm.newObject();
         vm.defFn(w, "create", workersCreate, 1);

@@ -138,7 +138,7 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    structured cloning (HTML 2.7: dates, regexps, maps, sets, buffers and views, errors, cycles, transfer), `postMessage`,
    `MessageChannel`/`MessagePort`, `BroadcastChannel` (within the document), `CSS.supports()` and `CSS.escape()`,
    `EventTarget` with `once`, `signal` and `handleEvent`, `AbortSignal.any()`, the task scheduler (`scheduler.postTask()`,
-   `scheduler.yield()`, `TaskController`), Web Locks (within the document), Trusted Types (policies; nothing requires
+   `scheduler.yield()`, `TaskController`), `elementFromPoint()` and `elementsFromPoint()` by paint order (CSSOM View 5), Web Locks (within the document), Trusted Types (policies; nothing requires
    them, as no Content-Security-Policy is enforced), view transitions (the update runs; the transition is skipped),
    the media session, and `isSecureContext` for https, file and loopback hosts.
    Media elements (HTML 4.8.11, `tests/pages/video.html`): `<video>` and `<audio>` load, play, pause and seek on Media

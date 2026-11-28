@@ -839,6 +839,12 @@ public:
             id = it->second;
             return !istarts(from, "data:") && Url::parse(from).origin() != Url::parse(p->url).origin() ? 2 : 1;
         }
+        std::vector<Node*> elementsAt(float x, float y) override {
+            Page* p = page();
+            if (!p) return {};
+            app.ensureLayout(tab);
+            return app.nodesAt(*p, x, y + tab.scroll);
+        }
         void fullscreenChanged(bool on) override {
             if (&tab == app.cur() || !on) app.setPageFullscreen(on);
         }
@@ -1030,6 +1036,26 @@ public:
             if (n->shadow) st.push_back(n->shadow.get());
         }
         return best;
+    }
+
+    // Every element whose box holds a document point and can be seen there, the one painted on top first
+    std::vector<Node*> nodesAt(Page& p, float dx, float dy) {
+        std::vector<std::pair<Node*, size_t>> hits;  // with their place in tree order
+        std::vector<Node*> st{p.doc->root.get()};
+        size_t order = 0;
+        while (!st.empty()) {
+            Node* n = st.back();
+            st.pop_back();
+            ++order;
+            if (n->type == Node::T::Element && n->hasBox && dx >= n->bx && dx < n->bx + n->bw && dy >= n->by && dy < n->by + n->bh && visibleAt(p, n, dx, dy))
+                hits.push_back({n, order});
+            for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
+            if (n->shadow) st.push_back(n->shadow.get());
+        }
+        std::stable_sort(hits.begin(), hits.end(), [](auto& a, auto& b) { return a.first->layer != b.first->layer ? a.first->layer > b.first->layer : a.second > b.second; });
+        std::vector<Node*> out;
+        for (auto& h : hits) out.push_back(h.first);
+        return out;
     }
 
     float viewportW() const { return std::max(200.f, contentRect().w() - kSbW); }
@@ -3599,11 +3625,14 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
                 const std::string* nm = wd.node->attr("name");
                 fprintf(fp, "widget %s name=%s at %.0f,%.0f %0.fx%.0f\n", wd.node->name.c_str(), nm ? nm->c_str() : "", wd.x, wd.y, wd.w, wd.h);
             }
-            if (getenv("TB_DUMP_ITEMS")) {  // debugging aid: the canvas colour and the large boxes of the display list, in paint order
+            // debugging aid: the canvas colour and the large boxes of the display list, in paint order (TB_DUMP_ITEMS=N:
+            // boxes at least N pixels tall, 100 when no number is given)
+            if (const char* dump = getenv("TB_DUMP_ITEMS")) {
                 const LayoutOut& lo = ft.page->lo;
+                float minH = atoi(dump) > 1 ? (float)atoi(dump) : 100.f;
                 fprintf(fp, "canvas %.2f %.2f %.2f %.2f\n", lo.canvas.r, lo.canvas.g, lo.canvas.b, lo.canvas.a);
                 for (auto& it : lo.items)
-                    if ((it.k == DItem::K::Box || it.k == DItem::K::Rect || it.k == DItem::K::Image) && it.w >= 200 && it.h >= 100)
+                    if ((it.k == DItem::K::Box || it.k == DItem::K::Rect || it.k == DItem::K::Image) && it.w >= 200 && it.h >= minH)
                         fprintf(fp, "item %d layer=%d at %.0f,%.0f %.0fx%.0f color %.2f %.2f %.2f %.2f img=%d\n", (int)it.k, it.layer, it.x, it.y, it.w, it.h,
                                 it.c.r, it.c.g, it.c.b, it.c.a, it.img);
             }

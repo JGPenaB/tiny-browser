@@ -430,8 +430,24 @@ Document.prototype.createRange = function () {
 G.getSelection = Document.prototype.getSelection = function () {
   return { rangeCount: 0, isCollapsed: true, anchorNode: null, focusNode: null, type: 'None', toString: function () { return ''; }, removeAllRanges: function () {}, addRange: function () {}, collapse: function () {}, getRangeAt: function () { return document.createRange(); } };
 };
-Document.prototype.elementFromPoint = function () { return document.body; };
-Document.prototype.elementsFromPoint = function () { return [document.body]; };
+// CSSOM View 5: the elements at a viewport point, topmost first; a document sees a shadow tree's elements as their host
+var elementsAt = G.__elementsAt;
+delete G.__elementsAt;
+function elementsFromPointIn(root, x, y, what) {
+  x = Number(x); y = Number(y);
+  if (!isFinite(x) || !isFinite(y)) throw new TypeError("Failed to execute '" + what + "' on 'Document': The provided double value is non-finite.");
+  if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return [];
+  var out = [];
+  for (var el of elementsAt(x, y)) {
+    while (el && el.getRootNode() !== root) el = el.getRootNode().host;
+    if (el && out.indexOf(el) < 0) out.push(el);
+  }
+  return out;
+}
+Document.prototype.elementFromPoint = function elementFromPoint(x, y) { return elementsFromPointIn(this, x, y, 'elementFromPoint')[0] || null; };
+Document.prototype.elementsFromPoint = function elementsFromPoint(x, y) { return elementsFromPointIn(this, x, y, 'elementsFromPoint'); };
+ShadowRoot.prototype.elementFromPoint = Document.prototype.elementFromPoint;
+ShadowRoot.prototype.elementsFromPoint = Document.prototype.elementsFromPoint;
 Document.prototype.execCommand = function () { return false; };
 Document.prototype.queryCommandSupported = function () { return false; };
 Document.prototype.adoptNode = function (n) { return n; };

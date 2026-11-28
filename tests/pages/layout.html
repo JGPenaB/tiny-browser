@@ -33,6 +33,11 @@
      -webkit-line-clamp shows the first lines of a vertical -webkit-box -->
 <div id="clamp" style="display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; width: 200px; line-height: 20px">
   <p id="clampOne" style="margin: 0">one</p><p id="clampTwo" style="margin: 0">two</p><p style="margin: 0">three</p></div>
+<!-- CSSOM View 5: elementFromPoint is the element painted on top at a point (fixed, to be in the viewport) -->
+<div id="hitBase" style="position: fixed; top: 300px; right: 30px; width: 100px; height: 40px; overflow: hidden">
+  <div style="position: relative; z-index: 10"><div id="hitLow" style="position: absolute; left: 0; top: 0; width: 100px; height: 40px"></div></div>
+  <div id="hitHigh" style="position: absolute; left: 10px; top: 10px; width: 20px; height: 20px; z-index: 59"></div>
+</div>
 <div id="legacyRow" style="display: -webkit-box; -webkit-box-pack: center; -webkit-box-align: end; width: 200px; height: 30px"><div id="legacyKid" style="width: 50px; height: 10px"></div></div>
 
 <!-- Flexbox 9.7: a column container whose height is capped or definite shrinks the items that can shrink -->
@@ -126,6 +131,10 @@
   eq('percentage heights of a height that depends on the content: auto, 0, none', heightOf('pctAuto'), 30);
   eq('a percentage height in a flex container of definite height', heightOf('pctFlexItem'), 30);
   eq('-webkit-box-orient: vertical stacks, -webkit-line-clamp: 2 shows two lines', [px(topOf('clampTwo') - topOf('clampOne')), heightOf('clamp')].join(), '20,40');
+  var hr = $('hitHigh').getBoundingClientRect(), lr = $('hitLow').getBoundingClientRect(), list = document.elementsFromPoint(hr.left + 5, hr.top + 5);
+  eq('elementFromPoint: the box painted on top, then what is under it, the root last; nothing outside the viewport',
+     [document.elementFromPoint(hr.left + 5, hr.top + 5).id, document.elementFromPoint(lr.left + 50, lr.top + 5).id, list[0].id, list[1].id, list[list.length - 1].localName,
+      document.elementFromPoint(-1, 5)].join(), 'hitHigh,hitLow,hitHigh,hitLow,html,');
   var kid = $('legacyKid').getBoundingClientRect(), row = $('legacyRow').getBoundingClientRect();
   eq('-webkit-box-pack and -webkit-box-align', px(kid.left - row.left) + ',' + px(kid.top - row.top), '75,20');
 
