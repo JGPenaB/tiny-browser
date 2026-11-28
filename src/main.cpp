@@ -10,7 +10,7 @@
 namespace tb {
 int run_browser(HINSTANCE hi, const std::string& start);
 int run_screenshot(const std::string& url, const std::wstring& out, int w, int h, bool dev, float scroll, int devTab,
-                   const std::wstring& script, const std::wstring& vaultPath);
+                   const std::wstring& script, const std::wstring& vaultPath, const std::wstring& rows);
 int run_selftest(const std::wstring& outPath);
 namespace js {
 int runJsFile(const std::wstring& path, const std::wstring& outPath);
@@ -23,7 +23,7 @@ int runJsBatch(const std::wstring& listPath, const std::wstring& outPath);
 //   tinybrowser.exe --selftest [results.txt]
 //   tinybrowser.exe --js <script.js> [output.txt]
 //   tinybrowser.exe --screenshot <url> <out.png> [--size WxH] [--devtools [elements|network|perf]] [--scroll N]
-//                   [--do "click:x,y;type:text;key:enter"] [--vault test-vault.dat]
+//                   [--do "click:x,y;type:text;key:enter"] [--vault test-vault.dat] [--rows address,menu,tabs]
 namespace tb {
 int make_test_video(const std::wstring& path, bool fragmented);  // testmedia.cpp
 }
@@ -45,12 +45,13 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
         int w = 1280, h = 860, devTab = 0;
         bool dev = false;
         float scroll = 0;
-        std::wstring script, vault;
+        std::wstring script, vault, rows;
         for (size_t i = 3; i < args.size(); ++i) {
             if (args[i] == L"--size" && i + 1 < args.size()) swscanf_s(args[++i].c_str(), L"%dx%d", &w, &h);
             else if (args[i] == L"--scroll" && i + 1 < args.size()) scroll = (float)_wtof(args[++i].c_str());
             else if (args[i] == L"--do" && i + 1 < args.size()) script = args[++i];
             else if (args[i] == L"--vault" && i + 1 < args.size()) vault = args[++i];
+            else if (args[i] == L"--rows" && i + 1 < args.size()) rows = args[++i];
             else if (args[i] == L"--devtools") {
                 dev = true;
                 if (i + 1 < args.size() && args[i + 1].rfind(L"--", 0) != 0) {
@@ -59,7 +60,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
                 }
             }
         }
-        return tb::run_screenshot(tb::narrow(args[1]), args[2], w, h, dev, scroll, devTab, script, vault);
+        return tb::run_screenshot(tb::narrow(args[1]), args[2], w, h, dev, scroll, devTab, script, vault, rows);
     }
     return tb::run_browser(hi, args.empty() ? "about:home" : tb::narrow(args[0]));
 }

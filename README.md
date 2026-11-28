@@ -19,7 +19,7 @@ JavaScript engine. The only dependencies are Windows system APIs:
 | Images | Windows Imaging Component: PNG, JPEG, GIF, BMP, ICO, WebP (`src/http.cpp`) |
 | Passwords | Save prompt after sign-in, autofill on return; DPAPI-encrypted vault that is only decrypted while in use (`src/storage.cpp`, `src/shell.cpp`) |
 | JavaScript | Own engine in `src/js/`: parser, bytecode compiler, register VM, mark-and-sweep garbage collector, standard library, and a backtracking regular expression engine. Pages reach it through the DOM bindings in `src/script.cpp` |
-| Shell | Tabs, address bar, history, bookmarks bar, devtools with Elements, Network, Performance and a JavaScript Console (`src/shell.cpp`) |
+| Shell | Tabs, address bar, menu bar, history, bookmarks bar (rows the user can rearrange), devtools with Elements, Network, Performance and a JavaScript Console (`src/shell.cpp`) |
 
 Release build is ~1.5 MB with no DLLs beyond what ships with Windows.
 
@@ -40,11 +40,13 @@ tinybrowser.exe --selftest [results.txt]          # engine unit tests, exit code
 tinybrowser.exe --js <script.js> [output.txt]     # run a script in the JavaScript engine (console, timers, agents)
 tinybrowser.exe --screenshot <url> <out.png> [--size 1280x860] [--devtools elements|network|perf|console] [--scroll N]
                 [--do "click:x,y;move:x,y;wheel:x,y,delta;type:text;key:enter;key:tab;key:save"] [--vault test-vault.dat]
+                [--rows tabs,address,menu,bookmarks]
 ```
 
 `--screenshot` renders headlessly (same drawing code, offscreen target) and writes `<out.png>.txt` with timings and the
 position of every form control. `--do` scripts clicks, pointer moves (`move:x,y`), the mouse wheel (`delta` as the mouse reports it: -120 is one
-notch down) and typing, so pages can be tested without a window; cookies stay in memory in this mode.
+notch down) and typing, so pages can be tested without a window; cookies stay in memory in this mode. `--rows` sets
+the rows at the top of the window for the run (headless runs read no settings: the default is `tabs,address,bookmarks`).
 `python tests/server.py` runs a local test site on http://localhost:8765 with GET/POST forms, cookies, a redirect and
 layout samples.
 
@@ -72,10 +74,21 @@ five seconds there is stopped.
 
 ## Keyboard
 
-Ctrl+L address bar · Ctrl+T / Ctrl+W tabs · Ctrl+Tab cycle · Ctrl+D bookmark · F12 devtools · Alt+Left/Right history · F5 reload.
-Internal pages: `about:home`, `about:bookmarks`, `about:passwords`.
+Ctrl+L address bar · Ctrl+T / Ctrl+W tabs · Ctrl+Tab cycle · Ctrl+D bookmark · Ctrl+O open a file · F12 devtools ·
+Alt+Left/Right history · F5 reload · Alt+F/E/V/B/T/H open a menu when the menu bar is shown.
+Internal pages: `about:home`, `about:bookmarks`, `about:passwords`, `about:settings`. Their links (Remove, Move up...)
+only act when clicked on an internal page: a web page that links to them only gets the page shown.
 
-Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cookies.dat`).
+## Window layout
+
+The top of the window is a stack of rows: the tab strip, the address bar (back, forward, reload, the address, bookmark,
+library and devtools buttons), the menu bar (File, Edit, View, Bookmarks, Tools, Help) and the bookmarks bar. Their
+order is the user's: `about:settings` (also Tools > Settings, View > Arrange the rows) moves each row up or down and
+shows or hides the menu bar and the bookmarks bar, and View has quick toggles. Two presets: tabs on top (the default:
+tabs, address bar, bookmarks bar) and classic (address bar on top, then the menu bar, tabs last). The tab strip and the
+address bar are always there.
+
+Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cookies.dat`, `settings.txt`).
 
 ## Roadmap
 

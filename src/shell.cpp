@@ -1,6 +1,7 @@
 // Browser shell: window, tabs, address bar, bookmarks bar, forms, password prompts, devtools, input, frame drawing.
 #include <windows.h>
 #include <windowsx.h>
+#include <commdlg.h>
 #include <d2d1_1.h>
 #include <dwrite.h>
 #include <psapi.h>
@@ -109,7 +110,7 @@ static const Sheet& scripting_sheet() {  // applied to pages whose scripts run
 
 constexpr UINT WM_APP_LOADED = WM_APP + 1;
 constexpr UINT WM_APP_SCRIPT = WM_APP + 2;  // a worker thread has results for a page script
-constexpr float kTabH = 38, kToolH = 44, kBmH = 30, kDevW = 500, kSbW = 10, kLine = 18, kInfoH = 42, kRowH = 22;
+constexpr float kTabH = 38, kToolH = 44, kBmH = 30, kMenuH = 28, kDevW = 500, kSbW = 10, kLine = 18, kInfoH = 42, kRowH = 22;
 
 static inline D2D1_COLOR_F hexc(uint32_t v, float a = 1) { return D2D1::ColorF(v, a); }
 static inline D2D1_COLOR_F colf(const Color& c) { return D2D1::ColorF(c.r, c.g, c.b, c.a); }
@@ -358,6 +359,13 @@ public:
     } press;
     float dragOff = 0;
     std::vector<std::pair<RectF, int>> chips;
+    // The rows at the top of the window, top to bottom, as the user arranged them (about:settings, the View menu):
+    // the tab strip and the address bar are always there, the menu bar and the bookmarks bar when shown. They are
+    // kept in %APPDATA%\TinyBrowser\settings.txt; headless runs keep the default unless --rows says otherwise.
+    enum class Row : uint8_t { Tabs, Address, Menu, Bookmarks };
+    std::vector<Row> rows{Row::Tabs, Row::Address, Row::Bookmarks};
+    std::vector<std::pair<RectF, int>> menuTitles;  // where the menu bar's titles were last painted
+    int menuOpen = -1;                             // the title whose menu is open
 
     ComPtr<IDWriteTextFormat> fUi, fUiC, fIcon, fIconS, fMono, fSmall, fBold;
     ComPtr<ID2D1SolidColorBrush> brush;
@@ -408,33 +416,138 @@ public:
     }
 
     // ------------------------------------------------------------------ geometry
-    float chromeH() const { return pageFullscreen ? 0 : kTabH + kToolH + kBmH; }
+    static float rowHeight(Row r) { return r == Row::Tabs ? kTabH : r == Row::Address ? kToolH : r == Row::Menu ? kMenuH : kBmH; }
+    bool shows(Row r) const { return std::find(rows.begin(), rows.end(), r) != rows.end(); }
+    float rowTop(Row r) const {
+        float y = 0;
+        for (Row x : rows) {
+            if (x == r) return y;
+            y += rowHeight(x);
+        }
+        return -1e4f;  // not shown: nothing there can be hit
+    }
+    bool inRow(Row r, float y) const { return shows(r) && y >= rowTop(r) && y < rowTop(r) + rowHeight(r); }
+    float chromeH() const {
+        float h = 0;
+        for (Row r : rows) h += rowHeight(r);
+        return pageFullscreen ? 0 : h;
+    }
     RectF contentRect() const { return {0, chromeH(), W - (devOpen ? kDevW : 0), H}; }
     float tabW() const {
         float n = (float)std::max<size_t>(1, tabs.size());
         return std::min(240.f, std::max(60.f, (W - 60) / n));
     }
     RectF tabRect(int i) const {
-        float w = tabW(), l = 8 + i * w;
-        return {l, 6, l + w, kTabH};
+        float w = tabW(), l = 8 + i * w, y = rowTop(Row::Tabs);
+        return {l, y + 6, l + w, y + kTabH};
     }
     RectF tabClose(int i) const {
         RectF r = tabRect(i);
         return {r.r - 28, r.t + 6, r.r - 8, r.b - 6};
     }
     RectF newTabRect() const {
-        float l = 8 + tabs.size() * tabW() + 4;
-        return {l, 8, l + 28, kTabH - 2};
+        float l = 8 + tabs.size() * tabW() + 4, y = rowTop(Row::Tabs);
+        return {l, y + 8, l + 28, y + kTabH - 2};
     }
     RectF btn(int i) const {
-        float l = 8 + i * 34.f;
-        return {l, kTabH + 6, l + 32, kTabH + kToolH - 6};
+        float l = 8 + i * 34.f, y = rowTop(Row::Address);
+        return {l, y + 6, l + 32, y + kToolH - 6};
     }
     RectF rbtn(int i) const {  // from the right
-        float r = W - 8 - i * 34.f;
-        return {r - 32, kTabH + 6, r, kTabH + kToolH - 6};
+        float r = W - 8 - i * 34.f, y = rowTop(Row::Address);
+        return {r - 32, y + 6, r, y + kToolH - 6};
     }
-    RectF addrRect() const { return {8 + 3 * 34.f + 6, kTabH + 6, W - 8 - 3 * 34.f - 6, kTabH + kToolH - 6}; }
+    RectF addrRect() const {
+        float y = rowTop(Row::Address);
+        return {8 + 3 * 34.f + 6, y + 6, W - 8 - 3 * 34.f - 6, y + kToolH - 6};
+    }
+
+    // ------------------------------------------------------------------ the arrangement of the rows
+    static const char* rowName(Row r) { return r == Row::Tabs ? "tabs" : r == Row::Address ? "address" : r == Row::Menu ? "menu" : "bookmarks"; }
+    static const char* rowLabel(Row r) { return r == Row::Tabs ? "Tabs" : r == Row::Address ? "Address bar" : r == Row::Menu ? "Menu bar" : "Bookmarks bar"; }
+    static bool rowNamed(std::string_view name, Row& out) {
+        for (Row r : {Row::Tabs, Row::Address, Row::Menu, Row::Bookmarks})
+            if (name == rowName(r)) {
+                out = r;
+                return true;
+            }
+        return false;
+    }
+    static constexpr const char* kDefaultRows = "tabs,address,bookmarks";
+    static constexpr const char* kClassicRows = "address,menu,tabs";  // address bar on top, menu bar, tabs last
+    // Takes a list such as "address,menu,tabs". Nothing changes unless it names each row at most once and has the
+    // tab strip and the address bar.
+    bool setRows(std::string_view list) {
+        std::vector<Row> next;
+        while (!list.empty()) {
+            size_t comma = list.find(',');
+            Row r;
+            if (!rowNamed(trim(list.substr(0, comma)), r) || std::find(next.begin(), next.end(), r) != next.end()) return false;
+            next.push_back(r);
+            list = comma == std::string_view::npos ? std::string_view{} : list.substr(comma + 1);
+        }
+        if (std::find(next.begin(), next.end(), Row::Tabs) == next.end() || std::find(next.begin(), next.end(), Row::Address) == next.end()) return false;
+        rows = std::move(next);
+        return true;
+    }
+    std::string rowsText() const {
+        std::string out;
+        for (Row r : rows) out += (out.empty() ? "" : ",") + std::string(rowName(r));
+        return out;
+    }
+    // A row that is shown again goes under the address bar; the user can move it from there
+    void showRow(Row r) {
+        if (shows(r)) return;
+        auto at = std::find(rows.begin(), rows.end(), Row::Address);
+        rows.insert(at + 1, r);
+    }
+    void toggleRow(Row r) {
+        if (r == Row::Tabs || r == Row::Address) return;
+        if (shows(r)) rows.erase(std::find(rows.begin(), rows.end(), r));
+        else showRow(r);
+        rowsChanged();
+    }
+    std::wstring settingsPath() const { return app_data_dir() + L"\\settings.txt"; }
+    void loadSettings() {
+        std::string text;
+        if (!read_file(settingsPath(), text)) return;
+        for (std::string_view rest = text; !rest.empty();) {
+            size_t nl = rest.find('\n');
+            std::string_view line = trim(rest.substr(0, nl));
+            if (line.rfind("rows=", 0) == 0) setRows(line.substr(5));
+            rest = nl == std::string_view::npos ? std::string_view{} : rest.substr(nl + 1);
+        }
+    }
+    // The page area has a new height: pages are laid out again, and the choice is kept (not by headless runs)
+    void rowsChanged() {
+        for (auto& t : tabs)
+            if (t->page) t->page->layoutW = -1;
+        if (!headless) {
+            std::string text = "rows=" + rowsText() + "\n";
+            write_file_atomic(settingsPath(), text.data(), text.size());
+        }
+        invalidate();
+    }
+    // A link on about:settings: up=, down=, show= or hide= a row, or preset=default or classic
+    void settingsAction(std::string_view query) {
+        size_t eq = query.find('=');
+        if (eq == std::string_view::npos) return;
+        std::string_view key = query.substr(0, eq), value = query.substr(eq + 1);
+        if (key == "preset") {
+            if (!setRows(value == "classic" ? kClassicRows : kDefaultRows)) return;
+        } else {
+            Row r;
+            if (!rowNamed(value, r)) return;
+            auto it = std::find(rows.begin(), rows.end(), r);
+            bool optional = r == Row::Menu || r == Row::Bookmarks;
+            if (key == "up" && it != rows.end() && it != rows.begin()) std::iter_swap(it, it - 1);
+            else if (key == "down" && it != rows.end() && it + 1 != rows.end()) std::iter_swap(it, it + 1);
+            else if (key == "hide" && it != rows.end() && optional) rows.erase(it);
+            else if (key == "show" && it == rows.end() && optional) showRow(r);
+            else return;
+        }
+        rowsChanged();
+    }
     RectF devRect() const { return {W - kDevW, chromeH(), W, H}; }
     RectF infoRect() const {
         RectF c = contentRect();
@@ -510,14 +623,23 @@ public:
                 return;
             }
         }
+        // What the links of the internal pages do. Only a link on an internal page may ask for it: other pages
+        // (links, scripts, new windows) only get to see the page.
+        bool fromInternal = fromPage && t.page && istarts(t.page->url, "about:");
         if (istarts(url, "about:bookmarks?remove=")) {
-            bm.removeAt((size_t)atoi(url.c_str() + 23));
+            if (fromInternal) bm.removeAt((size_t)atoi(url.c_str() + 23));
             url = "about:bookmarks";
         }
         if (istarts(url, "about:passwords?remove=")) {
-            if (vault.load() && vault.removeAt((size_t)atoi(url.c_str() + 23))) vault.save();
-            vault.lock();
+            if (fromInternal) {
+                if (vault.load() && vault.removeAt((size_t)atoi(url.c_str() + 23))) vault.save();
+                vault.lock();
+            }
             url = "about:passwords";
+        }
+        if (istarts(url, "about:settings?")) {
+            if (fromInternal) settingsAction(std::string_view(url).substr(15));
+            url = "about:settings";
         }
         if (push) t.refreshCount = 0;
         // Navigating to a fragment of the document that is shown (HTML 7.4.2.3.3) loads nothing: the entry is new
@@ -1652,6 +1774,26 @@ public:
             }
             return h + "</div></main></body></html>";
         }
+        if (istarts(url, "about:settings")) {
+            std::string h = "<!doctype html><html><head><title>Settings</title>" + css +
+                            "</head><body><main><h1>Settings</h1><div class=card><h2>Window layout</h2>"
+                            "<p class=sub>The rows at the top of the window, from the top down.</p><table>";
+            for (size_t i = 0; i < rows.size(); ++i) {
+                std::string name = rowName(rows[i]);
+                h += "<tr><td>" + std::string(rowLabel(rows[i])) + "</td><td style=\"text-align:right\">";
+                if (i > 0) h += "<a href=\"about:settings?up=" + name + "\">Move up</a> &nbsp; ";
+                if (i + 1 < rows.size()) h += "<a href=\"about:settings?down=" + name + "\">Move down</a> &nbsp; ";
+                if (rows[i] == Row::Menu || rows[i] == Row::Bookmarks) h += "<a href=\"about:settings?hide=" + name + "\">Hide</a>";
+                h += "</td></tr>";
+            }
+            for (Row r : {Row::Menu, Row::Bookmarks})
+                if (!shows(r))
+                    h += "<tr><td class=muted>" + std::string(rowLabel(r)) + " (hidden)</td><td style=\"text-align:right\"><a href=\"about:settings?show=" +
+                         rowName(r) + "\">Show</a></td></tr>";
+            return h + "</table><p>Presets: <a href=\"about:settings?preset=default\">Tabs on top</a> &middot; "
+                       "<a href=\"about:settings?preset=classic\">Classic: address bar on top, then the menu bar, tabs last</a></p>"
+                       "<p class=muted>The View menu shows or hides the menu bar and the bookmarks bar too.</p></div></main></body></html>";
+        }
         if (istarts(url, "about:passwords")) {
             bool ok = vault.load();
             std::string h = "<!doctype html><html><head><title>Passwords</title>" + css +
@@ -2364,8 +2506,42 @@ public:
         rt->PopAxisAlignedClip();
     }
 
+    // Each row is painted in its own band, from the top down; the last line meets the page
     void drawChrome(ID2D1RenderTarget* rt) {
-        fill(rt, {0, 0, W, kTabH}, 0xdee1e6);
+        for (Row r : rows) {
+            float y = rowTop(r);
+            rt->PushAxisAlignedClip(D2D1::RectF(0, y, W, y + rowHeight(r)), D2D1_ANTIALIAS_MODE_ALIASED);
+            switch (r) {
+                case Row::Tabs: drawTabStrip(rt, y); break;
+                case Row::Address: drawAddressBar(rt, y); break;
+                case Row::Menu: drawMenuBar(rt, y); break;
+                case Row::Bookmarks: drawBookmarksBar(rt, y); break;
+            }
+            rt->PopAxisAlignedClip();
+        }
+        if (rows.back() != Row::Tabs) fill(rt, {0, chromeH() - 1, W, chromeH()}, 0xdadce0);  // the active tab opens onto the page
+    }
+    static constexpr const wchar_t* kMenuTitles[] = {L"File", L"Edit", L"View", L"Bookmarks", L"Tools", L"Help"};
+    void drawMenuBar(ID2D1RenderTarget* rt, float y) {
+        fill(rt, {0, y, W, y + kMenuH}, 0xffffff);
+        fill(rt, {0, y + kMenuH - 1, W, y + kMenuH}, 0xe8eaed);
+        menuTitles.clear();
+        float x = 6;
+        for (int i = 0; i < (int)std::size(kMenuTitles); ++i) {
+            std::wstring_view s = kMenuTitles[i];
+            ComPtr<IDWriteTextLayout> L;
+            ts.factory()->CreateTextLayout(s.data(), (UINT32)s.size(), fUi.Get(), 1000.f, kMenuH, &L);
+            DWRITE_TEXT_METRICS m{};
+            if (L) L->GetMetrics(&m);
+            RectF r{x, y + 3, x + m.widthIncludingTrailingWhitespace + 20, y + kMenuH - 4};
+            if (i == menuOpen) rfill(rt, r, 4, 0xe8eaed);
+            text(rt, s, fUi.Get(), {r.l + 10, r.t, r.r, r.b}, 0x3c4043);
+            menuTitles.push_back({r, i});
+            x = r.r + 2;
+        }
+    }
+    void drawTabStrip(ID2D1RenderTarget* rt, float y) {
+        fill(rt, {0, y, W, y + kTabH}, 0xdee1e6);
         for (int i = 0; i < (int)tabs.size(); ++i) {
             RectF r = tabRect(i);
             bool act = i == active;
@@ -2386,8 +2562,9 @@ public:
             text(rt, L"", fIconS.Get(), tabClose(i), 0x5f6368);
         }
         text(rt, L"", fIcon.Get(), newTabRect(), 0x3c4043);
-
-        fill(rt, {0, kTabH, W, kTabH + kToolH}, 0xffffff);
+    }
+    void drawAddressBar(ID2D1RenderTarget* rt, float y) {
+        fill(rt, {0, y, W, y + kToolH}, 0xffffff);
         Tab* t = cur();
         bool canBack = t && t->hi > 0, canFwd = t && t->hi + 1 < (int)t->hist.size();
         text(rt, L"", fIcon.Get(), btn(0), canBack ? 0x3c4043 : 0xbdc1c6);
@@ -2438,10 +2615,10 @@ public:
         text(rt, L"", fIcon.Get(), rbtn(1), 0x3c4043);
         if (devOpen) rfill(rt, rbtn(0), 6, 0xe8f0fe);
         text(rt, L"", fIcon.Get(), rbtn(0), devOpen ? 0x1a73e8 : 0x3c4043);
-
-        float by = kTabH + kToolH;
+    }
+    void drawBookmarksBar(ID2D1RenderTarget* rt, float by) {
         fill(rt, {0, by, W, by + kBmH}, 0xffffff);
-        fill(rt, {0, by + kBmH - 1, W, by + kBmH}, 0xdadce0);
+        fill(rt, {0, by + kBmH - 1, W, by + kBmH}, 0xe8eaed);
         chips.clear();
         float x = 10;
         if (bm.items.empty()) {
@@ -2822,6 +2999,140 @@ public:
         return std::min(addrText.size(), (size_t)m.textPosition + (trailing ? 1 : 0));
     }
 
+    void openNewTab() {
+        newTab("about:home");
+        focusAddr();
+        addrText.clear();
+        caret = 0;
+    }
+    void openFile() {
+        if (!hwnd) return;
+        wchar_t path[MAX_PATH] = L"";
+        OPENFILENAMEW ofn{sizeof ofn};
+        ofn.hwndOwner = hwnd;
+        ofn.lpstrFilter = L"Web pages\0*.html;*.htm;*.svg;*.xhtml\0All files\0*.*\0";
+        ofn.lpstrFile = path;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        if (!GetOpenFileNameW(&ofn)) return;
+        std::wstring url = L"file:///" + std::wstring(path);
+        std::replace(url.begin(), url.end(), L'\\', L'/');
+        if (Tab* t = cur()) navigate(*t, narrow(url));
+    }
+    // The menu bar's menus (Windows popup menus) and what their items do
+    enum Command : UINT {
+        CmdNewTab = 1, CmdOpenFile, CmdCloseTab, CmdExit, CmdCut, CmdCopy, CmdPaste, CmdSelectAll, CmdReload, CmdShowMenu,
+        CmdShowBookmarks, CmdLayoutDefault, CmdLayoutClassic, CmdSettings, CmdDevtools, CmdBookmarkPage, CmdManageBookmarks,
+        CmdPasswords, CmdAbout, CmdBookmark0 = 1000
+    };
+    static int menuForKey(WPARAM vk) {  // Alt and the first letter of a title
+        for (int i = 0; i < (int)std::size(kMenuTitles); ++i)
+            if ((WPARAM)kMenuTitles[i][0] == vk) return i;
+        return -1;
+    }
+    void openMenu(int which) {
+        auto title = std::find_if(menuTitles.begin(), menuTitles.end(), [&](auto& m) { return m.second == which; });
+        if (!hwnd || title == menuTitles.end()) return;
+        HMENU m = CreatePopupMenu();
+        auto item = [&](UINT id, const wchar_t* label, bool checked = false) { AppendMenuW(m, MF_STRING | (checked ? MF_CHECKED : 0), id, label); };
+        auto line = [&] { AppendMenuW(m, MF_SEPARATOR, 0, nullptr); };
+        switch (which) {
+            case 0:
+                item(CmdNewTab, L"New tab\tCtrl+T");
+                item(CmdOpenFile, L"Open file...\tCtrl+O");
+                line();
+                item(CmdCloseTab, L"Close tab\tCtrl+W");
+                line();
+                item(CmdExit, L"Exit");
+                break;
+            case 1:
+                item(CmdCut, L"Cut\tCtrl+X");
+                item(CmdCopy, L"Copy\tCtrl+C");
+                item(CmdPaste, L"Paste\tCtrl+V");
+                line();
+                item(CmdSelectAll, L"Select all\tCtrl+A");
+                break;
+            case 2:
+                item(CmdReload, L"Reload\tF5");
+                line();
+                item(CmdShowMenu, L"Menu bar", shows(Row::Menu));
+                item(CmdShowBookmarks, L"Bookmarks bar", shows(Row::Bookmarks));
+                item(CmdLayoutDefault, L"Layout: tabs on top", rowsText() == kDefaultRows);
+                item(CmdLayoutClassic, L"Layout: classic (address bar on top, tabs last)", rowsText() == kClassicRows);
+                item(CmdSettings, L"Arrange the rows...");
+                line();
+                item(CmdDevtools, L"Developer tools\tF12", devOpen);
+                break;
+            case 3: {
+                Tab* t = cur();
+                item(CmdBookmarkPage, L"Bookmark this page\tCtrl+D", t && t->page && bm.find(t->page->url) >= 0);
+                item(CmdManageBookmarks, L"Manage bookmarks");
+                if (!bm.items.empty()) line();
+                for (size_t i = 0; i < bm.items.size() && i < 30; ++i) {
+                    std::wstring label = widen(bm.items[i].title.empty() ? bm.items[i].url : bm.items[i].title);
+                    if (label.size() > 60) label = label.substr(0, 57) + L"...";
+                    std::replace(label.begin(), label.end(), L'&', L'+');  // & would mark a shortcut letter
+                    item(CmdBookmark0 + (UINT)i, label.c_str());
+                }
+                break;
+            }
+            case 4:
+                item(CmdPasswords, L"Saved passwords");
+                item(CmdDevtools, L"Developer tools\tF12", devOpen);
+                line();
+                item(CmdSettings, L"Settings");
+                break;
+            default: item(CmdAbout, L"About Tiny Browser"); break;
+        }
+        POINT pt{(LONG)(title->first.l * scale), (LONG)(title->first.b * scale)};
+        ClientToScreen(hwnd, &pt);
+        menuOpen = which;
+        invalidate();
+        UINT cmd = (UINT)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+        DestroyMenu(m);
+        menuOpen = -1;
+        if (cmd) runCommand(cmd);
+        invalidate();
+    }
+    void runCommand(UINT cmd) {
+        Tab* t = cur();
+        switch (cmd) {
+            case CmdNewTab: openNewTab(); break;
+            case CmdOpenFile: openFile(); break;
+            case CmdCloseTab: closeTab(active); break;
+            case CmdExit: PostMessageW(hwnd, WM_CLOSE, 0, 0); break;
+            case CmdCut: onChar(24); break;  // as Ctrl+X, Ctrl+C, Ctrl+V and Ctrl+A do where the focus is
+            case CmdCopy: onChar(3); break;
+            case CmdPaste: onChar(22); break;
+            case CmdSelectAll: onChar(1); break;
+            case CmdReload: reload(); break;
+            case CmdShowMenu: toggleRow(Row::Menu); break;
+            case CmdShowBookmarks: toggleRow(Row::Bookmarks); break;
+            case CmdLayoutDefault:
+            case CmdLayoutClassic:
+                setRows(cmd == CmdLayoutClassic ? kClassicRows : kDefaultRows);
+                rowsChanged();
+                break;
+            case CmdSettings:
+                if (t) navigate(*t, "about:settings");
+                break;
+            case CmdDevtools: devOpen = !devOpen; break;
+            case CmdBookmarkPage: toggleBookmark(); break;
+            case CmdManageBookmarks:
+                if (t) navigate(*t, "about:bookmarks");
+                break;
+            case CmdPasswords:
+                if (t) navigate(*t, "about:passwords");
+                break;
+            case CmdAbout:
+                MessageBoxW(hwnd, L"Tiny Browser 0.3\n\nA web browser written from scratch: its own HTML, CSS, layout, JavaScript and rendering.",
+                            L"About Tiny Browser", MB_OK | MB_ICONINFORMATION);
+                break;
+            default:
+                if (cmd >= CmdBookmark0 && cmd - CmdBookmark0 < bm.items.size() && t) navigate(*t, bm.items[cmd - CmdBookmark0].url);
+        }
+        invalidate();
+    }
     void focusAddr() {
         Tab* t = cur();
         addrFocus = true;
@@ -2859,7 +3170,7 @@ public:
         }
         if (!addrRect().hit(x, y)) addrFocus = false;
         conFocus = false;
-        if (!pageFullscreen && y < kTabH) {
+        if (!pageFullscreen && inRow(Row::Tabs, y)) {
             for (int i = 0; i < (int)tabs.size(); ++i) {
                 if (tabClose(i).hit(x, y) || (middle && tabRect(i).hit(x, y))) {
                     closeTab(i);
@@ -2870,16 +3181,17 @@ public:
                     return;
                 }
             }
-            if (newTabRect().hit(x, y)) {
-                newTab("about:home");
-                focusAddr();
-                addrText.clear();
-                caret = 0;
-            }
+            if (newTabRect().hit(x, y)) openNewTab();
             invalidate();
             return;
         }
-        if (!pageFullscreen && y < kTabH + kToolH) {
+        if (!pageFullscreen && inRow(Row::Menu, y)) {
+            for (auto& [r, i] : menuTitles)
+                if (r.hit(x, y)) openMenu(i);
+            invalidate();
+            return;
+        }
+        if (!pageFullscreen && inRow(Row::Address, y)) {
             if (btn(0).hit(x, y)) goBack();
             else if (btn(1).hit(x, y)) goFwd();
             else if (btn(2).hit(x, y)) {
@@ -3405,17 +3717,14 @@ public:
             if (vk == VK_LEFT) goBack();
             else if (vk == VK_RIGHT) goFwd();
             else if (vk == 'D') focusAddr();
+            else if (int m = menuForKey(vk); m >= 0 && shows(Row::Menu) && !pageFullscreen) openMenu(m);
             else return false;
             return true;
         }
         if (ctrl) {
             switch (vk) {
-                case 'T':
-                    newTab("about:home");
-                    focusAddr();
-                    addrText.clear();
-                    caret = 0;
-                    return true;
+                case 'T': openNewTab(); return true;
+                case 'O': openFile(); return true;
                 case 'W':
                 case VK_F4: closeTab(active); return true;
                 case 'L': focusAddr(); return true;
@@ -3616,6 +3925,7 @@ int run_browser(HINSTANCE hi, const std::string& start) {
     if (!app.ts.init()) return 1;
     app.initFormats();
     app.bm.load();
+    app.loadSettings();
     CookieJar::get().load(app_data_dir() + L"\\cookies.dat");
     WNDCLASSEXW wc{sizeof wc};
     wc.lpfnWndProc = App::WndProc;
@@ -3647,9 +3957,10 @@ int run_browser(HINSTANCE hi, const std::string& start) {
 // Headless render of one page (plus chrome) to a PNG. `script` drives the page for tests, e.g.
 // "click:300,400;type:hello;key:tab;key:enter;scroll:200". Cookies stay in memory only.
 int run_screenshot(const std::string& url, const std::wstring& out, int w, int h, bool dev, float scroll, int devTab,
-                   const std::wstring& script, const std::wstring& vaultPath) {
+                   const std::wstring& script, const std::wstring& vaultPath, const std::wstring& rows) {
     App app;
     app.headless = true;
+    if (!rows.empty() && !app.setRows(narrow(rows))) return 3;  // --rows: a layout to test (headless runs read no settings)
     app.W = (float)w;
     app.H = (float)h;
     app.devOpen = dev;
