@@ -45,7 +45,9 @@ li{display:list-item}
 table{display:table}
 thead,tbody,tfoot{display:table-row-group}
 tr{display:table-row}
-td,th{display:table-cell;vertical-align:middle;padding:1px}
+td,th{display:table-cell;padding:1px}
+thead,tbody,tfoot,table>tr{vertical-align:middle}
+tr,td,th{vertical-align:inherit}
 th{font-weight:bold;text-align:center}
 caption{display:block;text-align:center}
 body{margin:8px}
@@ -67,11 +69,10 @@ dd{margin-left:40px}
 b,strong{font-weight:bold}
 i,em,cite,var,dfn,address{font-style:italic}
 pre,code,kbd,samp,tt,listing,xmp,plaintext{font-family:monospace}
-code,kbd,samp,tt{font-size:.875em}
-pre{font-size:.8125em;white-space:pre}
-pre code,pre kbd,pre samp{font-size:1em}
+pre{white-space:pre}
 listing,xmp,plaintext{white-space:pre}
-a:link{color:#0000ee;text-decoration:underline}
+:link{color:#0000ee}
+:link,:visited{text-decoration:underline;cursor:pointer}
 u,ins{text-decoration:underline}
 s,strike,del{text-decoration:line-through}
 hr{margin:.5em auto;border-style:inset;border-width:1px;color:#9a9a9a}
@@ -83,19 +84,21 @@ sup{vertical-align:super;font-size:smaller}
 mark{background-color:yellow;color:black}
 nobr{white-space:nowrap}
 input,button,select,textarea{display:inline-block;font-family:Arial;font-size:13.33px;line-height:normal;color:#000;
-  font-weight:400;font-style:normal;text-transform:none;text-decoration:none;white-space:normal;text-align:left}
+  font-weight:400;font-style:normal;text-transform:none;text-decoration:none;white-space:normal;text-align:initial}
 input,select,textarea{border:1px solid #767676;padding:1px 4px;background-color:#fff}
 textarea{white-space:pre-wrap;padding:2px}
 select{padding:1px 2px}
 button,input[type=submit],input[type=button],input[type=reset],input[type=file],input[type=image]{border:1px solid #767676;padding:1px 6px;background-color:#efefef;text-align:center}
-input[type=checkbox],input[type=radio]{border-style:none;padding:0;background-color:transparent}
+input[type=checkbox],input[type=radio]{border-style:none;padding:0;background-color:transparent;box-sizing:border-box}
+button,input[type=submit],input[type=button],input[type=reset]{box-sizing:border-box}
 fieldset{margin:0 2px;padding:.35em .75em .625em;border:2px groove #c0c0c0}
 legend{padding:0 2px}
 iframe{border:2px inset #ccc}
 )CSS";
 
 static const Sheet& quirks_sheet() {
-    static Sheet s = parse_sheet("table{text-align:left;white-space:normal;line-height:normal;font-weight:normal;font-style:normal;font-size:medium}");
+    static Sheet s = parse_sheet("table{font-weight:initial;font-style:initial;font-variant:initial;font-size:initial;line-height:initial;"
+                                 "white-space:initial;text-align:initial}");
     return s;
 }
 
@@ -2865,8 +2868,8 @@ public:
             }
             snprintf(buf, sizeof buf, "%.3g %.3g %s", s.flexGrow, s.flexShrink, len(s.flexBasis).c_str());
             rows.push_back({"flex", buf});
-            static const char* ta[] = {"left", "right", "center"};
-            rows.push_back({"text-align", ta[std::min<int>(s.textAlign, 2)]});
+            static const char* ta[] = {"start", "right", "center", "left", "justify", "end"};
+            rows.push_back({"text-align", ta[std::min<int>(s.textAlign, 5)]});
             if (s.vars) rows.push_back({"custom properties", std::to_string(s.vars->size())});
             float y = treeB + 30;
             for (auto& [k, v] : rows) {

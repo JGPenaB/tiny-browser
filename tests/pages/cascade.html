@@ -71,6 +71,27 @@
 <style media="screen and (min-width: 100px), print">#m3 { color: rgb(255, 0, 0); }</style>
 <link rel="stylesheet" href="data:text/css,%23m4%7Bcolor%3Argb(255%2C0%2C0)%7D" media="not print">
 <div><b id="m1">m1</b> <b id="m2">m2</b> <b id="m3">m3</b> <b id="m4">m4</b></div>
+<!-- computed values: the UA sheet (HTML 15.3), text-align and word-break keywords, flex and grid item
+     blockification (CSS Display 3, 2.7), family names, and used insets (CSSOM 9) -->
+<div><a id="u1" href="#x">link</a> <a id="u2">no href</a></div>
+<table><tbody><tr><td id="u3">c</td></tr></tbody></table>
+<table><tbody style="vertical-align: top"><tr><td id="u4">c</td></tr></tbody></table>
+<div><p id="t1" style="text-align: left">t</p><p id="t2" style="text-align: start">t</p><p id="t3" style="text-align: end">t</p>
+<p id="t4" style="text-align: justify">t</p><p id="t5" style="text-align: -webkit-right">t</p></div>
+<div id="w1" style="word-break: break-word">w</div>
+<div id="w2" style="width: 40px; word-break: break-word; font-size: 16px; line-height: 20px">aaaaaaaaaaaaaaaaaaaa</div>
+<div style="display: flex"><span id="b1">x</span><span id="b2" style="display: inline-flex">y</span></div>
+<div style="display: inline-grid"><span id="b3" style="display: inline-grid">z</span><span id="b4" style="display: inline-block">z</span></div>
+<span id="b5" style="display: inline-block">not an item</span>
+<div id="f1" style="font-family: 'Arial', 'Times New Roman', &quot;sans-serif&quot;, serif">f</div>
+<div style="font-size: medium"><code id="c1">c</code><pre id="c2">p</pre><code id="c3" style="font-family: Menlo, monospace">c</code>
+<span style="font-size: 2em"><code id="c4">c</code></span><span style="font-size: 20px"><code id="c5">c</code></span>
+<pre><span id="c6" style="font-family: Arial">a</span></pre><code style="font-size: larger"><span id="c7">c</span></code></div>
+<div id="g1" style="background-image: linear-gradient(red, blue), linear-gradient(90deg, red, blue)">g1</div>
+<div id="f2" style="font: 12px/1.5 'Source Sans', Arial, sans-serif">f2</div>
+<div style="display: none"><div id="r3" style="position: relative">r3</div></div>
+<div id="r1" style="position: relative; bottom: 10px">r1</div><div id="r2" style="position: relative">r2</div>
+<div style="position: relative; width: 200px; height: 100px; border: 5px solid"><div id="a1" style="position: absolute; right: 20px; width: 50px; height: 10px"></div></div>
 <div id="results"></div>
 <script>
   var pass = 0, fail = 0;
@@ -101,6 +122,20 @@
   eq('@supports inside a rule', getComputedStyle($('n11')).color === 'rgb(0, 0, 255)', false);
 
   eq('media attribute lists on <style>: not print, print, a list with a query', reds(['m1', 'm2', 'm3']), 'm1,m3');
+  var cs = function (id, p) { return getComputedStyle($(id)).getPropertyValue(p); };
+  eq('links have the pointer cursor, anchors without href do not', [cs('u1', 'cursor'), cs('u2', 'cursor')].join(), 'pointer,auto');
+  eq('cells inherit vertical-align from their row group', [cs('u3', 'vertical-align'), cs('u4', 'vertical-align')].join(), 'middle,top');
+  eq('text-align keywords compute to themselves', ['t1', 't2', 't3', 't4', 't5'].map(function (id) { return cs(id, 'text-align'); }).join(), 'left,start,end,justify,right');
+  eq('word-break: break-word is kept and leaves overflow-wrap alone', [cs('w1', 'word-break'), cs('w1', 'overflow-wrap')].join(), 'break-word,normal');
+  eq('word-break: break-word breaks a long word', $('w2').getBoundingClientRect().height > 30, true);
+  eq('flex and grid items are blockified', ['b1', 'b2', 'b3', 'b4', 'b5'].map(function (id) { return cs(id, 'display'); }).join(), 'block,flex,grid,block,inline-block');
+  eq('a family name that is one identifier is written without quotes', cs('f1', 'font-family'), 'Arial, "Times New Roman", "sans-serif", serif');
+  eq('medium is 13px for monospace alone, and keyword-derived sizes follow it', ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7'].map(function (id) { return cs(id, 'font-size'); }).join(), '13px,13px,16px,26px,20px,16px,15.6px');
+  eq('a gradient to bottom serializes without its direction', cs('g1', 'background-image'), 'linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)), linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))');
+  eq('the font shorthand sets the family list', cs('f2', 'font-family'), '"Source Sans", Arial, sans-serif');
+  eq('an element with no box resolves its insets to computed values', cs('r3', 'top'), 'auto');
+  eq('a relatively positioned box resolves its insets to used values', [cs('r1', 'top'), cs('r1', 'bottom'), cs('r2', 'left')].join(), '-10px,10px,0px');
+  eq('an absolutely positioned box resolves its insets to used values', ['top', 'right', 'bottom', 'left'].map(function (p) { return cs('a1', p); }).join(), '0px,20px,90px,130px');
   eq('later layers win, unlayered rules beat layered ones, !important turns the order round, a layer beats the layers in it, anonymous layers', reds(['l1', 'l2', 'l3', 'l4', 'l5', 'l6']), 'l1,l2,l3,l4,l5,l6');
 
   window.addEventListener('load', function () {

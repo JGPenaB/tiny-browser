@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <functional>
+#include <map>
 #include <unordered_map>
 
 #include "common.h"
@@ -203,11 +204,14 @@ struct Style {
     Color bg{};
     std::shared_ptr<const Background> bgImages;  // null: no background-image
     float fontSize = 16;
+    // A font size derived from an absolute-size keyword, as a factor of medium (0: from a length). What medium is
+    // depends on the generic family (CSS Fonts 4, 2.5): 16px, or 13px for monospace alone, as in other browsers.
+    float fontKw = 1;
     uint16_t weight = 400;
     bool italic = false;
     std::wstring family = L"Times New Roman";
     float lhPx = -1, lhFactor = 1.2f;
-    uint8_t textAlign = 0;      // 0 left, 1 right, 2 center
+    uint8_t textAlign = 0;      // 0 start, 1 right, 2 center, 3 left, 4 justify (laid out as start), 5 end
     bool underline = false, strike = false;
     uint8_t whiteSpace = 0;     // 0 normal, 1 pre, 2 nowrap, 3 pre-wrap, 4 pre-line
     // 0 disc 1 circle 2 square 3 decimal 4 none 5 lower-alpha 6 upper-alpha 7 lower-roman 8 upper-roman
@@ -218,7 +222,8 @@ struct Style {
     // (1 break-word or anywhere: a word too long for its line may break anywhere), word-break (1 break-all)
     float letterSpacing = 0, wordSpacing = 0;
     Len textIndent{Len::Px, 0};
-    uint8_t overflowWrap = 0, wordBreak = 0;
+    uint8_t overflowWrap = 0;   // 0 normal, 1 break-word, 2 anywhere
+    uint8_t wordBreak = 0;      // 0 normal, 1 break-all, 2 keep-all, 3 break-word
     uint8_t textOverflow = 0;  // CSS Overflow 4: 1 ellipsis, on a block that clips
     float aspectRatio = 0;     // CSS Sizing 4: width / height, 0 for auto
     // CSS Images 3, 5.5-5.6: how a picture fills its box: 0 fill, 1 contain, 2 cover, 3 none, 4 scale-down
@@ -298,6 +303,11 @@ struct Style {
     Len flexBasis;
 
     // `content` as written (CSS Generated Content 3); it applies to ::before and ::after, which layout makes boxes for
+    // Keyword properties the engine does not act on, kept for the scripts that read them (getComputedStyle): their
+    // values as written, in lower case. The inherited ones pass to the children with inherit(); the others start empty.
+    using Keywords = std::map<std::string, std::string, std::less<>>;
+    std::shared_ptr<const Keywords> inheritedKw, ownKw;
+
     std::string content;
     // counter-reset, counter-increment and counter-set as written (CSS Lists 3, 4), which styling applies in tree order
     std::string counterReset, counterIncrement, counterSet;
@@ -408,6 +418,9 @@ bool parse_font(std::string_view value, const Style& parent, Style& out);
 // Whether a <supports-condition> holds, as @supports and CSS.supports() ask (CSS Conditional Rules 3, 2.1)
 bool css_supports(std::string_view condition);
 const char* display_name(Display d);
+// The value of a keyword property kept for scripts (Style::inheritedKw, ownKw), or its initial value; null for a
+// property that is not one of them
+const std::string* style_keyword(const Style& s, std::string_view prop);
 // True for an element that layout sizes as one box whatever its `display` says: replaced elements and form controls
 // other than <button>, whose content is laid out like any other (HTML 15.5.3, button layout).
 bool replaced_like(const Node* n);
@@ -468,6 +481,7 @@ private:
     bool generatedText(Node* e, const Style& s, std::string& out);
     std::vector<Counter> counters_;
     int depth_ = 0;
+    int noneDepth_ = 0;  // inside a display: none element: computed values, but no counters or generated content
 
     std::vector<Added> sheets_;
     std::vector<IR> all_;

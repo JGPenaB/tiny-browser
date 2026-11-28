@@ -2317,6 +2317,49 @@ std::string cssNumber(double v) {
     if (out.back() == '.') out.pop_back();
     return out == "-0" ? "0" : out;
 }
+// The resolved value of top, right, bottom or left (CSSOM 9): for a relatively positioned element its used value, where
+// auto is the opposite inset negated or 0; for an absolutely positioned one, the distance from its margin box to the
+// containing block's padding box; otherwise, and for an element with no box, the computed value
+std::string usedInset(const Node* n, const Style& s, int side, const std::string& computed) {
+    if (!n->hasBox || s.display == Display::None || s.display == Display::Contents) return computed;
+    // differences of page coordinates, rounded to the 1/64 px other engines lay out in so float error does not show
+    auto px = [](float v) { return cssNumber(std::round(v * 64) / 64) + "px"; };
+    const Node* parent = n->parent && n->parent->hasBox ? n->parent : nullptr;
+    if (s.position == 1) {
+        int other = (side + 2) % 4;
+        bool vertical = side == 0 || side == 2;
+        float base = parent ? (vertical ? parent->bh : parent->bw) : 0;
+        const Len &mine = s.inset[side], &theirs = s.inset[other];
+        // over-constrained, the bottom and right insets give way (left to right text)
+        bool mineWins = mine.u != Len::Auto && (theirs.u == Len::Auto || side == 0 || side == 3);
+        if (mineWins) return px(mine.resolve(base));
+        if (theirs.u != Len::Auto) return px(-theirs.resolve(base));
+        return "0px";
+    }
+    if (s.position != 2) return computed;
+    const Node* cb = nullptr;
+    for (const Node* a = n->parent; a; a = a->parent)
+        if (a->type == Node::T::Element && a->style && a->style->position != 0 && a->hasBox) {
+            cb = a;
+            break;
+        }
+    // with no positioned ancestor the containing block is the initial one, at the page origin; its size is the
+    // viewport's, which is not known here, so right and bottom stay computed
+    if (!cb && (side == 1 || side == 2)) return computed;
+    float l = 0, t = 0, w = 0, h = 0;
+    if (cb) {
+        const Style& c = *cb->style;
+        l = cb->bx + c.border[3];
+        t = cb->by + c.border[0];
+        w = cb->bw - c.border[1] - c.border[3];
+        h = cb->bh - c.border[0] - c.border[2];
+    }
+    float m = s.margin[side].resolve(w);
+    if (side == 0) return px(n->by - m - t);
+    if (side == 3) return px(n->bx - m - l);
+    if (side == 2) return px(t + h - (n->by + n->bh + m));
+    return px(l + w - (n->bx + n->bw + m));
+}
 std::string resolvedValue(const Node* n, const Style& s, const std::string& name) {
     char buf[64];
     auto number = [&](float v, const char* unit) { return cssNumber(v) + unit; };
@@ -2344,7 +2387,7 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     }
     static const char* sides[] = {"top", "right", "bottom", "left"};
     for (int i = 0; i < 4; ++i) {
-        if (name == sides[i]) return length(s.inset[i], "auto");
+        if (name == sides[i]) return usedInset(n, s, i, length(s.inset[i], "auto"));
         if (name == std::string("margin-") + sides[i]) return length(s.margin[i], "auto");
         if (name == std::string("padding-") + sides[i]) return length(s.padding[i], "0px");
         if (name == std::string("border-") + sides[i] + "-width") return number(s.border[i], "px");
@@ -2437,8 +2480,7 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     if (name == "font-style") return s.italic ? "italic" : "normal";
     // `normal` is kept as the factor 1.2, so a line-height of exactly 1.2 reads as normal too
     if (name == "line-height") return s.lhPx < 0 && s.lhFactor == 1.2f ? "normal" : number(s.lh(), "px");
-    // the style keeps `left` and the initial `start` as one value
-    if (name == "text-align") return oneOf(s.textAlign, {"start", "right", "center"});
+    if (name == "text-align") return oneOf(s.textAlign, {"start", "right", "center", "left", "justify", "end"});
     if (name == "white-space") return oneOf(s.whiteSpace, {"normal", "pre", "nowrap", "pre-wrap", "pre-line"});
     if (name == "text-transform") return oneOf(s.textTransform, {"none", "uppercase", "lowercase", "capitalize"});
     if (name == "vertical-align") return oneOf(s.vAlign, {"baseline", "top", "middle", "bottom", "sub", "super"});
@@ -2464,6 +2506,83 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     }
     if (name == "flex-grow") return number(s.flexGrow, "");
     if (name == "flex-shrink") return number(s.flexShrink, "");
+    // the properties kept as keywords for scripts; font-family when only the font itself is known
+    if (name == "font-family") {
+        const std::string* list = style_keyword(s, name);
+        if (list && !list->empty()) return *list;
+        std::string family = narrow(s.family);
+        return family.find(' ') != std::string::npos ? "\"" + family + "\"" : family;
+    }
+    if (name == "-webkit-user-select") return *style_keyword(s, "user-select");
+    if (const std::string* kw = style_keyword(s, name)) return *kw;
+    if (name == "clear") return oneOf(s.clear, {"none", "left", "right", "both"});
+    if (name == "letter-spacing") return s.letterSpacing == 0 ? "normal" : number(s.letterSpacing, "px");
+    if (name == "word-spacing") return number(s.wordSpacing, "px");
+    if (name == "text-indent") return length(s.textIndent, "0px");
+    if (name == "text-overflow") return s.textOverflow ? "ellipsis" : "clip";
+    if (name == "word-break") return oneOf(s.wordBreak, {"normal", "break-all", "keep-all", "break-word"});
+    if (name == "overflow-wrap" || name == "word-wrap") return oneOf(s.overflowWrap, {"normal", "break-word", "anywhere"});
+    if (name == "object-fit") return oneOf(s.objectFit, {"fill", "contain", "cover", "none", "scale-down"});
+    if (name == "object-position") return length(s.objectPos[0], "50%") + " " + length(s.objectPos[1], "50%");
+    if (name == "aspect-ratio") return s.aspectRatio > 0 ? cssNumber(s.aspectRatio) + " / 1" : "auto";
+    if (name == "list-style-type") {
+        static const char* const types[] = {"disc", "circle", "square", "decimal", "none", "lower-alpha", "upper-alpha", "lower-roman",
+                                            "upper-roman", "decimal-leading-zero", "lower-greek"};
+        return s.listStyle < std::size(types) ? types[s.listStyle] : "disc";
+    }
+    // flexbox and grid alignment (CSS Box Alignment 3): the values the style keeps, `normal` for the initial ones
+    if (name == "justify-content") return s.justifyNormal && s.justify == 0 ? "normal" : oneOf(s.justify, {"flex-start", "center", "flex-end", "space-between", "space-around", "space-evenly"});
+    if (name == "align-items") return oneOf(s.alignItems, {"normal", "flex-start", "center", "flex-end"});
+    if (name == "align-self") return s.alignSelf == 255 ? "auto" : oneOf(s.alignSelf, {"stretch", "flex-start", "center", "flex-end"});
+    if (name == "row-gap") return s.gapRow == 0 ? "normal" : number(s.gapRow, "px");
+    if (name == "column-gap") return s.gapCol == 0 ? "normal" : number(s.gapCol, "px");
+    if (name == "gap") return resolvedValue(n, s, "row-gap") == resolvedValue(n, s, "column-gap") ? resolvedValue(n, s, "row-gap") : resolvedValue(n, s, "row-gap") + " " + resolvedValue(n, s, "column-gap");
+    if ((name == "grid-template-columns" || name == "grid-template-rows") && !s.grid) return "none";
+    if (name == "box-shadow" || name == "text-shadow") {  // CSS Backgrounds 3: color, offsets, blur, spread, inset
+        const auto& list = name == "box-shadow" ? s.boxShadow : s.textShadow;
+        if (!list || list->empty()) return "none";
+        std::string out;
+        for (const Shadow& sh : *list) {
+            if (!out.empty()) out += ", ";
+            out += rgb(sh.currentColor ? s.color : sh.c) + " " + number(sh.dx, "px") + " " + number(sh.dy, "px") + " " + number(sh.blur, "px");
+            if (name == "box-shadow") out += " " + number(sh.spread, "px");
+            if (sh.inset) out += " inset";
+        }
+        return out;
+    }
+    if (name == "background-image" || name == "background-size" || name == "background-position") {
+        if (!s.bgImages || s.bgImages->images.empty()) return name == "background-image" ? "none" : name == "background-size" ? "auto" : "0% 0%";
+        const Background& b = *s.bgImages;
+        std::string out;
+        for (size_t i = 0; i < b.images.size(); ++i) {
+            if (!out.empty()) out += ", ";
+            if (name == "background-image") {
+                const BgImage& im = b.images[i];
+                static const char* const kinds[] = {"none", "url", "linear-gradient", "radial-gradient", "conic-gradient"};
+                if (im.k == BgImage::None) out += "none";
+                else if (im.k == BgImage::Url) out += "url(\"" + im.url + "\")";
+                else {
+                    out += std::string(im.repeating ? "repeating-" : "") + kinds[im.k] + "(";
+                    if (im.k == BgImage::Linear && im.angle != 180) out += number(im.angle, "deg") + ", ";  // to bottom goes unsaid
+                    for (size_t j = 0; j < im.stops.size(); ++j) out += (j ? ", " : "") + rgb(im.stops[j].c) + (im.stops[j].pos.u == Len::Auto ? "" : " " + length(im.stops[j].pos, ""));
+                    out += ")";
+                }
+            } else if (name == "background-size") {
+                const BgSize& z = b.size.empty() ? BgSize{} : b.size[i % b.size.size()];
+                out += z.mode == 1 ? "cover" : z.mode == 2 ? "contain" : z.w.u == Len::Auto && z.h.u == Len::Auto ? "auto" : length(z.w, "auto") + " " + length(z.h, "auto");
+            } else {
+                const BgPos& p = b.pos.empty() ? BgPos{} : b.pos[i % b.pos.size()];
+                out += length(p.x, "0%") + " " + length(p.y, "0%");
+            }
+        }
+        return out;
+    }
+    if (name == "content") return s.content.empty() ? "normal" : s.content;
+    if (name == "filter") return s.filter ? styleValue(n, name) : "none";
+    if (name == "clip-path") return s.clipPath ? styleValue(n, name) : "none";
+    if (name == "outline-style") return oneOf(s.outlineStyle, {"none", "solid", "auto"});
+    if (name == "outline-width") return number(s.outlineStyle ? s.outlineWidth : 0, "px");
+    if (name == "outline-color") return rgb(s.outlineColor);
     return styleValue(n, name);
 }
 bool computedHookGet(Vm& vm, JSObject* o, PropKey k, Value& out) {

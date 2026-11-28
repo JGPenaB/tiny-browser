@@ -1622,7 +1622,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
         }
         float baseline = y + A, lineH = A + D;
         float off = 0;
-        if (bs.textAlign == 1) off = lineAvail - lineW;
+        if (bs.textAlign == 1 || bs.textAlign == 5) off = lineAvail - lineW;
         else if (bs.textAlign == 2) off = (lineAvail - lineW) / 2;
         if (off < 0) off = 0;
         size_t i = 0;
@@ -1843,7 +1843,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                     break;
                 }
                 if (!line.empty() && x + it.w > lineAvail + 0.01f && it.brk && wraps(it.st)) commit(false);
-                if (breakable && it.st->overflowWrap == 1 && line.empty() && x + it.w > lineAvail + 0.01f) {
+                if (breakable && (it.st->overflowWrap != 0 || it.st->wordBreak == 3) && line.empty() && x + it.w > lineAvail + 0.01f) {
                     breakWord(it);
                     break;
                 }

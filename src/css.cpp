@@ -2728,12 +2728,16 @@ void copy_prop(Style& d, const Style& s, std::string_view p) {
         if (p == "background" || p == "background-color") d.bg = s.bg;
         if (p != "background-color") d.bgImages = s.bgImages;
     }
-    else if (p == "font-size") d.fontSize = s.fontSize;
+    else if (p == "font-size") {
+        d.fontSize = s.fontSize;
+        d.fontKw = s.fontKw;
+    }
     else if (p == "font-weight") d.weight = s.weight;
     else if (p == "font-style") d.italic = s.italic;
     else if (p == "font-family") d.family = s.family;
     else if (p == "font") {
         d.fontSize = s.fontSize;
+        d.fontKw = s.fontKw;
         d.weight = s.weight;
         d.italic = s.italic;
         d.family = s.family;
@@ -2843,6 +2847,7 @@ void inherit(Style& s, const Style& p) {
     s.color = p.color;
     s.textShadow = p.textShadow;
     s.fontSize = p.fontSize;
+    s.fontKw = p.fontKw;
     s.weight = p.weight;
     s.italic = p.italic;
     s.family = p.family;
@@ -2864,7 +2869,78 @@ void inherit(Style& s, const Style& p) {
     s.invisible = p.invisible;
     s.noPointer = p.noPointer;
     s.vars = p.vars;
+    s.inheritedKw = p.inheritedKw;
 }
+
+namespace {
+// The keyword properties kept for scripts, whether they are inherited, and their initial values
+struct KeptKeyword {
+    const char* name;
+    bool inherited;
+    const char* initial;
+};
+const KeptKeyword kKeptKeywords[] = {
+    {"font-family", true, ""}, {"cursor", true, "auto"}, {"direction", true, "ltr"}, {"writing-mode", true, "horizontal-tb"},
+    {"list-style-position", true, "outside"}, {"border-collapse", true, "separate"}, {"user-select", false, "auto"},
+    {"table-layout", false, "auto"}, {"isolation", false, "auto"}, {"mix-blend-mode", false, "normal"}, {"order", false, "0"},
+    {"column-count", false, "auto"}};
+const KeptKeyword* kept_keyword(std::string_view prop) {
+    for (const KeptKeyword& k : kKeptKeywords)
+        if (prop == k.name) return &k;
+    return nullptr;
+}
+void set_keyword(Style& s, const KeptKeyword& k, const std::string* value) {  // null: back to the initial value
+    auto& slot = k.inherited ? s.inheritedKw : s.ownKw;
+    auto m = slot ? std::make_shared<Style::Keywords>(*slot) : std::make_shared<Style::Keywords>();
+    if (value) (*m)[k.name] = *value;
+    else m->erase(k.name);
+    slot = std::move(m);
+}
+// A font-family list as getComputedStyle serializes it: names separated by ", ", strings in double quotes
+std::string family_list(std::string_view v) {
+    std::string out;
+    size_t i = 0;
+    while (i < v.size()) {
+        size_t start = i;
+        char quote = 0;
+        for (; i < v.size(); ++i) {
+            if (quote) {
+                if (v[i] == quote) quote = 0;
+            } else if (v[i] == '"' || v[i] == '\'') quote = v[i];
+            else if (v[i] == ',') break;
+        }
+        std::string_view item = trim(v.substr(start, i - start));
+        ++i;
+        if (item.empty()) continue;
+        if (!out.empty()) out += ", ";
+        if (item.front() == '"' || item.front() == '\'') {
+            std::string_view name = item.substr(1, item.size() >= 2 && item.back() == item.front() ? item.size() - 2 : item.size() - 1);
+            bool ident = !name.empty() && !isdigit_(name[0]) && name[0] != '-';
+            for (char c : name) ident = ident && (isalnum_(c) || c == '-' || c == '_' || (unsigned char)c >= 0x80);
+            static const char* const generic[] = {"serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "inherit", "initial", "unset", "default"};
+            for (const char* g : generic) ident = ident && lower(std::string(name)) != g;
+            if (ident) out += name;
+            else {
+                out += '"';
+                out += name;
+                out += '"';
+            }
+        } else {
+            bool space = false;
+            for (char c : item) {
+                if (isws(c)) space = true;
+                else {
+                    if (space && !out.empty() && out.back() != ' ') out += ' ';
+                    space = false;
+                    out += c;
+                }
+            }
+        }
+    }
+    return out;
+}
+}  // namespace
+
 
 bool parse_display(const std::string& v, Display& d) {
     if (v == "none") d = Display::None;
@@ -2914,6 +2990,27 @@ bool font_size(const std::string& v, float pfs, float& out) {
     return true;
 }
 
+// font-size, keeping how the size relates to the absolute-size keywords: a keyword sets the factor, em, % and the
+// relative keywords scale the parent's, and anything else (a length, calc()) ends it
+bool apply_font_size(Style& s, const Style& parent, const std::string& v) {
+    float px;
+    if (!font_size(v, parent.fontSize, px)) return false;
+    s.fontSize = px;
+    bool keyword = !v.empty() && isalpha_(v[0]) && v != "smaller" && v != "larger";
+    bool em = v.size() > 2 && v.compare(v.size() - 2, 2, "em") == 0 && v.compare(v.size() - 3, 3, "rem") != 0;
+    bool relative = v == "smaller" || v == "larger" || (v.find('(') == std::string::npos && (v.back() == '%' || em));
+    if (keyword) s.fontKw = px / 16.f;
+    else if (relative && parent.fontSize > 0) s.fontKw = parent.fontKw * px / parent.fontSize;
+    else s.fontKw = 0;
+    return true;
+}
+// Once font-family is known: a keyword-derived size is the factor of this family's medium
+void resolve_keyword_font_size(Style& s) {
+    if (s.fontKw <= 0) return;
+    const std::string* family = style_keyword(s, "font-family");
+    s.fontSize = s.fontKw * (family && *family == "monospace" ? 13.f : 16.f);
+}
+
 void apply_line_height(Style& s, const std::string& lv) {
     if (lv == "normal") {
         s.lhPx = -1;
@@ -2939,10 +3036,16 @@ std::wstring resolve_family(std::string_view list) {
     return L"Times New Roman";
 }
 
+// The font shorthand sets font-family too, which scripts read back as the list it was given
+void set_family_list(Style& s, std::string_view families) {
+    std::string list = family_list(families);
+    set_keyword(s, *kept_keyword("font-family"), &list);
+}
 bool font_shorthand(Style& s, const Style& parent, const std::string& val) {
     std::string lv = lower(trim(val));
     if (in(lv, {"caption", "icon", "menu", "message-box", "small-caption", "status-bar"})) {
         s.family = resolve_family("system-ui");
+        set_family_list(s, "system-ui");
         s.fontSize = 13.33f;
         return true;
     }
@@ -2980,9 +3083,7 @@ bool font_shorthand(Style& s, const Style& parent, const std::string& val) {
             lh = lower(T[++i].substr(1));
             if (lh.empty() && i + 1 < T.size()) lh = lower(T[++i]);
         }
-        float v;
-        if (!font_size(sz, parent.fontSize, v)) return false;
-        s.fontSize = v;
+        if (!apply_font_size(s, parent, sz)) return false;
         s.italic = italic;
         s.weight = w;
         s.lhPx = -1;
@@ -3000,6 +3101,7 @@ bool font_shorthand(Style& s, const Style& parent, const std::string& val) {
     }
     if (fam.empty()) return false;
     s.family = resolve_family(fam);
+    set_family_list(s, fam);
     return true;
 }
 
@@ -3581,6 +3683,20 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
     std::string val = raw.find("var(") != npos ? subst_vars(raw, s, 0) : std::string(raw);
     std::string lv = lower(trim(val));
     if (lv.empty()) return;
+    if (const KeptKeyword* k = kept_keyword(prop == "-webkit-user-select" ? std::string_view("user-select") : prop)) {
+        bool global = lv == "inherit" || lv == "initial" || lv == "unset" || lv == "revert" || lv == "revert-layer";
+        if (lv == "inherit" || (global && lv != "initial" && k->inherited)) {
+            const auto& from = k->inherited ? parent.inheritedKw : parent.ownKw;
+            auto it = from ? from->find(k->name) : decltype(from->end()){};
+            set_keyword(s, *k, from && it != from->end() ? &it->second : nullptr);
+        } else if (global)
+            set_keyword(s, *k, nullptr);
+        else {
+            std::string v = k->name == std::string_view("font-family") ? family_list(val) : lv;
+            set_keyword(s, *k, &v);
+        }
+        if (prop != "font-family") return;
+    }
     if (lv == "inherit") {
         copy_prop(s, parent, prop);
         return;
@@ -3662,8 +3778,7 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         auto bg = s.bgImages ? std::make_shared<Background>(*s.bgImages) : std::make_shared<Background>();
         if (apply_bg_longhand(prop, trim(val), fs, *bg)) s.bgImages = std::move(bg);  // the longhands may come before the image
     } else if (prop == "font-size") {
-        float v;
-        if (font_size(lv, parent.fontSize, v)) s.fontSize = v;
+        apply_font_size(s, parent, lv);
     } else if (prop == "font-weight") {
         if (lv == "normal") s.weight = 400;
         else if (lv == "bold") s.weight = 700;
@@ -3682,8 +3797,11 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
     } else if (prop == "line-height") {
         apply_line_height(s, lv);
     } else if (prop == "text-align") {
-        if (lv == "left" || lv == "start" || lv == "justify" || lv == "-webkit-left") s.textAlign = 0;
-        else if (lv == "right" || lv == "end" || lv == "-webkit-right") s.textAlign = 1;
+        if (lv == "start") s.textAlign = 0;
+        else if (lv == "left" || lv == "-webkit-left") s.textAlign = 3;
+        else if (lv == "justify") s.textAlign = 4;
+        else if (lv == "end") s.textAlign = 5;
+        else if (lv == "right" || lv == "-webkit-right") s.textAlign = 1;
         else if (lv == "center") s.textAlign = 2;
         else if (lv == "-webkit-center" || lv == "-moz-center") {
             s.textAlign = 2;
@@ -3706,6 +3824,7 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         for (auto& t : T) {
             int ls = list_kw(t);
             if (ls >= 0) s.listStyle = (uint8_t)ls;
+            if (prop == "list-style" && (t == "inside" || t == "outside")) set_keyword(s, *kept_keyword("list-style-position"), &t);
         }
     } else if (prop == "letter-spacing" || prop == "word-spacing") {
         Len len;
@@ -3719,10 +3838,10 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         Len len;
         if (!T.empty() && parse_len(T[0], fs, len, false)) s.textIndent = len;
     } else if (prop == "overflow-wrap" || prop == "word-wrap") {
-        s.overflowWrap = lv == "break-word" || lv == "anywhere" ? 1 : 0;
+        s.overflowWrap = lv == "break-word" ? 1 : lv == "anywhere" ? 2 : 0;
     } else if (prop == "word-break") {
-        s.wordBreak = lv == "break-all" ? 1 : lv == "keep-all" ? 2 : 0;
-        if (lv == "break-word") s.overflowWrap = 1;  // a legacy value: normal with overflow-wrap: anywhere
+        // break-word is a legacy value (CSS Text 3, 5.2): normal, with overflow-wrap: anywhere
+        s.wordBreak = lv == "break-all" ? 1 : lv == "keep-all" ? 2 : lv == "break-word" ? 3 : 0;
     } else if (prop == "text-overflow") {
         s.textOverflow = T.size() == 1 && T[0] == "ellipsis" ? 1 : T.size() == 2 && T[1] == "ellipsis" ? 1 : 0;
     } else if (prop == "aspect-ratio") {  // auto | <ratio> | auto && <ratio>; the ratio applies to boxes that have none
@@ -4642,7 +4761,13 @@ void StyleEngine::computeTree(Node* e, const Style& parent) {
     computeElem(e, parent);
     if (e->name == "html") g_rootFont = e->style->fontSize;
     if (e->style->display == Display::None) {
-        for (auto& k : e->kids) k->style.reset();
+        // what is below has computed values too (CSSOM 9: getComputedStyle), though no boxes, counters or generated content
+        ++noneDepth_;
+        ++depth_;
+        for (Node* k : FlatKids(e))
+            if (k->type == Node::T::Element) computeTree(k, *e->style);
+        --depth_;
+        --noneDepth_;
         return;
     }
     if (e->shadow)  // children no slot takes are not rendered: FlatKids leaves them out, and they keep no style
@@ -4830,6 +4955,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     // Pass 1: font properties (em units elsewhere depend on font-size). Pass 2: the rest.
     for (auto& p : L)
         if (istarts(p.second->prop, "font")) apply(*s, parent, p.second->prop, p.second->val);
+    resolve_keyword_font_size(*s);
     for (auto& p : L) {
         const std::string& pr = p.second->prop;
         if (!istarts(pr, "font") && !(pr.size() > 1 && pr[0] == '-' && pr[1] == '-')) apply(*s, parent, pr, p.second->val);
@@ -4854,6 +4980,13 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
                                 e->name == "frameset" || e->name == "input" || e->name == "textarea" || e->name == "select"))
             s->display = Display::None;
     }
+    // Flex and grid items are blockified (CSS Display 3, 2.7)
+    if (parent.display == Display::Flex || parent.display == Display::InlineFlex || parent.display == Display::Grid ||
+        parent.display == Display::InlineGrid) {
+        if (s->display == Display::Inline || s->display == Display::InlineBlock) s->display = Display::Block;
+        else if (s->display == Display::InlineFlex) s->display = Display::Flex;
+        else if (s->display == Display::InlineGrid) s->display = Display::Grid;
+    }
     // Out-of-flow boxes are blockified (CSS 2 9.7); an absolutely positioned box does not float.
     if (s->position == 2 || s->position == 3) s->floatSide = 0;
     if (s->position == 2 || s->position == 3 || s->floatSide) {
@@ -4862,13 +4995,13 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         else if (s->display == Display::InlineGrid) s->display = Display::Grid;
     }
     e->style = std::move(s);
-    if (e->style->display != Display::None) applyCounters(*e->style, e->style->display == Display::ListItem, depth_);
+    if (e->style->display != Display::None && noneDepth_ == 0) applyCounters(*e->style, e->style->display == Display::ListItem, depth_);
 
     // ::before and ::after (CSS 2 12.1): their rules cascade like the element's own, over its style
     e->before.reset();
     e->after.reset();
     if (pseudoById_.empty() && pseudoByClass_.empty() && pseudoByTag_.empty() && pseudoUni_.empty()) return;
-    if (e->style->display == Display::None || replaced_like(e)) return;
+    if (e->style->display == Display::None || noneDepth_ > 0 || replaced_like(e)) return;
     cand_.clear();
     if (!e->id.empty()) addAll(pseudoById_, e->id);
     for (auto& c : e->classes) addAll(pseudoByClass_, c);
@@ -4980,6 +5113,7 @@ void StyleEngine::computePseudo(Node* e, uint8_t kind, Cascade& L) {
     if (!set.empty()) s->vars = VarMap::over(s->vars, std::move(set));
     for (auto& p : L)
         if (istarts(p.second->prop, "font")) apply(*s, parent, p.second->prop, p.second->val);
+    resolve_keyword_font_size(*s);
     for (auto& p : L) {
         const std::string& pr = p.second->prop;
         if (!istarts(pr, "font") && !(pr.size() > 1 && pr[0] == '-' && pr[1] == '-')) apply(*s, parent, pr, p.second->val);
@@ -5160,5 +5294,19 @@ bool parse_font(std::string_view value, const Style& parent, Style& out) {
 }
 
 bool css_supports(std::string_view condition) { return supports_condition(condition); }
+
+const std::string* style_keyword(const Style& s, std::string_view prop) {
+    const KeptKeyword* k = kept_keyword(prop);
+    if (!k) return nullptr;
+    const auto& slot = k->inherited ? s.inheritedKw : s.ownKw;
+    if (slot) {
+        auto it = slot->find(prop);
+        if (it != slot->end()) return &it->second;
+    }
+    static std::map<std::string_view, std::string> initials;
+    auto& init = initials[k->name];
+    if (init.empty()) init = k->initial;
+    return &init;
+}
 
 }  // namespace tb
