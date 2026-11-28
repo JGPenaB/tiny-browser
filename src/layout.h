@@ -38,6 +38,7 @@ struct DItem {
     K k = K::Rect;
     int16_t layer = 0;  // paint layer: 0 = normal flow, >0 positioned (z-index + 1), <0 behind
     float x = 0, y = 0, w = 0, h = 0;
+    float lineTop = 0, lineHeight = 0;  // Text: the line box it is on, lineTop from y (it moves with the item)
     float radius = 0;
     Color c;
     float bw[4] = {};

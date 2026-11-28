@@ -1465,7 +1465,9 @@ bool supports_declaration(std::string_view decl) {
         "padding-inline", "padding-inline-start", "padding-inline-end", "padding-block", "padding-block-start", "padding-block-end",
         "inset-inline", "inset-inline-start", "inset-inline-end", "inset-block", "inset-block-start", "inset-block-end",
         "border-inline", "border-inline-start", "border-inline-end", "border-block", "border-block-start", "border-block-end",
-        "min-inline-size", "max-inline-size", "min-block-size", "max-block-size"};
+        "min-inline-size", "max-inline-size", "min-block-size", "max-block-size",
+        // the Compatibility Standard's -webkit-box mappings, and CSS Overflow 4's legacy line clamp
+        "-webkit-box-orient", "-webkit-box-align", "-webkit-box-pack", "-webkit-box-flex", "-webkit-line-clamp"};
     bool isKnown = false;
     for (const char* k : known) isKnown = isKnown || prop == k;
     if (!isKnown) return false;
@@ -3587,6 +3589,7 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         if (parse_display(lv, d)) {
             s.display = d;
             s.flowRoot = lv == "flow-root" || lv == "block flow-root";
+            s.legacyBox = lv == "-webkit-box" || lv == "-webkit-inline-box";
         }
     } else if (prop == "color") {
         Color c;
@@ -3898,6 +3901,24 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         }
     } else if (prop == "flex-direction") {
         s.flexDir = lv == "row-reverse" ? 1 : lv == "column" ? 2 : lv == "column-reverse" ? 3 : 0;
+    } else if (prop == "-webkit-box-orient") {  // the Compatibility Standard's mappings of -webkit-box-* (3.4.4)
+        if (lv == "horizontal" || lv == "inline-axis") s.flexDir = 0;
+        else if (lv == "vertical" || lv == "block-axis") s.flexDir = 2;
+    } else if (prop == "-webkit-box-align") {
+        if (lv == "start" || lv == "baseline") s.alignItems = 1;
+        else if (lv == "center") s.alignItems = 2;
+        else if (lv == "end") s.alignItems = 3;
+        else if (lv == "stretch") s.alignItems = 0;
+    } else if (prop == "-webkit-box-pack") {
+        if (lv == "start") s.justify = 0;
+        else if (lv == "center") s.justify = 1;
+        else if (lv == "end") s.justify = 2;
+        else if (lv == "justify") s.justify = 3;
+    } else if (prop == "-webkit-line-clamp") {  // CSS Overflow 4, 4.2 (legacy): none or a positive integer
+        float v;
+        std::string_view u;
+        if (lv == "none") s.lineClamp = 0;
+        else if (parse_num(lv, v, u) && u.empty() && v >= 1 && v == std::floor(v)) s.lineClamp = (uint16_t)std::min(v, 65535.f);
     } else if (prop == "flex-wrap") {
         s.flexWrap = istarts(lv, "wrap");
     } else if (prop == "flex-flow") {

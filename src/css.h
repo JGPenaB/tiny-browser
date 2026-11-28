@@ -265,6 +265,8 @@ struct Style {
     float opacity = 1, alpha = 1;
     bool masked = false;   // mask-image icons: the solid background would be a filled square without mask support
     // Flex container
+    bool legacyBox = false;  // display: -webkit-box or -webkit-inline-box (a flex container, per the Compatibility Standard)
+    uint16_t lineClamp = 0;  // -webkit-line-clamp: the lines a vertical -webkit-box shows (CSS Overflow 4), 0 none
     uint8_t flexDir = 0;   // 0 row, 1 row-reverse, 2 column, 3 column-reverse
     bool flexWrap = false;
     uint8_t justify = 0;   // 0 start, 1 center, 2 end, 3 space-between, 4 space-around, 5 space-evenly

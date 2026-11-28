@@ -178,7 +178,9 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    compared with a reference browser); Chart.js charts render. Not there yet: conic gradients (drawn in their first
    colour), `filter`, text direction from the element. CSS follows the W3C specifications, as JavaScript follows ECMA-262:
    `getComputedStyle` returns resolved values (CSSOM), percentage heights are of a containing block whose height does
-   not depend on its content (CSS 2 section 10.5), `max-height` and `min-height` bound a box as CSS 2 section 10.7
+   not depend on its content (CSS 2 section 10.5), the legacy `-webkit-box` properties map onto flexbox as the
+   Compatibility Standard says and `-webkit-line-clamp` shows a vertical `-webkit-box`'s first lines (CSS Overflow 4;
+   no ellipsis yet), `max-height` and `min-height` bound a box as CSS 2 section 10.7
    says, column flex containers shrink their items and flex containers size themselves to their items (Flexbox 9.7
    and 9.9), `overflow: auto` boxes scroll with the wheel and `scrollTop`, fixed boxes stay in the viewport, and
    scrolling fires `scroll` events at the element or the document (`tests/pages/layout.html`). Known gaps there:

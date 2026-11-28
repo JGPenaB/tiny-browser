@@ -29,6 +29,11 @@
 </div>
 <div style="width: 100px"><div id="pctAuto" style="height: 50%; min-height: 50%; max-height: 10%"><div style="height: 30px"></div></div></div>
 <div style="display: flex; height: 60px"><div id="pctFlexItem" style="align-self: flex-start; height: 50%"></div></div>
+<!-- The Compatibility Standard (3.4.4, 3.4.5) maps -webkit-box and -webkit-box-* onto flexbox; CSS Overflow 4's legacy
+     -webkit-line-clamp shows the first lines of a vertical -webkit-box -->
+<div id="clamp" style="display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; width: 200px; line-height: 20px">
+  <p id="clampOne" style="margin: 0">one</p><p id="clampTwo" style="margin: 0">two</p><p style="margin: 0">three</p></div>
+<div id="legacyRow" style="display: -webkit-box; -webkit-box-pack: center; -webkit-box-align: end; width: 200px; height: 30px"><div id="legacyKid" style="width: 50px; height: 10px"></div></div>
 
 <!-- Flexbox 9.7: a column container whose height is capped or definite shrinks the items that can shrink -->
 <div id="column" style="display: flex; flex-direction: column; max-height: 200px; width: 300px; background: #fee">
@@ -116,6 +121,9 @@
   eq('percentage heights of a definite height, nested, and min-height', [heightOf('pctHalf'), heightOf('pctNested'), heightOf('pctMin')].join(), '40,20,20');
   eq('percentage heights of a height that depends on the content: auto, 0, none', heightOf('pctAuto'), 30);
   eq('a percentage height in a flex container of definite height', heightOf('pctFlexItem'), 30);
+  eq('-webkit-box-orient: vertical stacks, -webkit-line-clamp: 2 shows two lines', [px(topOf('clampTwo') - topOf('clampOne')), heightOf('clamp')].join(), '20,40');
+  var kid = $('legacyKid').getBoundingClientRect(), row = $('legacyRow').getBoundingClientRect();
+  eq('-webkit-box-pack and -webkit-box-align', px(kid.left - row.left) + ',' + px(kid.top - row.top), '75,20');
 
   // ---- column flex containers
   eq('capped column: items shrink in proportion to their size', [heightOf('column'), heightOf('head'), heightOf('scroller'), heightOf('foot')].join(), '200,20,150,30');

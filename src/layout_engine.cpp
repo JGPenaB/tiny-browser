@@ -1,3 +1,4 @@
+#include <cfloat>
 #include <cstdlib>
 #include <deque>
 
@@ -1438,9 +1439,11 @@ void intrinsic(Ctx& c, Box& b) {
 
 void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center = false);
 
-void emitText(Ctx& c, float x, float y, float w, float h, const Style& st, const std::wstring& txt) {
+void emitText(Ctx& c, float x, float y, float w, float h, const Style& st, const std::wstring& txt, float lineTop = 0, float lineHeight = 0) {
     DItem d;
     d.k = DItem::K::Text;
+    d.lineTop = lineTop - y;
+    d.lineHeight = lineHeight;
     if (st.textShadow) {  // CSS Text Decoration 3, 4: the colours resolved against the text's own
         auto list = std::make_shared<Shadows>(*st.textShadow);
         for (auto& sh : *list) sh.c = faded(sh.currentColor ? st.color : sh.c, st);
@@ -1453,6 +1456,19 @@ void emitText(Ctx& c, float x, float y, float w, float h, const Style& st, const
     d.c = faded(st.color, st);
     d.tl = c.in.ts->layout(st, txt, st.underline, st.strike);
     if (d.tl) push(c, std::move(d));
+}
+
+// How far below `top` the nth line box with text in it ends, among the items laid out from `from` on; FLT_MAX when
+// there are not that many lines
+float nthLineBottom(const Ctx& c, size_t from, int n, float top) {
+    std::vector<std::pair<float, float>> lines;  // top and bottom of each text item's line box
+    for (size_t i = from; i < c.out.items.size(); ++i) {
+        const DItem& d = c.out.items[i];
+        if (d.k == DItem::K::Text && d.lineHeight > 0) lines.push_back({d.y + d.lineTop, d.y + d.lineTop + d.lineHeight});
+    }
+    std::sort(lines.begin(), lines.end());
+    lines.erase(std::unique(lines.begin(), lines.end(), [](auto& p, auto& q) { return std::abs(p.first - q.first) < 0.01f; }), lines.end());
+    return (int)lines.size() > n ? std::max(0.f, lines[n - 1].second - top) : FLT_MAX;
 }
 
 void addLink(Ctx& c, float x, float y, float w, float h, Node* a) {
@@ -1679,7 +1695,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                 d.c = faded(it.bg, *it.st);
                 push(c, std::move(d));
             }
-            if (!it.st->hidden) emitText(c, fx, ty, wsum, a + de, *it.st, txt);
+            if (!it.st->hidden) emitText(c, fx, ty, wsum, a + de, *it.st, txt, y, lineH);
             if (it.link) addLink(c, fx, ty, wsum, a + de, it.link);
             for (Node* p = it.inl; p && p != b.node; p = p->parent) unionBox(c, p, fx, ty, wsum, a + de);
             i = j;
@@ -2667,6 +2683,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
     auto bounded = [&](float h) { return std::max(maxH >= 0 ? std::min(h, maxH) : h, minH); };
 
     float contentH = 0;
+    const size_t itemsFrom = c.out.items.size();
     const float outerCbH = c.lineBlockH;  // the children's containing block is this box: its height, when definite
     switch (b.kind) {
         case BK::Marker: break;
@@ -2750,6 +2767,9 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         }
     }
     c.lineBlockH = outerCbH;
+    // CSS Overflow 4, 4.2: -webkit-line-clamp on a vertical -webkit-box ends its automatic height at the bottom of its
+    // nth line; the lines after it overflow (and the box usually hides them). No ellipsis is drawn yet.
+    if (own && s->legacyBox && s->lineClamp > 0 && s->flexDir >= 2 && defH < 0) contentH = std::min(contentH, nthLineBottom(c, itemsFrom, s->lineClamp, iy));
     if (bfcRoot) {  // the context's floats are inside it: its height takes them in (CSS 2 10.6.7)
         for (const auto& f : ownFloats) contentH = std::max(contentH, f.y1 - iy);
         c.floats = outerFloats;
