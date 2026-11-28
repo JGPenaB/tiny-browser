@@ -18,6 +18,7 @@ public:
     IDWriteFactory* factory() const { return f_.Get(); }
     float width(const Style& s, std::wstring_view t);
     void metrics(const Style& s, float& asc, float& desc);
+    float xHeight(const Style& s);
     Microsoft::WRL::ComPtr<IDWriteTextLayout> layout(const Style& s, std::wstring_view t, bool underline, bool strike);
     std::wstring resolveFamily(std::string_view list);
     bool hasFamily(const std::wstring& name);
@@ -36,7 +37,7 @@ public:
 private:
     struct Entry {
         Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt;
-        float asc = 0, desc = 0;
+        float asc = 0, desc = 0, xh = 0;
         std::wstring key;
     };
     Entry& entry(const Style& s);

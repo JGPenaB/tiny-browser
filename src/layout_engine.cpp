@@ -6,6 +6,7 @@
 #include <cwctype>
 
 #include "css.h"
+#include "html.h"
 #include "layout.h"
 #include "url.h"
 #include "text.h"
@@ -241,6 +242,12 @@ size_t push(Ctx& c, DItem&& d) {
 class BoxKids {
 public:
     explicit BoxKids(const Node* n) : flat_(n) {
+        if (closed_details(n)) {  // HTML 15.5.4: the rest of a closed details element is not rendered
+            for (Node* k : flat_)
+                if (k->name == "::before" || k->name == "::after" || details_of_summary(k)) list_.push_back(k);
+            useList_ = true;
+            return;
+        }
         for (Node* k : flat_)
             if (isContents(k)) {
                 expand(n, 0);
@@ -499,8 +506,10 @@ float collapse(float a, float b) {
 bool collapsesWithKids(const Box& b, int side) {
     if (b.kind != BK::Block || b.replaced || b.oof || !b.st || !b.node) return false;
     const Style* s = b.st;
-    if (s->floatSide || s->position == 2 || s->position == 3 || s->overflow != 0 || s->flowRoot) return false;
-    if (s->display != Display::Block && s->display != Display::ListItem) return false;
+    if (s->floatSide || s->position == 2 || s->position == 3 || s->scrollContainer() || s->flowRoot) return false;
+    // an inline element that holds a block is laid out as a block box here: its line boxes are empty around the
+    // block, so margins collapse through it as through a block (CSS 2 9.2.1.1, 9.4.2)
+    if (s->display != Display::Block && s->display != Display::ListItem && s->display != Display::Inline) return false;
     return b.b[side] <= 0 && b.p[side] <= 0;
 }
 // The top margin of a block's first in-flow child, and of that one's first child..., as far as they collapse
@@ -1555,7 +1564,48 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
     };
     band();
 
-    auto vshift = [](const Style* s) { return s->vAlign == 4 ? s->fontSize * 0.25f : s->vAlign == 5 ? -s->fontSize * 0.4f : 0.f; };
+    // vertical-align (CSS 2 10.8.1): how far below its parent's baseline a box's baseline goes, the box reaching
+    // `above` over its baseline and `below` under it. top and bottom align with the line box instead (lineEdge).
+    auto alignShift = [&](const Style& s, const Style& parent, float above, float below) -> float {
+        float pa, pd;
+        switch (s.vAlign) {
+            case 2: return (above - below) / 2 - c.in.ts->xHeight(parent) / 2;
+            case 4: return s.fontSize * 0.25f;
+            case 5: return -s.fontSize * 0.4f;
+            case 6: c.in.ts->metrics(parent, pa, pd); return above - pa;
+            case 7: c.in.ts->metrics(parent, pa, pd); return pd - below;
+            case 8: return -s.vAlignLen.resolve(s.lh());
+            default: return 0.f;
+        }
+    };
+    // the inline element whose box holds element n's, or null for the line's own box
+    auto inlineParent = [&](const Node* n) -> const Node* {
+        for (const Node* p = n ? n->parent : nullptr; p && p != b.node && p->type == Node::T::Element && p->style; p = p->parent) {
+            if (p->style->display == Display::Inline) return p;
+            if (p->style->display != Display::Contents) break;
+        }
+        return nullptr;
+    };
+    auto styleOf = [&](const Node* inlineEl) -> const Style& { return inlineEl ? *inlineEl->style : bs; };
+    // Each inline box aligns with its parent's, so the shifts of inline element n and those round it add up
+    auto chainShift = [&](const Node* n) {
+        float sh = 0;
+        for (int guard = 0; n && n != b.node && n->style && n->style->display == Display::Inline && guard < 64; ++guard) {
+            const Node* p = inlineParent(n);
+            const Style& s = *n->style;
+            if (s.vAlign != 0 && s.vAlign != 1 && s.vAlign != 3) {
+                float a, d;
+                c.in.ts->metrics(s, a, d);
+                float half = (s.lh() - (a + d)) / 2;
+                sh += alignShift(s, styleOf(p), a + half, d + half);
+            }
+            n = p;
+        }
+        return sh;
+    };
+    // For an image, a form control or an inline-block: 1 when it aligns with the top of the line box, 3 the bottom
+    auto lineEdge = [](const Item& it) -> int { return atomicLike(it.k) && it.st && (it.st->vAlign == 1 || it.st->vAlign == 3) ? it.st->vAlign : 0; };
+    std::vector<float> shifts;  // for each item of the line being committed, how far below the baseline it sits
     auto baseOf = [&](Item& it) -> float {
         if (it.k == Item::Atomic) return it.base;
         if (it.k == Item::Widget) {
@@ -1605,22 +1655,38 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
         }
         float lh = bs.lh();
         float A = sasc + (lh - (sasc + sdesc)) / 2, D = lh - A;
-        for (auto& p : line) {
-            Item& it = *p.it;
-            if (it.k == Item::Gap) continue;
+        shifts.assign(line.size(), 0.f);
+        for (size_t k = 0; k < line.size(); ++k) {
+            Item& it = *line[k].it;
+            if (it.k == Item::Gap || lineEdge(it)) continue;
             if (atomicLike(it.k)) {
                 float bse = baseOf(it);
-                A = std::max(A, bse);
-                D = std::max(D, it.h - bse);
+                const Node* p = inlineParent(it.inl);
+                float sh = (it.st ? alignShift(*it.st, styleOf(p), bse, it.h - bse) : 0.f) + chainShift(p);
+                shifts[k] = sh;
+                A = std::max(A, bse - sh);
+                D = std::max(D, it.h - bse + sh);
             } else {
                 float a, d;
                 c.in.ts->metrics(*it.st, a, d);
-                float l = it.st->lh(), half = (l - (a + d)) / 2, sh = vshift(it.st);
+                float l = it.st->lh(), half = (l - (a + d)) / 2, sh = chainShift(it.inl);
+                shifts[k] = sh;
                 A = std::max(A, a + half - sh);
                 D = std::max(D, d + half + sh);
             }
         }
+        // boxes aligned with the top or bottom of the line box make it as tall as they need
+        for (auto& p : line)
+            if (int edge = lineEdge(*p.it)) {
+                if (edge == 1) D = std::max(D, p.it->h - A);
+                else A = std::max(A, p.it->h - D);
+            }
         float baseline = y + A, lineH = A + D;
+        // where an image, a form control or an inline-block goes: by its baseline, or at the line box's top or bottom
+        auto topOf = [&](size_t k, float bse) {
+            int edge = lineEdge(*line[k].it);
+            return edge == 1 ? y : edge == 3 ? y + lineH - line[k].it->h : baseline + shifts[k] - bse;
+        };
         float off = 0;
         if (bs.textAlign == 1 || bs.textAlign == 5) off = lineAvail - lineW;
         else if (bs.textAlign == 2) off = (lineAvail - lineW) / 2;
@@ -1634,7 +1700,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                 continue;
             }
             if (it.k == Item::Atomic) {
-                float topY = baseline - it.base;
+                float topY = topOf(i, it.base);
                 shift(c, it.m0, it.m1, fx, topY);
                 if (it.link) addLink(c, fx, topY, it.w, it.h, it.link);
                 for (Node* p = it.inl ? it.inl->parent : nullptr; p && p != b.node; p = p->parent) unionBox(c, p, fx, topY, it.w, it.h);
@@ -1642,7 +1708,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                 continue;
             }
             if (it.k == Item::Image || it.k == Item::Widget) {
-                float iy = baseline - baseOf(it);
+                float iy = topOf(i, baseOf(it));
                 if (!it.st->hidden) {
                     if (it.k == Item::Image) {
                         const Style& is = *it.st;
@@ -1728,7 +1794,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
             }
             float a, de;
             c.in.ts->metrics(*it.st, a, de);
-            float ty = baseline - a + vshift(it.st);
+            float ty = baseline - a + shifts[i];
             if (!it.bg.transparent() && !it.st->hidden) {
                 DItem d;
                 d.k = DItem::K::Rect;
@@ -1810,7 +1876,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                 it.m1 = mark(c);
                 it.w = ab.m[3] + ab.w + ab.m[1];
                 it.h = ab.y + ab.h + ab.m[2];
-                it.base = (ab.firstBaseline >= 0 && ab.st->overflow == 0) ? ab.firstBaseline : it.h;
+                it.base = (ab.firstBaseline >= 0 && !ab.st->scrollContainer()) ? ab.firstBaseline : it.h;
                 if (!line.empty() && x + it.w > lineAvail + 0.01f && wraps(&bs)) commit(false);
                 makeRoom(it.w);
                 line.push_back({&it, x});
@@ -1931,7 +1997,7 @@ float layoutTable(Ctx& c, Box& t, float ix, float iy, float availW) {
             float extra = rowH - cell.h;
             if (extra > 0.01f) {
                 uint8_t va = cell.st ? cell.st->vAlign : 2;
-                float dy = (va == 0 || va == 1) ? 0 : va == 3 ? extra : extra / 2;
+                float dy = va == 3 ? extra : va == 2 ? extra / 2 : 0;
                 if (dy > 0) shift(c, ci.m0, ci.m1, 0, dy, cell.paintIdx, cell.node);
                 setHeight(c, cell, rowH);
             }
@@ -2097,7 +2163,7 @@ float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float
                 float size = e.b->h, edge = vpbOf(*e.b);
                 float floor = e.b->naturalH + edge;
                 if (st && st->minHeight.u == Len::Px) floor = st->minHeight.v + (st->borderBox ? 0 : edge);
-                else if (st && st->overflow != 0) floor = edge;
+                else if (st && st->scrollContainer()) floor = edge;
                 float weight = (st ? st->flexShrink : 1) * std::max(0.f, size - edge);
                 parts.push_back({size, size, std::min(floor, size), weight, weight <= 0});
             }
@@ -2166,7 +2232,7 @@ float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float
         if (st && st->minWidth.definite()) {
             f.mn = st->minWidth.resolve(W) + (st->borderBox ? 0 : hpb);
             f.mx = std::max(f.mx, f.mn);
-        } else if (st && st->overflow != 0) {
+        } else if (st && st->scrollContainer()) {
             f.mn = hpb;
         } else {
             // The automatic minimum (Flexbox 4.5): the width the content needs at least, capped by the item's own
@@ -2596,7 +2662,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
     std::vector<Ctx::Float>* outerFloats = c.floats;
     bool bfcRoot = &b == c.root || b.forcedW >= 0 ||
                    (own && (b.oof || b.kind == BK::Cell || b.kind == BK::Table || b.kind == BK::Flex || b.kind == BK::Grid || b.replaced || s->floatSide ||
-                            s->overflow != 0 || s->flowRoot || s->display == Display::InlineBlock));
+                            s->scrollContainer() || s->flowRoot || s->display == Display::InlineBlock));
     if (bfcRoot) c.floats = &ownFloats;
     bool autoW = true;
     float contentW;
@@ -2744,7 +2810,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         // CSS Sizing 4, 5: the height the width and the ratio give (of the box box-sizing names), which the content
         // may still stretch unless the box scrolls
         float h = (s->borderBox ? contentW + hpb : contentW) / s->aspectRatio - (s->borderBox ? vpb : 0);
-        if (s->overflow != 0) defH = std::max(0.f, h);
+        if (s->scrollContainer()) defH = std::max(0.f, h);
         else minH = std::max(minH, h);
     }
     float maxH = (own && !b.replaced && heightOf(s->maxHeight) >= 0) ? std::max(0.f, heightOf(s->maxHeight) - (s->borderBox ? vpb : 0)) : -1;
@@ -2805,7 +2871,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
                 }
                 // a box that makes its own formatting context does not overlap the floats: it narrows or moves down
                 bool avoids = k->kind != BK::Anon && (k->kind == BK::Table || k->kind == BK::Flex || k->kind == BK::Grid || k->replaced ||
-                                                      (ks && (ks->overflow != 0 || ks->flowRoot)));
+                                                      (ks && (ks->scrollContainer() || ks->flowRoot)));
                 if (avoids && c.floats && !c.floats->empty()) {
                     for (int guard = 0; guard < 100; ++guard) {
                         auto [L, R] = floatBand(c, top, 1, ix, ix + contentW);
@@ -2856,10 +2922,10 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
     }
     if (own && b.node && !b.replaced) setBox(c, b.node, b.x, b.y, b.w, b.h);
 
-    if (b.kind == BK::Block && own && s->display == Display::ListItem && s->listStyle != 4 && !s->hidden) {
+    if (b.kind == BK::Block && own && s->display == Display::ListItem && s->listStyle != 4 && !s->hidden && !(b.node && b.node->marker)) {
         // the list-item counter in the list style, with a full stop after a number (CSS Lists 3, 3.1)
         std::wstring m = widen(counter_text(s->listItem, s->listStyle));
-        if (s->listStyle > 2) m += L".";
+        if (list_style_numeric(s->listStyle)) m += L".";
         float a, d;
         c.in.ts->metrics(*s, a, d);
         float mw = c.in.ts->width(*s, m);

@@ -19,6 +19,7 @@
 
 #include "css.h"
 #include "gpu.h"
+#include "html.h"
 #include "layout.h"
 #include "anim.h"
 #include "net.h"
@@ -49,6 +50,8 @@ td,th{display:table-cell;padding:1px}
 thead,tbody,tfoot,table>tr{vertical-align:middle}
 tr,td,th{vertical-align:inherit}
 th{font-weight:bold;text-align:center}
+details>summary:first-of-type{display:list-item;counter-increment:list-item 0;list-style:disclosure-closed inside}
+details[open]>summary:first-of-type{list-style-type:disclosure-open}
 caption{display:block;text-align:center}
 body{margin:8px}
 h1{font-size:2em;margin:.67em 0;font-weight:bold}
@@ -3376,6 +3379,19 @@ public:
             if (e == a) break;  // a link inside a button is followed instead
             if (e->type == Node::T::Element && e->name == "button") {
                 pressButton(p, e);
+                invalidate();
+                return;
+            }
+            if (Node* details = details_of_summary(e)) {  // HTML 4.11.2: the summary's activation behaviour
+                if (p.script) p.script->toggleDetails(details);
+                else {
+                    auto& attrs = details->attrs;
+                    auto open = std::find_if(attrs.begin(), attrs.end(), [](auto& at) { return at.first == "open"; });
+                    if (open != attrs.end()) attrs.erase(open);
+                    else attrs.push_back({"open", ""});
+                    p.domDirty = true;
+                    p.layoutW = -1;
+                }
                 invalidate();
                 return;
             }

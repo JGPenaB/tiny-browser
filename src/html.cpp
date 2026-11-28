@@ -106,7 +106,7 @@ static void flatten_into(const Node* from, std::vector<Node*>& out, int depth) {
 void flattened_slottables(const Node* slot, std::vector<Node*>& out) { flattened_slottables(slot, out, 0); }
 
 FlatKids::FlatKids(const Node* n) {
-    bool generated = n->before || n->after;
+    bool generated = n->before || n->after || n->marker;
     if (g_shadowRoots == 0 && !generated) {
         plain_ = &n->kids;
         return;
@@ -119,6 +119,7 @@ FlatKids::FlatKids(const Node* n) {
         plain_ = &from->kids;
         return;
     }
+    if (n->marker) mixed_.push_back(n->marker.get());
     if (n->before) mixed_.push_back(n->before.get());
     if (hasSlot && (n->shadow || shadow_root_of(from->kids[0].get()))) flatten_into(from, mixed_, 0);
     else
@@ -127,6 +128,17 @@ FlatKids::FlatKids(const Node* n) {
     if (mixed_.empty()) plain_ = nullptr;
 }
 
+
+Node* details_of_summary(const Node* n) {
+    Node* p = n ? n->parent : nullptr;
+    if (!p || n->type != Node::T::Element || n->ns != 0 || n->name != "summary" || p->type != Node::T::Element || p->ns != 0 ||
+        p->name != "details")
+        return nullptr;
+    for (auto& k : p->kids)
+        if (k->type == Node::T::Element && k->ns == 0 && k->name == "summary") return k.get() == n ? p : nullptr;
+    return nullptr;
+}
+bool closed_details(const Node* n) { return n->type == Node::T::Element && n->ns == 0 && n->name == "details" && !n->attr("open"); }
 
 // Ids, classes and child positions for every node under root, template contents and shadow trees included
 void prepare_subtree(Node* root) {

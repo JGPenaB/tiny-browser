@@ -58,7 +58,7 @@ the page's scripts spent the time: 1 ms samples of the script position, and the 
 A script stopped for running too long leaves its stack in the console.
 
 The page tests are in `tests/pages/`. Each prints `PASS` and `FAIL` lines and a `SUMMARY` into `<out.png>.txt`.
-`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html`, `video.html`, `fullscreen.html`, `handlers.html`, `parser.html` and `pointer.html` (`--do "move:200,262;click:200,262;move:600,262"`) are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
+`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html`, `video.html`, `fullscreen.html`, `handlers.html`, `parser.html`, `pointer.html` (`--do "move:200,262;click:200,262;move:600,262"`) and `details.html` (`--do "click:30,122"`) are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
 come from the test server (`http://localhost:8765/pages/...`), as do `navigation.html` (the Navigation API),
 `indexeddb.html` (`--do "wait:1500"`) and `workers.html` (`--do "wait:3000"`). `layout.html` also wants
 `--do "wheel:300,300,-120;click:300,300;click:300,122;click:620,124"`: the wheel must log `WHEEL 100 of 100`, the
@@ -223,8 +223,14 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    origin can be drawn but make the canvas unreadable, as the standard says. `tests/pages/canvas.html` (41 checks,
    compared with a reference browser); Chart.js charts render. Not there yet: conic gradients (drawn in their first
    colour), `filter`, text direction from the element. CSS follows the W3C specifications, as JavaScript follows ECMA-262:
-   `getComputedStyle` returns resolved values (CSSOM), shorthands such as `margin`, `border`, `border-radius` and `flex`
-   serialized from their longhands, percentage heights are of a containing block whose height does
+   `getComputedStyle` returns resolved values (CSSOM) for every element, those inside `display: none` too, insets of
+   positioned boxes as used values, shorthands such as `margin`, `border`, `border-radius` and `flex`
+   serialized from their longhands (`tests/pages/cascade.html`), `vertical-align` places images, inline-blocks and
+   inline boxes (top, bottom, middle, text-top, text-bottom, lengths; CSS 2 10.8), `overflow: clip` clips without
+   making a formatting context and the two overflow axes compute against each other (CSS Overflow 3), margins collapse
+   through an inline that holds a block, `<details>` shows only its summary until opened, the summary toggles it and
+   carries a disclosure triangle, and `toggle` events and name groups follow HTML 4.11 (`tests/pages/details.html`),
+   percentage heights are of a containing block whose height does
    not depend on its content (CSS 2 section 10.5), the legacy `-webkit-box` properties map onto flexbox as the
    Compatibility Standard says and `-webkit-line-clamp` shows a vertical `-webkit-box`'s first lines (CSS Overflow 4;
    no ellipsis yet), `max-height` and `min-height` bound a box as CSS 2 section 10.7
@@ -233,7 +239,7 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    (Flexbox 9.4 step 11), column flex containers shrink their items and flex containers size themselves to their items (Flexbox 9.7
    and 9.9), `overflow: auto` boxes scroll with the wheel and `scrollTop`, fixed boxes stay in the viewport, and
    scrolling fires `scroll` events at the element or the document (`tests/pages/layout.html`). Known gaps there:
-   margins, paddings and insets read as computed values (a percentage or `auto` is not turned into px), boxes scroll
+   margins and paddings read as computed values (a percentage or `auto` is not turned into px), boxes scroll
    only vertically and their thumb cannot be dragged, and there is no `scrollend` event. Still open: incremental restyle/relayout, per-site controls (JavaScript, cookies, images), the security baseline
    (script time and memory limits, certificate and mixed-content warnings, per-site exceptions), content blocker
    (EasyList-format lists), tab sleeping.

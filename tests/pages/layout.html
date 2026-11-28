@@ -65,6 +65,24 @@
 <div style="display: flex; width: 200px"><span style="display: contents"><b id="fc1" style="flex: 1">x</b><b id="fc2" style="flex: 1">y</b></span></div>
 <p>a<span style="display: contents; color: rgb(255, 0, 0)"><i id="ic">b</i></span>c</p>
 <img id="contentsImg" style="display: contents" alt="">
+<!-- CSS 2 10.8.1: vertical-align. An empty inline-block's baseline is its bottom edge, so `vb` marks the baseline;
+     `vt` is text, whose box is the font's content area. -->
+<div style="font: 16px/20px Arial; width: 400px"><span id="vt">x</span><span id="vb" style="display: inline-block"></span><span
+  id="vTop" style="display: inline-block; width: 5px; height: 40px; vertical-align: top"></span><span
+  id="vBottom" style="display: inline-block; width: 5px; height: 50px; vertical-align: bottom"></span><span
+  id="vMid" style="display: inline-block; width: 5px; height: 10px; vertical-align: middle"></span><span
+  id="vTT" style="display: inline-block; width: 5px; height: 4px; vertical-align: text-top"></span><span
+  id="vTB" style="display: inline-block; width: 5px; height: 4px; vertical-align: text-bottom"></span><span
+  id="vLen" style="display: inline-block; width: 5px; vertical-align: 7px"></span><span
+  id="vPct" style="display: inline-block; width: 5px; vertical-align: -50%"></span><span style="vertical-align: 6px"><i id="vNest">y</i></span></div>
+<!-- CSS Overflow 3: clip hides what overflows but, unlike hidden, makes no formatting context; one axis that scrolls
+     turns visible into auto and clip into hidden on the other -->
+<div id="ofClip" style="overflow: clip"><div style="margin-top: 20px; height: 10px"></div></div>
+<div id="ofHidden" style="overflow: hidden"><div style="margin-top: 20px; height: 10px"></div></div>
+<div id="ofA" style="overflow-x: hidden; overflow-y: visible"></div><div id="ofB" style="overflow: clip visible"></div><div id="ofC" style="overflow: hidden clip"></div>
+<!-- CSS 2 9.2.1.1, 9.4.2: the line boxes round a block inside an inline are empty, so margins collapse through them -->
+<div id="biiOuter" style="border: 1px solid"><div id="bii"><span><div id="biiBlock" style="height: 10px; margin: 5px 0"></div></span></div></div>
+<table><tr><td id="vCell" style="vertical-align: super; height: 40px"><span id="vCellText">c</span></td></tr></table>
 <!-- Flexbox 9.4 step 11: a stretched item is laid out again with its stretched height, which is definite: what is
      positioned from its bottom edge, or sized as a percentage of it, follows that height -->
 <div style="display: flex; height: 60px; width: 200px">
@@ -167,6 +185,21 @@
   var leftOf = function (id) { return px($(id).getBoundingClientRect().left); };
   eq('display: contents in a grid and in a flex container: its children are the items',
      [widthOf('gc1'), widthOf('gc2'), leftOf('gc2') - leftOf('gc1'), widthOf('fc1'), widthOf('fc2'), widthOf('contentsInGrid')].join(), '50,100,50,100,100,0');
+  var bottomOf = function (id) { return px($(id).getBoundingClientRect().bottom); };
+  var base = topOf('vb'), line = $('vTop').parentNode.getBoundingClientRect();
+  eq('vertical-align: top and bottom take the top and bottom of a line box they make taller',
+     [topOf('vTop') === px(line.top), bottomOf('vBottom') === px(line.bottom), line.height >= 50].join(), 'true,true,true');
+  eq('vertical-align: middle puts the middle half an x-height above the baseline',
+     Math.abs((topOf('vMid') + bottomOf('vMid')) / 2 - (base - 16 * 0.519 / 2)) < 1, true);
+  eq("vertical-align: text-top and text-bottom align with the parent's content area", [topOf('vTT') === topOf('vt'), bottomOf('vTB') === bottomOf('vt')].join(), 'true,true');
+  eq('vertical-align: a length raises the baseline, a percentage of line-height lowers it', [px(base - bottomOf('vLen')), px(bottomOf('vPct') - base)].join(), '7,10');
+  eq("an inline box's shift carries its contents", px(topOf('vt') - topOf('vNest')), 6);
+  eq('vertical-align reads back', ['vTT', 'vTB', 'vLen', 'vPct'].map(function (id) { return getComputedStyle($(id)).verticalAlign; }).join(), 'text-top,text-bottom,7px,-50%');
+  eq('overflow: clip lets margins collapse through; hidden does not', [heightOf('ofClip'), heightOf('ofHidden')].join(), '10,30');
+  var ofs = function (id) { var s = getComputedStyle($(id)); return s.overflowX + '/' + s.overflowY + '/' + s.overflow; };
+  eq('overflow-x and overflow-y compute against each other', [ofs('ofA'), ofs('ofB'), ofs('ofC')].join(), 'hidden/auto/hidden auto,clip/visible/clip visible,hidden/hidden/hidden');
+  eq('margins collapse through an inline that holds a block', [heightOf('bii'), topOf('biiBlock') - topOf('bii'), heightOf('biiOuter')].join(), '10,0,22');
+  eq('in a table cell, super behaves as baseline', topOf('vCellText') - topOf('vCell') < 5, true);
   eq('display: contents passes inheritance on and reads back; on an img it is none',
      [getComputedStyle($('ic')).color, getComputedStyle($('contentsInGrid')).display, getComputedStyle($('contentsImg')).display].join(), 'rgb(255, 0, 0),contents,none');
   eq('a flex container is as wide as its items need', [widthOf('hug'), widthOf('grower'), widthOf('rigid30'), widthOf('capped20')].join(), '130,80,30,20');

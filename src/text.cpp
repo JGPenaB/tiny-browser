@@ -143,7 +143,7 @@ TextSystem::Entry& TextSystem::entry(const Style& s) {
     std::wstring fam = hasFamily(s.family) ? s.family : L"Segoe UI";
     IDWriteFontCollection* coll = collectionFor(fam);
     f_->CreateTextFormat(fam.c_str(), coll, w, st, DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", &e.fmt);
-    float asc = 0.9f, desc = 0.22f;
+    float asc = 0.9f, desc = 0.22f, xh = 0.5f;
     UINT32 idx = 0;
     BOOL exists = FALSE;
     coll->FindFamilyName(fam.c_str(), &idx, &exists);
@@ -156,10 +156,12 @@ TextSystem::Entry& TextSystem::entry(const Style& s) {
             font->GetMetrics(&m);
             asc = m.ascent / (float)m.designUnitsPerEm;
             desc = m.descent / (float)m.designUnitsPerEm;
+            if (m.xHeight > 0) xh = m.xHeight / (float)m.designUnitsPerEm;
         }
     }
     e.asc = asc * size;
     e.desc = desc * size;
+    e.xh = xh * size;
     if (e.fmt) {
         e.fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         e.fmt->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, e.asc + e.desc, e.asc);
@@ -204,6 +206,7 @@ void TextSystem::metrics(const Style& s, float& asc, float& desc) {
     asc = e.asc;
     desc = e.desc;
 }
+float TextSystem::xHeight(const Style& s) { return entry(s).xh; }
 
 ComPtr<IDWriteTextLayout> TextSystem::layout(const Style& s, std::wstring_view t, bool underline, bool strike) {
     Entry& e = entry(s);

@@ -4375,6 +4375,27 @@ Object.defineProperty(G, 'indexedDB', { get: function () { return indexedDBFacto
 });
 )JS"
 R"JS(
+// ---- The details element (HTML 4.11.1): when its open attribute comes or goes, a toggle event in a task, one for a run
+// of changes, which keeps the first old state; opening one of a name group closes the others in its tree
+var detailsToggles = new Map();
+G.__detailsHook(function (el, wasOpen) {
+  var newState = wasOpen ? 'closed' : 'open', task = detailsToggles.get(el);
+  if (task) task.newState = newState;
+  else {
+    task = { oldState: wasOpen ? 'open' : 'closed', newState: newState };
+    detailsToggles.set(el, task);
+    setTimeout(function () {
+      detailsToggles.delete(el);
+      el.dispatchEvent(new ToggleEvent('toggle', { oldState: task.oldState, newState: task.newState }));
+    }, 0);
+  }
+  var name = el.getAttribute('name');
+  if (wasOpen || !name) return;
+  var root = el.getRootNode(), others = root.querySelectorAll ? root.querySelectorAll('details[open]') : [];
+  for (var i = 0; i < others.length; i++)
+    if (others[i] !== el && others[i].getAttribute('name') === name) others[i].removeAttribute('open');
+});
+delete G.__detailsHook;
 // ---- Fullscreen (WHATWG Fullscreen): one element at a time, which the page then shows alone over a black backdrop
 // while the window covers the screen. (No user activation is asked for: nothing records it yet.)
 var fullscreenEl = null, fullscreenNative = G.__fullscreen;

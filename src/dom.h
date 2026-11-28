@@ -27,6 +27,7 @@ struct Node {
     // The ::before and ::after boxes of an element (CSS 2 12.1), made when its style is computed: elements named
     // "::before" and "::after" holding the generated text. They are not part of the DOM; FlatKids lists them first and last.
     std::unique_ptr<Node> before, after;
+    std::unique_ptr<Node> marker;  // an inside list marker, "::marker" (CSS Lists 3, 3.1), listed before ::before
     uint32_t elemIndex = 0, elemCount = 1;
     // Border box from the last layout (document coordinates), used by devtools.
     float bx = 0, by = 0, bw = 0, bh = 0;

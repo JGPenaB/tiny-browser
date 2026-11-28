@@ -245,6 +245,7 @@ struct ScriptHost::Impl {
     Value slotCheckFn;
     Value fullscreenHook;     // the prelude's: called with "exit" (the user left) or "removed" (the element left the tree)
     Value fullscreenGoneFn;
+    Value detailsHook;  // the prelude's: called with a details element and whether it was open, when that changes
     // Dedicated workers (HTML 10.2) this page made: each a script host of its own, pumped with this one; and what
     // they posted, as message (kind 0) and error (kind 1) events for their Worker objects
     std::map<int, std::unique_ptr<WorkerEnv>> workers;
@@ -569,6 +570,11 @@ struct ScriptHost::Impl {
         else removeAttr(n, name);
         attrChanged(n, name);
         if (n->name == "img" && (name == "src" || name == "srcset" || name == "data-src")) client.imageSourceChanged(n);
+        // the details element's attribute changed steps (HTML 4.11.1): a toggle event, and the rest of its name group closes
+        if (name == "open" && n->ns == 0 && n->name == "details" && r.hadOld != r.hasNew && vm.isCallable(detailsHook)) {
+            Value args[2] = {wrap(n), Value::boolean(r.hadOld)};
+            vm.call(detailsHook, Value::undef(), args, 2);
+        }
         if (n->ceState == 1) {
             auto observed = observedAttributes.find(n->name);
             if (observed != observedAttributes.end() && observed->second.count(name)) enqueueReaction(std::move(r));
@@ -2020,12 +2026,18 @@ JSFN(elementClick) {
     if (n->attr("disabled")) return Value::undef();
     Value ev = im.makeEvent("click", true, true);
     if (!im.fire(n, ev)) return Value::undef();
-    for (Node* a = n; a; a = a->parent)  // a click inside a link follows it
+    for (Node* a = n; a; a = a->parent) {  // a click inside a link follows it; inside a summary, opens or closes its details
         if (a->is("a") && a->attr("href")) {
             std::string href = *a->attr("href");
             if (!istarts(href, "javascript:")) im.client.navigate(resolve_url(im.doc.baseUrl, href), false);
             return Value::undef();
         }
+        if (Node* details = details_of_summary(a)) {
+            std::string empty;
+            im.changeAttribute(details, "open", details->attr("open") ? nullptr : &empty);
+            return Value::undef();
+        }
+    }
     if (isSubmitButton(n)) {
         if (Node* form = formOf(n)) {
             if (im.fire(form, im.submitEvent(n))) im.client.submitForm(form, n);
@@ -2473,7 +2485,11 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     if (name == "position") return oneOf(s.position, {"static", "relative", "absolute", "fixed", "sticky"});
     if (name == "z-index") return s.zAuto ? "auto" : std::to_string(s.zIndex);
     if (name == "box-sizing") return s.borderBox ? "border-box" : "content-box";
-    if (name == "overflow" || name == "overflow-x" || name == "overflow-y") return oneOf(s.overflow, {"visible", "hidden", "auto"});
+    if (name == "overflow-x" || name == "overflow-y") return computed_overflow(s, name == "overflow-y");
+    if (name == "overflow") {
+        std::string x = computed_overflow(s, 0), y = computed_overflow(s, 1);
+        return x == y ? x : x + " " + y;
+    }
     if (name == "float") return oneOf(s.floatSide, {"none", "left", "right"});
     if (name == "font-size") return number(s.fontSize, "px");
     if (name == "font-weight") return std::to_string(s.weight);
@@ -2483,7 +2499,8 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     if (name == "text-align") return oneOf(s.textAlign, {"start", "right", "center", "left", "justify", "end"});
     if (name == "white-space") return oneOf(s.whiteSpace, {"normal", "pre", "nowrap", "pre-wrap", "pre-line"});
     if (name == "text-transform") return oneOf(s.textTransform, {"none", "uppercase", "lowercase", "capitalize"});
-    if (name == "vertical-align") return oneOf(s.vAlign, {"baseline", "top", "middle", "bottom", "sub", "super"});
+    if (name == "vertical-align")
+        return s.vAlign == 8 ? length(s.vAlignLen, "0px") : oneOf(s.vAlign, {"baseline", "top", "middle", "bottom", "sub", "super", "text-top", "text-bottom"});
     if (name == "text-decoration-line" || name == "text-decoration")
         return s.underline && s.strike ? "underline line-through" : s.underline ? "underline" : s.strike ? "line-through" : "none";
     if (name == "flex-direction") return oneOf(s.flexDir, {"row", "row-reverse", "column", "column-reverse"});
@@ -2527,7 +2544,7 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     if (name == "aspect-ratio") return s.aspectRatio > 0 ? cssNumber(s.aspectRatio) + " / 1" : "auto";
     if (name == "list-style-type") {
         static const char* const types[] = {"disc", "circle", "square", "decimal", "none", "lower-alpha", "upper-alpha", "lower-roman",
-                                            "upper-roman", "decimal-leading-zero", "lower-greek"};
+                                            "upper-roman", "decimal-leading-zero", "lower-greek", "disclosure-open", "disclosure-closed"};
         return s.listStyle < std::size(types) ? types[s.listStyle] : "disc";
     }
     // flexbox and grid alignment (CSS Box Alignment 3): the values the style keeps, `normal` for the initial ones
@@ -3422,6 +3439,10 @@ JSFN(elementsAtFn) {  // __elementsAt(x, y): the elements at a viewport point, t
     for (Node* n : im.client.elementsAt((float)ci.vm.toNumber(ci.arg(0)), (float)ci.vm.toNumber(ci.arg(1)))) a->elems.push_back(im.wrap(n));
     return V(a);
 }
+JSFN(detailsHookSet) {
+    I(ci.vm).detailsHook = ci.arg(0);
+    return Value::undef();
+}
 JSFN(fullscreenHookSet) {
     I(ci.vm).fullscreenHook = ci.arg(0);
     return Value::undef();
@@ -3670,6 +3691,7 @@ void ScriptHost::Impl::setup() {
         g.mark(slotCheckFn);
         g.mark(backupQueueFn);
         g.mark(fullscreenHook);
+        g.mark(detailsHook);
         g.mark(fullscreenGoneFn);
         g.mark(workerHooks);
         g.mark(workerHook);
@@ -4011,7 +4033,7 @@ void ScriptHost::Impl::setup() {
     iface("HTMLEmbedElement", htmlProto, {"embed"}, {{"src", "src", 2}, {"type", "type", 0}, {"width", "width", 0}, {"height", "height", 0}});
     iface("HTMLObjectElement", htmlProto, {"object"}, {{"data", "data", 2}, {"type", "type", 0}, {"name", "name", 0}, {"width", "width", 0}, {"height", "height", 0}});
     iface("HTMLTableCellElement", htmlProto, {"td", "th"}, {{"colSpan", "colspan", 3}, {"rowSpan", "rowspan", 3}, {"headers", "headers", 0}, {"scope", "scope", 0}});
-    iface("HTMLDetailsElement", htmlProto, {"details"}, {{"open", "open", 1}});
+    iface("HTMLDetailsElement", htmlProto, {"details"}, {{"open", "open", 1}, {"name", "name", 0}});
     iface("HTMLDialogElement", htmlProto, {"dialog"}, {{"open", "open", 1}});
     iface("HTMLOListElement", htmlProto, {"ol"}, {{"start", "start", 3}, {"reversed", "reversed", 1}, {"type", "type", 0}});
     iface("HTMLLIElement", htmlProto, {"li"}, {{"value", "value", 3}});
@@ -4062,6 +4084,7 @@ void ScriptHost::Impl::setup() {
     fullscreenGoneFn = V(vm.newNative(fullscreenGone, "fullscreenGone", 0));
     vm.defFn(G, "__fullscreen", fullscreenSet, 1);
     vm.defFn(G, "__fullscreenHook", fullscreenHookSet, 1);
+    vm.defFn(G, "__detailsHook", detailsHookSet, 1);
     vm.defFn(G, "__elementsAt", elementsAtFn, 2);
     {
         JSObject* w = vm.newObject();
@@ -4364,6 +4387,17 @@ bool ScriptHost::busy() const {
 }
 
 bool ScriptHost::stopped() const { return impl_->dead; }
+void ScriptHost::toggleDetails(Node* details) {
+    Impl& im = *impl_;
+    if (im.dead) return;
+    Entry entry(im);
+    std::string empty;
+    try {
+        im.withReactions([&] { im.changeAttribute(details, "open", details->attr("open") ? nullptr : &empty); });
+    } catch (JSThrow&) {
+        im.reportError();
+    }
+}
 void ScriptHost::exitFullscreen() {
     Impl& im = *impl_;
     if (im.dead || !im.vm.isCallable(im.fullscreenHook)) return;

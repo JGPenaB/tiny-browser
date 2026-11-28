@@ -1,0 +1,77 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Details test</title>
+<style>
+  body { font: 16px/20px Arial, sans-serif; margin: 0; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+</style>
+</head>
+<body>
+<!-- HTML 4.11.1-4.11.2, 15.5.4: a closed details element shows its summary alone, which is a list item with a
+     disclosure triangle inside; activating the summary opens and closes it, and each change queues a toggle event -->
+<details id="clicked"><summary id="clickedSummary">Click me</summary><p id="clickedBody">shown once open</p></details>
+<details id="d1"><summary id="s1"><span id="s1text">Summary</span></summary><p id="p1">hidden</p>text</details>
+<details id="d2" open><summary id="s2">Open</summary><p id="p2">shown</p></details>
+<details id="d3"><summary>One</summary></details>
+<details id="g1" name="g" open><summary>a</summary></details><details id="g2" name="g"><summary>b</summary></details>
+<details id="cancel"><summary id="cancelSummary">no</summary></details>
+<div id="results"></div>
+<script>
+  var pass = 0, fail = 0;
+  var results = document.getElementById('results');
+  function log(name, ok, detail) {
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' (' + detail + ')' : '');
+    results.appendChild(row);
+    console.log(row.textContent);
+  }
+  function eq(name, actual, expected) { log(name, actual === expected, actual === expected ? '' : 'got ' + JSON.stringify(actual) + ', want ' + JSON.stringify(expected)); }
+  var $ = function (id) { return document.getElementById(id); };
+  var cs = function (id, p) { return getComputedStyle($(id)).getPropertyValue(p); };
+  var rect = function (id) { return $(id).getBoundingClientRect(); };
+
+  eq('a closed details renders its summary alone; what it hides keeps its style', [rect('p1').height, cs('p1', 'display'), rect('d1').height === rect('s1').height].join(), '0,block,true');
+  eq('an open one renders everything', rect('p2').height > 0, true);
+  eq('the summary is a list item with a disclosure triangle', [cs('s1', 'display'), cs('s1', 'list-style-type'), cs('s2', 'list-style-type'), cs('s1', 'list-style-position')].join(),
+     'list-item,disclosure-closed,disclosure-open,inside');
+  eq('the triangle sits inside, before the text', rect('s1text').left - rect('s1').left > 8, true);
+  eq('the marker is not part of the text', $('s1').textContent, 'Summary');
+
+  var toggles = [];
+  ['d1', 'd3', 'g1', 'g2', 'cancel'].forEach(function (id) {
+    $(id).addEventListener('toggle', function (e) { toggles.push(id + ':' + e.oldState + '>' + e.newState + ':' + (e instanceof ToggleEvent) + ':' + e.bubbles); });
+  });
+  $('s1').click();
+  eq('summary.click() opens its details', $('d1').open, true);
+  eq('which is laid out again', rect('p1').height > 0, true);
+  $('d3').open = true;
+  $('d3').open = false;
+  $('g2').open = true;
+  eq('opening one of a name group closes the others', [$('g1').open, $('g2').open].join(), 'false,true');
+  $('cancelSummary').addEventListener('click', function (e) { e.preventDefault(); });
+  $('cancelSummary').click();
+  eq('a cancelled click does not toggle', $('cancel').open, false);
+  eq('toggle events come in a task', toggles.length, 0);
+
+  var clickedToggle = null;
+  $('clicked').addEventListener('toggle', function (e) { clickedToggle = e.newState; finish(); });
+  setTimeout(function () {
+    eq('each change queues a toggle event, and a run of changes makes one', toggles.sort().join(),
+       'd1:closed>open:true:false,d3:closed>closed:true:false,g1:open>closed:true:false,g2:closed>open:true:false');
+  }, 0);
+  var done = false;
+  function finish() {
+    if (done) return;
+    done = true;
+    eq('a click on the summary opens its details', [clickedToggle, $('clicked').open].join(), 'open,true');
+    document.title = 'Details test: ' + pass + ' passed, ' + fail + ' failed';
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  }
+  setTimeout(finish, 4000);
+</script>
+</body>
+</html>

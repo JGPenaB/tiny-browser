@@ -112,7 +112,8 @@ public:
     // current one replaced. Fires popstate and hashchange.
     void fragmentNavigated(const std::string& url, bool push);
     bool restoresScroll() const;  // history.scrollRestoration is "auto"
-    void exitFullscreen();  // the user left fullscreen (Esc): fully exit fullscreen, with its events
+    void exitFullscreen();
+    void toggleDetails(Node* details);  // the activation behaviour of its summary (HTML 4.11.2): open or close it  // the user left fullscreen (Esc): fully exit fullscreen, with its events
     // Devtools console: evaluates in the page's global scope. Returns false and the error text on failure.
     bool eval(const std::wstring& source, std::wstring& out);
     // Style sheets that scripts made and adopted (CSSOM 6.2, adoptedStyleSheets): the text of each with the tree

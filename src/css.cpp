@@ -2765,7 +2765,10 @@ void copy_prop(Style& d, const Style& s, std::string_view p) {
     else if (p == "aspect-ratio") d.aspectRatio = s.aspectRatio;
     else if (p == "object-fit") d.objectFit = s.objectFit;
     else if (p == "object-position") std::copy(s.objectPos, s.objectPos + 2, d.objectPos);
-    else if (p == "vertical-align") d.vAlign = s.vAlign;
+    else if (p == "vertical-align") {
+        d.vAlign = s.vAlign;
+        d.vAlignLen = s.vAlignLen;
+    }
     else if (p == "box-sizing") d.borderBox = s.borderBox;
     else if (istarts(p, "margin")) std::copy(s.margin, s.margin + 4, d.margin);
     else if (istarts(p, "padding")) std::copy(s.padding, s.padding + 4, d.padding);
@@ -2883,7 +2886,7 @@ const KeptKeyword kKeptKeywords[] = {
     {"font-family", true, ""}, {"cursor", true, "auto"}, {"direction", true, "ltr"}, {"writing-mode", true, "horizontal-tb"},
     {"list-style-position", true, "outside"}, {"border-collapse", true, "separate"}, {"user-select", false, "auto"},
     {"table-layout", false, "auto"}, {"isolation", false, "auto"}, {"mix-blend-mode", false, "normal"}, {"order", false, "0"},
-    {"column-count", false, "auto"}};
+    {"column-count", false, "auto"}, {"overflow-x", false, "visible"}, {"overflow-y", false, "visible"}};
 const KeptKeyword* kept_keyword(std::string_view prop) {
     for (const KeptKeyword& k : kKeptKeywords)
         if (prop == k.name) return &k;
@@ -3034,6 +3037,18 @@ void apply_line_height(Style& s, const std::string& lv) {
 std::wstring resolve_family(std::string_view list) {
     if (StyleEngine::fontResolver) return StyleEngine::fontResolver(list);
     return L"Times New Roman";
+}
+
+// The one overflow value layout uses, from the two axes: what scrolls, then what hides, then what clips
+uint8_t overflow_of(const Style& s) {
+    uint8_t o = 0;
+    for (const char* axis : {"overflow-x", "overflow-y"}) {
+        const std::string& v = *style_keyword(s, axis);
+        uint8_t a = v == "auto" || v == "scroll" || v == "overlay" ? 2 : v == "hidden" ? 1 : v == "clip" ? 3 : 0;
+        auto rank = [](uint8_t x) { return x == 2 ? 3 : x == 1 ? 2 : x == 3 ? 1 : 0; };
+        if (rank(a) > rank(o)) o = a;
+    }
+    return o;
 }
 
 // The font shorthand sets font-family too, which scripts read back as the list it was given
@@ -3191,6 +3206,8 @@ int list_kw(std::string_view t) {
     if (t == "upper-alpha" || t == "upper-latin") return 6;
     if (t == "lower-roman") return 7;
     if (t == "upper-roman") return 8;
+    if (t == "disclosure-open") return 11;
+    if (t == "disclosure-closed") return 12;
     return -1;
 }
 
@@ -3695,6 +3712,7 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
             std::string v = k->name == std::string_view("font-family") ? family_list(val) : lv;
             set_keyword(s, *k, &v);
         }
+        if (k->name == std::string_view("overflow-x") || k->name == std::string_view("overflow-y")) s.overflow = overflow_of(s);
         if (prop != "font-family") return;
     }
     if (lv == "inherit") {
@@ -3863,12 +3881,18 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
     } else if (prop == "text-transform") {
         s.textTransform = lv == "uppercase" ? 1 : lv == "lowercase" ? 2 : lv == "capitalize" ? 3 : 0;
     } else if (prop == "vertical-align") {
-        if (lv == "baseline") s.vAlign = 0;
-        else if (lv == "top" || lv == "text-top") s.vAlign = 1;
-        else if (lv == "middle") s.vAlign = 2;
-        else if (lv == "bottom" || lv == "text-bottom") s.vAlign = 3;
-        else if (lv == "sub") s.vAlign = 4;
-        else if (lv == "super") s.vAlign = 5;
+        static const char* const keywords[] = {"baseline", "top", "middle", "bottom", "sub", "super", "text-top", "text-bottom"};
+        Len len;
+        bool found = false;
+        for (uint8_t k = 0; k < std::size(keywords) && !found; ++k)
+            if (lv == keywords[k]) {
+                s.vAlign = k;
+                found = true;
+            }
+        if (!found && parse_len(lv, fs, len, false)) {
+            s.vAlign = 8;
+            s.vAlignLen = len;
+        }
     } else if (prop == "visibility") {
         s.hidden = s.invisible = lv == "hidden" || lv == "collapse";
     } else if (prop == "pointer-events") {
@@ -3926,10 +3950,11 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
             s.zAuto = false;
             s.zIndex = std::clamp(atoi(lv.c_str()), -30000, 30000);
         }
-    } else if (prop == "overflow" || prop == "overflow-x" || prop == "overflow-y") {
-        const std::string& t = T.empty() ? lv : T[0];
-        uint8_t o = (t == "hidden" || t == "clip") ? 1 : (t == "auto" || t == "scroll" || t == "overlay") ? 2 : 0;
-        if (prop == "overflow" || o > s.overflow || o == 0) s.overflow = o;
+    } else if (prop == "overflow") {  // overflow-x, then overflow-y, which is the same when not given
+        if (T.empty() || T.size() > 2) return;
+        set_keyword(s, *kept_keyword("overflow-x"), &T[0]);
+        set_keyword(s, *kept_keyword("overflow-y"), &T[T.size() - 1]);
+        s.overflow = overflow_of(s);
     } else if (prop == "float") {
         s.floatSide = (lv == "left" || lv == "inline-start") ? 1 : (lv == "right" || lv == "inline-end") ? 2 : 0;
     } else if (prop == "clear") {
@@ -4774,7 +4799,7 @@ void StyleEngine::computeTree(Node* e, const Style& parent) {
         for (auto& k : e->kids) k->style.reset();
     ++depth_;
     for (Node* k : FlatKids(e))
-        if (k->type == Node::T::Element && k != e->before.get() && k != e->after.get()) computeTree(k, *e->style);
+        if (k->type == Node::T::Element && k != e->before.get() && k != e->after.get() && k != e->marker.get()) computeTree(k, *e->style);
     if (e->after) {  // ::after comes after the children in tree order, so its counters are known only now
         applyCounters(*e->after->style, false, depth_);
         std::string text;
@@ -4846,6 +4871,7 @@ void StyleEngine::applyCounters(Style& s, bool listItem, int depth) {
     if (listItem) s.listItem = innermost("list-item").value;
 }
 
+bool list_style_numeric(uint8_t style) { return style > 2 && style != 4 && style != 11 && style != 12; }
 std::string counter_text(int value, uint8_t style) {
     auto alphabetic = [](int v, const char* const* digits, int n) {  // bijective base n: a, b, ... z, aa, ab ...
         std::vector<const char*> r;
@@ -4866,6 +4892,8 @@ std::string counter_text(int value, uint8_t style) {
         case 1: return "\xE2\x97\xA6";
         case 2: return "\xE2\x96\xAA";
         case 4: return "";
+        case 11: return "\xE2\x96\xBE";  // a small triangle pointing down
+        case 12: return "\xE2\x96\xB8";  // and one pointing right, for left to right text
         case 5:
         case 6:
         case 10:
@@ -4997,6 +5025,27 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     e->style = std::move(s);
     if (e->style->display != Display::None && noneDepth_ == 0) applyCounters(*e->style, e->style->display == Display::ListItem, depth_);
 
+    // An inside ::marker (CSS Lists 3, 3.1) is an inline box at the very start of the list item; an outside one is
+    // drawn by layout beside the first line
+    e->marker.reset();
+    if (e->style->display == Display::ListItem && e->style->listStyle != 4 && noneDepth_ == 0 && !replaced_like(e) &&
+        *style_keyword(*e->style, "list-style-position") == "inside") {
+        auto ms = std::make_unique<Style>();
+        inherit(*ms, *e->style);
+        ms->display = Display::Inline;
+        ms->whiteSpace = 1;  // the space after the marker is kept
+        std::string text = counter_text(e->style->listItem, e->style->listStyle) + (list_style_numeric(e->style->listStyle) ? ". " : " ");
+        auto box = std::make_unique<Node>();
+        box->type = Node::T::Element;
+        box->name = "::marker";
+        box->parent = e;
+        box->style = std::move(ms);
+        auto t = std::make_unique<Node>();
+        t->type = Node::T::Text;
+        t->text = std::move(text);
+        box->append(std::move(t));
+        e->marker = std::move(box);
+    }
     // ::before and ::after (CSS 2 12.1): their rules cascade like the element's own, over its style
     e->before.reset();
     e->after.reset();
@@ -5294,6 +5343,14 @@ bool parse_font(std::string_view value, const Style& parent, Style& out) {
 }
 
 bool css_supports(std::string_view condition) { return supports_condition(condition); }
+
+std::string computed_overflow(const Style& s, int axis) {
+    auto scrolls = [](const std::string& v) { return v != "visible" && v != "clip"; };
+    const std::string &mine = *style_keyword(s, axis ? "overflow-y" : "overflow-x"), &other = *style_keyword(s, axis ? "overflow-x" : "overflow-y");
+    std::string v = mine == "overlay" ? "auto" : mine;
+    if (!scrolls(mine) && scrolls(other)) return mine == "clip" ? "hidden" : "auto";
+    return v;
+}
 
 const std::string* style_keyword(const Style& s, std::string_view prop) {
     const KeptKeyword* k = kept_keyword(prop);

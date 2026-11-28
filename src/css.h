@@ -215,6 +215,7 @@ struct Style {
     bool underline = false, strike = false;
     uint8_t whiteSpace = 0;     // 0 normal, 1 pre, 2 nowrap, 3 pre-wrap, 4 pre-line
     // 0 disc 1 circle 2 square 3 decimal 4 none 5 lower-alpha 6 upper-alpha 7 lower-roman 8 upper-roman
+    // 9 decimal-leading-zero 10 lower-greek 11 disclosure-open 12 disclosure-closed
     // 9 decimal-leading-zero 10 lower-greek
     uint8_t listStyle = 0;
     uint8_t textTransform = 0;  // 1 upper, 2 lower, 3 capitalize
@@ -229,7 +230,8 @@ struct Style {
     // CSS Images 3, 5.5-5.6: how a picture fills its box: 0 fill, 1 contain, 2 cover, 3 none, 4 scale-down
     uint8_t objectFit = 0;
     Len objectPos[2] = {{Len::Pct, 50}, {Len::Pct, 50}};
-    uint8_t vAlign = 0;         // 0 baseline 1 top 2 middle 3 bottom 4 sub 5 super
+    uint8_t vAlign = 0;         // 0 baseline 1 top 2 middle 3 bottom 4 sub 5 super 6 text-top 7 text-bottom 8 vAlignLen
+    Len vAlignLen;              // a length, or a percentage of line-height, to raise the baseline by
     bool borderBox = false, hidden = false;  // hidden: not painted (visibility, opacity 0, the clip idiom)
     bool invisible = false;  // visibility: hidden or collapse, as such: no hit target either (inherited)
     bool noPointer = false;  // pointer-events: none: no hit target (CSS UI 4, inherited)
@@ -255,7 +257,11 @@ struct Style {
     Len inset[4];          // top right bottom left (Auto = unset)
     int zIndex = 0;
     bool zAuto = true;
-    uint8_t overflow = 0;  // 0 visible, 1 hidden/clip, 2 auto/scroll
+    // overflow-x and overflow-y as one (CSS Overflow 3): 0 visible, 1 hidden, 2 auto or scroll, 3 clip, the axis that
+    // shows the least content deciding; scripts read each axis from the kept keywords (computed_overflow)
+    uint8_t overflow = 0;
+    // A scroll container (CSS Overflow 3, 3): it makes a formatting context and may scroll; clip does neither
+    bool scrollContainer() const { return overflow == 1 || overflow == 2; }
     uint8_t floatSide = 0; // 1 left, 2 right (CSS 2 9.5)
     uint8_t clear = 0;     // 1 left, 2 right, 3 both (CSS 2 9.5.2)
     bool flowRoot = false; // display: flow-root: the box makes a block formatting context of its own
@@ -421,6 +427,9 @@ const char* display_name(Display d);
 // The value of a keyword property kept for scripts (Style::inheritedKw, ownKw), or its initial value; null for a
 // property that is not one of them
 const std::string* style_keyword(const Style& s, std::string_view prop);
+// The computed overflow-x (axis 0) or overflow-y (CSS Overflow 3, 3.1): visible and clip become auto and hidden when
+// the other axis scrolls
+std::string computed_overflow(const Style& s, int axis);
 // True for an element that layout sizes as one box whatever its `display` says: replaced elements and form controls
 // other than <button>, whose content is laid out like any other (HTML 15.5.3, button layout).
 bool replaced_like(const Node* n);
@@ -428,6 +437,8 @@ std::string color_str(const Color& c);
 // A counter value in a counter style (CSS Counter Styles 3, 6): `style` is a Style::listStyle code. Values a style
 // cannot show fall back to decimal.
 std::string counter_text(int value, uint8_t style);
+// Whether a list style is a numbering, which an outside marker follows with a full stop
+bool list_style_numeric(uint8_t style);
 bool selector_parse(std::string_view text, Selector& out);
 bool selector_matches(const Selector& s, const Node* e);
 
