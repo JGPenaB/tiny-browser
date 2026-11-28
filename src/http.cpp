@@ -924,6 +924,7 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
     std::vector<NetEntry> scriptNet(nScript);
     std::vector<char> scriptOk(nScript, 0);
     std::vector<Sheet> sheets(nCss);
+    std::vector<std::string> cssTexts(nCss);
     std::vector<NetEntry> cssNet(nCss);
     std::vector<ImageRes> images(nImg);
     std::vector<NetEntry> imgNet(nImg);
@@ -954,7 +955,10 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
             }
             FetchResult f = fetch(j.text, subStyle);
             cssNet[i] = {j.text, f.contentType.empty() ? "text/css" : f.contentType, f.error, f.status, f.body.size(), f.ms};
-            if (f.error.empty() && f.status < 400) sheets[i] = parse_sheet(bytes_to_utf8(f.body, f.contentType), j.text);
+            if (f.error.empty() && f.status < 400) {
+                cssTexts[i] = bytes_to_utf8(f.body, f.contentType);
+                sheets[i] = parse_sheet(cssTexts[i], j.text);
+            }
         } else {
             size_t k = i - nCss;
             FetchResult f = fetch(imgUrls[k], subImage);
@@ -969,6 +973,7 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
     for (size_t i = 0; i < nCss; ++i) {
         if (!cssJobs[i].isInline) R->net.push_back(cssNet[i]);
         R->sheets.push_back(std::move(sheets[i]));
+        R->sheetTexts.push_back(std::move(cssTexts[i]));
         R->sheetKeys.push_back((cssJobs[i].isInline ? "t:" : "u:") + cssJobs[i].text);
     }
     for (auto& e : imgNet) R->net.push_back(e);

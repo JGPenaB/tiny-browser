@@ -1,0 +1,96 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSSOM test</title>
+<style>
+  body { font: 14px Segoe UI, sans-serif; margin: 16px; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+</style>
+<style id="s1">
+  /* CSSOM 6: the rules of a sheet */
+  @import url("cascade-c.css") print;
+  .a { color: rgb(255, 0, 0); margin: 1px !important; }
+  @media screen { .b { color: blue } }
+  @keyframes spin { from { opacity: 0 } to { opacity: 1 } }
+  @font-face { font-family: Test; src: url(none.woff2); }
+</style>
+<link id="l1" rel="stylesheet" href="cascade-a.css">
+</head>
+<body>
+<div class="c" id="c">c</div><div class="e" id="e">e</div><div class="f" id="f">f</div><div class="g" id="g">g</div>
+<div id="results"></div>
+<script>
+  var pass = 0, fail = 0;
+  var results = document.getElementById('results');
+  function log(name, ok, detail) {
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' (' + detail + ')' : '');
+    results.appendChild(row);
+    console.log(row.textContent);
+  }
+  function eq(name, actual, expected) { log(name, actual === expected, actual === expected ? '' : 'got ' + JSON.stringify(actual) + ', want ' + JSON.stringify(expected)); }
+  function throwsName(fn) { try { fn(); return 'no exception'; } catch (e) { return e.name; } }
+  var $ = function (id) { return document.getElementById(id); };
+  var color = function (id) { return getComputedStyle($(id)).color; };
+
+  var s1 = $('s1').sheet, rules = s1.cssRules;
+  eq('document.styleSheets lists the sheets of style elements in order', [document.styleSheets[1] === s1, s1.ownerNode === $('s1'), s1 instanceof CSSStyleSheet, s1 instanceof StyleSheet].join(), 'true,true,true,true');
+  eq('the rules of a sheet, with their types', Array.from(rules).map(function (r) { return r.constructor.name + ':' + r.type; }).join(),
+     'CSSImportRule:3,CSSStyleRule:1,CSSMediaRule:4,CSSKeyframesRule:7,CSSFontFaceRule:5');
+  var a = rules[1];
+  eq('a style rule: selector, declarations, priority and text', [a.selectorText, a.style.color, a.style.getPropertyValue('margin'), a.style.getPropertyPriority('margin'), a.style.length, a.cssText].join('|'),
+     '.a|rgb(255, 0, 0)|1px|important|2|.a { color: rgb(255, 0, 0); margin: 1px !important; }');
+  eq('a media rule holds rules', [rules[2].media.mediaText, rules[2].conditionText, rules[2].cssRules[0].selectorText, rules[2].cssRules[0].parentRule === rules[2]].join(), 'screen,screen,.b,true');
+  eq('an import rule', [rules[0].href, rules[0].media.mediaText].join(), 'cascade-c.css,print');
+  eq('a keyframes rule', [rules[3].name, rules[3].cssRules.length, rules[3].findRule('to').keyText, rules[3].findRule('to').style.opacity].join(), 'spin,2,to,1');
+  eq('a font-face rule', rules[4].style.getPropertyValue('font-family'), 'Test');
+
+  // CSS-in-JS libraries style pages this way: an empty <style>, then insertRule
+  var st = document.createElement('style');
+  document.head.appendChild(st);
+  var sheet = st.sheet;
+  eq('insertRule returns the index', sheet.insertRule('.c { color: rgb(0, 128, 0) }', 0), 0);
+  eq('and the rule styles the page at once', color('c'), 'rgb(0, 128, 0)');
+  sheet.insertRule('.e { display: block; width: 50px }', sheet.cssRules.length);
+  eq('layout read right after follows it', $('e').offsetWidth, 50);
+  sheet.cssRules[0].style.setProperty('color', 'rgb(1, 2, 3)');
+  eq('a change to a rule\'s style applies', color('c'), 'rgb(1, 2, 3)');
+  sheet.cssRules[0].style.color = 'rgb(4, 5, 6)';
+  eq('through a camelCase property too', [color('c'), sheet.cssRules[0].cssText].join('|'), 'rgb(4, 5, 6)|.c { color: rgb(4, 5, 6); }');
+  sheet.cssRules[0].selectorText = '.f';
+  eq('a new selector', [color('c') === 'rgb(4, 5, 6)', color('f')].join(), 'false,rgb(4, 5, 6)');
+  sheet.deleteRule(0);
+  eq('deleteRule removes it', [sheet.cssRules.length, color('f') === 'rgb(4, 5, 6)'].join(), '1,false');
+  eq('a rule that does not parse is a SyntaxError', throwsName(function () { sheet.insertRule('not a rule', 0); }), 'SyntaxError');
+  eq('two rules are too', throwsName(function () { sheet.insertRule('.x {} .y {}', 0); }), 'SyntaxError');
+  eq('an index past the end is an IndexSizeError', [throwsName(function () { sheet.insertRule('.x {}', 5); }), throwsName(function () { sheet.deleteRule(9); })].join(), 'IndexSizeError,IndexSizeError');
+  eq('an @import after other rules is a HierarchyRequestError', throwsName(function () { sheet.insertRule('@import "x.css";', 1); }), 'HierarchyRequestError');
+  sheet.insertRule('@media screen { .g { color: rgb(7, 8, 9) } }', 0);
+  eq('a rule inserted into a media rule', (sheet.cssRules[0].insertRule('.c { color: rgb(9, 9, 9) }', 1), [color('g'), color('c')].join()), 'rgb(7, 8, 9),rgb(9, 9, 9)');
+  sheet.disabled = true;
+  eq('a disabled sheet does not apply', color('g') === 'rgb(7, 8, 9)', false);
+  sheet.disabled = false;
+  st.textContent = '.g { color: rgb(1, 1, 1) }';
+  eq('new text makes a new sheet, without the inserted rules', [st.sheet.cssRules.length, color('g')].join(), '1,rgb(1, 1, 1)');
+  st.remove();
+  eq('a style element out of the document has no sheet', [st.sheet, color('g') === 'rgb(1, 1, 1)'].join(), ',false');
+
+  var made = new CSSStyleSheet();
+  made.replaceSync('.f { color: rgb(0, 0, 255) }');
+  document.adoptedStyleSheets = [made];
+  made.insertRule('.g { color: rgb(0, 0, 254) }', 1);
+  eq('a constructed sheet, adopted, takes inserted rules', [color('f'), color('g'), made.cssRules.length].join(), 'rgb(0, 0, 255),rgb(0, 0, 254),2');
+  eq('only a constructed sheet can be replaced', throwsName(function () { s1.replaceSync(''); }), 'NotAllowedError');
+
+  window.addEventListener('load', function () {
+    var l1 = $('l1').sheet;
+    eq('a linked sheet lists its rules', [l1 && l1.href.endsWith('cascade-a.css'), l1 && l1.cssRules[0].selectorText].join(), 'true,#i1');
+    document.title = 'CSSOM test: ' + pass + ' passed, ' + fail + ' failed';
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  });
+</script>
+</body>
+</html>

@@ -45,6 +45,8 @@ public:
         // The picture an <img> shows: its own size, 0 by 0 when it has none or failed. False while it is still loading.
         virtual bool imageSize(Node* img, int& w, int& h) = 0;
         virtual void titleChanged() = 0;
+        // The text of the sheet a <link rel=stylesheet> has loaded, for the CSSOM; false while there is none
+        virtual bool linkSheetText(Node* link, std::string& out) { return false; }
         // The document's URL changed without a load (pushState, replaceState): `push` adds a session history entry.
         virtual void urlChanged(const std::string& url, bool push) = 0;
         virtual int historyLength() = 0;       // how many entries the tab's session history has
@@ -119,6 +121,9 @@ public:
     // Style sheets that scripts made and adopted (CSSOM 6.2, adoptedStyleSheets): the text of each with the tree
     // it styles, a shadow root or null for the document.
     std::vector<std::pair<const Node*, std::string>> adoptedStyles() const;
+    // The text a script made of the sheet of a <style> or <link> (CSSOM 6: insertRule, deleteRule, a rule's style), when
+    // `source` is still the text that sheet was made from; null otherwise
+    const std::string* sheetEdit(const Node* owner, const std::string& source) const;
     bool stopped() const;  // scripts were halted (time limit)
     bool busy() const;     // network requests started by script are still in flight
     // Time the browser spent on its own work (styling, layout) while page script was running: it does not count

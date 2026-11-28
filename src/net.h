@@ -71,6 +71,7 @@ struct LoadResult {
     std::unique_ptr<Document> doc;
     std::vector<Sheet> sheets;
     std::vector<std::string> sheetKeys;  // for each sheet: "t:" + the text of its <style>, or "u:" + the URL it was linked from
+    std::vector<std::string> sheetTexts;  // for each linked sheet that arrived, its text (for scripts, CSSOM); "" for the others
     std::vector<ImageRes> images;
     std::unordered_map<const Node*, int> imgNode;
     std::vector<NetEntry> net;

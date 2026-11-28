@@ -154,6 +154,7 @@ struct LateLoads {
         std::string fontBytes;
         ImageRes picture;
         std::unique_ptr<Sheet> sheet;
+        std::string sheetText;
         NetEntry net;
     };
     std::mutex lock;
@@ -186,6 +187,13 @@ struct Page {
     // The sheet that each connected stylesheet <link> has asked for. Each one is owed a load or error event for
     // its URL, also when the sheet was already here or on its way for another link (HTML 4.6.7, 4.2.4).
     std::unordered_map<Node*, std::string> linkSheetUrl;
+    std::unordered_map<std::string, std::string> sheetSource;  // the text of each linked sheet that arrived, by URL
+    // The sheets of <style> and <link> elements as scripts changed them (CSSOM), parsed once for each text
+    struct EditedSheet {
+        std::string text;
+        std::unique_ptr<Sheet> sheet;
+    };
+    std::unordered_map<const Node*, EditedSheet> editedSheets;
     std::unordered_set<std::string> sheetFailed;  // the linked sheets that did not arrive
     std::function<void()> wake;                                   // any thread: asks the UI thread to look at `late`
     int lateCount = 0;
@@ -769,7 +777,10 @@ public:
         auto p = std::make_unique<Page>();
         p->url = r->url;
         p->doc = std::move(r->doc);
-        for (size_t i = 0; i < r->sheets.size(); ++i) p->sheetCache[r->sheetKeys[i]] = std::make_unique<Sheet>(std::move(r->sheets[i]));
+        for (size_t i = 0; i < r->sheets.size(); ++i) {
+            p->sheetCache[r->sheetKeys[i]] = std::make_unique<Sheet>(std::move(r->sheets[i]));
+            if (i < r->sheetTexts.size() && !r->sheetTexts[i].empty()) p->sheetSource[r->sheetKeys[i].substr(2)] = std::move(r->sheetTexts[i]);
+        }
         p->images = std::move(r->images);
         for (size_t i = 0; i < p->images.size(); ++i) p->imgByUrl[p->images[i].url] = (int)i;
         p->imgNode = std::move(r->imgNode);
@@ -920,6 +931,16 @@ public:
             if (it->second < 0) return false;
             w = p->images[it->second].w;
             h = p->images[it->second].h;
+            return true;
+        }
+        bool linkSheetText(Node* link, std::string& out) override {
+            Page* p = page();
+            if (!p) return false;
+            auto url = p->linkSheetUrl.find(link);
+            if (url == p->linkSheetUrl.end()) return false;
+            auto text = p->sheetSource.find(url->second);
+            if (text == p->sheetSource.end()) return false;
+            out = text->second;
             return true;
         }
         void titleChanged() override {
@@ -1251,6 +1272,14 @@ public:
 
     float viewportW() const { return std::max(200.f, contentRect().w() - kSbW); }
 
+    Sheet* editedSheet(Page& p, const Node* owner, const std::string& css, const std::string& baseUrl) {
+        Page::EditedSheet& e = p.editedSheets[owner];
+        if (!e.sheet || e.text != css) {
+            e.text = css;
+            e.sheet = std::make_unique<Sheet>(parse_sheet(css, baseUrl));
+        }
+        return e.sheet.get();
+    }
     Sheet* sheetFromText(Page& p, const std::string& css) {
         auto& sheet = p.sheetCache["t:" + css];
         if (!sheet) sheet = std::make_unique<Sheet>(parse_sheet(css));
@@ -1359,8 +1388,10 @@ public:
                     d.ok = decode_image(f.body, d.picture);
                     if (!d.ok) d.net.error = "decode failed";
                     CoUninitialize();
-                } else if (d.ok)
-                    d.sheet = std::make_unique<Sheet>(parse_sheet(bytes_to_utf8(f.body, f.contentType), url));
+                } else if (d.ok) {
+                    d.sheetText = bytes_to_utf8(f.body, f.contentType);
+                    d.sheet = std::make_unique<Sheet>(parse_sheet(d.sheetText, url));
+                }
                 {
                     std::lock_guard<std::mutex> g(late->lock);
                     late->done.push_back(std::move(d));
@@ -1396,6 +1427,7 @@ public:
                 p->images.push_back(std::move(d.picture));
             } else {
                 p->sheetCache["u:" + d.url] = d.ok ? std::move(d.sheet) : std::make_unique<Sheet>();
+                if (d.ok) p->sheetSource[d.url] = std::move(d.sheetText);
                 if (!d.ok) p->sheetFailed.insert(d.url);
             }
             auto w = p->waiting.find(d.url);
@@ -1501,7 +1533,9 @@ public:
             if (n->type == Node::T::Element && (n->name == "style" || n->name == "link") && !n->attr("disabled")) {
                 Sheet* sheet = nullptr;
                 if (n->name == "style") {
-                    sheet = sheetFromText(p, text_content(n));  // its media attribute gates it below
+                    std::string text = text_content(n);
+                    const std::string* edited = p.script ? p.script->sheetEdit(n, text) : nullptr;
+                    sheet = edited ? editedSheet(p, n, *edited, "") : sheetFromText(p, text);  // its media attribute gates it below
                 } else if (std::string href = stylesheet_href(n); !href.empty()) {
                     std::string url = resolve_url(p.doc->baseUrl, href);
                     linksNow.insert(n);
@@ -1518,6 +1552,9 @@ public:
                     } else {
                         sheet = it->second.get();
                         if (owed) p.lateEvents.push_back({n, !p.sheetFailed.count(url)});
+                        auto source = p.sheetSource.find(url);
+                        if (p.script && source != p.sheetSource.end())
+                            if (const std::string* edited = p.script->sheetEdit(n, source->second)) sheet = editedSheet(p, n, *edited, url);
                     }
                 }
                 if (sheet) {

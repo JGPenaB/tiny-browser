@@ -58,7 +58,7 @@ the page's scripts spent the time: 1 ms samples of the script position, and the 
 A script stopped for running too long leaves its stack in the console.
 
 The page tests are in `tests/pages/`. Each prints `PASS` and `FAIL` lines and a `SUMMARY` into `<out.png>.txt`.
-`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html`, `video.html`, `fullscreen.html`, `handlers.html`, `parser.html`, `pointer.html` (`--do "move:200,262;click:200,262;move:600,262"`) and `details.html` (`--do "click:30,122"`) are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
+`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html`, `video.html`, `fullscreen.html`, `handlers.html`, `parser.html`, `pointer.html` (`--do "move:200,262;click:200,262;move:600,262"`), `details.html` (`--do "click:30,122"`) and `cssom.html` are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
 come from the test server (`http://localhost:8765/pages/...`), as do `navigation.html` (the Navigation API),
 `indexeddb.html` (`--do "wait:1500"`) and `workers.html` (`--do "wait:3000"`). `layout.html` also wants
 `--do "wheel:300,300,-120;click:300,300;click:300,122;click:620,124"`: the wheel must log `WHEEL 100 of 100`, the
@@ -225,7 +225,11 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    colour), `filter`, text direction from the element. CSS follows the W3C specifications, as JavaScript follows ECMA-262:
    `getComputedStyle` returns resolved values (CSSOM) for every element, those inside `display: none` too, insets of
    positioned boxes as used values, shorthands such as `margin`, `border`, `border-radius` and `flex`
-   serialized from their longhands (`tests/pages/cascade.html`), `vertical-align` places images, inline-blocks and
+   serialized from their longhands (`tests/pages/cascade.html`), style sheets are open to scripts (CSSOM 6:
+   `document.styleSheets`, `cssRules` with style, media, supports, layer, keyframes, font-face and import rules,
+   `insertRule` and `deleteRule`, a rule's `style`, `disabled`, constructed and adopted sheets), so pages styled by
+   CSS-in-JS libraries through `insertRule` get their styles (`tests/pages/cssom.html`; values are kept as written,
+   not in canonical form), `vertical-align` places images, inline-blocks and
    inline boxes (top, bottom, middle, text-top, text-bottom, lengths; CSS 2 10.8), `overflow: clip` clips without
    making a formatting context and the two overflow axes compute against each other (CSS Overflow 3), margins collapse
    through an inline that holds a block, `<details>` shows only its summary until opened, the summary toggles it and

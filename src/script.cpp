@@ -287,7 +287,11 @@ struct ScriptHost::Impl {
     // each definition's observedAttributes, by its name: only changes of these become reactions (4.13.6, "enqueue a
     // custom element callback reaction"), so other changes put no element on a queue
     std::unordered_map<std::string, std::unordered_set<std::string>> observedAttributes;
-    std::unordered_map<Node*, std::vector<std::string>> adopted;  // adoptedStyleSheets of the document node and of shadow roots, as text
+    std::unordered_map<Node*, std::vector<std::string>> adopted;
+    // the sheets of <style> and <link> elements that scripts changed: the text each was made from, and its text now
+    std::unordered_map<const Node*, std::pair<std::string, std::string>> sheetEdits;
+    Value sheetHook;           // the prelude's: sends the changed sheets here
+    bool sheetsDirty = false;  // some have changed since  // adoptedStyleSheets of the document node and of shadow roots, as text
     Value ceHook;  // the prelude's function that carries a reaction out; set when the first element is defined
 
     Impl(Document& d, const std::string& u, Client& c) : doc(d), url(u), client(c) {}
@@ -1166,8 +1170,14 @@ struct Entry {
 
 Impl& I(Vm& vm) { return *(Impl*)vm.hostData; }
 
-// Brings styles and boxes up to date for a script that reads them
-void layoutForScript(Impl& im) { im.client.ensureLayout(); }
+// Brings styles and boxes up to date for a script that reads them, with the sheets it changed
+void layoutForScript(Impl& im) {
+    if (im.sheetsDirty && im.vm.isCallable(im.sheetHook)) {
+        im.sheetsDirty = false;
+        im.vm.call(im.sheetHook, Value::undef(), nullptr, 0);
+    }
+    im.client.ensureLayout();
+}
 std::string str8(Vm& vm, Value v) { return utf16to8(vm.toStr16(v)); }
 Value val8(Vm& vm, std::string_view s) { return vm.strv(utf8to16(s)); }
 
@@ -1574,6 +1584,28 @@ Node* thisShadow(CallInfo& ci) {
     Node* n = thisNode(ci);
     if (!n->isShadowRoot()) illegal(ci, "a ShadowRoot");
     return n;
+}
+JSFN(sheetSetFn) {  // __sheetSet(owner element, the text its sheet was made from, the text now)
+    Impl& im = I(ci.vm);
+    Node* n = toNode(ci.arg(0));
+    if (!n) return Value::undef();
+    im.sheetEdits[n] = {str8(ci.vm, ci.arg(1)), str8(ci.vm, ci.arg(2))};
+    im.changed();
+    return Value::undef();
+}
+JSFN(sheetSourceFn) {  // __sheetSource(link): the text of the sheet it loaded, or null
+    Node* n = toNode(ci.arg(0));
+    std::string text;
+    if (!n || !I(ci.vm).client.linkSheetText(n, text)) return Value::null();
+    return val8(ci.vm, text);
+}
+JSFN(sheetsDirtyFn) {
+    I(ci.vm).sheetsDirty = true;
+    return Value::undef();
+}
+JSFN(sheetHookSet) {
+    I(ci.vm).sheetHook = ci.arg(0);
+    return Value::undef();
 }
 JSFN(adoptFn) {  // __adopt(document or shadow root, [css text...]): the sheets that tree has adopted
     Vm& vm = ci.vm;
@@ -3691,6 +3723,7 @@ void ScriptHost::Impl::setup() {
         g.mark(slotCheckFn);
         g.mark(backupQueueFn);
         g.mark(fullscreenHook);
+        g.mark(sheetHook);
         g.mark(detailsHook);
         g.mark(fullscreenGoneFn);
         g.mark(workerHooks);
@@ -3963,6 +3996,10 @@ void ScriptHost::Impl::setup() {
     getter(textProto, "assignedSlot", assignedSlotGet);
     vm.defFn(G, "__shadowOf", shadowRootGet, 0)->data = Value::i32(1);
     vm.defFn(G, "__adopt", adoptFn, 2);
+    vm.defFn(G, "__sheetSet", sheetSetFn, 3);
+    vm.defFn(G, "__sheetSource", sheetSourceFn, 1);
+    vm.defFn(G, "__sheetsDirty", sheetsDirtyFn, 0);
+    vm.defFn(G, "__sheetHook", sheetHookSet, 1);
     struct {
         const char* name;
         JSObject* proto;
@@ -4414,6 +4451,11 @@ std::vector<std::pair<const Node*, std::string>> ScriptHost::adoptedStyles() con
     for (auto& [root, list] : impl_->adopted)
         for (auto& css : list) out.push_back({root->isShadowRoot() ? root : nullptr, css});
     return out;
+}
+
+const std::string* ScriptHost::sheetEdit(const Node* owner, const std::string& source) const {
+    auto it = impl_->sheetEdits.find(owner);
+    return it != impl_->sheetEdits.end() && it->second.first == source ? &it->second.second : nullptr;
 }
 
 void ScriptHost::runScripts(const std::vector<ScriptSource>& scripts) {
