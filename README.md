@@ -16,7 +16,7 @@ JavaScript engine. The only dependencies are Windows system APIs:
 | Networking | WinHTTP transport (HTTPS via SChannel, HTTP/2, gzip/deflate/brotli); our own redirect handling, GET/POST, Referer/Origin policy; plus `file:` and `data:` (`src/http.cpp`) |
 | Cookies | Own cookie jar: third-party cookies blocked, SameSite enforced, persistent cookies DPAPI-encrypted on disk (`src/http.cpp`) |
 | Forms | Text fields, passwords, checkboxes, radios, dropdowns, textareas, buttons; GET and POST submission; `<meta refresh>` (`src/shell.cpp`) |
-| Images | Windows Imaging Component: PNG, JPEG, GIF, BMP, ICO, WebP (`src/http.cpp`) |
+| Images | Windows Imaging Component: PNG, JPEG, GIF, BMP, ICO, WebP (`src/http.cpp`); SVG files are parsed, styled with their own style sheets and drawn by the SVG painter at their natural size (`src/shell.cpp`, `tests/pages/svgimg.html`) |
 | Passwords | Save prompt after sign-in, autofill on return; DPAPI-encrypted vault that is only decrypted while in use (`src/storage.cpp`, `src/shell.cpp`) |
 | JavaScript | Own engine in `src/js/`: parser, bytecode compiler, register VM, mark-and-sweep garbage collector, standard library, and a backtracking regular expression engine. Pages reach it through the DOM bindings in `src/script.cpp` |
 | Shell | Tabs, address bar, menu bar, history, bookmarks bar (rows the user can rearrange), devtools with Elements, Network, Performance and a JavaScript Console (`src/shell.cpp`) |
@@ -58,7 +58,7 @@ the page's scripts spent the time: 1 ms samples of the script position, and the 
 A script stopped for running too long leaves its stack in the console.
 
 The page tests are in `tests/pages/`. Each prints `PASS` and `FAIL` lines and a `SUMMARY` into `<out.png>.txt`.
-`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html`, `video.html`, `fullscreen.html`, `handlers.html`, `parser.html`, `pointer.html` (`--do "move:200,262;click:200,262;move:600,262"`), `details.html` (`--do "click:30,122"`) and `cssom.html` are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
+`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html`, `video.html`, `fullscreen.html`, `handlers.html`, `parser.html`, `pointer.html` (`--do "move:200,262;click:200,262;move:600,262"`), `details.html` (`--do "click:30,122"`) and `cssom.html` are opened as `file:` URLs; `net.html`, `modules.html`, `late.html`, `history.html` and `svgimg.html`
 come from the test server (`http://localhost:8765/pages/...`), as do `navigation.html` (the Navigation API),
 `indexeddb.html` (`--do "wait:1500"`) and `workers.html` (`--do "wait:3000"`). `layout.html` also wants
 `--do "wheel:300,300,-120;click:300,300;click:300,122;click:620,124"`: the wheel must log `WHEEL 100 of 100`, the

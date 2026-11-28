@@ -683,8 +683,26 @@ std::string image_source(const Node* n) {
     return s;
 }
 
+// Whether bytes are an SVG file: markup whose first element, after any XML declaration, comments and doctype, is svg
+bool looks_like_svg(const std::string& bytes) {
+    std::string_view head(bytes.data(), std::min<size_t>(bytes.size(), 4096));
+    if (head.substr(0, 3) == "\xEF\xBB\xBF") head.remove_prefix(3);
+    size_t i = head.find_first_not_of(" \t\r\n");
+    if (i == std::string_view::npos || head[i] != '<') return false;
+    for (size_t at = head.find('<', i); at != std::string_view::npos; at = head.find('<', at + 1)) {
+        char c = at + 1 < head.size() ? head[at + 1] : 0;
+        if (c == '?' || c == '!') continue;  // <?xml ...?>, <!-- -->, <!DOCTYPE svg ...>
+        return lower(head.substr(at + 1, 3)) == "svg";
+    }
+    return false;
+}
+
 bool decode_image(const std::string& bytes, ImageRes& out) {
     if (bytes.empty()) return false;
+    if (looks_like_svg(bytes)) {
+        out.svgSource = bytes;
+        return true;
+    }
     ComPtr<IWICImagingFactory> f;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f)))) return false;
     ComPtr<IWICStream> st;

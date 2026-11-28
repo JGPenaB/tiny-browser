@@ -92,6 +92,9 @@ class H(BaseHTTPRequestHandler):
             q = parse_qs(u.query)
             if "delay" in q:
                 time.sleep(int(q["delay"][0]) / 1000)
+            if path.endswith(".svg"):
+                self.send_raw(body, "image/svg+xml")
+                return
             if path.endswith((".js", ".mjs")):  # module files: ?type= overrides the content type, ?cors=1 allows other origins
                 headers = [("Access-Control-Allow-Origin", "*")] if "cors" in q else []
                 self.send_raw(body, q.get("type", ["text/javascript"])[0], headers)

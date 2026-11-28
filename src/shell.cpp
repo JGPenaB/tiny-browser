@@ -109,6 +109,80 @@ static const Sheet& ua_sheet() {
     static Sheet s = parse_sheet(kUACss);
     return s;
 }
+// An SVG file used as a picture (an img, a CSS image): its document is parsed and styled on its own and drawn at its
+// natural size, which its width and height attributes give, or else the largest box of its viewBox's ratio that fits
+// 300 by 150 (CSS Images 3, 5.3: the default object size). Its scripts do not run and it loads nothing.
+// vw and vh are the page's viewport, which the style engine keeps for the page's own lengths.
+static void finishSvgPicture(ImageRes& im, float vw, float vh) {
+    if (im.svgSource.empty()) return;
+    std::string text = std::move(im.svgSource);
+    im.svgSource.clear();
+    std::unique_ptr<Document> doc = parse_html(text, im.url);  // the HTML parser reads an svg element's content as SVG
+    const Node* root = nullptr;
+    std::vector<const Node*> styles;
+    for (std::vector<const Node*> st{doc->root.get()}; !st.empty();) {
+        const Node* n = st.back();
+        st.pop_back();
+        if (n->type == Node::T::Element && n->name == "svg" && n->ns == 1 && !root) root = n;
+        if (n->type == Node::T::Element && n->name == "style") styles.push_back(n);
+        for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
+    }
+    if (!root) return;
+    auto absolute = [&](const char* name) -> float {  // a width or height in px; 0 for none, or a percentage
+        const std::string* v = root->attr(name);
+        if (!v) return 0;
+        char* end = nullptr;
+        float x = std::strtof(v->c_str(), &end);
+        std::string unit = lower(trim(std::string_view(end)));
+        static const std::pair<const char*, float> units[] = {{"", 1.f},  {"px", 1.f}, {"pt", 4.f / 3}, {"pc", 16.f}, {"in", 96.f},
+                                                              {"cm", 96 / 2.54f}, {"mm", 96 / 25.4f}, {"em", 16.f}, {"rem", 16.f}, {"ex", 8.f}};
+        for (auto& [name, k] : units)
+            if (end != v->c_str() && unit == name && std::isfinite(x)) return std::max(0.f, x * k);
+        return 0;
+    };
+    float w = absolute("width"), h = absolute("height"), ratio = svg_aspect(root);
+    if (w <= 0 && h > 0) w = ratio > 0 ? h * ratio : 300;
+    if (h <= 0 && w > 0) h = ratio > 0 ? w / ratio : 150;
+    if (w <= 0 && h <= 0) {  // the default object size, 300 by 150, with the viewBox's ratio fitted inside
+        w = 300, h = 150;
+        if (ratio > 2) h = 300 / ratio;
+        else if (ratio > 0) w = 150 * ratio;
+    }
+    int pw = (int)std::lround(std::min(w, 4096.f)), ph = (int)std::lround(std::min(h, 4096.f));
+    if (pw <= 0 || ph <= 0) return;
+
+    std::vector<Sheet> sheets;
+    sheets.reserve(styles.size());
+    StyleEngine se;
+    se.add(&ua_sheet(), true);
+    for (const Node* s : styles) se.add(&sheets.emplace_back(parse_sheet(text_content(s), im.url)), false);
+    se.compute(*doc, vw, vh);
+    std::vector<SvgShape> shapes;
+    SvgImage img = svg_build(root, doc.get(), shapes);
+
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmap> bitmap;
+    ComPtr<ID2D1Factory> factory;
+    ComPtr<ID2D1RenderTarget> rt;
+    ComPtr<ID2D1SolidColorBrush> brush;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateBitmap(pw, ph, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)) ||
+        FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())) ||
+        FAILED(factory->CreateWicBitmapRenderTarget(bitmap.Get(), D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                                                     D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), &rt)) ||
+        FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0), &brush)))
+        return;
+    rt->BeginDraw();
+    rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+    svg_paint(rt.Get(), brush.Get(), img, shapes, 0, 0, (float)pw, (float)ph);
+    if (FAILED(rt->EndDraw())) return;
+    std::vector<uint8_t> px((size_t)pw * ph * 4);
+    if (FAILED(bitmap->CopyPixels(nullptr, pw * 4, (UINT)px.size(), px.data()))) return;
+    im.px = std::move(px);
+    im.w = pw;
+    im.h = ph;
+}
+
 // Scripting is enabled in every browsing context here (HTML 8.1.3.1), whether or not the page has scripts: the parser
 // reads <noscript> as raw text, and the element is not rendered
 static const Sheet& scripting_sheet() {
@@ -782,6 +856,7 @@ public:
             if (i < r->sheetTexts.size() && !r->sheetTexts[i].empty()) p->sheetSource[r->sheetKeys[i].substr(2)] = std::move(r->sheetTexts[i]);
         }
         p->images = std::move(r->images);
+        for (ImageRes& im : p->images) finishSvgPicture(im, contentRect().w(), contentRect().h());
         for (size_t i = 0; i < p->images.size(); ++i) p->imgByUrl[p->images[i].url] = (int)i;
         p->imgNode = std::move(r->imgNode);
         {
@@ -1424,6 +1499,7 @@ public:
                     if (d.ok && ts.addWebFont(name, d.fontBytes)) ++p->webFontsLoaded;
             } else if (d.image) {
                 p->imgByUrl[d.url] = (int)p->images.size();
+                finishSvgPicture(d.picture, contentRect().w(), contentRect().h());
                 p->images.push_back(std::move(d.picture));
             } else {
                 p->sheetCache["u:" + d.url] = d.ok ? std::move(d.sheet) : std::make_unique<Sheet>();

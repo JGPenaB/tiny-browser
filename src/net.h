@@ -34,7 +34,8 @@ struct FetchOpts {
 // Synchronous fetch for http(s) (WinHTTP: TLS via SChannel, HTTP/2, gzip/deflate/brotli), file: and data: URLs.
 // Redirects and cookies are handled by the browser itself (see CookieJar), not by WinHTTP.
 FetchResult fetch(const std::string& url, const FetchOpts& opts = {});
-bool decode_image(const std::string& bytes, ImageRes& out);  // WIC: PNG, JPEG, GIF, BMP, ICO, TIFF, WebP
+// WIC: PNG, JPEG, GIF, BMP, ICO, TIFF, WebP. An SVG file is kept as text in out.svgSource, for the UI thread to draw.
+bool decode_image(const std::string& bytes, ImageRes& out);
 std::string bytes_to_utf8(const std::string& body, const std::string& contentType);
 std::string site_of(const std::string& host);  // approximate registrable domain (eTLD+1)
 

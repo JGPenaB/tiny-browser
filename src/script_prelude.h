@@ -1165,6 +1165,17 @@ prop(HTMLSelectElement, 'selectedIndex', function () { var v = this.value, o = t
 prop(HTMLSelectElement, 'selectedOptions', function () { var i = this.selectedIndex; return i < 0 ? [] : [this.options[i]]; });
 prop(HTMLOptionElement, 'index', function () { var s = this.closest('select'); return s ? Array.prototype.indexOf.call(s.options, this) : 0; });
 prop(HTMLImageElement, 'currentSrc', function () { return this.src; });
+// img width and height (HTML 4.8.3): the rendered size of an image being rendered, or else its natural size
+['width', 'height'].forEach(function (d) {
+  var natural = d === 'width' ? 'naturalWidth' : 'naturalHeight';
+  Object.defineProperty(HTMLImageElement.prototype, d, {
+    get: function () {
+      if (this.isConnected && this.getClientRects().length) { var v = parseFloat(getComputedStyle(this)[d]); if (v >= 0) return Math.trunc(v); }
+      return this[natural];
+    },
+    set: function (v) { this.setAttribute(d, String(v >>> 0)); }, enumerable: true, configurable: true
+  });
+});
 HTMLImageElement.prototype.decode = function () { return Promise.resolve(); };
 prop(HTMLLinkElement, 'relList', function () { var el = this; return { contains: function (t) { return (' ' + el.rel + ' ').indexOf(' ' + t + ' ') >= 0; }, supports: function () { return false; }, add: function (t) { el.rel = (el.rel + ' ' + t).trim(); } }; });
 var E = Element.prototype;

@@ -1,0 +1,53 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>SVG pictures test</title>
+<style>
+  body { font: 14px Segoe UI, sans-serif; margin: 16px; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+  #bg { width: 120px; height: 40px; background: url(pic.svg) repeat-x; border: 1px solid #999; }
+</style>
+</head>
+<body>
+<!-- An SVG file is a picture wherever one goes (HTML 4.8.4.3, CSS Images 3): an img, a CSS background. Its own <style>
+     applies, its natural size is its width and height, or the default object size fitted to its viewBox. -->
+<p><img id="pic" src="pic.svg"> <img id="ratio" src="ratio.svg" style="width: 24px">
+<img id="data" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Crect width='10' height='10' fill='rgb(0,128,0)'/%3E%3C/svg%3E"></p>
+<div id="bg"></div>
+<div id="results"></div>
+<script>
+  var pass = 0, fail = 0;
+  var results = document.getElementById('results');
+  function log(name, ok, detail) {
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' (' + detail + ')' : '');
+    results.appendChild(row);
+    console.log(row.textContent);
+  }
+  function eq(name, actual, expected) { log(name, actual === expected, actual === expected ? '' : 'got ' + JSON.stringify(actual) + ', want ' + JSON.stringify(expected)); }
+  var $ = function (id) { return document.getElementById(id); };
+  function pixel(img, x, y) {
+    var c = document.createElement('canvas');
+    c.width = img.naturalWidth; c.height = img.naturalHeight;
+    var g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    return Array.from(g.getImageData(x, y, 1, 1).data).join(' ');
+  }
+  window.addEventListener('load', function () {
+    var pic = $('pic'), ratio = $('ratio'), data = $('data');
+    eq('the natural size of an SVG file is its width and height', [pic.naturalWidth, pic.naturalHeight, pic.complete].join(), '40,20,true');
+    eq('with a viewBox alone, the default object size fitted to its ratio', [ratio.naturalWidth, ratio.naturalHeight, ratio.width, ratio.height].join(), '150,150,24,24');
+    eq('a data: URL SVG', [data.naturalWidth, pixel(data, 5, 5)].join(), '10,0 128 0 255');
+    eq('its own style sheet styles it', pixel(pic, 5, 5), '255 0 0 255');
+    eq('and presentation attributes', pixel(pic, 30, 10), '0 0 255 255');
+    eq('what it does not paint is transparent', pixel(pic, 21, 1), '0 0 0 0');
+    eq('use refers to its defs', pixel(ratio, 75, 75), '0 255 0 255');
+    document.title = 'SVG pictures test: ' + pass + ' passed, ' + fail + ' failed';
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  });
+</script>
+</body>
+</html>

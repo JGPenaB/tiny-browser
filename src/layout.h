@@ -22,6 +22,9 @@ struct ImageRes {
     std::string responseUrl;  // where it came from after any redirects: its origin decides whether scripts may read it
     Microsoft::WRL::ComPtr<ID2D1Bitmap> bmp;
     uint64_t gen = 0;  // render-target generation the bitmap belongs to
+    // An SVG file, as it came: the UI thread styles it and draws it into px (the shell's finishSvgPicture), after
+    // which w and h are set
+    std::string svgSource;
 };
 
 // One entry of the display list produced by layout and consumed by the GPU painter.
