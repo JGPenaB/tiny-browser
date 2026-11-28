@@ -86,18 +86,22 @@ struct Scope {
     // filled in by the compiler
     bool hasCtx = false;
     int ctxSlots = 0;
+    size_t mapped = 0;  // how many of vars are in map: variables are added at the end, and only those get mapped
     Variable* find(JSString* name) {
         if (vars.size() <= 8) {
             for (Variable* v : vars)
                 if (v->name == name) return v;
             return nullptr;
         }
-        if (map.size() != vars.size()) {
-            map.clear();
-            for (Variable* v : vars) map[v->name] = v;
-        }
+        // the first of a name wins, as in the search above. Rebuilding the whole map whenever a variable had been
+        // added made declaring n variables cost n squared, which took seconds for the large scripts of some sites.
+        for (; mapped < vars.size(); ++mapped) map.emplace(vars[mapped]->name, vars[mapped]);
         auto it = map.find(name);
         return it == map.end() ? nullptr : it->second;
+    }
+    void forget() {  // after a variable was taken out of vars
+        map.clear();
+        mapped = 0;
     }
 };
 

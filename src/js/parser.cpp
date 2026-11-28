@@ -1235,7 +1235,7 @@ private:
         if (sc->kind != Scope::Function || !sc->fn->selfVar || sc->fn->selfVar->name != name) return;
         Variable* self = sc->fn->selfVar;
         sc->vars.erase(std::remove(sc->vars.begin(), sc->vars.end(), self), sc->vars.end());
-        sc->map.clear();
+        sc->forget();
         sc->fn->selfVar = nullptr;
     }
     bool declSpecial = false;  // the function declaration being declared is a generator or async
