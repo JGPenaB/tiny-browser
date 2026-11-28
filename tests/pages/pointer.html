@@ -1,0 +1,57 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Pointer events test</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; margin: 0; font-size: 14px; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+  #pad { position: absolute; left: 100px; top: 100px; width: 200px; height: 100px; background: #e8f0fe; }
+  #inner { position: absolute; left: 50px; top: 25px; width: 100px; height: 50px; background: #c6dafc; }
+  #shield { position: absolute; left: 0; top: 0; width: 400px; height: 300px; pointer-events: none; }
+  #results { position: absolute; top: 260px; left: 16px; }
+</style>
+</head>
+<body>
+<div id="pad"><div id="inner"></div></div>
+<div id="shield"></div>
+<div id="results"></div>
+<script>
+  // Run with --do "move:200,262;click:200,262;move:600,262": the pointer comes over #inner (inside #pad), presses
+  // and releases there, then leaves. (#shield is on top but has pointer-events: none.)
+  var pass = 0, fail = 0;
+  var results = document.getElementById('results');
+  function log(name, ok, detail) {
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' (' + detail + ')' : '');
+    results.appendChild(row);
+    console.log(row.textContent);
+  }
+  function eq(name, actual, expected) { log(name, actual === expected, actual === expected ? '' : 'got ' + JSON.stringify(actual) + ', want ' + JSON.stringify(expected)); }
+  var pad = document.getElementById('pad'), seen = [], clickEvent = null, downEvent = null, moved = {};
+  ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click',
+   'pointerout', 'pointerleave', 'mouseout', 'mouseleave'].forEach(function (type) {
+    pad.addEventListener(type, function (e) {
+      if (/move$/.test(type)) { if (moved[type]) return; moved[type] = true; }
+      if (e.target === pad && /enter|leave/.test(type) === false && type !== 'click') return;  // (the ones aimed at #inner, as they bubble)
+      seen.push(type + (e.target.id === 'inner' ? '' : '@' + e.target.id));
+      if (type === 'click') clickEvent = e;
+      if (type === 'pointerdown') downEvent = e;
+      if (type === 'mouseleave') setTimeout(finish, 0);
+    });
+  });
+  function finish() {
+    eq('the events in order: over and enter, move, press, release, click, out and leave', seen.join(),
+       'pointerover,pointerenter@pad,mouseover,mouseenter@pad,pointermove,mousemove,pointerdown,mousedown,pointerup,mouseup,click,pointerout,pointerleave@pad,mouseout,mouseleave@pad');
+    var c = clickEvent, d = downEvent;
+    eq('where the click is', [c.clientX, c.clientY, c.offsetX, c.offsetY, c.pageY === c.clientY + scrollY].join(), '200,150,50,25,true');
+    eq('what it is', [c instanceof PointerEvent, c.isTrusted, c.button, c.buttons, d.buttons, c.pointerType, c.isPrimary, c.bubbles, c.composed].join(),
+       'true,true,0,0,1,mouse,true,true,true');
+    document.title = 'Pointer events test: ' + pass + ' passed, ' + fail + ' failed';
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  }
+</script>
+</body>
+</html>

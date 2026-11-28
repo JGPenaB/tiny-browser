@@ -2304,7 +2304,8 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     if (name == "max-width") return length(s.maxWidth, "none");
     if (name == "max-height") return length(s.maxHeight, "none");
     if (name == "display") return display_name(s.display);
-    if (name == "visibility") return s.hidden ? "hidden" : "visible";
+    if (name == "visibility") return s.invisible ? "hidden" : "visible";
+    if (name == "pointer-events") return s.noPointer ? "none" : "auto";
     if (name == "color") return rgb(s.color);
     if (name == "background-color") return rgb(s.bg);
     if ((name == "opacity" || name == "transform") && n->anim && (s.animOpacity || s.animTransform)) {
@@ -4183,6 +4184,45 @@ bool ScriptHost::dispatch(Node* target, const std::string& type, bool bubbles, b
     Entry entry(im);
     try {
         return im.fire(target, im.makeEvent(type, bubbles, cancelable));
+    } catch (JSThrow&) {
+        im.reportError();
+        return true;
+    }
+}
+
+bool ScriptHost::pointerEvent(Node* target, const std::string& type, const PointerInfo& p) {
+    Impl& im = *impl_;
+    if (im.dead || !target) return true;
+    Entry entry(im);
+    Vm& vm = im.vm;
+    // enter and leave neither bubble nor can be cancelled; the rest do both
+    bool crossing = type == "pointerenter" || type == "pointerleave" || type == "mouseenter" || type == "mouseleave";
+    Value ev = im.makeEvent(type, !crossing, !crossing);
+    JSObject* e = ev.asObject();
+    struct {
+        const char* name;
+        double v;
+    } nums[] = {{"clientX", p.clientX}, {"clientY", p.clientY}, {"x", p.clientX}, {"y", p.clientY}, {"pageX", p.pageX}, {"pageY", p.pageY},
+                {"screenX", p.clientX}, {"screenY", p.clientY}, {"offsetX", p.offsetX}, {"offsetY", p.offsetY}, {"movementX", 0},
+                {"movementY", 0}, {"button", (double)p.button}, {"buttons", (double)p.buttons}, {"detail", (double)p.detail}};
+    for (auto& n : nums) vm.def(e, n.name, Value::num(n.v), PF_ALL);
+    struct {
+        const char* name;
+        bool v;
+    } keys[] = {{"ctrlKey", p.ctrl}, {"shiftKey", p.shift}, {"altKey", p.alt}, {"metaKey", p.meta}};
+    for (auto& k : keys) vm.def(e, k.name, Value::boolean(k.v), PF_ALL);
+    vm.def(e, "relatedTarget", p.related ? im.wrap(p.related) : Value::null(), PF_ALL);
+    vm.def(e, "view", V(vm.global), PF_ALL);
+    if (type.rfind("pointer", 0) == 0 || type == "click" || type == "auxclick" || type == "contextmenu") {  // PointerEvent (Pointer Events 4)
+        vm.def(e, "pointerId", Value::i32(1), PF_ALL);
+        vm.def(e, "pointerType", vm.strv("mouse"), PF_ALL);
+        vm.def(e, "isPrimary", Value::boolean(true), PF_ALL);
+        for (const char* n : {"width", "height"}) vm.def(e, n, Value::i32(1), PF_ALL);
+        vm.def(e, "pressure", Value::num(p.buttons ? 0.5 : 0), PF_ALL);
+        for (const char* n : {"tangentialPressure", "tiltX", "tiltY", "twist", "altitudeAngle", "azimuthAngle"}) vm.def(e, n, Value::i32(0), PF_ALL);
+    }
+    try {
+        return im.fire(target, ev);
     } catch (JSThrow&) {
         im.reportError();
         return true;

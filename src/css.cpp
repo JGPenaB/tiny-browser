@@ -1500,7 +1500,7 @@ bool supports_declaration(std::string_view decl) {
         "overflow", "overflow-x", "overflow-y", "padding", "padding-bottom", "padding-left", "padding-right", "padding-top",
         "place-content", "place-items", "place-self", "position", "right", "row-gap", "stroke", "stroke-opacity",
         "stroke-width", "text-align", "text-decoration", "text-decoration-line", "text-transform", "text-wrap", "top",
-        "transform", "transform-origin", "vertical-align", "visibility", "white-space", "width", "z-index",
+        "transform", "transform-origin", "vertical-align", "visibility", "white-space", "width", "z-index", "pointer-events",
         // CSS Logical Properties 1
         "margin-inline", "margin-inline-start", "margin-inline-end", "margin-block", "margin-block-start", "margin-block-end",
         "padding-inline", "padding-inline-start", "padding-inline-end", "padding-block", "padding-block-start", "padding-block-end",
@@ -2743,7 +2743,8 @@ void copy_prop(Style& d, const Style& s, std::string_view p) {
         d.lhFactor = s.lhFactor;
     } else if (p == "text-align") d.textAlign = s.textAlign;
     else if (p == "display") d.display = s.display;
-    else if (p == "visibility") d.hidden = s.hidden;
+    else if (p == "visibility") d.hidden = s.hidden, d.invisible = s.invisible;
+    else if (p == "pointer-events") d.noPointer = s.noPointer;
     else if (p == "white-space") d.whiteSpace = s.whiteSpace;
     else if (istarts(p, "text-decoration")) {
         d.underline = s.underline;
@@ -2859,6 +2860,8 @@ void inherit(Style& s, const Style& p) {
     s.overflowWrap = p.overflowWrap;
     s.wordBreak = p.wordBreak;
     s.hidden = p.hidden;
+    s.invisible = p.invisible;
+    s.noPointer = p.noPointer;
     s.vars = p.vars;
 }
 
@@ -3746,7 +3749,9 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         else if (lv == "sub") s.vAlign = 4;
         else if (lv == "super") s.vAlign = 5;
     } else if (prop == "visibility") {
-        s.hidden = lv == "hidden" || lv == "collapse";
+        s.hidden = s.invisible = lv == "hidden" || lv == "collapse";
+    } else if (prop == "pointer-events") {
+        s.noPointer = lv == "none";
     } else if (prop == "box-sizing") {
         s.borderBox = lv == "border-box";
     } else if (prop == "margin") {

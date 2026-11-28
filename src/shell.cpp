@@ -188,6 +188,7 @@ struct Page {
     int formGen = 0;                                 // counts the times a control was checked or unchecked
     // The user actions the selectors of the page can see (Selectors 4, 10): set for the page in front only.
     std::vector<const Node*> hoverChain, activeChain;
+    Node* pointerOver = nullptr;  // what the page's pointer events last saw the pointer over (removed nodes stay valid)
     uint8_t userActions = 0;  // StyleEngine::userActions() of the last restyle: the state the rules look at
     UserState styled;         // the state that restyle computed the styles with
     int styledFormGen = 0;
@@ -345,6 +346,12 @@ public:
     Node* hoverLink = nullptr;
     std::string hoverHref;
     bool dragSb = false;
+    // A left-button press on a page, which the release completes with a click (UI Events 3.5)
+    struct Press {
+        bool down = false, ctrl = false;
+        bool mouseEvents = true;  // pointerdown was not cancelled: mousedown and mouseup go out too (Pointer Events 11)
+        Node* target = nullptr;
+    } press;
     float dragOff = 0;
     std::vector<std::pair<RectF, int>> chips;
 
@@ -997,6 +1004,42 @@ public:
         }
     }
     // Sends a DOM event to the page's scripts. Returns false when a listener cancelled the default action.
+    // A mouse or pointer event at the page, for the pointer at window point x, y
+    bool firePointer(Tab& t, Node* target, const char* type, float x, float y, int button, int buttons, bool ctrl, Node* related = nullptr) {
+        if (!t.page || !t.page->script || !target) return true;
+        RectF cr = contentRect();
+        ScriptHost::PointerInfo info;
+        info.clientX = x - cr.l;
+        info.clientY = y - cr.t;
+        info.pageX = info.clientX;
+        info.pageY = info.clientY + t.scroll;
+        info.offsetX = info.pageX - target->bx;
+        info.offsetY = info.pageY - target->by;
+        info.button = button;
+        info.buttons = buttons;
+        info.detail = std::string(type).find("click") != std::string::npos || std::string(type).find("down") != std::string::npos ||
+                              std::string(type).find("up") != std::string::npos ? 1 : 0;
+        info.ctrl = ctrl;
+        info.shift = GetKeyState(VK_SHIFT) < 0;
+        info.alt = GetKeyState(VK_MENU) < 0;
+        info.related = related;
+        bool go = t.page->script->pointerEvent(target, type, info);
+        afterScript(t);
+        return go;
+    }
+    // What a click at a point is aimed at: a form control there, else the element on top, or the link it is in
+    Node* pointerTargetAt(Page& p, float x, float y, float dx, float dy) {
+        int wi = widgetAt(dx, dy);
+        Node* widgetNode = wi >= 0 ? p.lo.widgets[wi].node : nullptr;
+        Node* linkNode = linkAt(x, y);
+        Node* target = widgetNode ? widgetNode : nodeAt(p, dx, dy);
+        if (linkNode && !widgetNode) {
+            bool inside = false;
+            for (Node* n = target; n; n = n->parent) inside |= n == linkNode;
+            if (!inside) target = linkNode;
+        }
+        return target;
+    }
     bool fireEvent(Tab& t, Node* target, const char* type, bool bubbles = true, bool cancelable = true) {
         if (!t.page || !t.page->script) return true;
         bool go = t.page->script->dispatch(target, type, bubbles, cancelable);
@@ -1022,6 +1065,9 @@ public:
         }
         return true;
     }
+    // Whether an element can be the target of the pointer: not when invisible or with pointer-events: none (CSS UI 4,
+    // 5.2.1), which its descendants may still override
+    static bool hitTarget(const Node* n) { return !n->style || (!n->style->invisible && !n->style->noPointer); }
     // The element at a document point that is painted on top: of the boxes that contain the point, the one in the
     // highest paint layer, and within a layer the one that comes last in the tree.
     Node* nodeAt(Page& p, float dx, float dy) {
@@ -1030,7 +1076,7 @@ public:
         while (!st.empty()) {
             Node* n = st.back();
             st.pop_back();
-            bool inside = n->type == Node::T::Element && n->hasBox && dx >= n->bx && dx < n->bx + n->bw && dy >= n->by && dy < n->by + n->bh;
+            bool inside = n->type == Node::T::Element && n->hasBox && dx >= n->bx && dx < n->bx + n->bw && dy >= n->by && dy < n->by + n->bh && hitTarget(n);
             if (inside && n->layer >= best->layer && visibleAt(p, n, dx, dy)) best = n;
             for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
             if (n->shadow) st.push_back(n->shadow.get());
@@ -1047,7 +1093,7 @@ public:
             Node* n = st.back();
             st.pop_back();
             ++order;
-            if (n->type == Node::T::Element && n->hasBox && dx >= n->bx && dx < n->bx + n->bw && dy >= n->by && dy < n->by + n->bh && visibleAt(p, n, dx, dy))
+            if (n->type == Node::T::Element && n->hasBox && hitTarget(n) && dx >= n->bx && dx < n->bx + n->bw && dy >= n->by && dy < n->by + n->bh && visibleAt(p, n, dx, dy))
                 hits.push_back({n, order});
             for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
             if (n->shadow) st.push_back(n->shadow.get());
@@ -2907,17 +2953,55 @@ public:
                 return;
             }
         }
+        if (middle || !p.script) {
+            clickAt(*t, p, x, y, dx, dy, middle, ctrl);
+            return;
+        }
+        // the press (UI Events 3.5, Pointer Events 11): pointerdown, then mousedown unless pointerdown was cancelled;
+        // the click comes with the release
+        Node* target = pointerTargetAt(p, x, y, dx, dy);
+        press = Press{true, ctrl, true, target};
+        press.mouseEvents = firePointer(*t, target, "pointerdown", x, y, 0, 1, ctrl);
+        if (t->page.get() == &p && press.mouseEvents) firePointer(*t, target, "mousedown", x, y, 0, 1, ctrl);
+        invalidate();
+    }
+    // The release of a left-button press: pointerup and mouseup, then the click and what it does, when the release is
+    // on the element pressed or inside it
+    void onMouseUp(float x, float y) {
+        if (Page* p = curPage(); p && !p->activeChain.empty()) {
+            p->activeChain.clear();
+            invalidate();
+        }
+        if (dragSb) {
+            dragSb = false;
+            if (hwnd) ReleaseCapture();
+            invalidate();
+        }
+        if (!press.down) return;
+        press.down = false;
+        Tab* t = cur();
+        float dx, dy;
+        if (!t || !t->page || !t->page->doc || !toDoc(x, y, dx, dy)) return;
+        Page& p = *t->page;
+        Node* target = pointerTargetAt(p, x, y, dx, dy);
+        firePointer(*t, target, "pointerup", x, y, 0, 0, press.ctrl);
+        if (t->page.get() != &p) return;
+        if (press.mouseEvents) firePointer(*t, target, "mouseup", x, y, 0, 0, press.ctrl);
+        if (t->page.get() != &p) return;
+        bool same = false;
+        for (Node* n = target; n && !same; n = flat_parent(n)) same = n == press.target;
+        if (same) clickAt(*t, p, x, y, dx, dy, false, press.ctrl);
+    }
+    // A click at a page point: the click event, then unless it was cancelled the default action of a form control,
+    // a button or a link there
+    void clickAt(Tab& tab, Page& p, float x, float y, float dx, float dy, bool middle, bool ctrl) {
+        Tab* t = &tab;
         int wi = middle ? -1 : widgetAt(dx, dy);
         if (p.script && !middle) {
             Node* widgetNode = wi >= 0 ? p.lo.widgets[wi].node : nullptr;
             Node* linkNode = linkAt(x, y);
-            Node* target = widgetNode ? widgetNode : nodeAt(p, dx, dy);
-            if (linkNode && !widgetNode) {
-                bool inside = false;
-                for (Node* n = target; n; n = n->parent) inside |= n == linkNode;
-                if (!inside) target = linkNode;
-            }
-            bool go = fireEvent(*t, target, "click");
+            Node* target = pointerTargetAt(p, x, y, dx, dy);
+            bool go = firePointer(*t, target, "click", x, y, 0, 0, ctrl);
             if (t->page.get() != &p || t->loading) return;  // the script navigated away
             if (!go) {
                 invalidate();
@@ -2992,11 +3076,52 @@ public:
                 invalidate();
             }
         }
+        if (Page* p = t ? t->page.get() : nullptr; p && p->doc && p->script && toDoc(x, y, dx, dy)) pointerMoved(*t, *p, x, y, dx, dy);
         if (l != hoverLink || dh != devHover) {
             hoverLink = l;
             hoverHref = hrefOf(l);
             invalidate();
         }
+    }
+
+    // UI Events 3.5.3: out and leave for the element the pointer left, over and enter for the one it is over now
+    // (enter and leave once for each element of the chain that changed, from the outside in), then the move itself
+    void pointerMoved(Tab& t, Page& p, float x, float y, float dx, float dy) {
+        Node* now = nodeAt(p, dx, dy);
+        Node* was = p.pointerOver;
+        int buttons = press.down ? 1 : 0;
+        bool ctrl = GetKeyState(VK_CONTROL) < 0;
+        if (now != was) {
+            auto chainOf = [](Node* n) {
+                std::vector<Node*> c;
+                for (; n; n = flat_parent(n))
+                    if (n->type == Node::T::Element) c.push_back(n);
+                return c;
+            };
+            std::vector<Node*> from = chainOf(was), to = chainOf(now);
+            auto has = [](const std::vector<Node*>& c, Node* n) { return std::find(c.begin(), c.end(), n) != c.end(); };
+            p.pointerOver = now;
+            if (was) {
+                firePointer(t, was, "pointerout", x, y, 0, buttons, ctrl, now);
+                for (Node* n : from)
+                    if (!has(to, n)) firePointer(t, n, "pointerleave", x, y, 0, buttons, ctrl, now);
+                firePointer(t, was, "mouseout", x, y, 0, buttons, ctrl, now);
+                for (Node* n : from)
+                    if (!has(to, n)) firePointer(t, n, "mouseleave", x, y, 0, buttons, ctrl, now);
+            }
+            if (t.page.get() != &p) return;
+            if (now) {
+                firePointer(t, now, "pointerover", x, y, 0, buttons, ctrl, was);
+                for (auto it = to.rbegin(); it != to.rend(); ++it)
+                    if (!has(from, *it)) firePointer(t, *it, "pointerenter", x, y, 0, buttons, ctrl, was);
+                firePointer(t, now, "mouseover", x, y, 0, buttons, ctrl, was);
+                for (auto it = to.rbegin(); it != to.rend(); ++it)
+                    if (!has(from, *it)) firePointer(t, *it, "mouseenter", x, y, 0, buttons, ctrl, was);
+            }
+        }
+        if (t.page.get() != &p || !now) return;
+        firePointer(t, now, "pointermove", x, y, 0, buttons, ctrl);
+        if (t.page.get() == &p) firePointer(t, now, "mousemove", x, y, 0, buttons, ctrl);
     }
 
     void onWheel(float x, float y, int delta) {
@@ -3393,17 +3518,7 @@ public:
                 if (GET_XBUTTON_WPARAM(wp) == XBUTTON1) goBack();
                 else goFwd();
                 return TRUE;
-            case WM_LBUTTONUP:
-                if (Page* p = curPage(); p && !p->activeChain.empty()) {
-                    p->activeChain.clear();
-                    invalidate();
-                }
-                if (dragSb) {
-                    dragSb = false;
-                    ReleaseCapture();
-                    invalidate();
-                }
-                return 0;
+            case WM_LBUTTONUP: onMouseUp(mx(), my()); return 0;
             case WM_MOUSEMOVE: onMouseMove(mx(), my()); return 0;
             case WM_MOUSEWHEEL: {
                 POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -3540,6 +3655,12 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
             float x = 0, y = 0;
             swscanf_s(arg.c_str(), L"%f,%f", &x, &y);
             app.onMouseDown(x, y, false, false);
+            app.onMouseUp(x, y);
+        } else if (op == L"down" || op == L"up") {  // a press held, and its release
+            float x = 0, y = 0;
+            swscanf_s(arg.c_str(), L"%f,%f", &x, &y);
+            if (op == L"down") app.onMouseDown(x, y, false, false);
+            else app.onMouseUp(x, y);
         } else if (op == L"move") {
             float x = 0, y = 0;
             swscanf_s(arg.c_str(), L"%f,%f", &x, &y);

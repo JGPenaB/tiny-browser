@@ -56,14 +56,14 @@ the page's scripts spent the time: 1 ms samples of the script position, and the 
 A script stopped for running too long leaves its stack in the console.
 
 The page tests are in `tests/pages/`. Each prints `PASS` and `FAIL` lines and a `SUMMARY` into `<out.png>.txt`.
-`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html`, `video.html` and `fullscreen.html` are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
+`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html`, `video.html`, `fullscreen.html` and `pointer.html` (`--do "move:200,262;click:200,262;move:600,262"`) are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
 come from the test server (`http://localhost:8765/pages/...`), as do `navigation.html` (the Navigation API),
 `indexeddb.html` (`--do "wait:1500"`) and `workers.html` (`--do "wait:3000"`). `layout.html` also wants
 `--do "wheel:300,300,-120;click:300,300;click:300,122;click:620,124"`: the wheel must log `WHEEL 100 of 100`, the
 first click `CLICK wheel 6`, the second click, which lands on a row that was scrolled out of view, nothing, and the
 third, on a span inside a button, `BUTTON submitted by iconButton`. `animations.html` wants `--do "wait:900"`. `video.html` wants `--do "wait:14000"` and the clips that
 `tinybrowser.exe --make-test-video tests/pages/media/clip.mp4` and `... tests/pages/media/clip-frag.mp4 --fragmented` write. `selectors.html` also wants
-`--do "move:150,200;click:150,200;move:150,60"`, after which its `HOVER` lines go from grey to green with a blue
+`--do "move:150,200;down:150,200;move:150,60"` (`down` holds the button, `click` presses and releases), after which its `HOVER` lines go from grey to green with a blue
 child (hovered), then a red text (pressed), then grey with the red text (pressed, no longer hovered).
 
 `python tests/run_js_tests.py` runs the JavaScript suites in `tests/js/` (language, built-ins, async, garbage collection,
@@ -138,7 +138,9 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    structured cloning (HTML 2.7: dates, regexps, maps, sets, buffers and views, errors, cycles, transfer), `postMessage`,
    `MessageChannel`/`MessagePort`, `BroadcastChannel` (within the document), `CSS.supports()` and `CSS.escape()`,
    `EventTarget` with `once`, `signal` and `handleEvent`, `AbortSignal.any()`, the task scheduler (`scheduler.postTask()`,
-   `scheduler.yield()`, `TaskController`), `elementFromPoint()` and `elementsFromPoint()` by paint order (CSSOM View 5), Web Locks (within the document), Trusted Types (policies; nothing requires
+   `scheduler.yield()`, `TaskController`), `elementFromPoint()` and `elementsFromPoint()` by paint order (CSSOM View 5),
+   mouse and pointer events as UI Events and Pointer Events order them (over, enter, move, down, up, click, out, leave,
+   with coordinates, buttons and keys; `pointer-events: none` and `visibility: hidden` are not hit), Web Locks (within the document), Trusted Types (policies; nothing requires
    them, as no Content-Security-Policy is enforced), view transitions (the update runs; the transition is skipped),
    the media session, and `isSecureContext` for https, file and loopback hosts.
    Media elements (HTML 4.8.11, `tests/pages/video.html`): `<video>` and `<audio>` load, play, pause and seek on Media

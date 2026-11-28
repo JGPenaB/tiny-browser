@@ -85,6 +85,15 @@ public:
     void fireLoadEvents();
     // Fires a user-interface event at a node (null: the window). Returns false when a listener cancelled it.
     bool dispatch(Node* target, const std::string& type, bool bubbles = true, bool cancelable = true);
+    // A mouse or pointer event from the user (UI Events 3.5, Pointer Events 4): where the pointer is, in viewport
+    // (client) and document (page) coordinates and from the target's box, the buttons and the keys held
+    struct PointerInfo {
+        float clientX = 0, clientY = 0, pageX = 0, pageY = 0, offsetX = 0, offsetY = 0;
+        int button = 0, buttons = 0, detail = 0;
+        bool ctrl = false, shift = false, alt = false, meta = false;
+        Node* related = nullptr;  // relatedTarget: for over and out, where the pointer came from or went to
+    };
+    bool pointerEvent(Node* target, const std::string& type, const PointerInfo& info);  // false when cancelled
     // An AnimationEvent or TransitionEvent (CSS Animations 1, 4.1; CSS Transitions 1, 6.1): animationName or
     // propertyName, and elapsedTime in seconds
     void animationEvent(Node* target, const std::string& type, const std::string& name, double elapsed);

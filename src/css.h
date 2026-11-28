@@ -224,7 +224,9 @@ struct Style {
     uint8_t objectFit = 0;
     Len objectPos[2] = {{Len::Pct, 50}, {Len::Pct, 50}};
     uint8_t vAlign = 0;         // 0 baseline 1 top 2 middle 3 bottom 4 sub 5 super
-    bool borderBox = false, hidden = false;
+    bool borderBox = false, hidden = false;  // hidden: not painted (visibility, opacity 0, the clip idiom)
+    bool invisible = false;  // visibility: hidden or collapse, as such: no hit target either (inherited)
+    bool noPointer = false;  // pointer-events: none: no hit target (CSS UI 4, inherited)
     bool centerBlocks = false;  // text-align: -webkit-center (<center>, align=center) also centers blocks
     Len margin[4] = {{Len::Px, 0}, {Len::Px, 0}, {Len::Px, 0}, {Len::Px, 0}};
     Len padding[4] = {{Len::Px, 0}, {Len::Px, 0}, {Len::Px, 0}, {Len::Px, 0}};
