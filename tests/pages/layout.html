@@ -82,6 +82,10 @@
 <div id="ofA" style="overflow-x: hidden; overflow-y: visible"></div><div id="ofB" style="overflow: clip visible"></div><div id="ofC" style="overflow: hidden clip"></div>
 <!-- CSS 2 9.2.1.1, 9.4.2: the line boxes round a block inside an inline are empty, so margins collapse through them -->
 <div id="biiOuter" style="border: 1px solid"><div id="bii"><span><div id="biiBlock" style="height: 10px; margin: 5px 0"></div></span></div></div>
+<!-- CSS 2 10.3.7, 10.6.4: the static position of an absolutely positioned box is where it would have been: below the
+     lines before it for one that was a block, in its line for one that was inline -->
+<div style="position: relative; font: 10px/12px Arial; width: 300px"><span style="display: inline-block; width: 20px; height: 20px"></span><b id="absBlock" style="display: block; position: absolute">x</b><i id="absAfter" style="display: block">after</i></div>
+<div style="position: relative; font: 10px/12px Arial; width: 300px">abc<span id="absInline" style="position: absolute">y</span><span id="absNext">def</span><span id="absEnd" style="position: absolute">z</span></div>
 <table><tr><td id="vCell" style="vertical-align: super; height: 40px"><span id="vCellText">c</span></td></tr></table>
 <!-- Flexbox 9.4 step 11: a stretched item is laid out again with its stretched height, which is definite: what is
      positioned from its bottom edge, or sized as a percentage of it, follows that height -->
@@ -200,10 +204,14 @@
   eq('overflow-x and overflow-y compute against each other', [ofs('ofA'), ofs('ofB'), ofs('ofC')].join(), 'hidden/auto/hidden auto,clip/visible/clip visible,hidden/hidden/hidden');
   eq('margins collapse through an inline that holds a block', [heightOf('bii'), topOf('biiBlock') - topOf('bii'), heightOf('biiOuter')].join(), '10,0,22');
   // CSSOM View 4.1: the root's scrolling area is the viewport's, which the whole page sets, however tall the root is
-  document.documentElement.style.height = '100px';
+  document.documentElement.style.height = document.body.style.height = '100px';
   var pageBottom = Math.round($('vCell').getBoundingClientRect().bottom + scrollY);
   eq('the scrollHeight of the root covers the page, not the height of the root itself', document.documentElement.scrollHeight >= Math.max(pageBottom, innerHeight), true);
-  document.documentElement.style.height = '';
+  document.documentElement.style.height = document.body.style.height = '';
+  var rc = function (id) { return $(id).getBoundingClientRect(); };
+  eq('a positioned box that was a block starts below the lines before it', [rc('absBlock').top === rc('absAfter').top, rc('absBlock').left === rc('absAfter').left].join(), 'true,true');
+  eq('one that was inline stands where it is in its line', [Math.round(rc('absInline').left) === Math.round(rc('absNext').left), Math.abs(rc('absInline').top - rc('absNext').top) < 3,
+     Math.round(rc('absEnd').left) === Math.round(rc('absNext').right)].join(), 'true,true,true');
   eq('in a table cell, super behaves as baseline', topOf('vCellText') - topOf('vCell') < 5, true);
   eq('display: contents passes inheritance on and reads back; on an img it is none',
      [getComputedStyle($('ic')).color, getComputedStyle($('contentsInGrid')).display, getComputedStyle($('contentsImg')).display].join(), 'rgb(255, 0, 0),contents,none');

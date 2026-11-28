@@ -115,7 +115,8 @@ struct Box {
     const Style* st = nullptr;
     std::vector<std::unique_ptr<Box>> kids;
     std::vector<std::unique_ptr<Box>> abs;  // positioned descendants whose containing block is this box
-    std::vector<Box*> inlineAbs;            // (Anon) positioned boxes whose static position is this line box
+    // (Anon) positioned boxes whose static position is in these lines, with the index of the item they stand before
+    std::vector<std::pair<size_t, Box*>> inlineAbs;
     Box* cb = nullptr;                      // nearest positioned ancestor
     Box* target = nullptr;                  // Marker: the out-of-flow box it stands in for
     std::vector<Node*> inl;
@@ -465,6 +466,13 @@ void flow(Ctx& c, Box& box, Node* e, Box* cb) {
         Display d = n->style->display;
         if (d == Display::None) continue;
         if (isAbs(n->style.get())) {
+            // its static position (CSS 2 10.3.7): one that was inline-level stands in the line among the content round
+            // it, which the lines record; one that was a block goes below the lines before it
+            if (n->style->inlineOrigin && meaningfulRun(run, pre)) {
+                run.push_back(n);
+                continue;
+            }
+            flush();
             auto mkr = mk(BK::Marker, nullptr);
             mkr->target = addAbs(c, n, cb);
             box.kids.push_back(std::move(mkr));
@@ -714,7 +722,7 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
     const Style* s = n->style.get();
     if (s->display == Display::None) return;
     if (isAbs(s) && n != b.node) {
-        b.inlineAbs.push_back(addAbs(c, n, b.cb));
+        b.inlineAbs.push_back({b.items.size(), addAbs(c, n, b.cb)});
         return;
     }
     const std::string& nm = n->name;
@@ -1530,10 +1538,20 @@ void addLink(Ctx& c, float x, float y, float w, float h, Node* a) {
 
 float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
     buildItems(c, b);
-    for (Box* a : b.inlineAbs) {
+    // a positioned box in the lines goes where it stands (CSS 2 10.3.7): at the start of the item after it, on that
+    // item's line, or after the last line's content when nothing follows it
+    for (auto& [at, a] : b.inlineAbs) {
         a->staticX = x0;
         a->staticY = y0;
     }
+    size_t nextAbs = 0;
+    auto placeAbs = [&](size_t upTo, float sx, float sy) {
+        for (; nextAbs < b.inlineAbs.size() && b.inlineAbs[nextAbs].first <= upTo; ++nextAbs) {
+            b.inlineAbs[nextAbs].second->staticX = sx;
+            b.inlineAbs[nextAbs].second->staticY = sy;
+        }
+    };
+    float lastEndX = x0, lastLineY = y0;
     const Style& bs = *b.st;
     float sasc, sdesc;
     c.in.ts->metrics(bs, sasc, sdesc);
@@ -1695,6 +1713,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
         while (i < line.size()) {
             Item& it = *line[i].it;
             float fx = lineX0 + off + line[i].x;
+            if (!b.items.empty() && &it >= b.items.data() && &it < b.items.data() + b.items.size()) placeAbs((size_t)(&it - b.items.data()), fx, y);
             if (it.k == Item::Gap) {
                 ++i;
                 continue;
@@ -1821,6 +1840,8 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
             b.firstBaseline = baseline;
             first = false;
         }
+        lastEndX = lineX0 + off + lineW;
+        lastLineY = y;
         y += lineH;
         line.clear();
         x = 0;
@@ -1927,6 +1948,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
         }
     }
     if (!line.empty()) commit(false);
+    placeAbs(SIZE_MAX, lastEndX, lastLineY);
     return y - y0;
 }
 
@@ -3185,7 +3207,21 @@ LayoutOut layout_document(const LayoutInput& in) {
     edges(*root, in.vw);
     c.lineBlockH = in.vh;  // the initial containing block's height, for the root's percentages
     layoutBox(c, *root, 0, root->m[0], in.vw);
-    out.height = std::max(root->y + root->h + root->m[2], c.maxBottom);
+    // The page's scrollable overflow (CSS Overflow 3, 2.2): the root's box and every box that spills out of its
+    // ancestors, unless one of them clips it (the root's and the body's overflow belong to the viewport) or it is
+    // fixed to the viewport
+    float bottom = std::max(root->y + root->h + root->m[2], c.maxBottom);
+    for (Node* n : c.boxed) {
+        if (!n->hasBox || n->by + n->bh <= bottom) continue;
+        bool counts = true;
+        for (const Node* a = n; a && counts; a = a->parent) {
+            if (a->type != Node::T::Element || !a->style) continue;
+            if (a->style->position == 3) counts = false;
+            else if (a != n && a->style->overflow != 0 && a != html && a != in.doc->body) counts = false;
+        }
+        if (counts) bottom = n->by + n->bh;
+    }
+    out.height = bottom;
     placeStickies(c);
     placeScrolled(c);
 

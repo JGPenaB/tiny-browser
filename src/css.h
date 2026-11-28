@@ -267,6 +267,9 @@ struct Style {
     bool flowRoot = false; // display: flow-root: the box makes a block formatting context of its own
     float radius = 0;      // border-radius in px (uniform)
     bool opacity0 = false, animated = false;
+    // a floated or absolutely positioned box that was inline-level before it was blockified (CSS 2 9.7): its static
+    // position is where it would have stood in its line (CSS 2 10.3.7)
+    bool inlineOrigin = false;
     std::shared_ptr<const AnimLists> animLists;
     std::shared_ptr<const TransitionLists> transitionLists;
     // what styling made of them: the animations with their @keyframes, and whether animations or transitions run the

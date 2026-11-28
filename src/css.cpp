@@ -5081,6 +5081,8 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     // Out-of-flow boxes are blockified (CSS 2 9.7); an absolutely positioned box does not float.
     if (s->position == 2 || s->position == 3) s->floatSide = 0;
     if (s->position == 2 || s->position == 3 || s->floatSide) {
+        s->inlineOrigin = s->display == Display::Inline || s->display == Display::InlineBlock || s->display == Display::InlineFlex ||
+                          s->display == Display::InlineGrid;
         if (s->display == Display::Inline || s->display == Display::InlineBlock) s->display = Display::Block;
         else if (s->display == Display::InlineFlex) s->display = Display::Flex;
         else if (s->display == Display::InlineGrid) s->display = Display::Grid;
