@@ -41,7 +41,9 @@ std::vector<std::string_view> split_top(std::string_view s, char sep) {
                 q = 0;
             continue;
         }
-        if (c == '"' || c == '\'')
+        if (c == '\\')  // an escaped character is just a character (CSS Syntax 3, 4.3.7)
+            ++i;
+        else if (c == '"' || c == '\'')
             q = c;
         else if (c == '(' || c == '[')
             ++depth;
@@ -1113,7 +1115,9 @@ size_t block_end(std::string_view s, size_t open) {
                 q = 0;
             continue;
         }
-        if (c == '"' || c == '\'')
+        if (c == '\\')
+            ++i;
+        else if (c == '"' || c == '\'')
             q = c;
         else if (c == '{')
             ++depth;
@@ -1126,13 +1130,48 @@ size_t block_end(std::string_view s, size_t open) {
 
 bool ident_char(char c) { return isalnum_(c) || c == '-' || c == '_' || (unsigned char)c >= 0x80; }
 
+// Consume an escaped code point (CSS Syntax 3, 4.3.7), from just after the backslash: up to six hex digits and one
+// whitespace after them, or the next character as it is; appended to out as UTF-8
+void consume_escape(std::string_view s, size_t& i, std::string& out) {
+    int n = 0;
+    uint32_t cp = 0;
+    while (n < 6 && i < s.size() && isxdigit((unsigned char)s[i])) {
+        cp = cp * 16 + (uint32_t)(isdigit((unsigned char)s[i]) ? s[i] - '0' : (tolower(s[i]) - 'a' + 10));
+        ++i;
+        ++n;
+    }
+    if (n == 0) {
+        if (i < s.size()) out += s[i++];  // (the rest of a multi-byte character follows as it is)
+        else out += "\xEF\xBF\xBD";
+        return;
+    }
+    if (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n')) ++i;
+    if (cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
+    if (cp < 0x80) {
+        out += (char)cp;
+    } else if (cp < 0x800) {
+        out += (char)(0xC0 | (cp >> 6));
+        out += (char)(0x80 | (cp & 63));
+    } else if (cp < 0x10000) {
+        out += (char)(0xE0 | (cp >> 12));
+        out += (char)(0x80 | ((cp >> 6) & 63));
+        out += (char)(0x80 | (cp & 63));
+    } else {
+        out += (char)(0xF0 | (cp >> 18));
+        out += (char)(0x80 | ((cp >> 12) & 63));
+        out += (char)(0x80 | ((cp >> 6) & 63));
+        out += (char)(0x80 | (cp & 63));
+    }
+}
+
 std::string read_ident(std::string_view s, size_t& i) {
     std::string r;
     while (i < s.size()) {
         char c = s[i];
-        if (c == '\\' && i + 1 < s.size()) {
-            r += s[i + 1];
-            i += 2;
+        if (c == '\\') {
+            if (i + 1 >= s.size() || s[i + 1] == '\n') break;  // not a valid escape (CSS Syntax 3, 4.3.8)
+            ++i;
+            consume_escape(s, i, r);
             continue;
         }
         if (!ident_char(c)) break;
@@ -4847,23 +4886,7 @@ std::string css_string_value(std::string_view s, size_t& i) {
         if (ch != '\\') { out += ch; continue; }
         if (i >= s.size()) break;
         if (s[i] == '\n') { ++i; continue; }
-        int n = 0;
-        uint32_t cp = 0;
-        while (n < 6 && i < s.size() && isxdigit((unsigned char)s[i])) {
-            cp = cp * 16 + (uint32_t)(isdigit((unsigned char)s[i]) ? s[i] - '0' : (tolower(s[i]) - 'a' + 10));
-            ++i;
-            ++n;
-        }
-        if (n == 0) { out += s[i++]; continue; }
-        if (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n')) ++i;
-        if (cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
-        if (cp < 0x80) out += (char)cp;
-        else if (cp < 0x800) { out += (char)(0xC0 | (cp >> 6)); out += (char)(0x80 | (cp & 63)); }
-        else if (cp < 0x10000) { out += (char)(0xE0 | (cp >> 12)); out += (char)(0x80 | ((cp >> 6) & 63)); out += (char)(0x80 | (cp & 63)); }
-        else {
-            out += (char)(0xF0 | (cp >> 18)); out += (char)(0x80 | ((cp >> 12) & 63));
-            out += (char)(0x80 | ((cp >> 6) & 63)); out += (char)(0x80 | (cp & 63));
-        }
+        consume_escape(s, i, out);
     }
     if (i < s.size()) ++i;
     return out;

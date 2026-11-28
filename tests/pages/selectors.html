@@ -39,6 +39,12 @@
   /* 7.2 and 9.2 */
   #ln:lang(en), #lnFr:lang(fr) { color: rgb(255, 0, 0); }
   #tgt:target { color: rgb(255, 0, 0); }
+  /* CSS Syntax 3, 4.3.7: escapes in class names, as utility classes write them (a hex escape takes one space after
+     it); an escaped bracket or parenthesis does not open anything */
+  .xs\:\[50\%\] { color: rgb(255, 0, 0); }
+  .cols-\[a\2c b\].on, .\31 23 { color: rgb(255, 0, 0); }
+  .half\( { color: rgb(255, 0, 0); }
+  #escAfter { color: rgb(255, 0, 0); }
 </style>
 </head>
 <body>
@@ -69,6 +75,7 @@
 </form>
 <div lang="en-US"><span id="ln">en</span></div><div lang="english"><span id="lnFr">no</span></div>
 <div id="tgt">target</div>
+<span id="escColon" class="xs:[50%]">a</span> <span id="escHex" class="cols-[a,b] on">b</span> <span id="escDigit" class="123">c</span> <span id="escParen" class="half(">d</span> <span id="escAfter">e</span>
 <div id="results"></div>
 <script>
   var pass = 0, fail = 0;
@@ -89,6 +96,7 @@
   var marked = function (ids) { return ids.filter(isMarked).join(); };
 
   eq(':is() with a list', red('isA'), true);
+  eq('escaped class names: punctuation, hex with its space, a leading digit, an unbalanced parenthesis', reds(['escColon', 'escHex', 'escDigit', 'escParen', 'escAfter']), 'escColon,escHex,escDigit,escParen,escAfter');
   eq(':where() counts nothing: a class wins', getComputedStyle($('wh')).color, 'rgb(0, 0, 255)');
   eq(':is() counts its most specific argument: an id beats a later class', getComputedStyle($('isSpec')).color, 'rgb(1, 2, 3)');
   eq(':not() with a list', reds(['notL', 'notM']), 'notL');
