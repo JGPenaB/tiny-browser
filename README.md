@@ -55,7 +55,7 @@ the page's scripts spent the time: 1 ms samples of the script position, and the 
 A script stopped for running too long leaves its stack in the console.
 
 The page tests are in `tests/pages/`. Each prints `PASS` and `FAIL` lines and a `SUMMARY` into `<out.png>.txt`.
-`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html` and `streams.html` are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
+`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html` and `logical.html` are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
 come from the test server (`http://localhost:8765/pages/...`), as does `navigation.html` (the Navigation API). `layout.html` also wants
 `--do "wheel:300,300,-120;click:300,300;click:300,122;click:620,124"`: the wheel must log `WHEEL 100 of 100`, the
 first click `CLICK wheel 6`, the second click, which lands on a row that was scrolled out of view, nothing, and the
@@ -105,7 +105,10 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    trigonometric and exponential ones; percentages resolved when the basis is known; `tests/pages/values.html`), and web fonts (`@font-face`
    with TrueType, OpenType, WOFF and WOFF2 files unpacked by DirectWrite, variable fonts at each weight, the faces
    whose `unicode-range` covers Latin; `tests/pages/fonts.html` uses a Windows font by its file URL), and
-   `position: sticky` against the viewport (`tests/pages/sticky.html`), padding, borders, backgrounds and shadows
+   `position: sticky` against the viewport (`tests/pages/sticky.html`), the flow-relative properties of CSS Logical
+   Properties 1 (`margin-inline`, `inset-inline-start`, `padding-block`, `border-inline-start`, `max-inline-size`...)
+   for left-to-right horizontal writing, margins of a parent and its first or last child collapsing (CSS 2 8.3.1;
+   `tests/pages/logical.html`), padding, borders, backgrounds and shadows
    around pictures and canvases, whose rounded corners trim the picture (`tests/pages/replaced.html`), and CSS Animations and Transitions of
    `opacity` and `transform` (`@keyframes`, the `animation-*` and `transition-*` properties, timing functions, fill
    modes, directions, the four events; run when painting, as a compositor would; `tests/pages/animations.html`), and the colour functions of

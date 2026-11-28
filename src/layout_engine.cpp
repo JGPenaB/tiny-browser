@@ -133,6 +133,7 @@ struct Box {
     float staticX = 0, staticY = 0;
     bool fixed = false, oof = false, replaced = false;
     bool fillItem = false;  // (Anon inside a replaced wrapper) the image/control takes the wrapper's width
+    bool topAbsorbed = false;  // its first child's top margin went into its own (collapsed through its top edge)
     bool firstLines = false;  // (Anon) its first line is the first line of its block: text-indent applies
     float naturalH = 0;  // the height of the content, whatever height the box itself was given
     // A box that clips its content: what it holds in the display list and the place kept for its scroll thumb.
@@ -451,6 +452,33 @@ float collapse(float a, float b) {
     if (a >= 0 && b >= 0) return std::max(a, b);
     if (a < 0 && b < 0) return std::min(a, b);
     return a + b;
+}
+// Whether a block's margin on one side (0 top, 2 bottom) adjoins its first or last in-flow child's (CSS 2 8.3.1): a
+// block box in normal flow that makes no formatting context of its own and has no border or padding on that side
+bool collapsesWithKids(const Box& b, int side) {
+    if (b.kind != BK::Block || b.replaced || b.oof || !b.st || !b.node) return false;
+    const Style* s = b.st;
+    if (s->floatSide || s->position == 2 || s->position == 3 || s->overflow != 0 || s->flowRoot) return false;
+    if (s->display != Display::Block && s->display != Display::ListItem) return false;
+    return b.b[side] <= 0 && b.p[side] <= 0;
+}
+// The top margin of a block's first in-flow child, and of that one's first child..., as far as they collapse
+// through the block's top edge; `found` tells whether there was a block child to collapse with at all
+float absorbedTop(Box& b, float cw, bool& found) {
+    found = false;
+    if (!collapsesWithKids(b, 0)) return 0;
+    float inner = std::max(0.f, cw - b.m[1] - b.m[3] - hpbOf(b));
+    for (auto& k : b.kids) {
+        if (k->kind == BK::Marker) continue;
+        if (k->kind == BK::Anon) return 0;  // a line box: the margin stops at inline content
+        const Style* ks = k->st;
+        if (ks && (ks->floatSide || ks->position == 2 || ks->position == 3)) continue;
+        edges(*k, inner);
+        found = true;
+        bool deeper;
+        return collapse(k->m[0], absorbedTop(*k, inner, deeper));
+    }
+    return 0;
 }
 
 void setBox(Ctx& c, Node* n, float x, float y, float w, float h) {
@@ -2654,7 +2682,15 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
                     continue;
                 }
                 float mt = k->m[0];
-                float gap = firstKid ? mt : collapse(pend, mt);
+                bool through;  // the child's top margin and its first child's adjoin: they are one margin, outside it
+                float inner = absorbedTop(*k, contentW, through);
+                edges(*k, contentW);
+                if (through) {
+                    mt = collapse(mt, inner);
+                    k->topAbsorbed = true;
+                }
+                // the first child's margin went out through this box's top when this box absorbed it
+                float gap = firstKid ? (b.topAbsorbed ? 0 : mt) : collapse(pend, mt);
                 float top = y + gap, kx = ix, kw = contentW;
                 if (ks && ks->clear && k->kind != BK::Anon) {  // clearance (CSS 2 9.5.2): the border edge below the floats
                     float below = clearBelow(c, ks->clear);
@@ -2684,6 +2720,12 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
                 if (b.firstBaseline < 0 && k->firstBaseline >= 0) b.firstBaseline = k->firstBaseline;
             }
             contentH = firstKid ? 0 : std::max(0.f, y + pend - iy);
+            // the last child's bottom margin and this box's adjoin when its height is auto (CSS 2 8.3.1): the
+            // margin goes out below the box instead
+            if (!firstKid && defH < 0 && minH <= 0 && !bfcRoot && collapsesWithKids(b, 2)) {
+                contentH = std::max(0.f, y - iy);
+                b.m[2] = collapse(b.m[2], pend);
+            }
             c.lineBlockH = outerLineBlockH;
         }
     }

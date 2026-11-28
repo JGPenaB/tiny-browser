@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Logical properties test</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; margin: 16px; font-size: 14px; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+  .wrap { position: relative; width: 300px; height: 120px; background: #eee; margin-bottom: 8px; }
+  #a { margin-inline: 10px 20px; margin-block-start: 5px; padding-inline-start: 7px; padding-block: 3px; border-inline-start: 4px solid red; height: 20px; background: #9cf; }
+  #b { position: absolute; inset-inline-start: 0; inset-inline-end: 0; inset-block-start: 40px; height: 10px; background: #f90; }
+  #c { position: absolute; inset-block: 60px 30px; inset-inline: 50px; background: #6c6; }
+  #d { inline-size: 80px; max-inline-size: 60px; block-size: 12px; background: #c6f; margin-inline-start: auto; }
+  #e { margin-left: 1px; margin-inline-start: 9px; }
+  #f { margin-inline-start: 9px; margin-left: 2px; }
+</style>
+</head>
+<body>
+<p>CSS Logical Properties 1 in a left-to-right, horizontal page: inline-start is left, block-start is top.</p>
+<div class="wrap"><div id="a"></div><div id="b"></div><div id="c"></div></div>
+<div class="wrap" style="height: 20px"><div id="d"></div></div>
+<div id="e"></div><div id="f"></div>
+<div id="p" style="background:#ddd"><div id="q" style="margin:15px 0; height:10px; background:#69c"></div></div><div id="after" style="height:5px"></div>
+<div id="results"></div>
+<script>
+  var pass = 0, fail = 0;
+  var results = document.getElementById('results');
+  function log(name, ok, detail) {
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' (' + detail + ')' : '');
+    results.appendChild(row);
+    console.log(row.textContent);
+  }
+  function eq(name, actual, expected) { log(name, actual === expected, actual === expected ? '' : 'got ' + JSON.stringify(actual) + ', want ' + JSON.stringify(expected)); }
+  function box(id) { var w = document.querySelector('.wrap').getBoundingClientRect(), r = document.getElementById(id).getBoundingClientRect(); return [Math.round(r.left - w.left), Math.round(r.top - w.top), Math.round(r.width), Math.round(r.height)].join(','); }
+  var a = getComputedStyle(document.getElementById('a'));
+  eq('margin-inline, margin-block-start, padding-inline-start, padding-block, border-inline-start', [a.marginLeft, a.marginRight, a.marginTop, a.paddingLeft, a.paddingTop, a.paddingBottom, a.borderLeftWidth, a.borderLeftColor].join(' '),
+     '10px 20px 5px 7px 3px 3px 4px rgb(255, 0, 0)');
+  eq('the box they give (its top margin collapses through the parent, CSS 2 8.3.1)', box('a'), '10,0,270,26');
+  eq('inset-inline-start and -end stretch an absolute box', box('b'), '0,40,300,10');
+  eq('inset-block and inset-inline with one and two values', box('c'), '50,60,200,30');
+  var d = document.getElementById('d').getBoundingClientRect(), dw = document.querySelectorAll('.wrap')[1].getBoundingClientRect();
+  eq('inline-size, max-inline-size, block-size, margin-inline-start: auto', [Math.round(d.width), Math.round(d.height), Math.round(d.right - dw.left)].join(','), '60,12,300');
+  eq('a logical and a physical property: the later one wins', [getComputedStyle(document.getElementById('e')).marginLeft, getComputedStyle(document.getElementById('f')).marginLeft].join(), '9px,2px');
+  var P = document.getElementById('p').getBoundingClientRect(), Q = document.getElementById('q').getBoundingClientRect(), A = document.getElementById('after').getBoundingClientRect();
+  eq('the margins of a first and a last child collapse with the parent margins (CSS 2 8.3.1)', [Math.round(Q.top - P.top), Math.round(P.height), Math.round(A.top - P.bottom)].join(), '0,10,15');
+  eq('CSS.supports knows them', [CSS.supports('margin-inline', '1px 2px'), CSS.supports('inset-inline-start', '0')].join(), 'true,true');
+  document.title = 'Logical properties test: ' + pass + ' passed, ' + fail + ' failed';
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script>
+</body>
+</html>

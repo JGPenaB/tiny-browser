@@ -1459,7 +1459,13 @@ bool supports_declaration(std::string_view decl) {
         "overflow", "overflow-x", "overflow-y", "padding", "padding-bottom", "padding-left", "padding-right", "padding-top",
         "place-content", "place-items", "place-self", "position", "right", "row-gap", "stroke", "stroke-opacity",
         "stroke-width", "text-align", "text-decoration", "text-decoration-line", "text-transform", "text-wrap", "top",
-        "transform", "transform-origin", "vertical-align", "visibility", "white-space", "width", "z-index"};
+        "transform", "transform-origin", "vertical-align", "visibility", "white-space", "width", "z-index",
+        // CSS Logical Properties 1
+        "margin-inline", "margin-inline-start", "margin-inline-end", "margin-block", "margin-block-start", "margin-block-end",
+        "padding-inline", "padding-inline-start", "padding-inline-end", "padding-block", "padding-block-start", "padding-block-end",
+        "inset-inline", "inset-inline-start", "inset-inline-end", "inset-block", "inset-block-start", "inset-block-end",
+        "border-inline", "border-inline-start", "border-inline-end", "border-block", "border-block-start", "border-block-end",
+        "min-inline-size", "max-inline-size", "min-block-size", "max-block-size"};
     bool isKnown = false;
     for (const char* k : known) isKnown = isKnown || prop == k;
     if (!isKnown) return false;
@@ -3473,7 +3479,54 @@ bool parse_clip_path(std::string_view v, float fs, std::shared_ptr<const ClipSha
     return true;
 }
 
+// CSS Logical Properties 1: a flow-relative property is applied as the physical one it maps to. Writing is taken as
+// horizontal-tb and left to right: inline-start is left, inline-end right, block-start top, block-end bottom.
+// Returns false for a property that is not one of them.
+void apply(Style& s, const Style& parent, std::string_view prop, std::string_view raw);
+bool apply_logical(Style& s, const Style& parent, std::string_view prop, std::string_view raw) {
+    std::string subst;
+    if (prop.find("inline") == npos && prop.find("block") == npos && prop.find("-start-") == npos && prop.find("-end-") == npos) return false;
+    static const std::pair<const char*, const char*> sizes[] = {{"inline-size", "width"}, {"block-size", "height"}, {"min-inline-size", "min-width"},
+                                                                 {"max-inline-size", "max-width"}, {"min-block-size", "min-height"}, {"max-block-size", "max-height"}};
+    for (auto& [l, ph] : sizes)
+        if (prop == l) { apply(s, parent, ph, raw); return true; }
+    static const std::pair<const char*, const char*> corners[] = {{"border-start-start-radius", "border-top-left-radius"}, {"border-start-end-radius", "border-top-right-radius"},
+                                                                   {"border-end-start-radius", "border-bottom-left-radius"}, {"border-end-end-radius", "border-bottom-right-radius"}};
+    for (auto& [l, ph] : corners)
+        if (prop == l) { apply(s, parent, ph, raw); return true; }
+    // margin, padding, inset and border, with a side (-inline-start ...) or an axis (-inline, -block)
+    std::string p(prop), base, rest;
+    const char* axes[] = {"-inline", "-block"};
+    for (int axis = 0; axis < 2; ++axis) {
+        size_t at = p.find(axes[axis]);
+        if (at == npos) continue;
+        base = p.substr(0, at);
+        rest = p.substr(at + strlen(axes[axis]));  // "", "-start", "-end", "-width", "-start-color", ...
+        if (base != "margin" && base != "padding" && base != "inset" && base != "border" && base != "scroll-margin" && base != "scroll-padding") return false;
+        const char* first = axis == 0 ? "left" : "top";
+        const char* second = axis == 0 ? "right" : "bottom";
+        std::string side, suffix;
+        if (istarts(rest, "-start")) side = first, suffix = rest.substr(6);
+        else if (istarts(rest, "-end")) side = second, suffix = rest.substr(4);
+        else suffix = rest;
+        auto physical = [&](const char* sd) { return base == "inset" ? std::string(sd) : base + "-" + sd + suffix; };
+        if (!side.empty()) {
+            apply(s, parent, physical(side.c_str()), raw);
+            return true;
+        }
+        // an axis: one value for both sides, or two (start end); a border shorthand goes to both sides as it is
+        if (raw.find("var(") != npos) raw = subst = subst_vars(raw, s, 0);  // the values to split are those the variables give
+        auto T = tokens(raw);
+        bool two = T.size() == 2 && !(base == "border" && suffix.empty());
+        apply(s, parent, physical(first), two ? std::string_view(T[0]) : raw);
+        apply(s, parent, physical(second), two ? std::string_view(T[1]) : raw);
+        return true;
+    }
+    return false;
+}
+
 void apply(Style& s, const Style& parent, std::string_view prop, std::string_view raw) {
+    if (apply_logical(s, parent, prop, raw)) return;
     std::string val = raw.find("var(") != npos ? subst_vars(raw, s, 0) : std::string(raw);
     std::string lv = lower(trim(val));
     if (lv.empty()) return;
