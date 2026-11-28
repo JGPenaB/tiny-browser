@@ -65,6 +65,17 @@ public:
     };
 
     ScriptHost(Document& doc, const std::string& url, Client& client);
+    // A dedicated worker's script host (HTML 10.2): its scripts see a worker global, without window or document.
+    // `parent` is the host of the page that made it, which pumps it and gets what it posts.
+    struct Impl;
+    struct WorkerLink {
+        Impl* parent;
+        int id;
+        std::string name;
+    };
+    ScriptHost(Document& doc, const std::string& url, Client& client, const WorkerLink& worker);
+    void workerMessage(const std::string& data);  // a message the page posted to this worker (serialized)
+    bool scriptsPending() const;  // deferred scripts and modules have not all run yet
     ~ScriptHost();
 
     // Runs the page's scripts in document order, then fires DOMContentLoaded, and load once nothing holds it back.
@@ -101,8 +112,6 @@ public:
     // Time the browser spent on its own work (styling, layout) while page script was running: it does not count
     // towards the limit that stops scripts which run too long
     void hostTime(uint64_t ms);
-
-    struct Impl;
 
 private:
     std::unique_ptr<Impl> impl_;

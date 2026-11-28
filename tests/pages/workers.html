@@ -1,0 +1,97 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Workers test</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; margin: 16px; font-size: 14px; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+</style>
+</head>
+<body>
+<p>Dedicated workers (HTML 10.2). Served by <code>tests/server.py</code>: open
+<code>http://localhost:8765/pages/workers.html</code>.</p>
+<div id="results"></div>
+<script>
+  var pass = 0, fail = 0;
+  var results = document.getElementById('results');
+  function log(name, ok, detail) {
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' (' + detail + ')' : '');
+    results.appendChild(row);
+    console.log(row.textContent);
+  }
+  function eq(name, actual, expected) { log(name, actual === expected, actual === expected ? '' : 'got ' + JSON.stringify(actual) + ', want ' + JSON.stringify(expected)); }
+  function thrown(f) { try { f(); return 'none'; } catch (e) { return e.name; } }
+  function blobWorker(code, options) { return new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })), options); }
+  function reply(w, message, transfer) {
+    return new Promise(function (resolve, reject) {
+      w.onmessage = function (e) { resolve(e.data); };
+      w.onerror = function (e) { e.preventDefault(); reject(new Error(e.message)); };
+      if (arguments.length) w.postMessage(message, transfer || []);
+    });
+  }
+  function settle(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  async function run() {
+    eq('constructing', [typeof Worker, thrown(function () { new Worker(); }), thrown(function () { new Worker('worker/script.js', { type: 'jar' }); }),
+      thrown(function () { new Worker('http://example.com/w.js'); })].join(), 'function,TypeError,TypeError,SecurityError');
+
+    // a worker's global
+    var w = blobWorker('onmessage = function (e) { postMessage([typeof window, typeof document, typeof importScripts, self instanceof WorkerGlobalScope, name, e.data].join()); };', { name: 'echo' });
+    eq('the worker global: no window or document; importScripts, its name', await reply(w, 'hi'), 'undefined,undefined,function,true,echo,hi');
+
+    // structured clones both ways
+    var mirror = blobWorker('onmessage = function (e) { postMessage(e.data); };'), cyc = { name: 'c' };
+    cyc.self = cyc;
+    var sent = { map: new Map([[1, 'one']]), set: new Set(['s']), date: new Date(5), re: /x+/gi, nums: [-0, NaN, Infinity, 2n], u8: new Uint8Array([1, 2, 3]), cyc: cyc, undef: undefined,
+      err: new RangeError('r'), blob: new Blob(['abc'], { type: 'text/plain' }) };
+    var back = await reply(mirror, sent);
+    eq('maps, sets, dates, regexps, numbers, typed arrays, cycles, errors, blobs', [back.map.get(1), back.set.has('s'), back.date.getTime(), back.re.source + back.re.flags,
+      Object.is(back.nums[0], -0), isNaN(back.nums[1]), back.nums[2], back.nums[3] === 2n, back.u8.join('-'), back.cyc.self === back.cyc, 'undef' in back, back.undef,
+      back.err instanceof RangeError && back.err.message, back.blob.type, back.blob.size].join(), 'one,true,5,x+gi,true,true,Infinity,true,1-2-3,true,true,,r,text/plain,3');
+    eq('a function cannot be posted', thrown(function () { mirror.postMessage(function () {}); }), 'DataCloneError');
+    var buf = new Uint8Array([7, 8, 9]).buffer, moved = reply(mirror, buf, [buf]);
+    eq('a transferred buffer is detached here', buf.byteLength, 0);
+    eq('and arrives there', new Uint8Array(await moved).join(), '7,8,9');
+
+    // a worker from a URL: importScripts, timers, fetch, close
+    var s = new Worker('worker/script.js');
+    eq('importScripts and the worker location', await reply(s, 'x'), 'helped:x:/pages/worker/script.js');
+    eq('timers', await reply(s, 'later'), 'timer fired');
+    eq('fetch', await reply(s, 'fetch'), 'fetched true');
+    var got = [];
+    s.onmessage = function (e) { got.push(e.data); };
+    s.postMessage('close');
+    await settle(100);
+    s.postMessage('x');
+    await settle(100);
+    eq('close(): what it posted until then arrives, then nothing', got.join(), 'closing,after close');
+
+    // terminate
+    var t = blobWorker('setInterval(function () { postMessage("tick"); }, 5);'), ticks = 0;
+    t.onmessage = function () { ticks++; };
+    await settle(60);
+    t.terminate();
+    var seen = ticks;
+    await settle(60);
+    eq('terminate(): nothing more arrives', ticks === seen && seen > 0, true);
+
+    // an uncaught error in the worker is an error event at the Worker
+    var e = blobWorker('onmessage = function () { throw new Error("boom"); };');
+    var err = await reply(e, 'go').then(function () { return 'no error'; }, function (x) { return x.message; });
+    eq('an uncaught exception', /boom/.test(err), true);
+
+    // a module worker
+    var m = new Worker('worker/module.js', { type: 'module' });
+    eq('a module worker imports', await reply(m, 21), '42:function');
+  }
+  run().catch(function (e) { log('workers', false, String(e && e.stack || e)); }).then(function () {
+    document.title = 'Workers test: ' + pass + ' passed, ' + fail + ' failed';
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  });
+</script>
+</body>
+</html>

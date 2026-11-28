@@ -57,8 +57,8 @@ A script stopped for running too long leaves its stack in the console.
 
 The page tests are in `tests/pages/`. Each prints `PASS` and `FAIL` lines and a `SUMMARY` into `<out.png>.txt`.
 `dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html`, `video.html` and `fullscreen.html` are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
-come from the test server (`http://localhost:8765/pages/...`), as do `navigation.html` (the Navigation API) and
-`indexeddb.html` (`--do "wait:1500"`). `layout.html` also wants
+come from the test server (`http://localhost:8765/pages/...`), as do `navigation.html` (the Navigation API),
+`indexeddb.html` (`--do "wait:1500"`) and `workers.html` (`--do "wait:3000"`). `layout.html` also wants
 `--do "wheel:300,300,-120;click:300,300;click:300,122;click:620,124"`: the wheel must log `WHEEL 100 of 100`, the
 first click `CLICK wheel 6`, the second click, which lands on a row that was scrolled out of view, nothing, and the
 third, on a span inside a button, `BUTTON submitted by iconButton`. `animations.html` wants `--do "wait:900"`. `video.html` wants `--do "wait:14000"` and the clips that
@@ -168,6 +168,13 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    Esc leaves. No user activation is asked for yet. Media Capabilities (`navigator.mediaCapabilities.decodingInfo()`,
    answered from what the players and Media Source Extensions take) and User-Agent Client Hints
    (`navigator.userAgentData`, with this browser's own brand) are there too.
+   Dedicated workers (HTML 10.2, `tests/pages/workers.html`, which a reference browser passes too): classic and module
+   workers from same-origin, blob: and data: URLs, each in a script environment of its own (no window or document;
+   `postMessage`, `close`, `importScripts`, `name`, timers, fetch and the rest of the non-DOM APIs), messages in both
+   directions as structured clones serialized between the two (ArrayBuffers can be transferred), `terminate()`, and
+   uncaught errors as error events at the Worker. A worker's messages wait until its script, or module graph, has run.
+   Not there yet: workers run on the page's thread (one busy worker slows its page), shared and service workers, and
+   MessagePorts sent to a worker.
    Streams (WHATWG Streams, `tests/pages/streams.html`): readable streams with default and byte controllers, BYOB
    readers and `byobRequest`, writable and transform streams with backpressure, `pipeTo`/`pipeThrough`, `tee`, async
    iteration and `ReadableStream.from`, `TextEncoderStream`/`TextDecoderStream`, and bodies as streams (`Response.body`,

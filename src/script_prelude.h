@@ -7,6 +7,8 @@ namespace tb {
 static const char kScriptPrelude[] = R"JS((function () {
 'use strict';
 var G = globalThis;
+// (the prelude's own references: a worker's scripts see no window or document, while this code still uses them)
+var document = G.document, window = G.window;
 var net = G.__net, netSync = G.__netSync, netAbort = G.__netAbort, parseUrl = G.__url;
 delete G.__net; delete G.__netSync; delete G.__netAbort; delete G.__url;
 delete G.SharedArrayBuffer;  // only for cross-origin isolated pages, which do not exist here yet
@@ -4432,6 +4434,125 @@ if (G.isSecureContext) Object.defineProperty(navigator, 'userAgentData', { get: 
 });
 )JS"
 R"JS(
+// ---- structured serialization across agents (HTML 2.7.3 StructuredSerialize, 2.7.5 StructuredDeserialize): what a
+// worker and its page post each other, as text, since they do not share objects. Objects are numbered in the order
+// they are met, so shared and cyclic references come back as such.
+function bytesToBase64(u8) { var s = ''; for (var i = 0; i < u8.length; i += 32768) s += String.fromCharCode.apply(null, u8.subarray(i, i + 32768)); return btoa(s); }
+function base64ToBytes(b) { var s = atob(b), u8 = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i); return u8; }
+function wireEncode(value, transfer) {
+  var ids = new Map(), moved = [];
+  for (var t of transfer || []) {
+    if (!brand(abLength, t)) throw new DOMException('Only ArrayBuffers can be transferred to or from a worker.', 'DataCloneError');
+    if (moved.indexOf(t) >= 0) throw new DOMException('ArrayBuffer at index ' + moved.length + ' is a duplicate of an earlier ArrayBuffer.', 'DataCloneError');
+    if (t.detached) throw new DOMException('An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');
+    moved.push(t);
+  }
+  function enc(v) {
+    if (v === undefined) return { u: 1 };
+    if (v === null || typeof v === 'boolean' || typeof v === 'string') return v;
+    if (typeof v === 'number') return isFinite(v) && !Object.is(v, -0) ? v : { n: Object.is(v, -0) ? '-0' : String(v) };
+    if (typeof v === 'bigint') return { bi: String(v) };
+    if (typeof v === 'symbol') throw cloneError('Symbol()');
+    if (typeof v === 'function') throw cloneError(String(v).slice(0, 60));
+    if (ids.has(v)) return { ref: ids.get(v) };
+    if (v === G || (typeof Node === 'function' && v instanceof Node) || v instanceof EventTarget || v instanceof Event || v instanceof Promise ||
+        brand(WeakMap.prototype.has, v) || brand(WeakSet.prototype.has, v) || (typeof WeakRef === 'function' && brand(WeakRef.prototype.deref, v)))
+      throw cloneError(Object.prototype.toString.call(v));
+    ids.set(v, ids.size);
+    var entries = function (keys, get) { return keys.map(function (k) { return [k, enc(get(k))]; }); };
+    if (brand(Boolean.prototype.valueOf, v)) return { W: 'B', v: Boolean.prototype.valueOf.call(v) };
+    if (brand(Number.prototype.valueOf, v)) return { W: 'N', v: enc(Number.prototype.valueOf.call(v)) };
+    if (brand(String.prototype.valueOf, v)) return { W: 'S', v: String.prototype.valueOf.call(v) };
+    if (typeof BigInt === 'function' && brand(BigInt.prototype.valueOf, v)) return { W: 'I', v: String(BigInt.prototype.valueOf.call(v)) };
+    if (brand(Date.prototype.getTime, v)) return { D: enc(Date.prototype.getTime.call(v)) };
+    if (v instanceof RegExp) return { R: v.source, f: v.flags };
+    if (brand(abLength, v)) {
+      if (v.detached) throw new DOMException('An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');
+      return { AB: bytesToBase64(new Uint8Array(v)) };
+    }
+    if (taTag.call(v) !== undefined) return { V: taTag.call(v), b: enc(v.buffer), o: v.byteOffset, l: v.length };
+    if (brand(dvLength, v)) return { V: 'DataView', b: enc(v.buffer), o: v.byteOffset, l: v.byteLength };
+    if (brand(Map.prototype.has, v)) return { M: Array.from(Map.prototype.entries.call(v), function (e) { return [enc(e[0]), enc(e[1])]; }) };
+    if (brand(Set.prototype.has, v)) return { St: Array.from(Set.prototype.values.call(v), enc) };
+    if (v instanceof Error) return { E: errorNames.indexOf(v.name) >= 0 ? v.name : 'Error', m: Object.prototype.hasOwnProperty.call(v, 'message') ? String(v.message) : undefined, s: typeof v.stack === 'string' ? v.stack : undefined };
+    if (v instanceof Blob) return { BL: bytesToBase64(v._d), t: v.type, n: typeof File === 'function' && v instanceof File ? v.name : undefined, lm: v.lastModified };
+    if (v instanceof ImageData) return { ID: bytesToBase64(new Uint8Array(v.data.buffer, v.data.byteOffset, v.data.byteLength)), w: v.width, h: v.height };
+    if (Array.isArray(v)) return { A: v.length, p: entries(Object.keys(v), function (k) { return v[k]; }) };
+    return { O: entries(Object.keys(v), function (k) { return v[k]; }) };
+  }
+  var text = JSON.stringify(enc(value));
+  for (var m of moved) m.transfer();  // what was transferred is detached here
+  return text;
+}
+function wireDecode(text) {
+  var objs = [];
+  function dec(x) {
+    if (x === null || typeof x !== 'object') return x;
+    if (x.u) return undefined;
+    if ('n' in x) return Number(x.n);
+    if ('bi' in x) return BigInt(x.bi);
+    if ('ref' in x) return objs[x.ref];
+    var id = objs.length, out;
+    objs.push(undefined);
+    var fill = function (o, list) { for (var e of list) o[e[0]] = dec(e[1]); return o; };
+    if ('W' in x) out = Object(x.W === 'N' ? dec(x.v) : x.W === 'I' ? BigInt(x.v) : x.v);
+    else if ('D' in x) out = new Date(dec(x.D));
+    else if ('R' in x) out = new RegExp(x.R, x.f);
+    else if ('AB' in x) out = base64ToBytes(x.AB).buffer;
+    else if ('V' in x) { objs[id] = null; var buf = dec(x.b); out = new G[x.V](buf, x.o, x.l); }
+    else if ('M' in x) { out = objs[id] = new Map(); for (var e of x.M) out.set(dec(e[0]), dec(e[1])); return out; }
+    else if ('St' in x) { out = objs[id] = new Set(); for (var s of x.St) out.add(dec(s)); return out; }
+    else if ('E' in x) { out = x.m === undefined ? new G[x.E]() : new G[x.E](x.m); if (x.s !== undefined) Object.defineProperty(out, 'stack', { value: x.s, writable: true, configurable: true }); }
+    else if ('BL' in x) out = x.n !== undefined ? new File([base64ToBytes(x.BL)], x.n, { type: x.t, lastModified: x.lm }) : new Blob([base64ToBytes(x.BL)], { type: x.t });
+    else if ('ID' in x) out = new ImageData(new Uint8ClampedArray(base64ToBytes(x.ID).buffer), x.w, x.h);
+    else if ('A' in x) { out = objs[id] = new Array(x.A); return fill(out, x.p); }
+    else { out = objs[id] = {}; return fill(out, x.O); }
+    objs[id] = out;
+    return out;
+  }
+  return dec(JSON.parse(text));
+}
+function transferList(options) { return Array.isArray(options) ? options : options && options.transfer ? Array.from(options.transfer) : []; }
+
+// ---- dedicated workers (HTML 10.2): a Worker here runs its script in a global scope of its own, which this page's
+// event loop serves; they talk by posting serialized messages
+if (G.__workers) (function () {
+  var native = G.__workers, workerObjects = new Map();
+  delete G.__workers;
+  class Worker extends EventTarget {
+    constructor(scriptURL, options) {
+      if (arguments.length < 1) throw new TypeError("Failed to construct 'Worker': 1 argument required, but only 0 present.");
+      super();
+      var type = options && options.type !== undefined ? String(options.type) : 'classic';
+      if (type !== 'classic' && type !== 'module') throw new TypeError("Failed to construct 'Worker': The provided value '" + type + "' is not a valid enum value of type WorkerType.");
+      var name = options && options.name !== undefined ? String(options.name) : '', url;
+      try { url = new URL(String(scriptURL), document.baseURI); } catch (e) { throw new DOMException("Failed to construct 'Worker': The URL '" + scriptURL + "' is invalid.", 'SyntaxError'); }
+      if (url.protocol !== 'blob:' && url.protocol !== 'data:' && url.origin !== location.origin)
+        throw new DOMException("Failed to construct 'Worker': Script at '" + url.href + "' cannot be accessed from origin '" + location.origin + "'.", 'SecurityError');
+      var id = native.create(name), self = this;
+      Object.defineProperty(this, '_id', { value: id });
+      workerObjects.set(id, this);
+      this.onmessage = null; this.onmessageerror = null; this.onerror = null;
+      var blob = objectURLs.get(url.href);
+      var load = blob instanceof Blob ? blob.text() : fetch(url.href).then(function (r) { if (!r.ok) throw new Error(); return r.text(); });
+      load.then(function (code) { native.start(id, url.href, code, type === 'module'); }, function () { self.dispatchEvent(new Event('error')); });
+    }
+    postMessage(message, options) { native.post(this._id, wireEncode(message, transferList(options))); }
+    terminate() { native.terminate(this._id); workerObjects.delete(this._id); }
+  }
+  native.hooks(function (id, kind, data) {
+    var w = workerObjects.get(id);
+    if (!w) return;
+    if (kind === 1) { w.dispatchEvent(new ErrorEvent('error', { message: data, filename: '', lineno: 0, colno: 0, cancelable: true })); return; }
+    var value;
+    try { value = wireDecode(data); } catch (e) { w.dispatchEvent(new MessageEvent('messageerror')); return; }
+    w.dispatchEvent(new MessageEvent('message', { data: value }));
+  });
+  Object.defineProperty(Worker.prototype, Symbol.toStringTag, { value: 'Worker', configurable: true });
+  Object.defineProperty(G, 'Worker', { value: Worker, writable: true, configurable: true });
+})();
+)JS"
+R"JS(
 var exported = { IntersectionObserver: IntersectionObserver, IntersectionObserverEntry: IntersectionObserverEntry, ResizeObserver: ResizeObserver,
   ResizeObserverEntry: ResizeObserverEntry, CSSStyleSheet: CSSStyleSheet, DOMException: DOMException, EventTarget: EventTarget, AbortController: AbortController, AbortSignal: AbortSignal, URL: URL, URLSearchParams: URLSearchParams,
   Blob: Blob, File: File, FormData: FormData, Headers: Headers, Request: Request, Response: Response, fetch: fetch, XMLHttpRequest: XMLHttpRequest,
@@ -4440,6 +4561,37 @@ var exported = { IntersectionObserver: IntersectionObserver, IntersectionObserve
   NavigationTransition: NavigationTransition, NavigationCurrentEntryChangeEvent: NavigationCurrentEntryChangeEvent };
 for (var name of Object.keys(exported)) Object.defineProperty(G, name, { value: exported[name], writable: true, configurable: true, enumerable: false });
 G.webkitURL = URL;
+// A dedicated worker's global scope (HTML 10.2.1): no window or document for its scripts (this prelude keeps its own
+// references to them), and postMessage, close, importScripts and name; messages from the page arrive here
+if (G.__workerScope) (function () {
+  var scope = G.__workerScope;
+  delete G.__workerScope;
+  for (var n of ['window', 'document', 'parent', 'top', 'frames', 'opener', 'frameElement', 'alert', 'confirm', 'prompt', 'print', 'localStorage', 'sessionStorage', 'history'])
+    if (Object.getOwnPropertyDescriptor(G, n) && Object.getOwnPropertyDescriptor(G, n).configurable) delete G[n];
+  class WorkerGlobalScope extends EventTarget { constructor() { throw new TypeError('Illegal constructor'); } static [Symbol.hasInstance](v) { return v === G; } }
+  class DedicatedWorkerGlobalScope extends WorkerGlobalScope { static [Symbol.hasInstance](v) { return v === G; } }
+  Object.defineProperty(G, 'WorkerGlobalScope', { value: WorkerGlobalScope, writable: true, configurable: true });
+  Object.defineProperty(G, 'DedicatedWorkerGlobalScope', { value: DedicatedWorkerGlobalScope, writable: true, configurable: true });
+  Object.defineProperty(G, 'name', { value: scope.name, writable: false, configurable: true, enumerable: true });
+  G.postMessage = function postMessage(message, options) { scope.post(wireEncode(message, transferList(options))); };
+  G.close = function close() { scope.close(); };
+  G.importScripts = function importScripts() {
+    for (var u of arguments) {
+      var url = new URL(String(u), location.href).href, x = new XMLHttpRequest();
+      x.open('GET', url, false);
+      x.send();
+      if (x.status < 200 || x.status >= 300) throw new DOMException("Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '" + url + "' failed to load.", 'NetworkError');
+      (0, eval)(x.responseText);
+    }
+  };
+  G.onmessage = null;
+  G.onmessageerror = null;
+  scope.hooks(function (data) {
+    var value;
+    try { value = wireDecode(data); } catch (e) { G.dispatchEvent(new MessageEvent('messageerror')); return; }
+    G.dispatchEvent(new MessageEvent('message', { data: value }));
+  });
+})();
 })();
 )JS";
 

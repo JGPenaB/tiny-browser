@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -154,6 +155,9 @@ void setAttr(Node* n, const std::string& name, const std::string& value);  // th
 void removeAttr(Node* n, const std::string& name);
 }  // namespace
 
+namespace {
+struct WorkerEnv;  // (below: a dedicated worker the page made)
+}
 struct ScriptHost::Impl {
     Document& doc;
     std::string url;
@@ -240,6 +244,21 @@ struct ScriptHost::Impl {
     Value slotCheckFn;
     Value fullscreenHook;     // the prelude's: called with "exit" (the user left) or "removed" (the element left the tree)
     Value fullscreenGoneFn;
+    // Dedicated workers (HTML 10.2) this page made: each a script host of its own, pumped with this one; and what
+    // they posted, as message (kind 0) and error (kind 1) events for their Worker objects
+    std::map<int, std::unique_ptr<WorkerEnv>> workers;
+    int nextWorker = 0;
+    struct FromWorker {
+        int id, kind;
+        std::string data;
+    };
+    std::vector<FromWorker> fromWorkers;
+    Value workerHooks;
+    // In a worker's own host: the page's host, the worker's id there, its name, and the prelude's message hook
+    Impl* workerParent = nullptr;
+    int workerId = 0;
+    std::string workerName;
+    Value workerHook;
     JSObject* observerProto = nullptr;
     Value pageScripts;                  // the prelude's object that runs module scripts
     std::vector<ScriptSource> deferred;  // scripts that wait for the document to be parsed
@@ -291,6 +310,11 @@ struct ScriptHost::Impl {
         std::u16string text = vm.describeError(e);
         if (text.rfind(u"Uncaught", 0) != 0) text = u"Uncaught " + text;
         client.consoleMessage(3, std::wstring(text.begin(), text.end()));
+        if (workerParent) postToPage(1, utf16to8(text));
+    }
+    void postToPage(int kind, std::string data) {  // (in a worker) a message or an error for the page's Worker object
+        workerParent->fromWorkers.push_back({workerId, kind, std::move(data)});
+        workerParent->client.wake(0);
     }
 
     // ---- tree surgery
@@ -2993,6 +3017,151 @@ JSFN(mutationTakeRecords) {
     a->elems.swap(ob->records);
     return V(a);
 }
+// What a worker's host asks of the browser goes to the page's: its console, its timers and its network wake-ups
+struct WorkerClient : ScriptHost::Client {
+    ScriptHost::Impl* parent = nullptr;
+    void domChanged() override {}
+    void consoleMessage(int level, const std::wstring& text) override { parent->client.consoleMessage(level, text); }
+    void navigate(const std::string&, bool) override {}
+    void submitForm(Node*, Node*) override {}
+    void wake(double ms) override { parent->client.wake(ms); }
+    std::function<void()> threadWake() override { return parent->client.threadWake(); }
+    void ensureLayout() override {}
+    void viewport(float& w, float& h, float& sy) override { w = h = sy = 0; }
+    void scrollTo(float) override {}
+    void elementScrolled() override {}
+    std::wstring formValue(Node*) override { return L""; }
+    void setFormValue(Node*, const std::wstring&) override {}
+    bool formChecked(Node*) override { return false; }
+    void setFormChecked(Node*, bool) override {}
+    void focusNode(Node*) override {}
+    Node* focusedNode() override { return nullptr; }
+    void imageSourceChanged(Node*) override {}
+    bool imageSize(Node*, int&, int&) override { return false; }
+    void titleChanged() override {}
+    void urlChanged(const std::string&, bool) override {}
+    int historyLength() override { return 1; }
+    void traverse(int) override {}
+};
+struct WorkerEnv {
+    std::string name, url, code;
+    bool module = false, startDue = false;
+    bool closing = false;     // close() in the worker: what it posted before still arrives
+    bool terminated = false;  // terminate() from the page: nothing more arrives
+    std::unique_ptr<Document> doc;
+    WorkerClient client;
+    std::unique_ptr<ScriptHost> host;
+    std::deque<std::string> inbox;
+};
+WorkerEnv* workerOf(CallInfo& ci) {
+    auto& ws = I(ci.vm).workers;
+    auto it = ws.find(ci.vm.toInt32(ci.arg(0)));
+    return it == ws.end() || it->second->terminated ? nullptr : it->second.get();
+}
+JSFN(workersCreate) {  // (name) -> id
+    Impl& im = I(ci.vm);
+    int id = ++im.nextWorker;
+    auto w = std::make_unique<WorkerEnv>();
+    w->name = str8(ci.vm, ci.arg(0));
+    w->client.parent = &im;
+    im.workers[id] = std::move(w);
+    return Value::i32(id);
+}
+JSFN(workersStart) {  // (id, url, code, module): it runs from the next pump on, apart from the page's script
+    if (WorkerEnv* w = workerOf(ci)) {
+        w->url = str8(ci.vm, ci.arg(1));
+        w->code = str8(ci.vm, ci.arg(2));
+        w->module = ci.vm.toBool(ci.arg(3));
+        w->startDue = true;
+        I(ci.vm).client.wake(0);
+    }
+    return Value::undef();
+}
+JSFN(workersPost) {  // (id, serialized message)
+    if (WorkerEnv* w = workerOf(ci); w && !w->closing) {
+        w->inbox.push_back(str8(ci.vm, ci.arg(1)));
+        I(ci.vm).client.wake(0);
+    }
+    return Value::undef();
+}
+JSFN(workersTerminate) {  // (id): it stops at once, and nothing it posted is delivered any more
+    Impl& im = I(ci.vm);
+    int id = ci.vm.toInt32(ci.arg(0));
+    if (WorkerEnv* w = workerOf(ci)) {
+        w->terminated = true;
+        w->inbox.clear();
+        im.fromWorkers.erase(std::remove_if(im.fromWorkers.begin(), im.fromWorkers.end(), [&](const Impl::FromWorker& f) { return f.id == id; }), im.fromWorkers.end());
+        im.client.wake(0);
+    }
+    return Value::undef();
+}
+JSFN(workersHooks) {
+    I(ci.vm).workerHooks = ci.arg(0);
+    return Value::undef();
+}
+// in a worker: postMessage to the page, close(), and the hook that gets the page's messages
+JSFN(workerScopePost) {
+    Impl& im = I(ci.vm);
+    if (im.workerParent) im.postToPage(0, str8(ci.vm, ci.arg(0)));
+    return Value::undef();
+}
+JSFN(workerScopeClose) {
+    Impl& im = I(ci.vm);
+    if (im.workerParent) {
+        auto it = im.workerParent->workers.find(im.workerId);
+        if (it != im.workerParent->workers.end()) it->second->closing = true;
+        im.workerParent->client.wake(0);
+    }
+    return Value::undef();
+}
+JSFN(workerScopeHooks) {
+    I(ci.vm).workerHook = ci.arg(0);
+    return Value::undef();
+}
+// Runs the page's workers: starts those due, hands them what the page posted, serves their timers and loads, and
+// fires what they posted at their Worker objects
+void runWorkers(Impl& im) {
+    for (auto it = im.workers.begin(); it != im.workers.end();) {
+        WorkerEnv& w = *it->second;
+        if (w.terminated || w.closing) {  // (what a closed worker posted before is already in fromWorkers)
+            it = im.workers.erase(it);
+            continue;
+        }
+        if (w.startDue) {
+            w.startDue = false;
+            w.doc = parse_html("<!doctype html>", w.url);
+            w.host = std::make_unique<ScriptHost>(*w.doc, w.url, w.client, ScriptHost::WorkerLink{&im, it->first, w.name});
+            ScriptSource src;
+            src.code = w.code;
+            src.url = w.url;
+            src.kind = w.module ? ScriptSource::Module : ScriptSource::Classic;
+            src.deferred = w.module;  // (modules run once the document is parsed, from the prelude's module loader)
+            w.host->runScripts({src});
+        }
+        if (w.host) {
+            // its message queue is enabled once its script has run (HTML 10.2.4 "run a worker"), a module graph too
+            while (!w.inbox.empty() && !w.closing && !w.terminated && !w.host->scriptsPending()) {
+                std::string data = std::move(w.inbox.front());
+                w.inbox.pop_front();
+                w.host->workerMessage(data);
+            }
+            w.host->pump();
+        }
+        ++it;
+    }
+    if (im.fromWorkers.empty() || !im.vm.isCallable(im.workerHooks)) return;
+    std::vector<Impl::FromWorker> got;
+    got.swap(im.fromWorkers);
+    Entry entry(im);
+    for (auto& f : got) {
+        Value args[3] = {Value::i32(f.id), Value::i32(f.kind), im.vm.strv(utf8to16(f.data))};
+        try {
+            im.vm.call(im.workerHooks, Value::undef(), args, 3);
+        } catch (JSThrow&) {
+            im.reportError();
+        }
+    }
+}
 JSFN(fullscreenSet) {  // __fullscreen(element or null): what the page shows alone, and whether the window covers the screen
     Impl& im = I(ci.vm);
     Node* el = toNode(ci.arg(0));
@@ -3250,6 +3419,8 @@ void ScriptHost::Impl::setup() {
         g.mark(slotCheckFn);
         g.mark(fullscreenHook);
         g.mark(fullscreenGoneFn);
+        g.mark(workerHooks);
+        g.mark(workerHook);
         for (Value t : slotTrees) g.mark(t);
         g.mark(pageScripts);
         g.mark(ceHook);
@@ -3606,6 +3777,23 @@ void ScriptHost::Impl::setup() {
     fullscreenGoneFn = V(vm.newNative(fullscreenGone, "fullscreenGone", 0));
     vm.defFn(G, "__fullscreen", fullscreenSet, 1);
     vm.defFn(G, "__fullscreenHook", fullscreenHookSet, 1);
+    {
+        JSObject* w = vm.newObject();
+        vm.defFn(w, "create", workersCreate, 1);
+        vm.defFn(w, "start", workersStart, 4);
+        vm.defFn(w, "post", workersPost, 2);
+        vm.defFn(w, "terminate", workersTerminate, 1);
+        vm.defFn(w, "hooks", workersHooks, 1);
+        vm.def(G, "__workers", V(w), PF_ALL);
+    }
+    if (workerParent) {
+        JSObject* w = vm.newObject();
+        vm.def(w, "name", vm.strv(utf8to16(workerName)), PF_ALL);
+        vm.defFn(w, "post", workerScopePost, 1);
+        vm.defFn(w, "close", workerScopeClose, 0);
+        vm.defFn(w, "hooks", workerScopeHooks, 1);
+        vm.def(G, "__workerScope", V(w), PF_ALL);
+    }
     for (const char* n : {"PerformanceObserver"}) {  // exists so that feature checks pass; it never reports anything
         JSObject* p = vm.newObject();
         for (const char* m : {"observe", "unobserve", "disconnect"}) vm.defFn(p, m, noopFn, 1);
@@ -3616,7 +3804,8 @@ void ScriptHost::Impl::setup() {
     // ---- window
     // window and top are [LegacyUnforgeable] readonly attributes (HTML 7.2.2): getters that cannot be replaced,
     // so `var top = ...` in a page script leaves them as they are. self, parent and frames are [Replaceable].
-    for (const char* n : {"window", "top"}) vm.defineAccessor(G, PropKey::of(vm.atom(n)), V(vm.newNative(windowSelfFn, n, 0)), Value::undef(), PF_E);
+    // [LegacyUnforgeable], so not configurable, except in a worker's host, which takes them away after its prelude
+    for (const char* n : {"window", "top"}) vm.defineAccessor(G, PropKey::of(vm.atom(n)), V(vm.newNative(windowSelfFn, n, 0)), Value::undef(), PF_E | (workerParent ? PF_C : 0));
     for (const char* n : {"self", "parent", "frames"}) vm.def(G, n, V(G), PF_W | PF_C | PF_E);
     {
         // event handler IDL attributes: GlobalEventHandlers on elements, the document and the window,
@@ -3839,6 +4028,24 @@ void ScriptHost::Impl::setup() {
 
 // ---------------------------------------------------------------------------- public interface
 ScriptHost::ScriptHost(Document& doc, const std::string& url, Client& client) : impl_(std::make_unique<Impl>(doc, url, client)) { impl_->setup(); }
+ScriptHost::ScriptHost(Document& doc, const std::string& url, Client& client, const WorkerLink& worker) : impl_(std::make_unique<Impl>(doc, url, client)) {
+    impl_->workerParent = worker.parent;
+    impl_->workerId = worker.id;
+    impl_->workerName = worker.name;
+    impl_->setup();
+}
+bool ScriptHost::scriptsPending() const { return impl_->loadPending; }
+void ScriptHost::workerMessage(const std::string& data) {
+    Impl& im = *impl_;
+    if (im.dead || !im.vm.isCallable(im.workerHook)) return;
+    Entry entry(im);
+    Value arg = im.vm.strv(utf8to16(data));
+    try {
+        im.vm.call(im.workerHook, Value::undef(), &arg, 1);
+    } catch (JSThrow&) {
+        im.reportError();
+    }
+}
 ScriptHost::~ScriptHost() {
     webgl_release(impl_->vm);
     canvas2d_release(impl_->vm);
@@ -4092,6 +4299,7 @@ void ScriptHost::pump() {
         for (auto& t : im.timers) next = std::min(next, t.due);
         im.client.wake(std::max(0.0, next - now_ms()));
     }
+    if (!im.dead && (!im.workers.empty() || !im.fromWorkers.empty())) runWorkers(im);
 }
 
 bool ScriptHost::eval(const std::wstring& source, std::wstring& out) {
