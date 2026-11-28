@@ -2932,6 +2932,16 @@ JSFN(createDocumentFragment) {
     Node* f = im.newElement("#document-fragment");
     return im.wrap(f);
 }
+// new Text(data), new Comment(data), new DocumentFragment() (DOM 4.11, 4.14, 4.7): nodes of this window's document
+JSFN(nodeCtor) {  // data: 0 Text, 1 Comment, 2 DocumentFragment
+    static const char* const names[] = {"Text", "Comment", "DocumentFragment"};
+    int kind = ci.callee->data.asInt();
+    if (!ci.isConstruct())
+        ci.vm.throwError(Err::TypeError, "Failed to construct '%s': Please use the 'new' operator, this DOM object constructor cannot be called as a function.", names[kind]);
+    Impl& im = I(ci.vm);
+    if (kind == 2) return im.wrap(im.newElement("#document-fragment"));
+    return im.wrap(im.newText(ci.argc > 0 && !ci.arg(0).isUndef() ? str8(ci.vm, ci.arg(0)) : std::string(), kind == 1 ? Node::T::Comment : Node::T::Text));
+}
 JSFN(docCollection) {  // data: 0 forms, 1 images, 2 links, 3 scripts
     static const char* tags[] = {"form", "img", "a", "script"};
     const char* tag = tags[ci.callee->data.asInt()];
@@ -3677,7 +3687,10 @@ void ScriptHost::Impl::setup() {
                  {"HTMLDocument", documentProto}, {"Text", textProto}, {"Comment", textProto}, {"CharacterData", textProto},
                  {"DocumentFragment", fragmentProto}, {"NodeList", nodeListProto}, {"HTMLCollection", nodeListProto}};
     for (auto& c : ctors) {
-        JSNative* made = makeCtor(vm, c.name, std::string(c.name) == "HTMLElement" ? htmlElementCtor : illegalCtor, 0, c.proto);
+        std::string n = c.name;
+        int nodeKind = n == "Text" ? 0 : n == "Comment" ? 1 : n == "DocumentFragment" ? 2 : -1;
+        JSNative* made = makeCtor(vm, c.name, n == "HTMLElement" ? htmlElementCtor : nodeKind >= 0 ? nodeCtor : illegalCtor, 0, c.proto);
+        if (nodeKind >= 0) made->data = Value::i32(nodeKind);
         if (std::string(c.name) != "Node") continue;
         for (int i = 0; i < 5; ++i) vm.def(made, consts[i], Value::i32(constVals[i]), 0);
         const char* positions[] = {"DOCUMENT_POSITION_DISCONNECTED", "DOCUMENT_POSITION_PRECEDING", "DOCUMENT_POSITION_FOLLOWING", "DOCUMENT_POSITION_CONTAINS", "DOCUMENT_POSITION_CONTAINED_BY"};

@@ -176,6 +176,13 @@
   eq('location', location.pathname.indexOf('dom.html') >= 0 && location.href === document.URL, true);
   eq('navigator', navigator.userAgent.indexOf('TinyBrowser') > 0, true);
   eq('atob/btoa', atob(btoa('hello')), 'hello');
+  var made = new DocumentFragment(), madeText = new Text('t'), madeComment = new Comment('c');
+  made.appendChild(madeText);
+  var ctorError = function (f) { try { f(); return 'none'; } catch (e) { return e.name; } };
+  eq('new DocumentFragment(), new Text(data), new Comment(data); Element and Node are not constructible',
+     [made.nodeType, made.textContent, madeText.nodeType, new Text().data, madeComment.nodeType, madeComment.data, madeText.ownerDocument === document,
+      ctorError(function () { Text('x'); }), ctorError(function () { new Element(); }), ctorError(function () { new Node(); })].join(),
+     '11,t,3,,8,c,true,TypeError,TypeError,TypeError');
   var ticks = 0;
   var iv = setInterval(function () { if (++ticks === 3) { clearInterval(iv); log('setInterval x3', true); } }, 10);
   setTimeout(function (a, b) { log('setTimeout args', a + b === 3); }, 20, 1, 2);
