@@ -10,6 +10,7 @@ add_executable(tinybrowser WIN32
   src/common.cpp
   src/url.cpp
   src/html.cpp
+  src/html_parser.cpp
   src/css.cpp
   src/anim.cpp
   src/svg.cpp

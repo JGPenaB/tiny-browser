@@ -1,0 +1,72 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>HTML parser test</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; margin: 16px; font-size: 13px; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="results"></div>
+<script>
+  // The HTML Standard's parser (13.2) through the fragment parsing algorithm (innerHTML, 13.4): each case is markup
+  // in a context element, and the tree it makes, serialized (13.3). The expectations are a reference browser's.
+  var cases = [
+    ['div', '<table><tr><td>a</td></tr></table>', '<table><tbody><tr><td>a</td></tr></tbody></table>'],
+    ['div', '<p><b>x<p>y</b>z', '<p><b>x</b></p><p><b>y</b>z</p>'],
+    ['div', '<table><b>fostered</b><tr><td>c</table>', '<b>fostered</b><table><tbody><tr><td>c</td></tr></tbody></table>'],
+    ['div', '<a href=x><div>block</div></a>', '<a href="x"><div>block</div></a>'],
+    ['div', '<b><i>x</b>y</i>', '<b><i>x</i></b><i>y</i>'],
+    ['div', '<ul><li>a<li>b</ul>', '<ul><li>a</li><li>b</li></ul>'],
+    ['div', '<dl><dt>a<dd>b<dt>c</dl>', '<dl><dt>a</dt><dd>b</dd><dt>c</dt></dl>'],
+    ['div', '<select><option>a<option>b</select>', '<select><option>a</option><option>b</option></select>'],
+    ['div', '<table><caption>c<td>x</table>', '<table><caption>c</caption><tbody><tr><td>x</td></tr></tbody></table>'],
+    ['div', '<svg><foreignObject><p>in</p></foreignObject><circle/></svg>', '<svg><foreignObject><p>in</p></foreignObject><circle></circle></svg>'],
+    ['div', '<math><mi>x</mi><mtext><b>b</b></mtext></math>', '<math><mi>x</mi><mtext><b>b</b></mtext></math>'],
+    ['div', '<p>a<table><tr><td>t</table>', '<p>a</p><table><tbody><tr><td>t</td></tr></tbody></table>'],
+    ['div', '<button><button>x</button>', '<button></button><button>x</button>'],
+    ['div', '<h1><h2>x</h2></h1>', '<h1></h1><h2>x</h2>'],
+    ['div', '&amp;&lt;&copy;&notin;&notit;&#x41;&#66;&#0;&#x80;', '&amp;&lt;©∉¬it;AB�€'],
+    ['div', '<textarea>\n x</textarea>', '<textarea> x</textarea>'],
+    ['div', '<pre>\n\nx</pre>', '<pre>\nx</pre>'],
+    ['div', '<div title="a&amp;b&copy=1 &copy;">t</div>', '<div title="a&amp;b&amp;copy=1 ©">t</div>'],
+    ['div', '<template><tr><td>x</td></tr></template>', '<template><tr><td>x</td></tr></template>'],
+    ['tr', '<td>a<td>b', '<td>a</td><td>b</td>'],
+    ['table', '<tr><td>x', '<tbody><tr><td>x</td></tr></tbody>'],
+    ['select', '<option>1<optgroup><option>2', '<option>1</option><optgroup><option>2</option></optgroup>'],
+    ['div', '<!--a--><!----><!-->x', '<!--a--><!----><!---->x'],
+    ['div', '<form><form>x</form>', '<form>x</form>'],
+    ['div', '<nobr>a<nobr>b', '<nobr>a</nobr><nobr>b</nobr>'],
+    ['div', '<font color=red><p>x</font>y', '<font color="red"></font><p><font color="red">x</font>y</p>'],
+    ['div', '<table><input type=hidden><input></table>', '<input><table><input type="hidden"></table>'],
+    ['div', '<a><a>x</a></a>', '<a></a><a>x</a>'],
+    ['div', '<frameset><frame></frameset>x', 'x'],
+    ['div', '<iframe><b>x</b></iframe>', '<iframe><b>x</b></iframe>'],
+    ['div', '<scr' + 'ipt><!--<scr' + 'ipt></scr' + 'ipt>--></scr' + 'ipt>', '<scr' + 'ipt><!--<scr' + 'ipt></scr' + 'ipt>--></scr' + 'ipt>'],
+    ['div', '<image src=x>', '<img src="x">'],
+    ['div', '<p>a<div>b</div>c', '<p>a</p><div>b</div>c'],
+    ['div', '<span><div>block in inline</div></span>', '<span><div>block in inline</div></span>']
+  ];
+  var pass = 0, fail = 0, results = document.getElementById('results'), got = [];
+  cases.forEach(function (c) {
+    var ctx = document.createElement(c[0]);
+    if (c[0] === 'tr') document.createElement('tbody').appendChild(ctx);
+    ctx.innerHTML = c[1];
+    var out = ctx.innerHTML;
+    got.push(out);
+    var ok = out === c[2];
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + c[0] + ': ' + JSON.stringify(c[1]) + (ok ? '' : '\n   got  ' + JSON.stringify(out) + '\n   want ' + JSON.stringify(c[2]));
+    results.appendChild(row);
+    console.log(row.textContent);
+  });
+  window.__got = got;
+  document.title = 'HTML parser test: ' + pass + ' passed, ' + fail + ' failed';
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script>
+</body>
+</html>

@@ -299,8 +299,8 @@ struct ScriptHost::Impl {
         h->hostKind = HK_Node;
         h->ptr = n;
         if (n->type == Node::T::Element) {
-            auto tp = tagProtos.find(n->name);
-            h->proto = tp != tagProtos.end() ? tp->second : n->isShadowRoot() ? shadowProto : isFragment(n) ? fragmentProto : htmlProto;
+            auto tp = tagProtos.find(n->ns == 1 ? std::string("svg") : n->name);  // SVG elements are SVGElements, MathML ones Elements
+            h->proto = n->ns == 2 ? elementProto : tp != tagProtos.end() ? tp->second : n->isShadowRoot() ? shadowProto : isFragment(n) ? fragmentProto : htmlProto;
         } else
             h->proto = n->type == Node::T::Document ? documentProto : n->type == Node::T::Comment ? commentProto : textProto;
         wrappers[n] = h;
@@ -782,44 +782,27 @@ struct ScriptHost::Impl {
         } else
             out[5] = vm.strv(utf8to16(bytes_to_utf8(r.body, r.contentType)));
     }
+    // innerHTML's setter (HTML 8.4.1): the HTML fragment parsing algorithm with the element as its context
     void setInner(Node* el, const std::string& html) {
-        std::string pre = "<!doctype html><body>";
-        std::vector<const char*> path;
-        if (el->name == "tr") pre += "<table><tbody><tr>", path = {"table", "tbody", "tr"};
-        else if (el->name == "tbody" || el->name == "thead" || el->name == "tfoot") pre += "<table><tbody>", path = {"table", "tbody"};
-        else if (el->name == "table") pre += "<table>", path = {"table"};
-        else if (el->name == "select") pre += "<select>", path = {"select"};
-        else if (el->name == "ul" || el->name == "ol") pre += "<ul>", path = {"ul"};
-        std::unique_ptr<Document> d = parse_html(pre + html, doc.url);
+        std::vector<std::unique_ptr<Node>> made = parse_fragment(html, el->isShadowRoot() && el->parent ? el->parent : el, doc.quirks);
         bool inert = el->content != nullptr;
         if (inert) el = el->content.get();  // a template: the markup becomes its contents, which belong to no page
-        Node* ctx = d->body;
-        for (const char* name : path) {
-            Node* next = nullptr;
-            if (ctx)
-                for (auto& k : ctx->kids)
-                    if (k->is(name)) {
-                        next = k.get();
-                        break;
-                    }
-            ctx = next;
-        }
         // elements made from markup are upgraded once the operation is over, wherever they end up: they are noted
         // as they are made, before anything is taken out (HTML 13.2.6.1, an element for a token of a fragment)
-        if (ctx && ceHook.isObject() && !inert)
-            eachElementOf(ctx, [&](Node* e) {
-                if (maybeCustom(e)) enqueueReaction({e, 3});
-            });
-        clearChildren(el);
-        if (ctx) {
-            for (auto& k : ctx->kids) {
-                k->parent = el;
-                std::vector<Node*> inert;  // scripts that arrive through innerHTML never run
-                collectScripts(k.get(), inert);
-                for (Node* sc : inert) startedScripts.insert(sc);
-                el->kids.push_back(std::move(k));
+        if (ceHook.isObject() && !inert)
+            for (auto& k : made) {
+                if (k->type == Node::T::Element && maybeCustom(k.get())) enqueueReaction({k.get(), 3});
+                eachElementOf(k.get(), [&](Node* e) {
+                    if (maybeCustom(e)) enqueueReaction({e, 3});
+                });
             }
-            ctx->kids.clear();
+        clearChildren(el);
+        for (auto& k : made) {
+            k->parent = el;
+            std::vector<Node*> inert;  // scripts that arrive through innerHTML never run
+            collectScripts(k.get(), inert);
+            for (Node* sc : inert) startedScripts.insert(sc);
+            el->kids.push_back(std::move(k));
         }
         reindex(el);
         changed();
@@ -1359,15 +1342,21 @@ Node* edgeChild(const Node* n, bool last, bool elementsOnly) {
     return nullptr;
 }
 
-bool isVoid(const std::string& n) {
-    static const char* v[] = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"};
+bool isVoid(const std::string& n) {  // the void elements of serialization (HTML 13.3)
+    static const char* v[] = {"area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen",
+                              "link", "meta", "param", "source", "track", "wbr"};
     for (const char* s : v)
         if (n == s) return true;
     return false;
 }
+// Escaping a string (HTML 13.3): &, no-break space, < and >, and " in attribute values
 void escapeInto(const std::string& s, std::string& out, bool attr) {
-    for (char c : s) {
-        if (c == '&') out += "&amp;";
+    for (size_t i = 0; i < s.size(); ++i) {
+        char c = s[i];
+        if (c == '\xC2' && i + 1 < s.size() && s[i + 1] == '\xA0') {
+            out += "&nbsp;";
+            ++i;
+        } else if (c == '&') out += "&amp;";
         else if (c == '<') out += "&lt;";
         else if (c == '>') out += "&gt;";
         else if (c == '"' && attr) out += "&quot;";
@@ -1376,9 +1365,13 @@ void escapeInto(const std::string& s, std::string& out, bool attr) {
 }
 void serialize(const Node* n, std::string& out) {
     switch (n->type) {
-        case Node::T::Text:
-            if (n->parent && (n->parent->name == "script" || n->parent->name == "style")) out += n->text;
-            else escapeInto(n->text, out, false);
+        case Node::T::Text:  // the text of these elements is written as it is; scripting is enabled here
+            if (n->parent && n->parent->ns == 0 &&
+                (n->parent->name == "style" || n->parent->name == "script" || n->parent->name == "xmp" || n->parent->name == "iframe" ||
+                 n->parent->name == "noembed" || n->parent->name == "noframes" || n->parent->name == "plaintext" || n->parent->name == "noscript"))
+                out += n->text;
+            else
+                escapeInto(n->text, out, false);
             break;
         case Node::T::Comment: out += "<!--" + n->text + "-->"; break;
         case Node::T::Document:
@@ -1386,18 +1379,19 @@ void serialize(const Node* n, std::string& out) {
             break;
         case Node::T::Element: {
             bool frag = Impl::isFragment(n);
+            std::string name(foreign_element_name(n->ns, n->name));
             if (!frag) {
-                out += "<" + n->name;
+                out += "<" + name;
                 for (auto& a : n->attrs) {
-                    out += " " + a.first + "=\"";
+                    out += " " + std::string(foreign_attribute_name(n->ns, a.first)) + "=\"";
                     escapeInto(a.second, out, true);
                     out += "\"";
                 }
                 out += ">";
-                if (isVoid(n->name)) return;
+                if (n->ns == 0 && isVoid(n->name)) return;
             }
             for (auto& k : (n->content ? n->content.get() : n)->kids) serialize(k.get(), out);  // a template: its contents
-            if (!frag) out += "</" + n->name + ">";
+            if (!frag) out += "</" + name + ">";
         }
     }
 }
@@ -1419,7 +1413,7 @@ JSFN(nodeName) {
         case Node::T::Document: return ci.vm.strv("#document");
         case Node::T::Text: return ci.vm.strv("#text");
         case Node::T::Comment: return ci.vm.strv("#comment");
-        default: return val8(ci.vm, Impl::isFragment(n) ? n->name : upper(n->name));
+        default: return val8(ci.vm, Impl::isFragment(n) ? n->name : n->ns ? std::string(foreign_element_name(n->ns, n->name)) : upper(n->name));
     }
 }
 JSFN(nodeValueGet) {
@@ -1772,8 +1766,19 @@ JSFN(nodeListItem) {
 }
 
 // ---------------------------------------------------------------------------- Element
-JSFN(tagName) { return val8(ci.vm, upper(thisElem(ci)->name)); }
-JSFN(localName) { return val8(ci.vm, thisElem(ci)->name); }
+// An HTML element's tag name is upper case; an SVG or MathML element's is its name as the DOM spells it (DOM 4.9)
+JSFN(tagName) {
+    Node* e = thisElem(ci);
+    return val8(ci.vm, e->ns ? std::string(foreign_element_name(e->ns, e->name)) : upper(e->name));
+}
+JSFN(localName) {
+    Node* e = thisElem(ci);
+    return val8(ci.vm, std::string(foreign_element_name(e->ns, e->name)));
+}
+JSFN(namespaceURIGet) {
+    static const char* const uris[] = {"http://www.w3.org/1999/xhtml", "http://www.w3.org/2000/svg", "http://www.w3.org/1998/Math/MathML"};
+    return ci.vm.strv(uris[std::min<uint8_t>(thisElem(ci)->ns, 2)]);
+}
 JSFN(getAttribute) {
     const std::string* v = thisElem(ci)->attr(lower(str8(ci.vm, ci.arg(0))));
     return v ? val8(ci.vm, *v) : Value::null();
@@ -3017,9 +3022,22 @@ JSFN(docActiveElement) {
     return im.wrap(f ? f : im.doc.body);
 }
 JSFN(docDomain) { return val8(ci.vm, Url::parse(I(ci.vm).url).host); }
-JSFN(createElement) {
+JSFN(createElement) {  // data 1: createElementNS(namespace, qualifiedName), whose namespace picks the element's
     Impl& im = I(ci.vm);
-    return im.wrap(im.newElement(str8(ci.vm, ci.arg(ci.callee->data.asInt()))));  // createElementNS passes the name second
+    bool ns = ci.callee->data.asInt() == 1;
+    std::string name = str8(ci.vm, ci.arg(ns ? 1 : 0));
+    uint8_t space = 0;
+    if (ns) {
+        std::string uri = ci.arg(0).isNullish() ? std::string() : str8(ci.vm, ci.arg(0));
+        if (uri == "http://www.w3.org/2000/svg") space = 1;
+        else if (uri == "http://www.w3.org/1998/Math/MathML") space = 2;
+        size_t colon = name.find(':');
+        if (colon != std::string::npos) name = name.substr(colon + 1);  // the prefix is not kept
+    }
+    Node* e = im.newElement(name);
+    e->ns = space;
+    if (space && e->content) e->content.reset();  // only an HTML template has contents
+    return im.wrap(e);
 }
 JSFN(createTextNode) {
     Impl& im = I(ci.vm);
@@ -3628,6 +3646,7 @@ void ScriptHost::Impl::setup() {
     elementProto = vm.newObject(nodeProto);
     getter(elementProto, "tagName", tagName);
     getter(elementProto, "localName", localName);
+    getter(elementProto, "namespaceURI", namespaceURIGet);
     method(elementProto, "getAttribute", getAttribute, 1);
     method(elementProto, "setAttribute", ce<setAttribute>, 2);
     method(elementProto, "removeAttribute", ce<removeAttribute>, 1);

@@ -26,6 +26,8 @@ int runJsBatch(const std::wstring& listPath, const std::wstring& outPath);
 //                   [--do "click:x,y;type:text;key:enter"] [--vault test-vault.dat] [--rows address,menu,tabs]
 namespace tb {
 int make_test_video(const std::wstring& path, bool fragmented);  // testmedia.cpp
+int run_html5lib_tree_batch(const std::wstring& in, const std::wstring& out);   // html_parser.cpp
+int run_html5lib_token_batch(const std::wstring& in, const std::wstring& out);  // html_parser.cpp
 }
 
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
@@ -40,6 +42,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
     if (args.size() >= 2 && args[0] == L"--js") return tb::js::runJsFile(args[1], args.size() > 2 ? args[2] : L"");
     if (args.size() >= 3 && args[0] == L"--js-batch") return tb::js::runJsBatch(args[1], args[2]);
     if (!args.empty() && args[0] == L"--selftest") return tb::run_selftest(args.size() > 1 ? args[1] : L"selftest.txt");
+    if (args.size() >= 3 && args[0] == L"--html5lib-tree") return tb::run_html5lib_tree_batch(args[1], args[2]);
+    if (args.size() >= 3 && args[0] == L"--html5lib-tokens") return tb::run_html5lib_token_batch(args[1], args[2]);
     if (args.size() >= 2 && args[0] == L"--make-test-video") return tb::make_test_video(args[1], args.size() > 2 && args[2] == L"--fragmented");
     if (args.size() >= 3 && args[0] == L"--screenshot") {
         int w = 1280, h = 860, devTab = 0;

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "common.h"
 
 namespace tb {
@@ -36,6 +36,7 @@ struct Node {
     // the range and holds the offset within it; scripts and the mouse wheel change the offset.
     float scrollTop = 0, scrollRange = 0;
     uint8_t ceState = 0;  // custom element state (HTML 4.13.3): 0 not custom, or not yet; 1 custom; 2 its constructor failed
+    uint8_t ns = 0;       // the element's namespace: 0 HTML, 1 SVG, 2 MathML (its name stays in lower case)
 
     Node();
     ~Node();
@@ -56,6 +57,10 @@ struct Document {
     Node* head = nullptr;
     Node* body = nullptr;
     size_t nodeCount = 0;
+    // The DOCTYPE the parser met (HTML 13.2.6.4.1), and how many children the document had before it
+    bool hasDoctype = false;
+    std::string doctypeName, doctypePublic, doctypeSystem;
+    size_t doctypeIndex = 0;
     bool quirks = false;  // no doctype: legacy rendering quirks apply
     Node* fullscreen = nullptr;  // the fullscreen element (WHATWG Fullscreen): the page shows it alone
 };

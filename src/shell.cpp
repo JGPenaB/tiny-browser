@@ -103,7 +103,9 @@ static const Sheet& ua_sheet() {
     static Sheet s = parse_sheet(kUACss);
     return s;
 }
-static const Sheet& scripting_sheet() {  // applied to pages whose scripts run
+// Scripting is enabled in every browsing context here (HTML 8.1.3.1), whether or not the page has scripts: the parser
+// reads <noscript> as raw text, and the element is not rendered
+static const Sheet& scripting_sheet() {
     static Sheet s = parse_sheet("noscript{display:none!important}");
     return s;
 }
@@ -1011,7 +1013,7 @@ public:
         return false;
     }
     void startScripts(Tab& t, const std::vector<ScriptSource>& scripts) {
-        if (!t.page || !t.page->doc || (scripts.empty() && !hasHandlerAttributes(t.page->doc->root.get()))) return;
+        if (!t.page || !t.page->doc || (scripts.empty() && !hasHandlerAttributes(t.page->doc->root.get()) && !getenv("TB_INJECT_JS"))) return;
         Page& p = *t.page;
         p.sclient = std::make_unique<PageClient>(*this, t);
         p.script = std::make_unique<ScriptHost>(*p.doc, p.url, *p.sclient);
@@ -1523,7 +1525,7 @@ public:
         }
         // a link that has left the document asks again when it comes back
         for (auto it = p.linkSheetUrl.begin(); it != p.linkSheetUrl.end();) it = linksNow.count(it->first) ? std::next(it) : p.linkSheetUrl.erase(it);
-        if (p.script) se.add(&scripting_sheet(), true);
+        se.add(&scripting_sheet(), true);
         if (p.script)
             for (auto& [scope, css] : p.script->adoptedStyles()) addSheet(sheetFromText(p, css), scope, {}, nullptr, 0);
         ts.setWebFamilies(&p.webFamilies, ((uint64_t)p.fontScope << 32) | (uint32_t)p.webFontsLoaded);

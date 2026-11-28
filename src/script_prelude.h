@@ -1189,7 +1189,6 @@ E.hasAttributeNS = function (ns, n) { return this.hasAttribute(n); };
 E.getAttributeNode = function (n) { var v = this.getAttribute(n); return v === null ? null : { name: n, value: v, specified: true, ownerElement: this }; };
 E.getElementsByTagNameNS = function (ns, n) { return this.getElementsByTagName(n); };
 E.scrollIntoViewIfNeeded = E.scrollIntoView;
-Object.defineProperty(E, 'namespaceURI', { get: function () { return 'http://www.w3.org/1999/xhtml'; }, configurable: true });
 Object.defineProperty(E, 'prefix', { get: function () { return null; }, configurable: true });
 Node.prototype.isSameNode = function (o) { return this === o; };
 Node.prototype.isEqualNode = function (o) { return !!o && (this === o || (this.nodeType === o.nodeType && (this.nodeType === 1 ? this.outerHTML === o.outerHTML : this.nodeValue === o.nodeValue))); };

@@ -5,7 +5,7 @@ JavaScript engine. The only dependencies are Windows system APIs:
 
 | Concern | Implementation |
 |---|---|
-| HTML | Own tokenizer + tree builder (`src/html.cpp`) |
+| HTML | The HTML Standard's parser: tokenizer state machine, tree construction with every insertion mode, the adoption agency, foster parenting, foreign content, the fragment algorithm for `innerHTML`, the full named character reference table (`src/html_parser.cpp`); tree helpers in `src/html.cpp` |
 | CSS | Own parser, selectors, specificity, cascade, inheritance, media queries, custom properties (`src/css.cpp`) |
 | Layout | Own block / inline / table / flexbox layout, inline-block, absolute / relative / fixed positioning, overflow clipping, boxes that scroll, CSS transforms (`src/layout_engine.cpp`) |
 | SVG | Inline SVG: paths, basic shapes, groups, `use` and symbols, transforms, fill and stroke, viewBox fitting, drawn as Direct2D geometry (`src/svg.cpp`) |
@@ -58,7 +58,7 @@ the page's scripts spent the time: 1 ms samples of the script position, and the 
 A script stopped for running too long leaves its stack in the console.
 
 The page tests are in `tests/pages/`. Each prints `PASS` and `FAIL` lines and a `SUMMARY` into `<out.png>.txt`.
-`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html`, `video.html`, `fullscreen.html`, `handlers.html` and `pointer.html` (`--do "move:200,262;click:200,262;move:600,262"`) are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
+`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html`, `video.html`, `fullscreen.html`, `handlers.html`, `parser.html` and `pointer.html` (`--do "move:200,262;click:200,262;move:600,262"`) are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
 come from the test server (`http://localhost:8765/pages/...`), as do `navigation.html` (the Navigation API),
 `indexeddb.html` (`--do "wait:1500"`) and `workers.html` (`--do "wait:3000"`). `layout.html` also wants
 `--do "wheel:300,300,-120;click:300,300;click:300,122;click:620,124"`: the wheel must log `WHEEL 100 of 100`, the
@@ -242,6 +242,13 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    parallax), save as PDF.
 
 ## Conformance
+
+`python tests/run_html5lib.py <html5lib-tests checkout>` runs the html5lib parser tests against `src/html_parser.cpp`
+(their tree-construction tests moved to web-platform-tests in 2026; check out commit 9329e64 of html5lib-tests for
+them, as the script's header says). 2026-11-28: all 1,792 tree-construction cases pass, and 7,014 of 7,042 tokenizer
+cases: the 28 left are processing instructions (`<?target data?>`), which the standard added in 2026 and this parser
+still reads as comments. `tests/pages/parser.html` checks `innerHTML` against a reference browser.
+`python tools/gen_entities.py entities.json` writes `src/html_entities.inc` from the standard's entity table.
 
 `python tests/run_test262.py [path filter ...] [--jobs N] [--save name]` runs the ECMAScript conformance suite (test262,
 cloned into the git-ignored `third_party/test262`; the script's header has the command) and writes the failures to
