@@ -1,0 +1,136 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Video test</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; margin: 16px; font-size: 14px; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+  video { width: 240px; height: 180px; background: #333; margin-right: 8px; }
+</style>
+</head>
+<body>
+<p>Media elements and Media Source Extensions. Needs the clips that
+<code>tinybrowser.exe --make-test-video tests/pages/media/clip.mp4</code> and
+<code>... media/clip-frag.mp4 --fragmented</code> write (red for a second, then blue, with a tone). By eye: both videos
+show a frame, the first one blue near its end, the second one red at its start.</p>
+<video id="plain"></video><video id="mse"></video><video id="mse2"></video>
+<div id="results"></div>
+<script>
+  var pass = 0, fail = 0;
+  var results = document.getElementById('results');
+  function log(name, ok, detail) {
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' (' + detail + ')' : '');
+    results.appendChild(row);
+    console.log(row.textContent);
+  }
+  function eq(name, actual, expected) { log(name, actual === expected, actual === expected ? '' : 'got ' + JSON.stringify(actual) + ', want ' + JSON.stringify(expected)); }
+  function once(target, type) { return new Promise(function (r) { target.addEventListener(type, r, { once: true }); }); }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function timeout(p, ms, what) { return Promise.race([p, wait(ms).then(function () { throw new Error('timed out waiting for ' + what); })]); }
+  var avc = 'video/mp4; codecs="avc1.42E01E, mp4a.40.2"';
+
+  var v = document.getElementById('plain');
+  eq('canPlayType', [v.canPlayType(avc), v.canPlayType('audio/x-nonsense')].join('|'), 'probably|');
+  eq('MediaSource.isTypeSupported', [MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"'), MediaSource.isTypeSupported('video/x-nonsense')].join(), 'true,false');
+  eq('a media element with nothing to play', [v.paused, v.readyState, isNaN(v.duration), v.currentSrc, v.error].join(), 'true,0,true,,');
+
+  var seen = [];
+  ['loadstart', 'durationchange', 'loadedmetadata', 'loadeddata', 'canplay', 'play', 'playing', 'pause', 'seeking', 'seeked', 'ended'].forEach(function (t) {
+    v.addEventListener(t, function () { if (seen.indexOf(t) < 0) seen.push(t); });
+  });
+  v.muted = true;
+  v.src = 'media/clip.mp4';
+  timeout(once(v, 'loadedmetadata'), 8000, 'loadedmetadata').then(function () {
+    eq('metadata: duration and size', [Math.round(v.duration * 10) / 10, v.videoWidth, v.videoHeight, /clip\.mp4$/.test(v.currentSrc)].join(), '2,320,240,true');
+    return timeout(v.play(), 8000, 'play()');
+  }).then(function () {
+    return wait(700);
+  }).then(function () {
+    var t = v.currentTime;
+    log('playing moves currentTime on', t > 0.3 && t < 1.5, 'currentTime ' + t);
+    v.pause();
+    v.currentTime = 1.8;
+    return timeout(once(v, 'seeked'), 8000, 'seeked');
+  }).then(function () {
+    log('seeking', Math.abs(v.currentTime - 1.8) < 0.15, 'currentTime ' + v.currentTime);
+    var ended = once(v, 'ended');
+    v.play();
+    return timeout(ended, 8000, 'ended');
+  }).then(function () {
+    eq('the events, in order', seen.join(), 'loadstart,durationchange,loadedmetadata,loadeddata,canplay,play,playing,pause,seeking,seeked,ended');
+    eq('at the end', [v.ended, v.paused].join(), 'true,true');
+  }).catch(function (e) { log('progressive playback', false, String(e)); }).then(mseTest);
+
+  function mseTest() {
+    var m = document.getElementById('mse'), ms = new MediaSource(), sb;
+    eq('a MediaSource before it is attached', [ms.readyState, ms.sourceBuffers.length].join(), 'closed,0');
+    m.muted = true;
+    m.src = URL.createObjectURL(ms);
+    return timeout(once(ms, 'sourceopen'), 8000, 'sourceopen').then(function () {
+      sb = ms.addSourceBuffer(avc);
+      var bad = '';
+      try { ms.addSourceBuffer('video/x-nonsense'); } catch (e) { bad = e.name; }
+      eq('sourceopen, a SourceBuffer, and a type that is not supported', [ms.readyState, ms.sourceBuffers.length, sb instanceof SourceBuffer, bad].join(), 'open,1,true,NotSupportedError');
+      return fetch('media/clip-frag.mp4');
+    }).then(function (r) { return r.arrayBuffer(); }).then(function (bytes) {
+      var ended = once(sb, 'updateend');
+      sb.appendBuffer(bytes);
+      var busy = sb.updating, t = '';
+      try { sb.appendBuffer(bytes); } catch (e) { t = e.name; }
+      eq('appendBuffer makes it busy until updateend', [busy, t].join(), 'true,InvalidStateError');
+      return timeout(ended, 8000, 'updateend');
+    }).then(function () {
+      eq('what was appended is buffered', [sb.buffered.length, Math.round(sb.buffered.end(0) * 10) / 10].join(), '1,2');
+      eq('the element buffered and seekable', [m.buffered.length, Math.round(m.buffered.end(0) * 10) / 10, m.seekable.length].join(), '1,2,1');
+      ms.endOfStream();
+      eq('endOfStream: ended, and the duration is what is buffered', [ms.readyState, Math.round(ms.duration * 10) / 10].join(), 'ended,2');
+      return timeout(m.play(), 8000, 'MSE play()');
+    }).then(function () { return wait(500); }).then(function () {
+      log('a MediaSource plays', m.currentTime > 0.1, 'currentTime ' + m.currentTime);
+      m.pause();
+      m.currentTime = 1.5;
+      return timeout(once(m, 'seeked'), 8000, 'MSE seeked');
+    }).then(function () {
+      log('seeking in a MediaSource', Math.abs(m.currentTime - 1.5) < 0.15, 'currentTime ' + m.currentTime);
+    }).catch(function (e) { log('Media Source Extensions', false, String(e)); }).then(mseEdits);
+  }
+
+  // timestampOffset, remove() and the append error algorithm, on a second MediaSource
+  function mseEdits() {
+    var m = document.getElementById('mse2'), ms = new MediaSource(), sb, bytes;
+    m.src = URL.createObjectURL(ms);
+    return timeout(once(ms, 'sourceopen'), 8000, 'second sourceopen').then(function () {
+      sb = ms.addSourceBuffer(avc);
+      return fetch('media/clip-frag.mp4');
+    }).then(function (r) { return r.arrayBuffer(); }).then(function (b) {
+      bytes = b;
+      sb.timestampOffset = 10;
+      sb.appendBuffer(bytes);
+      return timeout(once(sb, 'updateend'), 8000, 'updateend');
+    }).then(function () {
+      eq('timestampOffset moves what is appended', [sb.buffered.length, Math.round(sb.buffered.start(0)), Math.round(sb.buffered.end(0))].join(), '1,10,12');
+      eq('the duration grows to what is buffered', Math.round(ms.duration), 12);
+      sb.remove(11, 13);
+      return timeout(once(sb, 'updateend'), 8000, 'remove updateend');
+    }).then(function () {
+      eq('remove() takes out what it covers', [sb.buffered.length, Math.round(sb.buffered.start(0)), Math.round(sb.buffered.end(0))].join(), '1,10,11');
+      var events = [];
+      ['error', 'updateend'].forEach(function (t) { sb.addEventListener(t, function () { events.push(t); }); });
+      sb.appendBuffer(new Uint8Array([0, 0, 0, 4, 1, 2, 3, 4]));
+      return timeout(once(sb, 'updateend'), 8000, 'error updateend').then(function () {
+        return wait(50);
+      }).then(function () {
+        eq('bytes that are not a byte stream: error, updateend, and the MediaSource ends', [events.join(), sb.updating, ms.readyState].join(), 'error,updateend,false,ended');
+      });
+    }).catch(function (e) { log('timestampOffset, remove and errors', false, String(e)); }).then(function () {
+      document.title = 'Video test: ' + pass + ' passed, ' + fail + ' failed';
+      console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+    });
+  }
+</script>
+</body>
+</html>

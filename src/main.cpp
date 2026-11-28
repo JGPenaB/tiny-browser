@@ -24,6 +24,10 @@ int runJsBatch(const std::wstring& listPath, const std::wstring& outPath);
 //   tinybrowser.exe --js <script.js> [output.txt]
 //   tinybrowser.exe --screenshot <url> <out.png> [--size WxH] [--devtools [elements|network|perf]] [--scroll N]
 //                   [--do "click:x,y;type:text;key:enter"] [--vault test-vault.dat]
+namespace tb {
+int make_test_video(const std::wstring& path, bool fragmented);  // testmedia.cpp
+}
+
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -36,6 +40,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
     if (args.size() >= 2 && args[0] == L"--js") return tb::js::runJsFile(args[1], args.size() > 2 ? args[2] : L"");
     if (args.size() >= 3 && args[0] == L"--js-batch") return tb::js::runJsBatch(args[1], args[2]);
     if (!args.empty() && args[0] == L"--selftest") return tb::run_selftest(args.size() > 1 ? args[1] : L"selftest.txt");
+    if (args.size() >= 2 && args[0] == L"--make-test-video") return tb::make_test_video(args[1], args.size() > 2 && args[2] == L"--fragmented");
     if (args.size() >= 3 && args[0] == L"--screenshot") {
         int w = 1280, h = 860, devTab = 0;
         bool dev = false;

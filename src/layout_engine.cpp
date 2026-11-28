@@ -782,9 +782,17 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
         b.items.push_back(std::move(it));
         return;
     }
-    if (nm == "canvas") {
-        // A replaced element whose natural size is its bitmap's (HTML 4.12.5), with what a context drew as its picture
-        float nw = (float)canvas_dimension(n, false), nh = (float)canvas_dimension(n, true);
+    if (nm == "canvas" || nm == "video") {
+        // A replaced element whose natural size is its bitmap's (HTML 4.12.5), with what a context drew as its
+        // picture; a video's is its current frame, 300 by 150 before it has one (HTML 15.4.12)
+        float nw = nm == "canvas" ? (float)canvas_dimension(n, false) : 300, nh = nm == "canvas" ? (float)canvas_dimension(n, true) : 150;
+        if (nm == "video" && c.in.imgNode && c.in.images) {
+            auto f = c.in.imgNode->find(n);
+            if (f != c.in.imgNode->end() && f->second < (int)c.in.images->size() && (*c.in.images)[f->second].w > 0) {
+                nw = (float)(*c.in.images)[f->second].w;
+                nh = (float)(*c.in.images)[f->second].h;
+            }
+        }
         replacedEdges(s, it.edge);
         float eH = it.edge[1] + it.edge[3], eV = it.edge[0] + it.edge[2];
         float w = replacedSize(s, s->width, eH), h = replacedSize(s, s->height, eV);
@@ -807,7 +815,7 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
         b.items.push_back(std::move(it));
         return;
     }
-    if (nm == "video" || nm == "iframe" || nm == "object" || nm == "embed" || nm == "audio") {
+    if (nm == "iframe" || nm == "object" || nm == "embed" || nm == "audio") {
         if (s->width.u == Len::Px && s->height.u == Len::Px) {
             it.k = Item::Image;
             it.w = s->width.v;

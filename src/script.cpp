@@ -17,6 +17,7 @@
 #include "anim.h"
 #include "script_prelude.h"
 #include "url.h"
+#include "media.h"
 #include "profiler.h"
 #include "webgl.h"
 
@@ -968,10 +969,13 @@ struct ScriptHost::Impl {
     void setup();
 
     // What the WebGL contexts ask of the page (webgl.h)
-    struct Canvases : CanvasHost {
+    struct Canvases : CanvasHost, MediaHost {
         Impl& im;
         explicit Canvases(Impl& i) : im(i) {}
         Node* nodeOf(Value v) override;
+        void mediaFrame(Node* video, int w, int h, std::vector<uint8_t>&& bgra) override { im.client.canvasPainted(video, w, h, std::move(bgra)); }
+        void wakeSoon(double ms) override { im.client.wake(ms); }
+        std::function<void()> threadWake() override { return im.client.threadWake(); }
         Value wrapNode(Node* n) override { return im.wrap(n); }
         int imagePixels(Node* source, int& w, int& h, std::vector<uint8_t>& rgba) override {
             if (source->name == "canvas") {
@@ -3725,6 +3729,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__domException", domExceptionSet, 1);
     webgl_install(vm, G, canvases);
     canvas2d_install(vm, G, canvases);
+    media_install(vm, G, canvases);
     try {
         vm.eval(utf8to16(kScriptPrelude), "browser:prelude");
         cloneFn = vm.get(V(G), "structuredClone");
@@ -3740,6 +3745,7 @@ ScriptHost::ScriptHost(Document& doc, const std::string& url, Client& client) : 
 ScriptHost::~ScriptHost() {
     webgl_release(impl_->vm);
     canvas2d_release(impl_->vm);
+    media_release(impl_->vm);
     std::lock_guard<std::mutex> lk(impl_->net->mu);
     impl_->net->alive = false;  // results still on their way are dropped
 }
@@ -3927,6 +3933,10 @@ void ScriptHost::pump() {
     Impl& im = *impl_;
     if (im.dead || im.depth) return;
     drainNet(im);
+    {
+        Entry entry(im);
+        media_pump(im.vm);  // what the media players reported, and new video frames
+    }
     if (im.loadDue) fireLoadEvents();
     else if (im.windowLoadDue && !im.client.loadBlocked()) {
         im.windowLoadDue = false;

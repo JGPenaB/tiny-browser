@@ -31,6 +31,7 @@ sites.tsv
 *.pfx
 
 # Test and screenshot artifacts
+tests/pages/media/
 *.png
 *.png.txt
 selftest.txt

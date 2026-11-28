@@ -17,6 +17,9 @@ add_executable(tinybrowser WIN32
   src/webgl.cpp
   src/canvas2d.cpp
   src/profiler.cpp
+  src/media.cpp
+  src/mse.cpp
+  src/testmedia.cpp
   src/layout_engine.cpp
   src/render.cpp
   src/http.cpp

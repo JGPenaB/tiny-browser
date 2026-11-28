@@ -37,6 +37,7 @@ html,address,blockquote,body,dd,div,dl,dt,fieldset,form,frame,frameset,h1,h2,h3,
 article,aside,footer,header,hgroup,main,nav,section,figure,figcaption,details,summary,legend,search,dialog,optgroup,address,listing,xmp,plaintext{display:block}
 head,script,style,title,meta,link,template,base,datalist,param,noembed,area,map,source,track,option,math,col,colgroup{display:none}
 dialog:not([open]),audio:not([controls]),input[type=hidden]{display:none}
+video{object-fit:contain}
 li{display:list-item}
 table{display:table}
 thead,tbody,tfoot{display:table-row-group}
@@ -3492,8 +3493,15 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
             int delta = 0;
             swscanf_s(arg.c_str(), L"%f,%f,%d", &x, &y, &delta);
             app.onWheel(x, y, delta);
-        } else if (op == L"wait") {
-            Sleep((DWORD)_wtoi(arg.c_str()));
+        } else if (op == L"wait") {  // time passes as in a window: timers, loads and media players are served meanwhile
+            double end = now_ms() + _wtoi(arg.c_str());
+            while (now_ms() < end) {
+                if (Tab* c = app.cur()) {
+                    app.runScriptTimers(*c);
+                    app.animationEvents(*c);
+                }
+                Sleep(5);
+            }
         }
         followRefresh();
         if (Tab* c = app.cur()) {

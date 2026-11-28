@@ -11,6 +11,7 @@ JavaScript engine. The only dependencies are Windows system APIs:
 | SVG | Inline SVG: paths, basic shapes, groups, `use` and symbols, transforms, fill and stroke, viewBox fitting, drawn as Direct2D geometry (`src/svg.cpp`) |
 | Rendering | Display list painted on the GPU with Direct2D 1.1 on a Direct3D 11 flip-model swap chain (`src/gpu.cpp`, `src/render.cpp`) |
 | Canvas | The 2D context with Direct2D on its own Direct3D 11 device (`src/canvas2d.cpp`); WebGL 1 on the GPU's OpenGL driver (opengl32 ships with Windows), GLSL ES shaders given to it as desktop GLSL (`src/webgl.cpp`) |
+| Media | `<video>` and `<audio>` on Media Foundation's media engine (MP4 with H.264 and AAC, MP3, WAV and the other formats Windows plays), frames copied out for the page's painter (`src/media.cpp`); Media Source Extensions with our own fragmented-MP4 parser and track buffers, given to the media engine as a media source of our own (`src/mse.cpp`) |
 | Text | DirectWrite (shaping, font fallback, color emoji) with word-width caches (`src/text.cpp`) |
 | Networking | WinHTTP transport (HTTPS via SChannel, HTTP/2, gzip/deflate/brotli); our own redirect handling, GET/POST, Referer/Origin policy; plus `file:` and `data:` (`src/http.cpp`) |
 | Cookies | Own cookie jar: third-party cookies blocked, SameSite enforced, persistent cookies DPAPI-encrypted on disk (`src/http.cpp`) |
@@ -55,11 +56,12 @@ the page's scripts spent the time: 1 ms samples of the script position, and the 
 A script stopped for running too long leaves its stack in the console.
 
 The page tests are in `tests/pages/`. Each prints `PASS` and `FAIL` lines and a `SUMMARY` into `<out.png>.txt`.
-`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html` and `logical.html` are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
+`dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`, `selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`, `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`, `streams.html`, `logical.html` and `video.html` are opened as `file:` URLs; `net.html`, `modules.html`, `late.html` and `history.html`
 come from the test server (`http://localhost:8765/pages/...`), as does `navigation.html` (the Navigation API). `layout.html` also wants
 `--do "wheel:300,300,-120;click:300,300;click:300,122;click:620,124"`: the wheel must log `WHEEL 100 of 100`, the
 first click `CLICK wheel 6`, the second click, which lands on a row that was scrolled out of view, nothing, and the
-third, on a span inside a button, `BUTTON submitted by iconButton`. `animations.html` wants `--do "wait:900"`. `selectors.html` also wants
+third, on a span inside a button, `BUTTON submitted by iconButton`. `animations.html` wants `--do "wait:900"`. `video.html` wants `--do "wait:10000"` and the clips that
+`tinybrowser.exe --make-test-video tests/pages/media/clip.mp4` and `... tests/pages/media/clip-frag.mp4 --fragmented` write. `selectors.html` also wants
 `--do "move:150,200;click:150,200;move:150,60"`, after which its `HOVER` lines go from grey to green with a blue
 child (hovered), then a red text (pressed), then grey with the red text (pressed, no longer hovered).
 
@@ -138,6 +140,15 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    `scheduler.yield()`, `TaskController`), Web Locks (within the document), Trusted Types (policies; nothing requires
    them, as no Content-Security-Policy is enforced), view transitions (the update runs; the transition is skipped),
    the media session, and `isSecureContext` for https, file and loopback hosts.
+   Media elements (HTML 4.8.11, `tests/pages/video.html`): `<video>` and `<audio>` load, play, pause and seek on Media
+   Foundation's media engine, with the events in the standard's order, `buffered`, `seekable`, volume, muting, rate
+   and looping; a video's current frame is its picture (a replaced element as big as the video). Media Source
+   Extensions (W3C MSE): `MediaSource` and `SourceBuffer` with their states and events, `appendBuffer`, `remove`,
+   `abort`, `timestampOffset`, append windows, `segments` and `sequence` modes and the end of stream, for MP4 byte
+   streams with H.264 and AAC (`isTypeSupported` says which). The bytes are parsed here (initialization segments,
+   then moof and mdat), go through the spec's coded frame processing into track buffers, and play through a media
+   source of our own that hands the media engine its samples, waiting for data where the buffered ranges end.
+   Not there yet: WebM (VP9, Opus) and AV1, encrypted media (EME), text tracks, `audioTracks`/`videoTracks`.
    Streams (WHATWG Streams, `tests/pages/streams.html`): readable streams with default and byte controllers, BYOB
    readers and `byobRequest`, writable and transform streams with backpressure, `pipeTo`/`pipeThrough`, `tee`, async
    iteration and `ReadableStream.from`, `TextEncoderStream`/`TextDecoderStream`, and bodies as streams (`Response.body`,
@@ -172,7 +183,7 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    (script time and memory limits, certificate and mixed-content warnings, per-site exceptions), content blocker
    (EasyList-format lists), tab sleeping.
 5. **Milestone 5 - performance, security, graphics:** GPU layer compositor, off-thread layout, HTTP cache, process isolation,
-   CSP and sandboxed frames, media playback, WebGL 2, 3D page view (page layers as a movable
+   CSP and sandboxed frames, WebM (VP9, Opus) playback, WebGL 2, 3D page view (page layers as a movable
    parallax), save as PDF.
 
 ## Conformance
