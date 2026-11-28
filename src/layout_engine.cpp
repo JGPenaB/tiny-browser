@@ -774,7 +774,9 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
         it.svg = (int)c.out.svgs.size();
         c.out.svgs.push_back(svg_build(n, c.in.doc, c.out.svgShapes));
         it.aspect = svg_aspect(n);
-        it.w = s->width.u == Len::Px ? s->width.v : 0;
+        // an auto width with a fixed height follows the viewBox's ratio (CSS 2 10.3.2), also where no line settles it
+        // (as a flex or grid item)
+        it.w = s->width.u == Len::Px ? s->width.v : s->height.u == Len::Px && it.aspect > 0 ? s->height.v * it.aspect : 0;
         it.h = s->height.u == Len::Px ? s->height.v : -1;
         if (it.h < 0 && s->width.u == Len::Px) it.h = it.aspect > 0 ? it.w / it.aspect : 150;
         b.items.push_back(std::move(it));
