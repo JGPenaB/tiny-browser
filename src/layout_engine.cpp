@@ -1758,6 +1758,13 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                         d.h = ch;
                         d.img = it.svg >= 0 ? it.svg : it.img;
                         push(c, std::move(d));
+                        // the elements inside an svg: boxes around what they draw, for getBoundingClientRect
+                        if (it.svg >= 0 && it.svg < (int)c.out.svgs.size())
+                            svg_element_boxes(c.out.svgs[it.svg], c.out.svgShapes, cx, cy, cw, ch,
+                                              [&](const Node* shape, float bx, float by, float bw, float bh) {
+                                                  for (const Node* p = shape; p && p != it.node; p = p->parent)
+                                                      unionBox(c, const_cast<Node*>(p), bx, by, bw, bh);
+                                              });
                         if (inner > 0) {
                             DItem pop;
                             pop.k = DItem::K::PopClip;

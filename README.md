@@ -8,7 +8,7 @@ JavaScript engine. The only dependencies are Windows system APIs:
 | HTML | The HTML Standard's parser: tokenizer state machine, tree construction with every insertion mode, the adoption agency, foster parenting, foreign content, the fragment algorithm for `innerHTML`, the full named character reference table (`src/html_parser.cpp`); tree helpers in `src/html.cpp` |
 | CSS | Own parser, selectors, specificity, cascade, inheritance, media queries, custom properties (`src/css.cpp`) |
 | Layout | Own block / inline / table / flexbox layout, inline-block, absolute / relative / fixed positioning, overflow clipping, boxes that scroll, CSS transforms (`src/layout_engine.cpp`) |
-| SVG | Inline SVG: paths, basic shapes, groups, `use` and symbols, transforms, fill and stroke, viewBox fitting, drawn as Direct2D geometry (`src/svg.cpp`) |
+| SVG | Inline SVG: paths, basic shapes, groups, `use` and symbols, transforms, fill and stroke, viewBox fitting, drawn as Direct2D geometry; shapes have client rects where they are drawn and `getBBox()` (`src/svg.cpp`, `tests/pages/svg.html`) |
 | Rendering | Display list painted on the GPU with Direct2D 1.1 on a Direct3D 11 flip-model swap chain (`src/gpu.cpp`, `src/render.cpp`) |
 | Canvas | The 2D context with Direct2D on its own Direct3D 11 device (`src/canvas2d.cpp`); WebGL 1 on the GPU's OpenGL driver (opengl32 ships with Windows), GLSL ES shaders given to it as desktop GLSL (`src/webgl.cpp`) |
 | Media | `<video>` and `<audio>` on Media Foundation's media engine (MP4 with H.264 and AAC, MP3, WAV and the other formats Windows plays), frames copied out for the page's painter (`src/media.cpp`); Media Source Extensions with our own fragmented-MP4 parser and track buffers, given to the media engine as a media source of our own (`src/mse.cpp`) |
@@ -129,7 +129,7 @@ Data lives in `%APPDATA%\TinyBrowser\` (`bookmarks.tsv`, `passwords.dat`, `cooki
    `opacity` and `transform` (`@keyframes`, the `animation-*` and `transition-*` properties, timing functions, fill
    modes, directions, the four events; run when painting, as a compositor would; `tests/pages/animations.html`), and the colour functions of
    `filter` (grayscale, sepia, saturate, hue-rotate, invert, brightness, contrast, opacity; pictures through a colour
-   matrix effect; `tests/pages/filters.html`, checked by eye; blur() and drop-shadow() still do nothing). Still open: subgrid, filter blur() and drop-shadow(), SVG text, `clip-path: url()` and masks, find-in-page, zoom, downloads, text selection.
+   matrix effect; `tests/pages/filters.html`, checked by eye; blur() and drop-shadow() still do nothing). Still open: subgrid, filter blur() and drop-shadow(), SVG text, `clip-path: url()` and SVG `<mask>` references, find-in-page, zoom, downloads, text selection.
 3. **Milestone 3 - JavaScript engine (built):** lexer, parser, bytecode compiler, register VM, garbage collector, rope
    strings; classes, generators, async/await, Promises, destructuring, the core standard library, typed arrays, own RegExp
    engine, ES modules (`import`, `export`, `import()`, top-level await, cycles, import attributes with JSON modules),

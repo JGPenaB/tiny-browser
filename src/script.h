@@ -33,6 +33,9 @@ public:
         virtual std::function<void()> threadWake() = 0;  // callable from any thread: asks for a pump() soon
         virtual void ensureLayout() = 0;        // bring element boxes up to date before script reads them
         virtual void viewport(float& w, float& h, float& scrollY) = 0;
+        virtual float pageHeight() { return 0; }  // how tall the laid-out page is: what the viewport scrolls over
+        // getBBox() of an element inside an svg (SVG 2, 8.10): x y width height in its user space; false if not drawn
+        virtual bool svgBBox(const Node* n, float out[4]) { return false; }
         virtual void scrollTo(float y) = 0;
         virtual void elementScrolled() = 0;     // an element's scroll offset changed: lay out again
         virtual std::wstring formValue(Node* n) = 0;

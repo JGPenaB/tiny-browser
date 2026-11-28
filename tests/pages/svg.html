@@ -49,6 +49,16 @@
   eq('presentation attributes and style sheets', [cs('#s1 rect', 'fill'), cs('#styled path', 'fill'), cs('#s2 circle', 'strokeWidth'), cs('#sized rect', 'fillOpacity')].join(' | '),
     'rgb(26, 127, 55) | rgb(197, 34, 31) | 6px | 0.5');
   eq('fill is inherited, currentcolor as a keyword', cs('#current path', 'fill'), 'rgb(26, 115, 232)');
+  // CSSOM View 6 and SVG 2, 8.10: what a shape draws gives it a client rect on the page, and getBBox in its own space
+  var q = function (sel) { return document.querySelector(sel); };
+  var at = function (sel, svgId) {
+    var r = q(sel).getBoundingClientRect(), o = document.getElementById(svgId).getBoundingClientRect();
+    return [r.left - o.left, r.top - o.top, r.width, r.height].map(Math.round).join(' ');
+  };
+  eq('shapes have boxes where they are drawn', [at('#s1 rect', 's1'), at('#s3 path', 's3'), at('#s5 ellipse', 's5')].join(' | '), '5 5 50 50 | 5 5 50 50 | 0 0 90 60');
+  eq('a use element has the box of what it draws', q('#used use').getBoundingClientRect().width > 30, true);
+  var bbox = function (sel) { var b = q(sel).getBBox(); return [b.x, b.y, b.width, b.height].map(Math.round).join(' '); };
+  eq('getBBox is in the user space of the element', [bbox('#s3 path'), bbox('#s4 polygon'), bbox('#s1')].join(' | '), '2 2 20 20 | 0 0 10 10 | 5 5 50 50');
   window.addEventListener('load', function () {
     document.title = 'SVG test: ' + pass + ' passed, ' + fail + ' failed';
     console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');

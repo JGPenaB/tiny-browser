@@ -296,6 +296,8 @@ struct Builder {
     // inherited and replaced by the use element's.
     const Style* useStyle = nullptr;
     const Style* placeStyle = nullptr;
+    const Node* useNode = nullptr;  // the outermost use element being drawn through
+    std::vector<std::pair<const Node*, std::array<float, 6>>> frames;
 
     void paintOf(const Node* n, SvgShape& s) {
         const Style* st = n->style.get();
@@ -387,6 +389,7 @@ struct Builder {
         paintOf(n, s);
         if (!s.fill && !s.stroke) return;
         std::copy(m.begin(), m.end(), s.m);
+        s.node = useNode ? useNode : n;
         shapes.push_back(std::move(s));
     }
 
@@ -400,6 +403,7 @@ struct Builder {
         if (st && st->display == Display::None) return;
         const std::string& name = n->name;
         Matrix m = multiply(outer, transformAttr(n));
+        if (!useNode) frames.push_back({n, m});
         if (name == "g" || name == "a" || name == "switch") {
             children(n, m, vp, depth);
         } else if (name == "svg") {  // a nested viewport, placed at x y and sized by width and height
@@ -419,6 +423,8 @@ struct Builder {
             const Style* outerPlace = placeStyle;
             useStyle = n->style.get();
             placeStyle = target->parent && target->parent->style ? target->parent->style.get() : nullptr;
+            const Node* outerNode = useNode;
+            if (!useNode) useNode = n;
             if (target->name == "symbol") {
                 SvgImage inner;
                 parseViewBox(target, inner);
@@ -430,6 +436,7 @@ struct Builder {
             }
             useStyle = outerUse;
             placeStyle = outerPlace;
+            useNode = outerNode;
         } else {
             shape(n, m, vp);
         }
@@ -455,7 +462,118 @@ SvgImage svg_build(const Node* svg, const Document* doc, std::vector<SvgShape>& 
     if (img.hasViewBox) vp = {img.vb[2], img.vb[3]};
     b.children(svg, kIdentity, vp, 0);
     img.count = shapes.size() - img.first;
+    img.frames = std::move(b.frames);
+    img.frames.insert(img.frames.begin(), {svg, kIdentity});
     return img;
+}
+
+namespace {
+// The bounding box of a shape's outline in its own coordinates: x0 y0 x1 y1. Curves are bounded by their control
+// points; an elliptical arc without rotation by the extremes its sweep passes, a rotated one by its whole ellipse.
+bool outlineBox(const SvgShape& s, float out[4]) {
+    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f, cx = 0, cy = 0;
+    auto add = [&](float x, float y) {
+        x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x), y1 = std::max(y1, y);
+    };
+    size_t a = 0;
+    for (SvgShape::Op op : s.ops) {
+        const float* v = s.args.data() + a;
+        switch (op) {
+            case SvgShape::Move:
+            case SvgShape::Line: add(v[0], v[1]), cx = v[0], cy = v[1], a += 2; break;
+            case SvgShape::Cubic: add(v[0], v[1]), add(v[2], v[3]), add(v[4], v[5]), cx = v[4], cy = v[5], a += 6; break;
+            case SvgShape::Quad: add(v[0], v[1]), add(v[2], v[3]), cx = v[2], cy = v[3], a += 4; break;
+            case SvgShape::Arc: {
+                float rx = std::fabs(v[0]), ry = std::fabs(v[1]), phi = v[2] * 3.14159265f / 180, x = v[5], y = v[6];
+                add(x, y);
+                if (rx > 0 && ry > 0) {
+                    // the centre (SVG 2, B.2.4), radii scaled up when too small for the endpoints
+                    float c = std::cos(phi), sn = std::sin(phi), dx = (cx - x) / 2, dy = (cy - y) / 2;
+                    float x1p = c * dx + sn * dy, y1p = -sn * dx + c * dy;
+                    float lambda = x1p * x1p / (rx * rx) + y1p * y1p / (ry * ry);
+                    if (lambda > 1) rx *= std::sqrt(lambda), ry *= std::sqrt(lambda);
+                    float num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p, den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+                    float k = den > 0 ? std::sqrt(std::max(0.f, num / den)) : 0;
+                    if ((v[3] != 0) == (v[4] != 0)) k = -k;
+                    float cxp = k * rx * y1p / ry, cyp = -k * ry * x1p / rx;
+                    float ccx = c * cxp - sn * cyp + (cx + x) / 2, ccy = sn * cxp + c * cyp + (cy + y) / 2;
+                    if (std::fabs(phi) > 1e-4f) {
+                        float hw = std::sqrt(rx * rx * c * c + ry * ry * sn * sn), hh = std::sqrt(rx * rx * sn * sn + ry * ry * c * c);
+                        add(ccx - hw, ccy - hh), add(ccx + hw, ccy + hh);
+                    } else {
+                        float t0 = std::atan2((cy - ccy) / ry, (cx - ccx) / rx), t1 = std::atan2((y - ccy) / ry, (x - ccx) / rx);
+                        bool sweep = v[4] != 0;
+                        for (int q = 0; q < 4; ++q) {  // the extremes at 0, 90, 180 and 270 degrees, where the sweep passes them
+                            float t = q * 3.14159265f / 2, from = sweep ? t0 : t1, to = sweep ? t1 : t0;
+                            float span = std::fmod(to - from + 4 * 3.14159265f, 2 * 3.14159265f), at = std::fmod(t - from + 4 * 3.14159265f, 2 * 3.14159265f);
+                            if (at <= span) add(ccx + rx * std::cos(t), ccy + ry * std::sin(t));
+                        }
+                    }
+                }
+                cx = x, cy = y, a += 7;
+                break;
+            }
+            case SvgShape::Close: break;
+        }
+    }
+    if (x1 < x0 || y1 < y0) return false;
+    out[0] = x0, out[1] = y0, out[2] = x1, out[3] = y1;
+    return true;
+}
+// A box through a matrix: the box around its four corners
+void mapBox(const float* m, const float in[4], float out[4]) {
+    float xs[4] = {in[0], in[2], in[0], in[2]}, ys[4] = {in[1], in[1], in[3], in[3]};
+    out[0] = out[1] = 1e30f, out[2] = out[3] = -1e30f;
+    for (int i = 0; i < 4; ++i) {
+        float x = m[0] * xs[i] + m[2] * ys[i] + m[4], y = m[1] * xs[i] + m[3] * ys[i] + m[5];
+        out[0] = std::min(out[0], x), out[1] = std::min(out[1], y), out[2] = std::max(out[2], x), out[3] = std::max(out[3], y);
+    }
+}
+}  // namespace
+
+void svg_element_boxes(const SvgImage& img, const std::vector<SvgShape>& shapes, float x, float y, float w, float h,
+                       const std::function<void(const Node*, float, float, float, float)>& each) {
+    if (w <= 0 || h <= 0) return;
+    Matrix fit = viewBoxMatrix(img, w, h);
+    fit[4] += x, fit[5] += y;
+    for (size_t i = img.first; i < img.first + img.count && i < shapes.size(); ++i) {
+        const SvgShape& s = shapes[i];
+        float local[4], page[4];
+        if (!s.node || !outlineBox(s, local)) continue;
+        Matrix m;
+        std::copy(s.m, s.m + 6, m.begin());
+        mapBox(multiply(fit, m).data(), local, page);
+        each(s.node, page[0], page[1], page[2] - page[0], page[3] - page[1]);
+    }
+}
+
+bool svg_bbox(const SvgImage& img, const std::vector<SvgShape>& shapes, const Node* e, float out[4]) {
+    const Matrix* frame = nullptr;
+    for (auto& [node, m] : img.frames)
+        if (node == e) frame = &m;
+    if (!frame) return false;
+    const Matrix& f = *frame;
+    float det = f[0] * f[3] - f[1] * f[2];
+    if (std::fabs(det) < 1e-12f) return false;
+    Matrix inv{f[3] / det, -f[1] / det, -f[2] / det, f[0] / det, (f[2] * f[5] - f[3] * f[4]) / det, (f[1] * f[4] - f[0] * f[5]) / det};
+    float box[4] = {1e30f, 1e30f, -1e30f, -1e30f};
+    for (size_t i = img.first; i < img.first + img.count && i < shapes.size(); ++i) {
+        const SvgShape& s = shapes[i];
+        bool inside = false;
+        for (const Node* n = s.node; n && !inside; n = n->parent) inside = n == e;
+        float local[4], mine[4];
+        if (!inside || !outlineBox(s, local)) continue;
+        Matrix m;
+        std::copy(s.m, s.m + 6, m.begin());
+        mapBox(multiply(inv, m).data(), local, mine);
+        box[0] = std::min(box[0], mine[0]), box[1] = std::min(box[1], mine[1]), box[2] = std::max(box[2], mine[2]), box[3] = std::max(box[3], mine[3]);
+    }
+    if (box[2] < box[0]) {
+        out[0] = out[1] = out[2] = out[3] = 0;  // an element that draws nothing has an empty box at its origin
+        return true;
+    }
+    out[0] = box[0], out[1] = box[1], out[2] = box[2] - box[0], out[3] = box[3] - box[1];
+    return true;
 }
 
 void svg_paint(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const SvgImage& img, std::vector<SvgShape>& shapes, float x, float y,

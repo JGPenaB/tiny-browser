@@ -1955,6 +1955,18 @@ JSFN(getBoundingClientRect) {
     for (int i = 0; i < 8; ++i) vm.def(r, names[i], Value::num(vals[i]), PF_ALL);
     return V(r);
 }
+JSFN(getBBoxFn) {  // SVGGraphicsElement.getBBox() (SVG 2, 8.10)
+    Vm& vm = ci.vm;
+    Impl& im = I(vm);
+    Node* n = thisElem(ci);
+    layoutForScript(im);
+    float box[4] = {0, 0, 0, 0};
+    im.client.svgBBox(n, box);
+    JSObject* r = vm.newObject();
+    const char* names[] = {"x", "y", "width", "height"};
+    for (int i = 0; i < 4; ++i) vm.def(r, names[i], Value::num(box[i]), PF_ALL);
+    return V(r);
+}
 JSFN(getClientRects) {  // one rectangle per box; none for an element that is not rendered (CSSOM View 6)
     Node* n = thisElem(ci);
     layoutForScript(I(ci.vm));
@@ -1969,6 +1981,11 @@ JSFN(metric) {  // data: 0 width, 1 height, 2 left, 3 top, 4 scrollLeft and othe
     int w = ci.callee->data.asInt();
     if (w == 4) return Value::i32(0);
     Box b = boxOf(im, n);
+    if (w == 5 && n == im.doc.html) {  // the root's scrolling area is the viewport's: the page, or the viewport if taller
+        float vw, vh, sy;
+        im.client.viewport(vw, vh, sy);
+        return Value::num(std::round(std::max({vh, im.client.pageHeight(), b.h})));
+    }
     if (w == 5) return Value::num(std::round(b.h + n->scrollRange));
     if ((n->name == "html" || n->name == "body") && w <= 1) {
         float vw, vh, sy;
@@ -4107,6 +4124,7 @@ void ScriptHost::Impl::setup() {
     JSObject* svg = iface("SVGElement", elementProto, {"svg", "g", "path", "circle", "rect", "line", "polyline", "polygon", "ellipse", "text", "tspan", "use", "defs", "symbol", "clippath", "lineargradient", "radialgradient", "stop", "mask", "pattern", "image", "foreignobject"}, {});
     htmlOrSvg(svg);
     htmlOrSvgReflected(svg);
+    method(svg, "getBBox", getBBoxFn, 0);
     for (const char* n : {"SVGSVGElement", "SVGGraphicsElement", "SVGPathElement"}) {
         JSNative* c = vm.newNative(illegalCtor, n, 0);
         c->oflags |= OF_CTOR;

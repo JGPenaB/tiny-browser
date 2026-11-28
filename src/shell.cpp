@@ -937,6 +937,17 @@ public:
             h = app.contentRect().h();
             sy = tab.scroll;
         }
+        bool svgBBox(const Node* n, float out[4]) override {
+            Page* p = page();
+            if (!p) return false;
+            for (const SvgImage& img : p->lo.svgs)
+                if (svg_bbox(img, p->lo.svgShapes, n, out)) return true;
+            return false;
+        }
+        float pageHeight() override {
+            Page* p = page();
+            return p ? p->lo.height : 0;
+        }
         void elementScrolled() override {
             if (Page* p = page()) p->scrollDirty = true;
             app.invalidate();

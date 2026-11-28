@@ -199,6 +199,11 @@
   var ofs = function (id) { var s = getComputedStyle($(id)); return s.overflowX + '/' + s.overflowY + '/' + s.overflow; };
   eq('overflow-x and overflow-y compute against each other', [ofs('ofA'), ofs('ofB'), ofs('ofC')].join(), 'hidden/auto/hidden auto,clip/visible/clip visible,hidden/hidden/hidden');
   eq('margins collapse through an inline that holds a block', [heightOf('bii'), topOf('biiBlock') - topOf('bii'), heightOf('biiOuter')].join(), '10,0,22');
+  // CSSOM View 4.1: the root's scrolling area is the viewport's, which the whole page sets, however tall the root is
+  document.documentElement.style.height = '100px';
+  var pageBottom = Math.round($('vCell').getBoundingClientRect().bottom + scrollY);
+  eq('the scrollHeight of the root covers the page, not the height of the root itself', document.documentElement.scrollHeight >= Math.max(pageBottom, innerHeight), true);
+  document.documentElement.style.height = '';
   eq('in a table cell, super behaves as baseline', topOf('vCellText') - topOf('vCell') < 5, true);
   eq('display: contents passes inheritance on and reads back; on an img it is none',
      [getComputedStyle($('ic')).color, getComputedStyle($('contentsInGrid')).display, getComputedStyle($('contentsImg')).display].join(), 'rgb(255, 0, 0),contents,none');

@@ -4,12 +4,15 @@
 // What is drawn: path, rect, circle, ellipse, line, polyline and polygon, inside g, a, nested svg and use (of any
 // element or a symbol), each with its transform attribute; fill (a colour, currentColor or none), fill-rule,
 // fill-opacity, stroke, stroke-width, stroke-opacity and opacity, from presentation attributes or CSS; viewBox with
-// preserveAspectRatio. Not yet: text, images, gradients and patterns (such a fill draws nothing unless it names a
+// preserveAspectRatio. Each element gets a client rect around what it draws, and getBBox() its box in its own user
+// space. Not yet: text, images, gradients and patterns (such a fill draws nothing unless it names a
 // fallback colour), clip paths, masks, markers, stroke line caps, joins and dashes.
 #pragma once
 #include <d2d1.h>
 #include <wrl/client.h>
 
+#include <array>
+#include <functional>
 #include <vector>
 
 #include "common.h"
@@ -27,6 +30,7 @@ struct SvgShape {
     Color fillColor{0, 0, 0, 1}, strokeColor{0, 0, 0, 1};
     float strokeWidth = 1;
     float m[6] = {1, 0, 0, 1, 0, 0};  // to viewBox coordinates: x' = a x + c y + e, y' = b x + d y + f
+    const Node* node = nullptr;       // the element it stands for: the shape, or the use element it was drawn through
     Microsoft::WRL::ComPtr<ID2D1PathGeometry> geometry;  // made by the painter the first time it is drawn
 };
 
@@ -37,6 +41,8 @@ struct SvgImage {
     uint8_t alignX = 1, alignY = 1;  // 0 min, 1 mid, 2 max
     bool slice = false, stretch = false;  // preserveAspectRatio: slice, or none
     size_t first = 0, count = 0;  // its shapes in the list they share
+    // Each element inside, with the matrix from its user space (its own transform applied) to viewBox coordinates
+    std::vector<std::pair<const Node*, std::array<float, 6>>> frames;
 };
 
 // The outline of an SVG path's d attribute (SVG 2, 9.3), with every point absolute
@@ -45,6 +51,13 @@ void svg_path_data(const std::string& d, SvgShape& out);
 float svg_aspect(const Node* svg);
 // Collects the shapes an svg element draws, appending them to `shapes`.
 SvgImage svg_build(const Node* svg, const Document* doc, std::vector<SvgShape>& shapes);
+// The box on the page of every element of an svg drawn into the box x y w h, an element's covering what it draws
+// (fill geometry, no stroke): `each` gets the element and its box, once for each shape it draws.
+void svg_element_boxes(const SvgImage& img, const std::vector<SvgShape>& shapes, float x, float y, float w, float h,
+                       const std::function<void(const Node*, float x, float y, float w, float h)>& each);
+// getBBox() (SVG 2, 8.10): the bounding box of what element e draws, in its own user space; false when e is not in
+// this svg or draws nothing
+bool svg_bbox(const SvgImage& img, const std::vector<SvgShape>& shapes, const Node* e, float out[4]);
 // Draws an svg into the box x y w h, clipped to that box.
 void svg_paint(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const SvgImage& img, std::vector<SvgShape>& shapes, float x, float y,
                float w, float h);
