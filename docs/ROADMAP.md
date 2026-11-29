@@ -1,0 +1,247 @@
+# Roadmap
+
+Where Tiny Browser stands against each milestone, what the latest standards pass changed, and what is still missing.
+The tests named here are described in [TESTING.md](TESTING.md).
+
+## Milestone 1 (done)
+
+static HTML/CSS rendering on the GPU, tabs, history, bookmarks, DPAPI vault, devtools.
+
+## Milestone 2 (mostly done)
+
+flexbox, inline-block, positioning, overflow clipping, rounded corners, interactive forms with
+GET/POST, own cookie jar, password save + autofill, meta refresh, `::before` and `::after` with `content` (strings, escapes,
+`attr()`, quotes; `tests/pages/generated.html`), background images and gradients in layers (linear, radial, conic and
+repeating; position, size, repeat, origin, clip; `tests/pages/backgrounds.html` is checked by eye), floats with
+`clear` and block formatting contexts (CSS 2 9.5; `tests/pages/floats.html`), the Selectors 4 pseudo-classes: `:is()`,
+`:where()`, `:not()` and `:has()` with selector lists, the of-type ones, `:hover`, `:active`, `:focus`,
+`:focus-within`, `:focus-visible`, `:target`, `:lang()` and the form states (`tests/pages/selectors.html`); a page is
+styled again only when a state its rules look at changes; counters (CSS Lists 3: `counter-reset`, `counter-increment`,
+`counter-set`, `counter()` and `counters()` in `content`, and the `list-item` counter that list markers show, with
+`<ol start>` and `<li value>` as the HTML hints; `tests/pages/counters.html`), and grid layout (CSS Grid 1: track lists with `fr`, `minmax()`, `fit-content()`,
+`repeat()` including `auto-fill` and `auto-fit`, named lines and areas, the `grid-template` and `grid` shorthands,
+line, span and area placement, auto-placement by rows or columns, sparse or dense, implicit tracks, the track
+sizing algorithm, and box alignment of tracks and items; `tests/pages/grid.html`). `clip-path` with the basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) in a reference box
+(`tests/pages/clippath.html`, checked by eye), `@supports` conditions evaluated (CSS Conditional 3 and
+`selector()`), nested style rules (CSS Nesting 1), cascade layers
+(`@layer`, CSS Cascade 5) and `@import` with `layer()`, `supports()` and media; the window's load event now waits
+for style sheets, their imports and pictures (`tests/pages/cascade.html`), and media queries evaluated by the
+Media Queries 4 grammar (types, `not`/`only`, `and`/`or`/`not` conditions, ranges, the viewport, resolution and
+preference features) in `@media`, `@import`, the `media` attribute and `matchMedia()` (`tests/pages/media.html`),
+`box-shadow` (outer and inset, blur approximated by layers), `text-shadow` and `outline` (`tests/pages/shadows.html`,
+checked by eye), `letter-spacing`, `word-spacing`, `text-indent`, `overflow-wrap`, `word-break: break-all`,
+`text-overflow: ellipsis`, `aspect-ratio` and `object-fit`/`object-position` (`tests/pages/text.html`), and the colours of CSS Color 4 and 5
+(`lab()`, `lch()`, `oklab()`, `oklch()`, `hwb()`, `color()` in sRGB, linear sRGB, Display P3, Rec. 2020 and XYZ,
+`color-mix()`, system colours, hue units; `tests/pages/colors.html`), and the math functions of CSS Values 4
+(`calc()` with proper precedence, `min()`, `max()`, `clamp()`, `round()`, `mod()`, `rem()`, `abs()`, `sign()`, the
+trigonometric and exponential ones; percentages resolved when the basis is known; `tests/pages/values.html`), and web fonts (`@font-face`
+with TrueType, OpenType, WOFF and WOFF2 files unpacked by DirectWrite, variable fonts at each weight, the faces
+whose `unicode-range` covers Latin; `tests/pages/fonts.html` uses a Windows font by its file URL), and
+`position: sticky` against the viewport (`tests/pages/sticky.html`), the flow-relative properties of CSS Logical
+Properties 1 (`margin-inline`, `inset-inline-start`, `padding-block`, `border-inline-start`, `max-inline-size`...)
+for left-to-right horizontal writing, margins of a parent and its first or last child collapsing (CSS 2 8.3.1;
+`tests/pages/logical.html`), padding, borders, backgrounds and shadows
+around pictures and canvases, whose rounded corners trim the picture (`tests/pages/replaced.html`), and CSS Animations and Transitions of
+`opacity` and `transform` (`@keyframes`, the `animation-*` and `transition-*` properties, timing functions, fill
+modes, directions, the four events; run when painting, as a compositor would; `tests/pages/animations.html`), and the colour functions of
+`filter` (grayscale, sepia, saturate, hue-rotate, invert, brightness, contrast, opacity; pictures through a colour
+matrix effect; `tests/pages/filters.html`, checked by eye; blur() and drop-shadow() still do nothing). Still open: subgrid, filter blur() and drop-shadow(), SVG text, `clip-path: url()` and SVG `<mask>` references, find-in-page, zoom, downloads, text selection.
+
+## Milestone 3 - JavaScript engine (built)
+
+lexer, parser, bytecode compiler, register VM, garbage collector, rope
+strings; classes, generators, async/await, Promises, destructuring, the core standard library, typed arrays, own RegExp
+engine, ES modules (`import`, `export`, `import()`, top-level await, cycles, import attributes with JSON modules),
+devtools Console. Behavior follows the ECMAScript specification (ECMA-262) and is checked against the test262
+conformance suite: see "Conformance" below. Temporal (every CLDR calendar, every IANA time zone) and Intl (ECMA-402,
+every service) are there too.
+
+## Milestone 4 - DOM + Web APIs (in progress; required by Google results, YouTube and Reddit)
+
+done so far: DOM
+bindings and events, classic and module scripts (import maps, `defer`, `nomodule`), timers + event loop, `fetch`/XHR with
+CORS, storage, cookies, MutationObserver, template contents, custom elements (their callbacks run on the custom element
+reactions stack: each `[CEReactions]` operation runs the reactions it caused, others wait for a microtask, and only
+observed attributes queue `attributeChangedCallback`), shadow DOM (slots and `slotchange`, scoped styles with
+`:host` and `::slotted()`, declarative shadow roots, style sheets made by script and adopted). The interfaces are laid out
+as WebIDL says: each member is on its own interface's prototype (`style`, `focus()` and the `on*` handlers on
+`HTMLElement` and `SVGElement`, `EventTarget`'s operations inherited by nodes and the window, `CharacterData` apart from
+`Text` and `Comment`), and interface objects inherit from their parents (`tests/pages/dom.html`). Event handler
+attributes run on pages that have no `<script>` (`tests/pages/handlers.html`). These are checked by
+`tests/pages/components.html`, whose expectations were compared with a reference browser. Style sheets and pictures
+that a script adds after the page was loaded are fetched in the background and applied when they arrive, with `load`
+and `error` events for every stylesheet link, also when its sheet was already loaded for another; sheets and fonts are
+fetched before pictures (`tests/pages/late.html`, served by `tests/server.py`), and IntersectionObserver and
+ResizeObserver report for real. The Navigation API (`window.navigation`: entries, keys and ids, its own state,
+`navigate()`, `reload()`, `traverseTo()`, `back()`, `forward()`, `updateCurrentEntry()`, the navigate event with
+`intercept()` for links, location changes, `pushState` and fragments, `currententrychange`, `navigatesuccess`,
+`navigateerror`; `tests/pages/navigation.html`, served by `tests/server.py`) lists this document's entries only.
+Other Web APIs, each per its standard and checked against a reference browser in `tests/pages/apis.html`:
+structured cloning (HTML 2.7: dates, regexps, maps, sets, buffers and views, errors, cycles, transfer), `postMessage`,
+`MessageChannel`/`MessagePort`, `BroadcastChannel` (within the document), `CSS.supports()` and `CSS.escape()`,
+`EventTarget` with `once`, `signal` and `handleEvent`, `AbortSignal.any()`, the task scheduler (`scheduler.postTask()`,
+`scheduler.yield()`, `TaskController`), `elementFromPoint()` and `elementsFromPoint()` by paint order (CSSOM View 5),
+mouse and pointer events as UI Events and Pointer Events order them (over, enter, move, down, up, click, out, leave,
+with coordinates, buttons and keys; `pointer-events: none` and `visibility: hidden` are not hit), Web Locks (within the document), Trusted Types (policies; nothing requires
+them, as no Content-Security-Policy is enforced), view transitions (the update runs; the transition is skipped),
+the media session, and `isSecureContext` for https, file and loopback hosts.
+Media elements (HTML 4.8.11, `tests/pages/video.html`): `<video>` and `<audio>` load, play, pause and seek on Media
+Foundation's media engine, with the events in the standard's order, `buffered`, `seekable`, volume, muting, rate
+and looping; a video's current frame is its picture (a replaced element as big as the video). Media Source
+Extensions (W3C MSE): `MediaSource` and `SourceBuffer` with their states and events, `appendBuffer`, `remove`,
+`abort`, `timestampOffset`, append windows, `segments` and `sequence` modes and the end of stream, for MP4 byte
+streams with H.264 and AAC (`isTypeSupported` says which). The bytes are parsed here (initialization segments,
+then moof and mdat), go through the spec's coded frame processing into track buffers, and play through a media
+source of our own that hands the media engine its samples, waiting for data where the buffered ranges end. A
+MediaSource element's `readyState` follows what is buffered at the current position (MSE's SourceBuffer
+monitoring): playback stalls where the data runs out, with `waiting`, and goes on with `canplay` and `playing`
+when it comes. YouTube's watch page plays its videos this way (H.264 and AAC), in its two-column layout.
+Not there yet: WebM (VP9, Opus) and AV1, encrypted media (EME), text tracks, `audioTracks`/`videoTracks`.
+IndexedDB (W3C Indexed Database API 3.0, `tests/pages/indexeddb.html`, which a reference browser passes too):
+databases and their versions with `upgradeneeded`, `versionchange` and `blocked`, object stores with key paths and
+key generators, unique and multiEntry indexes, key ranges and the key order, cursors in every direction with
+`continue`, `advance`, `continuePrimaryKey`, `update` and `delete`, and transactions as the spec runs them: active
+while their task, request events and the microtasks after them run, committed once inactive with nothing left,
+scheduled so that overlapping ones run in turn when one writes, rolled back when aborted, with error events that go
+from the request to the transaction and the connection. Values are stored and read back as structured clones.
+Not there yet: the databases live only as long as the document (nothing is written to disk), and they are not
+shared with other documents of the same origin.
+Fullscreen (WHATWG Fullscreen, `tests/pages/fullscreen.html`): `requestFullscreen()`, `exitFullscreen()`,
+`fullscreenElement` (retargeted out of shadow trees), `:fullscreen` and the events; the fullscreen element is laid
+out alone as the top layer over a black backdrop (the root element, which YouTube's player asks for, keeps the
+page's own background), the window covers its monitor without the tabs and toolbar, and Esc leaves. YouTube's
+fullscreen button works. No user activation is asked for yet. Media Capabilities (`navigator.mediaCapabilities.decodingInfo()`,
+answered from what the players and Media Source Extensions take) and User-Agent Client Hints
+(`navigator.userAgentData`, with this browser's own brand) are there too.
+Dedicated workers (HTML 10.2, `tests/pages/workers.html`, which a reference browser passes too): classic and module
+workers from same-origin, blob: and data: URLs, each in a script environment of its own (no window or document;
+`postMessage`, `close`, `importScripts`, `name`, timers, fetch and the rest of the non-DOM APIs), messages in both
+directions as structured clones serialized between the two (ArrayBuffers can be transferred), `terminate()`, and
+uncaught errors as error events at the Worker. A worker's messages wait until its script, or module graph, has run.
+Not there yet: workers run on the page's thread (one busy worker slows its page), shared and service workers, and
+MessagePorts sent to a worker.
+Streams (WHATWG Streams, `tests/pages/streams.html`): readable streams with default and byte controllers, BYOB
+readers and `byobRequest`, writable and transform streams with backpressure, `pipeTo`/`pipeThrough`, `tee`, async
+iteration and `ReadableStream.from`, `TextEncoderStream`/`TextDecoderStream`, and bodies as streams (`Response.body`,
+`Request.body`, `Blob.stream()`, responses and requests made from streams). `TextDecoder` takes every label of the
+Encoding standard (legacy encodings through the Windows code pages), streams, `fatal` and `ignoreBOM`;
+`TextEncoder.encodeInto` is there. Not there yet: `CompressionStream`/`DecompressionStream`.
+WebGL 1 (`canvas.getContext("webgl")`, Khronos WebGL 1.0) draws on the GPU's own OpenGL driver: each context renders
+into a framebuffer object of the canvas's size, GLSL ES 1.00 shaders are given to the driver as GLSL 1.20, and what a
+script drew is read back when it returns and shown as the canvas's picture (a canvas is a replaced element as big as
+its bitmap). Buffers, textures (from arrays, `ImageData`, `<img>` and other canvases, with `UNPACK_FLIP_Y_WEBGL` and
+premultiplying), framebuffers, renderbuffers, uniforms, the WebGL errors and the extensions OES_vertex_array_object,
+ANGLE_instanced_arrays, OES_element_index_uint, OES_standard_derivatives, OES_texture_(half_)float(_linear),
+EXT_blend_minmax, WEBGL_debug_renderer_info and WEBGL_lose_context (a stub) are there. The checks WebGL makes so
+that the driver never reads past what a script gave it are made: draws are checked against the buffers they read,
+pixel arrays against the sizes they must hold, new buffers, textures and renderbuffers hold zeros, and a picture from
+another origin cannot become a texture (pictures are not fetched with CORS yet, so that means any).
+`tests/pages/webgl.html` (41 checks, compared with a reference browser). Not there yet: WebGL 2, context loss,
+antialiasing. The 2D context (`getContext("2d")`, HTML 4.12.5.1) draws with Direct2D on a Direct3D 11 device of
+its own: paths (arcs, arcTo, ellipses, roundRect, Path2D with SVG path data), fill rules, strokes with caps,
+joins, miter limits and dashes, transforms, save/restore, clipping, every composite operation and blend mode,
+shadows, linear and radial gradients, patterns, text with alignment, baselines and `measureText`, `drawImage` of
+pictures and canvases, `getImageData`/`putImageData`, and `toDataURL`/`toBlob` (PNG, JPEG). Pictures from another
+origin can be drawn but make the canvas unreadable, as the standard says. `tests/pages/canvas.html` (41 checks,
+compared with a reference browser); Chart.js charts render. Not there yet: conic gradients (drawn in their first
+colour), `filter`, text direction from the element. CSS follows the W3C specifications, as JavaScript follows ECMA-262:
+`getComputedStyle` returns resolved values (CSSOM) for every element, those inside `display: none` too, insets of
+positioned boxes as used values, shorthands such as `margin`, `border`, `border-radius` and `flex`
+serialized from their longhands (`tests/pages/cascade.html`), style sheets are open to scripts (CSSOM 6:
+`document.styleSheets`, `cssRules` with style, media, supports, layer, keyframes, font-face and import rules,
+`insertRule` and `deleteRule`, a rule's `style`, `disabled`, constructed and adopted sheets), so pages styled by
+CSS-in-JS libraries through `insertRule` get their styles (`tests/pages/cssom.html`; values are kept as written,
+not in canonical form), masks (CSS Masking 1: `mask-image` with url() and gradient layers sized, placed and repeated
+like background ones, the `mask` shorthand and the `-webkit-` forms; `tests/pages/masks.html`), custom properties in
+a cycle are invalid and a value that `var()` makes invalid is unset (CSS Variables 1), `vertical-align` places images, inline-blocks and
+inline boxes (top, bottom, middle, text-top, text-bottom, lengths; CSS 2 10.8), `overflow: clip` clips without
+making a formatting context and the two overflow axes compute against each other (CSS Overflow 3), margins collapse
+through an inline that holds a block, `<details>` shows only its summary until opened, the summary toggles it and
+carries a disclosure triangle, and `toggle` events and name groups follow HTML 4.11 (`tests/pages/details.html`),
+percentage heights are of a containing block whose height does
+not depend on its content (CSS 2 section 10.5), the legacy `-webkit-box` properties map onto flexbox as the
+Compatibility Standard says and `-webkit-line-clamp` shows a vertical `-webkit-box`'s first lines (CSS Overflow 4;
+no ellipsis yet), `max-height` and `min-height` bound a box as CSS 2 section 10.7
+says, a column flex container of automatic height is as tall as its items' contents (Flexbox 9.9.1), a stretched flex
+item is laid out again with its stretched height, so positioned boxes and percentage heights inside follow it
+(Flexbox 9.4 step 11), column flex containers shrink their items and flex containers size themselves to their items (Flexbox 9.7
+and 9.9), `overflow: auto` boxes scroll with the wheel and `scrollTop`, fixed boxes stay in the viewport, and
+scrolling fires `scroll` events at the element or the document (`tests/pages/layout.html`). Known gaps there:
+margins and paddings read as computed values (a percentage or `auto` is not turned into px), boxes scroll
+only vertically and their thumb cannot be dragged, and there is no `scrollend` event. Styling after a change is incremental: a script's change to an element, its children or its text, and the pointer moving between elements, style again only the subtree of that element's parent (a `<style>` or `<link>` coming or going, `:has()` rules and counters in generated content still restyle the page), and the rule index is kept while the sheets stay the same. Still open: incremental relayout, per-site controls (JavaScript, cookies, images), the security baseline
+(script time and memory limits, certificate and mixed-content warnings, per-site exceptions), content blocker
+(EasyList-format lists), tab sleeping.
+
+
+## Milestone 4: the standards pass of November 2026
+
+A pass over HTML, the DOM and CSS for behavior that was guessed rather than specified. Each item has page tests,
+and the new pages pass in a reference browser too.
+
+- **Collections and named access.** `getElementsByTagName/ClassName/Name`, `childNodes`, `children`,
+  `document.forms` and the other document collections, `form.elements`, `select.options` (an
+  `HTMLOptionsCollection`), `selectedOptions`, `table.rows` and `tBodies`, `tr.cells`, `map.areas`,
+  `fieldset.elements`, `datalist.options` and `labels` are live (DOM 4.2.10, HTML 2.6). Names on the window, the
+  document and forms (HTML 7.2.2.3, 3.1.6, 4.10.3) and `RadioNodeList`. Form owners follow the `form` attribute.
+- **Element interfaces and reflection.** Every element of HTML's index has its interface, unknown names are
+  `HTMLUnknownElement` (HTML 3.2.2), and IDL attributes reflect their content attributes by type (HTML 2.6.1):
+  integers with their defaults, limits and clamps, enumerated attributes limited to their keywords, URLs, `tabIndex`.
+  `DOMTokenList` serves `classList`, `relList`, `htmlFor`, `sandbox`, `sizes` and `blocking`, with `supports()`.
+- **Form controls.** Values, the dirty value flag, checkedness and selectedness live on the element (HTML 4.10.17),
+  so controls outside a document behave, values are sanitized by type, and `reset()` restores the attributes.
+  Constraint validation (HTML 4.10.20) with `ValidityState`, the `invalid` event and interactive validation before
+  submission; `valueAsNumber`, `valueAsDate`, `stepUp` and `stepDown`; select `add`, `remove` and `length`; the
+  `Option` constructor; table `insertRow`, `createTHead` and the rest; progress and meter.
+- **Text and ranges.** `innerText` by the rendered text collection steps (HTML 3.2.7), `outerText`,
+  `compareDocumentPosition` in tree order, `Range` and `StaticRange` (DOM 5), `contentEditable`,
+  `isContentEditable`, `translate`, `draggable`, `checkVisibility`, `getHTML`.
+- **The top layer.** Modal dialogs, popovers and `::backdrop` (HTML 4.11.4 and 6.12, CSS Position 4): over every
+  z-index and outside their ancestors' clips, with close requests (Esc), light dismiss and `popovertarget`.
+  `width` and `height` take `min-content`, `max-content` and `fit-content`.
+- **Selectors.** `::marker`, `::placeholder`, `:modal`, `:popover-open`, `:open`, `:valid`, `:invalid`, `:in-range`,
+  `:out-of-range`, `:indeterminate`, `:dir()` and `:scope` match as Selectors 4 says (they matched always or never
+  before). An unknown pseudo-class makes a selector invalid.
+- **UA style sheet.** HTML's rendering rules for `[hidden]`, `slot`, quotes, links, focus outlines, lists, tables and
+  form controls, where the sheet had guesses.
+
+## Known gaps
+
+What the audit found still missing or approximate, roughly by how often pages meet it.
+
+- **Frames.** An `iframe` is an empty box, not a nested browsing context, so embedded content (reCAPTCHA, video
+  players, ads) never loads. Google's "unusual traffic" page needs it for its captcha.
+- **Pseudo-elements.** `::first-line`, `::first-letter`, `::selection` and `::file-selector-button` are not styled.
+- **Pseudo-classes.** `:user-valid` and `:user-invalid` never match (no record of user interaction yet), and
+  `:playing`, `:paused` and the other media states are unknown.
+- **DOM.** Ranges are not live (a change to the tree does not move them); `Selection` and `getSelection()` are
+  stubs, and there is no text selection; `document.doctype` and `Attr` nodes are approximations; namespaced
+  attribute methods ignore the namespace; `normalize()` does nothing.
+- **Editing.** `contenteditable` and `designMode` are reported but not editable.
+- **Forms.** Text selection APIs (`selectionStart`, `setRangeText`) are stubs; no file picker; date and color
+  inputs are plain text fields; `:user-invalid` styling never shows.
+- **APIs not there yet.** Web Animations (`element.animate`, `getAnimations`), `crypto.subtle`,
+  `CompressionStream`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
+  `createImageBitmap`, `FontFace`, `CSS.registerProperty` and `@property`, `visualViewport`, XPath
+  `document.evaluate`, `ElementInternals`, the Reporting API, `URLPattern`.
+- **CSS not there yet.** Multi-column layout, container queries, subgrid, `filter: blur()` and `drop-shadow()`,
+  `backdrop-filter`, horizontal scrolling of boxes, writing modes other than horizontal left to right.
+- **Rendering.** SVG `<image>` and SVG text, `clip-path: url()`.
+
+## Milestone 5 - performance, security, graphics
+
+GPU layer compositor, off-thread layout, HTTP cache, process isolation,
+CSP and sandboxed frames, WebM (VP9, Opus) playback, WebGL 2, 3D page view (page layers as a movable
+parallax), save as PDF.
+
+## Later: engine speed and extras
+
+JavaScript engine speed, after the spec-compliance work and without a JIT: hidden classes (shapes) with inline caches,
+lazy function parsing plus an on-disk bytecode cache, computed-goto style dispatch. Values are already NaN-boxed. Later
+candidates: generational GC, superinstructions, background parsing.
+
+WebAssembly: an engine written from scratch (an interpreter, no JIT), reached through the JavaScript `WebAssembly`
+API, with a global switch and a per-site switch to turn it off, the same way JavaScript can be turned off.
+
+Small features slotted between the engine steps: resource monitor (CPU, RAM, GPU, VRAM, GPU temperature, plus a network
+monitor), private windows, reader mode, page screenshots, RSS reader, translate selection, a frameless window with the tabs
+in the title strip, and a headless mode driven by JSON commands for automated scripts and AI agents.

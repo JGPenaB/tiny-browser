@@ -1,0 +1,70 @@
+# Testing
+
+## Page tests
+
+The page tests are in `tests/pages/`. Each one prints `PASS` and `FAIL` lines and a `SUMMARY` line to the console,
+which `--screenshot` writes into `<out.png>.txt`:
+
+```powershell
+.\build\Release\tinybrowser.exe --screenshot "file:///E:/tiny browser/tests/pages/dom.html" out\dom.png
+```
+
+Most of them also pass in a reference browser, which is how their expectations were checked.
+
+Opened as `file:` URLs: `dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`,
+`selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`,
+`fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`,
+`streams.html`, `logical.html`, `video.html`, `fullscreen.html`, `handlers.html`, `parser.html`, `cssom.html`,
+`forms.html` (constraint validation, input values as numbers and dates, select, tables, progress and meter),
+`rendered-text.html` (innerText, Range, compareDocumentPosition), `pointer.html` and `details.html`.
+
+Served by the test server (`python tests/server.py`, then `http://localhost:8765/pages/...`): `net.html`,
+`modules.html`, `late.html`, `history.html`, `svgimg.html`, `masks.html`, `navigation.html` (the Navigation API),
+`indexeddb.html`, `workers.html`, `toplayer.html` (dialogs, popovers, `::backdrop`) and `pseudo.html` (`:valid`,
+`:invalid`, `:in-range`, `:indeterminate`, `:dir()`, `:scope`, `::marker`).
+
+Some want scripted input with `--do`:
+
+| Page | `--do` |
+|---|---|
+| `layout.html` | `wheel:300,300,-120;click:300,300;click:300,122;click:620,124` |
+| `selectors.html` | `move:150,200;down:150,200;move:150,60` |
+| `pointer.html` | `move:200,262;click:200,262;move:600,262` |
+| `details.html` | `click:30,122` |
+| `animations.html` | `wait:900` |
+| `masks.html` | `wait:1000` |
+| `indexeddb.html` | `wait:1500` |
+| `workers.html` | `wait:3000` |
+| `video.html` | `wait:14000` |
+
+`--do` coordinates are in the window, so a page point is about 112 px lower with the default rows. In `layout.html`
+the wheel must log `WHEEL 100 of 100`, the first click `CLICK wheel 6`, the second click, which lands on a row that
+was scrolled out of view, nothing, and the third, on a span inside a button, `BUTTON submitted by iconButton`. In
+`selectors.html` the `HOVER` lines go from grey to green with a blue child (hovered), then a red text (pressed), then
+grey with the red text (pressed, no longer hovered). `video.html` needs the clips that
+`tinybrowser.exe --make-test-video tests/pages/media/clip.mp4` and `... tests/pages/media/clip-frag.mp4 --fragmented`
+write. `modules.html` prints its result inside the page, not as a `SUMMARY` line.
+
+## Other suites
+
+- `tinybrowser.exe --selftest out\selftest.txt`: the engine's unit tests (exit code 0 when they pass).
+- `python tests/run_js_tests.py`: the JavaScript suites in `tests/js/` (language, built-ins, async, garbage
+  collection, regular expressions). In the browser, F12 then Console gives a prompt for the same engine; a script that
+  runs longer than five seconds there is stopped.
+- The parser and engine conformance suites are in [CONFORMANCE.md](CONFORMANCE.md).
+
+## Debugging aids
+
+Environment variables:
+
+- `TB_INJECT_JS`: a script run before the page's own.
+- `TB_TRACE_THROWS=1`: every exception, with its stack, in the console.
+- `TB_SCRIPT_DEADLINE_MS`: more than the 8 seconds a script task may run.
+- `TB_SLOW_TASK_MS=N`: tasks that take N ms or more are named in the console. With it, `TB_PROFILE=1` shows where the
+  page's scripts spent the time (1 ms samples of the script position, and the time of every native call), and
+  `TB_NATIVE_PROFILE=1` takes 1 ms samples of the browser's own call stacks, named from the program database beside
+  the exe.
+- `TB_NATIVE_PROFILE_STALL_MS` with `TB_NATIVE_PROFILE_STALL_FILE`: the profile of any task that runs longer, written
+  to that file.
+
+A script stopped for running too long leaves its stack in the console.
