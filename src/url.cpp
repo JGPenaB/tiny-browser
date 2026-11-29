@@ -15,9 +15,9 @@ static std::string remove_dots(std::string_view p) {
         size_t j = p.find('/', i);
         bool last = j == npos;
         std::string_view seg = p.substr(i, last ? npos : j - i);
-        if (seg == "." || seg == "%2e") {
+        if (seg == "." || ieq(seg, "%2e")) {
             if (last) trailing = true;
-        } else if (seg == ".." || ieq(seg, "%2e%2e")) {
+        } else if (seg == ".." || ieq(seg, ".%2e") || ieq(seg, "%2e.") || ieq(seg, "%2e%2e")) {
             if (!out.empty()) out.pop_back();
             if (last) trailing = true;
         } else {
@@ -75,9 +75,6 @@ Url Url::parse(std::string_view s) {
             u.host = lower(auth);
         }
         u.hierarchical = true;
-        if ((u.scheme == "http" && u.port == "80") || (u.scheme == "https" && u.port == "443")) u.port.clear();
-        for (char ch : u.port)
-            if (!isdigit_(ch)) return Url{};
     }
     else if (!rest.empty() && rest[0] == '/') {
         u.generic = true;
@@ -92,12 +89,22 @@ Url Url::parse(std::string_view s) {
             if (colon != npos) {
                 u.port = std::string(auth.substr(colon + 1));
                 auth = auth.substr(0, colon);
-                for (char ch : u.port)
-                    if (!isdigit_(ch)) return Url{};
             }
             u.host = std::string(auth);
             u.hasAuthority = true;
         }
+    }
+    if (!u.port.empty()) {
+        unsigned port = 0;
+        for (char ch : u.port) {
+            if (!isdigit_(ch)) return Url{};
+            port = port * 10 + ch - '0';
+            if (port > 65535) return Url{};
+        }
+        u.port = std::to_string(port);
+        if (((u.scheme == "http" || u.scheme == "ws") && port == 80) ||
+            ((u.scheme == "https" || u.scheme == "wss") && port == 443) || (u.scheme == "ftp" && port == 21))
+            u.port.clear();
     }
     size_t q = rest.find('?');
     if (q != npos) {
@@ -219,7 +226,7 @@ std::string form_encode(std::string_view s) {
     static const char* hx = "0123456789ABCDEF";
     std::string r;
     for (unsigned char c : s) {
-        if (isalnum_(char(c)) || c == '-' || c == '_' || c == '.' || c == '~')
+        if (isalnum_(char(c)) || c == '-' || c == '_' || c == '.' || c == '*')
             r += char(c);
         else if (c == ' ')
             r += '+';

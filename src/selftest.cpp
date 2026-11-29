@@ -48,6 +48,16 @@ int run_selftest(const std::wstring& outPath) {
         std::string got = resolve_url(base, c[0]);
         t.check(got == c[1], std::string("resolve ") + c[0] + " -> " + got);
     }
+    for (const char* segment : {"..", ".%2e", "%2E.", "%2e%2E"})
+        t.check(resolve_url(base, std::string(segment) + "/g") == "http://a/b/g", std::string("double-dot segment ") + segment);
+    t.check(resolve_url(base, "%2E/g") == "http://a/b/c/g", "case-insensitive encoded single dot");
+    for (const char* url : {"http://a:65536/", "https://a:99999999999999999999/", "x://a:65536/"})
+        t.check(!Url::parse(url).valid, std::string("reject port outside 16-bit range: ") + url);
+    t.check(Url::parse("http://a:00080/").origin() == "http://a", "normalize default port before origin comparison");
+    t.check(Url::parse("https://a:008080/").port == "8080" && Url::parse("http://a:65535/").valid, "normalize non-default port");
+    t.check(Url::parse("ws://a:80/").port.empty() && Url::parse("wss://a:443/").port.empty() &&
+            Url::parse("ftp://a:21/").port.empty(), "default ports of all network schemes");
+    t.check(form_encode("a b*~+") == "a+b*%7E%2B", "form URL encoding preserves star and escapes tilde");
 
     // HTML tree construction.
     {
