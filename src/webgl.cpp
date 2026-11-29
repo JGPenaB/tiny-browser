@@ -396,6 +396,15 @@ static void synth(GLContext& c, GLenum e) {
     if (!c.syntheticError) c.syntheticError = e;
 }
 static double num(CallInfo& ci, int i) { return ci.vm.toNumber(ci.arg(i)); }
+// GLintptr and GLsizeiptr are Web IDL signed long long, including NaN/infinity -> 0 and modulo 2^64.
+static int64_t pointerInt(CallInfo& ci, int i) {
+    double n = num(ci, i);
+    if (!std::isfinite(n)) return 0;
+    n = std::fmod(std::trunc(n), 18446744073709551616.0);
+    if (n >= 9223372036854775808.0) n -= 18446744073709551616.0;
+    else if (n < -9223372036854775808.0) n += 18446744073709551616.0;
+    return (int64_t)n;
+}
 static GLint inti(CallInfo& ci, int i) { return ci.vm.toInt32(ci.arg(i)); }
 static GLenum en(CallInfo& ci, int i) { return (GLenum)ci.vm.toUint32(ci.arg(i)); }
 static GLfloat fl(CallInfo& ci, int i) { return (GLfloat)ci.vm.toNumber(ci.arg(i)); }
@@ -583,7 +592,7 @@ GLCALL(bufferData) {
     std::vector<uint8_t> zeros;
     Value d = ci.arg(1);
     if (d.isNumber()) {
-        double size = num(ci, 1);
+        int64_t size = pointerInt(ci, 1);
         if (size < 0) { synth(c, GL_INVALID_VALUE); return Value::undef(); }
         if (size > 1 << 30) { synth(c, GL_OUT_OF_MEMORY); return Value::undef(); }
         zeros.assign((size_t)size, 0);  // a new buffer holds zeros, not what the memory held before
@@ -607,14 +616,14 @@ GLCALL(bufferData) {
 GLCALL(bufferSubData) {
     CTX;
     GLenum target = en(ci, 0);
-    double offset = num(ci, 1);
+    int64_t offset = pointerInt(ci, 1);
     GLContext::BufferInfo* info = boundBuffer(c, target);
     uint8_t* p;
     size_t n;
     if (!bytesOf(ci.arg(2), p, n)) ci.vm.throwError(Err::TypeError, "parameter 3 is not of type 'ArrayBuffer' or 'ArrayBufferView'");
     if (target != kArrayBuffer && target != kElementArrayBuffer) { synth(c, GL_INVALID_ENUM); return Value::undef(); }
     if (!info) { synth(c, GL_INVALID_OPERATION); return Value::undef(); }
-    if (offset < 0 || offset + (double)n > (double)info->size) { synth(c, GL_INVALID_VALUE); return Value::undef(); }
+    if (offset < 0 || (uint64_t)offset > info->size || n > info->size - (size_t)offset) { synth(c, GL_INVALID_VALUE); return Value::undef(); }
     glBufferSubData_(target, (GLintptr)offset, (GLsizeiptr)n, p);
     if (target == kElementArrayBuffer) memcpy(info->indices.data() + (size_t)offset, p, n);
     return Value::undef();
@@ -696,9 +705,13 @@ static int pixelBytes(GLContext& c, GLenum format, GLenum type) {
 static bool viewPixels(CallInfo& ci, GLContext& c, Value view, GLsizei w, GLsizei h, GLenum format, GLenum type, std::vector<uint8_t>& out,
                        const uint8_t*& data) {
     if (w < 0 || h < 0) { synth(c, GL_INVALID_VALUE); return false; }
+    GLint maxSize = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxSize);
+    if (w > maxSize || h > maxSize) { synth(c, GL_INVALID_VALUE); return false; }
     int bpp = pixelBytes(c, format, type);
     if (!bpp) { synth(c, GL_INVALID_ENUM); return false; }
     size_t rowBytes = (size_t)w * bpp, row = (rowBytes + c.unpackAlign - 1) / c.unpackAlign * c.unpackAlign;
+    if (h && row > (1u << 30) / (size_t)h) { synth(c, GL_OUT_OF_MEMORY); return false; }
     size_t need = w && h ? row * (h - 1) + rowBytes : 0;
     if (view.isNullish()) {
         out.assign(row * h, 0);  // a texture with no pixels given holds zeros, not what the memory held before
@@ -1060,7 +1073,7 @@ GLCALL(vertexAttribPointer) {
     GLuint index = en(ci, 0);
     GLint size = inti(ci, 1), stride = inti(ci, 4);
     GLenum type = en(ci, 2);
-    double offset = num(ci, 5);
+    int64_t offset = pointerInt(ci, 5);
     int tb = typeBytes(type);
     if (!tb) { synth(c, GL_INVALID_ENUM); return Value::undef(); }
     if (index >= (GLuint)c.maxAttribs || size < 1 || size > 4 || stride < 0 || stride > 255 || offset < 0) { synth(c, GL_INVALID_VALUE); return Value::undef(); }
@@ -1132,7 +1145,8 @@ static bool drawable(GLContext& c, GLenum mode, long long vertices, long long in
         glGetVertexAttribPointerv_((GLuint)i, 0x8645 /* POINTER */, &offset);
         long long elem = (long long)size * typeBytes((GLenum)type), step = stride ? stride : elem;
         long long count = divisor ? (instances + divisor - 1) / divisor : vertices;
-        if (count > 0 && (long long)(intptr_t)offset + (count - 1) * step + elem > (long long)b->second.size) {
+        if (count > 0 && ((uintptr_t)offset > b->second.size ||
+            (uint64_t)((count - 1) * step + elem) > b->second.size - (uintptr_t)offset)) {
             synth(c, GL_INVALID_OPERATION);
             return false;
         }
@@ -1140,14 +1154,14 @@ static bool drawable(GLContext& c, GLenum mode, long long vertices, long long in
     return true;
 }
 // The highest vertex an indexed draw reaches, -1 when it may not go ahead (5.14.11, 6.6)
-static long long drawnIndices(GLContext& c, GLsizei count, GLenum type, double offset) {
+static long long drawnIndices(GLContext& c, GLsizei count, GLenum type, int64_t offset) {
     int size = type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : 0;
     if (type == GL_UNSIGNED_INT && std::find(c.extensions.begin(), c.extensions.end(), "OES_element_index_uint") != c.extensions.end()) size = 4;
     if (!size) { synth(c, GL_INVALID_ENUM); return -1; }
     if (count < 0 || offset < 0) { synth(c, GL_INVALID_VALUE); return -1; }
     auto b = c.buffers.find(nameOf(c.elementBuffer, HK_GLBuffer));
     if (c.elementBuffer.isNull() || b == c.buffers.end() || (long long)offset % size ||
-        offset + (double)count * size > (double)b->second.size) {
+        (uint64_t)offset > b->second.size || (uint64_t)count > (b->second.size - (size_t)offset) / size) {
         synth(c, GL_INVALID_OPERATION);
         return -1;
     }
@@ -1173,7 +1187,7 @@ static Value drawArraysN(CallInfo& ci, GLContext& c, GLsizei instances, bool ins
 static Value drawElementsN(CallInfo& ci, GLContext& c, GLsizei instances, bool instanced) {
     GLenum mode = en(ci, 0), type = en(ci, 2);
     GLsizei count = inti(ci, 1);
-    double offset = num(ci, 3);
+    int64_t offset = pointerInt(ci, 3);
     if (instances < 0) { synth(c, GL_INVALID_VALUE); return Value::undef(); }
     syncSize(c);
     long long top = drawnIndices(c, count, type, offset);

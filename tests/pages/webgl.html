@@ -220,6 +220,33 @@
   });
   var threw;
 
+  attempt('buffer sizes and offsets use Web IDL integers', function () {
+    var gl = document.createElement('canvas').getContext('webgl');
+    var p = program(gl, 'attribute vec2 pos; void main() { gl_Position = vec4(pos, 0.0, 1.0); gl_PointSize = 1.0; }',
+      'precision mediump float; void main() { gl_FragColor = vec4(1.0); }');
+    gl.useProgram(p);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, Infinity, gl.STATIC_DRAW);
+    eq('infinite buffer size converts to zero', [gl.getError(), gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE)].join(), '0,0');
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint8Array([0]), gl.STATIC_DRAW);
+    for (var offset of [NaN, Infinity, -Infinity, -0.5, Math.pow(2, 64)]) {
+      gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, offset, new Uint8Array([0]));
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, offset);
+      gl.drawElements(gl.POINTS, 1, gl.UNSIGNED_BYTE, offset);
+      eq('converted offset stays within buffers: ' + offset, gl.getError(), gl.NO_ERROR);
+    }
+    gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, -1, new Uint8Array([0]));
+    eq('negative integer offset is rejected', gl.getError(), gl.INVALID_VALUE);
+    gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 1, new Uint8Array([0]));
+    eq('write beyond the buffer is rejected', gl.getError(), gl.INVALID_VALUE);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2147483647, 2147483647, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    eq('oversized texture is rejected before allocating pixels', gl.getError(), gl.INVALID_VALUE);
+  });
+
   attempt('the canvas element', function () {
     var c = document.getElementById('small'), gl = c.getContext('webgl');
     gl.clearColor(1, 0.6, 0, 1);
