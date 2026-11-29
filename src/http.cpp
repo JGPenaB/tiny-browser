@@ -375,13 +375,22 @@ std::string content_type_for(const std::string& path) {
     if (ends(".webp")) return "image/webp";
     if (ends(".ico")) return "image/x-icon";
     if (ends(".svg")) return "image/svg+xml";
+    if (ends(".mp4") || ends(".m4v")) return "video/mp4";
+    if (ends(".webm")) return "video/webm";
+    if (ends(".mov")) return "video/quicktime";
+    if (ends(".mp3")) return "audio/mpeg";
+    if (ends(".m4a")) return "audio/mp4";
+    if (ends(".aac")) return "audio/aac";
+    if (ends(".wav")) return "audio/wav";
+    if (ends(".flac")) return "audio/flac";
+    if (ends(".ogg") || ends(".oga") || ends(".opus")) return "audio/ogg";
     if (ends(".txt") || ends(".md") || ends(".log") || ends(".csv") || ends(".ini") || ends(".cpp") || ends(".h") ||
         ends(".c") || ends(".py") || ends(".xml") || ends(".ps1") || ends(".bat") || ends(".cmake"))
         return "text/plain";
     return "application/octet-stream";
 }
 
-FetchResult fetch_file(const Url& u, const std::string& raw) {
+FetchResult fetch_file(const Url& u, const std::string& raw, bool skipMedia) {
     FetchResult r;
     r.finalUrl = raw;
     std::string p = percent_decode(u.path);
@@ -417,12 +426,16 @@ FetchResult fetch_file(const Url& u, const std::string& raw) {
         if (!r.finalUrl.empty() && r.finalUrl.back() != '/') r.finalUrl += '/';
         return r;
     }
+    r.contentType = content_type_for(p);
+    if (skipMedia && (istarts(r.contentType, "video/") || istarts(r.contentType, "audio/")) && attrs != INVALID_FILE_ATTRIBUTES) {
+        r.status = 200;  // (its media element reads it)
+        return r;
+    }
     if (!read_file(wp, r.body)) {
         r.error = "File not found: " + p;
         return r;
     }
     r.status = 200;
-    r.contentType = content_type_for(p);
     return r;
 }
 
@@ -579,7 +592,9 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
         }
         if (o.wantHeaders) r.rawHeaders = narrow(query_header(rq, WINHTTP_QUERY_RAW_HEADERS_CRLF));
         bool redirect = (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && !r.location.empty();
-        if (!redirect) {
+        std::string type = lower(r.contentType);
+        bool media = istarts(type, "video/") || istarts(type, "audio/");
+        if (!redirect && !(o.skipMediaBody && media)) {
             std::vector<char> buf(1 << 16);
             for (;;) {
                 DWORD got = 0;
@@ -623,7 +638,7 @@ FetchResult fetch(const std::string& url, const FetchOpts& o) {
                 r.error = "Blocked redirect to a local file";
                 break;
             }
-            r = fetch_file(u, cur);
+            r = fetch_file(u, cur, o.skipMediaBody);
             r.ms = now_ms() - t0;
             return r;
         }
@@ -830,6 +845,85 @@ bool looks_like_svg(const std::string& bytes) {
     return false;
 }
 
+namespace {
+UINT metadataNumber(IWICMetadataQueryReader* q, const wchar_t* name, UINT dflt) {
+    PROPVARIANT v;
+    PropVariantInit(&v);
+    UINT out = dflt;
+    if (q && SUCCEEDED(q->GetMetadataByName(name, &v))) {
+        if (v.vt == VT_UI1) out = v.bVal;
+        else if (v.vt == VT_UI2) out = v.uiVal;
+        else if (v.vt == VT_UI4) out = v.ulVal;
+    }
+    PropVariantClear(&v);
+    return out;
+}
+std::vector<uint8_t> metadataBytes(IWICMetadataQueryReader* q, const wchar_t* name) {
+    PROPVARIANT v;
+    PropVariantInit(&v);
+    std::vector<uint8_t> out;
+    if (q && SUCCEEDED(q->GetMetadataByName(name, &v)) && v.vt == (VT_VECTOR | VT_UI1)) out.assign(v.caub.pElems, v.caub.pElems + v.caub.cElems);
+    PropVariantClear(&v);
+    return out;
+}
+// An animated GIF (GIF89a, 23-26): each frame drawn over what the frames before left, as their disposal methods say,
+// into a whole picture. Delays of 10 ms or less are 100 ms, as in other browsers; a GIF without the NETSCAPE2.0
+// looping extension plays once, and with it the count given plus once (0 without end).
+bool decode_gif_frames(IWICImagingFactory* f, IWICBitmapDecoder* dec, ImageRes& out) {
+    UINT count = 0;
+    GUID format{};
+    if (FAILED(dec->GetContainerFormat(&format)) || format != GUID_ContainerFormatGif || FAILED(dec->GetFrameCount(&count)) || count < 2) return false;
+    ComPtr<IWICMetadataQueryReader> top;
+    dec->GetMetadataQueryReader(&top);
+    UINT W = metadataNumber(top.Get(), L"/logscrdesc/Width", 0), H = metadataNumber(top.Get(), L"/logscrdesc/Height", 0);
+    if (W == 0 || H == 0 || W > 4096 || H > 4096) return false;
+    std::vector<uint8_t> app = metadataBytes(top.Get(), L"/appext/Application"), data = metadataBytes(top.Get(), L"/appext/Data");
+    out.loops = 1;
+    if (std::string(app.begin(), app.end()) == "NETSCAPE2.0" && data.size() >= 4 && data[1] == 1) {
+        int n = data[2] | data[3] << 8;
+        out.loops = n == 0 ? 0 : n + 1;
+    }
+    const size_t frameBytes = (size_t)W * H * 4, budget = 192u << 20;  // (a long animation keeps what fits)
+    std::vector<uint8_t> canvas(frameBytes, 0), before;
+    for (UINT i = 0; i < count && (out.frames.size() + 1) * frameBytes <= budget; ++i) {
+        ComPtr<IWICBitmapFrameDecode> frame;
+        ComPtr<IWICMetadataQueryReader> q;
+        ComPtr<IWICFormatConverter> cv;
+        if (FAILED(dec->GetFrame(i, &frame))) break;
+        frame->GetMetadataQueryReader(&q);
+        UINT x0 = metadataNumber(q.Get(), L"/imgdesc/Left", 0), y0 = metadataNumber(q.Get(), L"/imgdesc/Top", 0), fw = 0, fh = 0;
+        UINT delay = metadataNumber(q.Get(), L"/grctlext/Delay", 0) * 10, disposal = metadataNumber(q.Get(), L"/grctlext/Disposal", 0);
+        frame->GetSize(&fw, &fh);
+        std::vector<uint8_t> px((size_t)fw * fh * 4);
+        if (FAILED(f->CreateFormatConverter(&cv)) ||
+            FAILED(cv->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) ||
+            FAILED(cv->CopyPixels(nullptr, fw * 4, (UINT)px.size(), px.data())))
+            break;
+        if (disposal == 3) before = canvas;
+        for (UINT y = 0; y < fh && y0 + y < H; ++y)
+            for (UINT x = 0; x < fw && x0 + x < W; ++x) {
+                const uint8_t* s = &px[((size_t)y * fw + x) * 4];
+                if (s[3]) memcpy(&canvas[((size_t)(y0 + y) * W + x0 + x) * 4], s, 4);  // (a GIF's pixels are opaque or not there)
+            }
+        out.frames.push_back(canvas);
+        out.delays.push_back(delay <= 10 ? 100 : (int)delay);
+        if (disposal == 2)  // restore to background: transparent, as browsers do
+            for (UINT y = y0; y < std::min(H, y0 + fh); ++y) memset(&canvas[((size_t)y * W + x0) * 4], 0, (size_t)(std::min(W, x0 + fw) - x0) * 4);
+        else if (disposal == 3 && !before.empty())
+            canvas.swap(before);
+    }
+    if (out.frames.size() < 2) {
+        out.frames.clear();
+        out.delays.clear();
+        return false;
+    }
+    out.w = (int)W;
+    out.h = (int)H;
+    out.px = out.frames[0];
+    return true;
+}
+}  // namespace
+
 bool decode_image(const std::string& bytes, ImageRes& out) {
     if (bytes.empty()) return false;
     if (looks_like_svg(bytes)) {
@@ -842,6 +936,7 @@ bool decode_image(const std::string& bytes, ImageRes& out) {
     if (FAILED(f->CreateStream(&st)) || FAILED(st->InitializeFromMemory((BYTE*)bytes.data(), (DWORD)bytes.size()))) return false;
     ComPtr<IWICBitmapDecoder> dec;
     if (FAILED(f->CreateDecoderFromStream(st.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &dec))) return false;
+    if (decode_gif_frames(f.Get(), dec.Get(), out)) return true;
     ComPtr<IWICBitmapFrameDecode> frame;
     if (FAILED(dec->GetFrame(0, &frame))) return false;
     UINT w = 0, h = 0;
@@ -955,7 +1050,7 @@ bool (*script_policy)(const std::string& pageUrl) = nullptr;
 std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string* preset, const FetchOpts* nav, bool scripting) {
     auto R = std::make_unique<LoadResult>();
     R->url = url;
-    std::string html;
+    std::string html, pictureBody, pictureType;  // (a picture shown in its own document: its bytes are here already)
     double t0 = now_ms();
     if (preset) {
         html = *preset;
@@ -963,6 +1058,7 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
         FetchOpts o = nav ? *nav : FetchOpts{};
         o.topLevel = true;
         o.firstPartySite.clear();
+        o.skipMediaBody = true;
         FetchResult f = fetch(url, o);
         R->tFetch = now_ms() - t0;
         R->net.push_back({url, f.contentType, f.error, f.status, f.body.size(), f.ms});
@@ -971,10 +1067,23 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
         } else {
             if (!f.finalUrl.empty()) R->url = f.finalUrl;
             std::string ct = lower(f.contentType);
+            // A picture or a media file is shown in a document of its own (HTML 7.6.6 and 7.6.7, the page load
+            // processing models for images and media): the element in the middle of a dark page, as other browsers
+            // show them, a picture no larger than the window, a video or audio file with controls, playing
+            Url at = Url::parse(R->url);
+            size_t slash = at.path.rfind('/');
+            std::string name = percent_decode(slash == std::string::npos ? at.path : at.path.substr(slash + 1));
+            if (name.empty()) name = R->url;
+            const char* page = "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width\"><title>";
+            const char* body = "</title></head><body style=\"margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0e0e0e\">";
             if (istarts(ct, "image/") && !contains(ct, "svg")) {
-                html = "<!doctype html><html><head><title>" + escape_html(R->url) +
-                       "</title></head><body style=\"margin:0;background:#202124;text-align:center\"><img src=\"" +
-                       escape_html(R->url) + "\"></body></html>";
+                html = page + escape_html(name) + body + "<img src=\"" + escape_html(R->url) +
+                       "\" style=\"display:block;max-width:100%;max-height:100vh;background:hsl(0,0%,90%)\"></body></html>";
+                pictureBody = std::move(f.body);
+                pictureType = f.contentType;
+            } else if (istarts(ct, "video/") || istarts(ct, "audio/")) {
+                html = page + escape_html(name) + body + "<video controls autoplay name=\"media\" src=\"" + escape_html(R->url) +
+                       "\" style=\"max-width:100%;max-height:100vh\"></video></body></html>";
             } else if (contains(ct, "html") || contains(ct, "xml") || ct.empty()) {
                 html = bytes_to_utf8(f.body, f.contentType);
             } else if (istarts(ct, "text/") || contains(ct, "json") || contains(ct, "javascript")) {
@@ -1112,7 +1221,13 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
             }
         } else {
             size_t k = i - nCss;
-            FetchResult f = fetch(imgUrls[k], subImage);
+            FetchResult f;
+            if (!pictureBody.empty() && imgUrls[k] == R->url) {
+                f.status = 200;
+                f.body = pictureBody;
+                f.contentType = pictureType;
+            } else
+                f = fetch(imgUrls[k], subImage);
             imgNet[k] = {imgUrls[k], f.contentType, f.error, f.status, f.body.size(), f.ms};
             images[k].url = imgUrls[k];
             images[k].responseUrl = f.finalUrl.empty() ? imgUrls[k] : f.finalUrl;

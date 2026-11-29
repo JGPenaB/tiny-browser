@@ -1,0 +1,46 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Picture and media documents test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{border:0}</style></head>
+<body><h1>A picture or a video opened as a page</h1>
+<iframe id="g" src="media/anim.gif" style="width:300px;height:150px"></iframe>
+<iframe id="v" src="media/clip.mp4" style="width:400px;height:300px"></iframe>
+<div id="results"></div>
+<script>
+// HTML 7.6.6 and 7.6.7: a picture or a media file navigated to is shown in a document made for it, the element
+// in the middle of a dark page; a video plays, with controls (run from file:, where the frames share an origin)
+var pass = 0, fail = 0, left = 2;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function done() { if (--left === 0) console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed'); }
+document.getElementById('g').addEventListener('load', function () {
+  var d = this.contentDocument, img = d.images[0];
+  t('a picture: its own document, titled by its file name, on a dark page', function () {
+    return [d.title, img.src.split('/').pop(), d.defaultView.getComputedStyle(d.body).backgroundColor].join();
+  }, 'anim.gif,anim.gif,rgb(14, 14, 14)');
+  t('in the middle of the window', function () {
+    var r = img.getBoundingClientRect();
+    return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2), r.width, r.height].join();
+  }, '150,75,60,40');
+  done();
+});
+document.getElementById('v').addEventListener('load', function () {
+  var d = this.contentDocument, video = d.querySelector('video');
+  t('a video: its own document, with a video element that has controls and autoplays', function () {
+    return [d.title, video.src.split('/').pop(), video.controls, video.autoplay].join();
+  }, 'clip.mp4,clip.mp4,true,true');
+  setTimeout(function () {
+    t('and it plays', function () { return video.currentTime > 0 && (!video.paused || video.ended); }, 'true');
+    done();
+  }, 1500);
+});
+setTimeout(function () { if (left > 0) { left = 1; t('both documents loaded', function () { return 'no'; }, 'yes'); done(); } }, 8000);
+</script></body></html>

@@ -23,6 +23,9 @@ struct FetchOpts {
     std::string firstPartySite;  // set for subresources: registrable domain of the top-level page
     std::string initiatorSite;   // set for top-level navigations started from page content
     bool topLevel = false;
+    // (a navigation) the body of a video or audio file is not read: its document shows it in a media element, which
+    // fetches it itself
+    bool skipMediaBody = false;
     std::vector<std::pair<std::string, std::string>> headers;  // extra request headers (script requests)
     bool wantHeaders = false;                                  // fill FetchResult::rawHeaders
     bool sendOrigin = false;                                   // send Origin even for GET (cross-origin script requests)

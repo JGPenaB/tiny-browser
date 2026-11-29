@@ -140,6 +140,10 @@
 <!-- CSS Positioned Layout 3: a fixed box is held by the viewport and stays there when the page scrolls -->
 <div id="pinned" style="position: fixed; top: 10px; right: 0; width: 20px; height: 20px; background: #c5221f"></div>
 
+<!-- CSS 2 10.6.2: a block-level picture is a box of its own, with no line box (and its strut) round it -->
+<div id="blockImg"><img style="display: block; width: 60px; height: 40px" src="media/anim.gif"></div>
+<div id="inlineImg"><img style="width: 60px; height: 40px" src="media/anim.gif"></div>
+
 <div id="results"><b>Results</b></div>
 <script>
   var pass = 0, fail = 0;
@@ -266,6 +270,8 @@
   scroller.scrollTop = 20;
   eq('the scroll event is not fired from inside the setter', scrollEvents.length, 0);
   setTimeout(function () { eq('the scroll event is fired at the element and does not bubble', scrollEvents.join(), 'scroller:false:20'); }, 20);
+
+  eq('a block-level picture is as tall as itself; an inline one sits on a baseline', [$('blockImg').offsetHeight, $('inlineImg').offsetHeight > 40].join(), '40,true');
 
   // ---- scrolling the page
   var pageScrolls = [];

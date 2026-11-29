@@ -25,7 +25,16 @@ struct ImageRes {
     // An SVG file, as it came: the UI thread styles it and draws it into px (the shell's finishSvgPicture), after
     // which w and h are set
     std::string svgSource;
+    // An animated picture (GIF): every frame whole, as px is (which holds the first), how long each shows in ms, how
+    // many times it plays (0: without end), when it was first painted (now_ms, -1 not yet) and the frame in bmp
+    std::vector<std::vector<uint8_t>> frames;
+    std::vector<int> delays;
+    int loops = 0;
+    double shownSince = -1;
+    int shown = 0;
 };
+// The frame an animated picture shows at `now`, and in how many ms that changes (-1: it does not any more)
+int image_frame_at(const ImageRes& im, double now, double* changesIn = nullptr);
 
 // One entry of the display list produced by layout and consumed by the GPU painter.
 struct DItem {
@@ -103,7 +112,8 @@ struct WidgetArea {
     int16_t layer = 0;
 };
 
-enum class WidgetKind : uint8_t { None, Text, Password, Button, Check, Radio, Select, TextArea };
+// Media: a video or audio element with the controls attribute, whose control bar the browser draws (HTML 4.8.11.13)
+enum class WidgetKind : uint8_t { None, Text, Password, Button, Check, Radio, Select, TextArea, Media };
 WidgetKind widget_kind(const Node* n);
 std::wstring widget_label(const Node* n);         // caption of button-like controls
 
@@ -136,6 +146,8 @@ struct WidgetPainter {
     virtual void paintFrame(ID2D1RenderTarget*, const DItem&) {}  // the nested document of an iframe
 };
 
+// A picture's bitmap on this render target, holding the frame it shows now (render.cpp)
+ID2D1Bitmap* image_bitmap(ID2D1RenderTarget* rt, ImageRes& im, uint64_t gen);
 // True when animations or transitions are still running: the page wants painting again soon
 bool paint_items(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo, std::vector<ImageRes>& imgs,
                  float y0, float y1, uint64_t gen, WidgetPainter* wp);

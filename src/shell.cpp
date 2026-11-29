@@ -21,6 +21,7 @@
 #include "gpu.h"
 #include "html.h"
 #include "layout.h"
+#include "media.h"
 #include "anim.h"
 #include "net.h"
 #include "storage.h"
@@ -1186,9 +1187,9 @@ public:
             app.scheduleScript(*t, 0);
             return true;
         }
-        void viewport(float& w, float& h, float& sy) override {
-            w = app.viewportW();
-            h = app.contentRect().h();
+        void viewport(float& w, float& h, float& sy) override {  // (a frame's is its iframe's content box)
+            w = app.viewW(tab);
+            h = app.viewH(tab);
             sy = tab.scroll;
         }
         bool svgBBox(const Node* n, float out[4]) override {
@@ -1351,6 +1352,17 @@ public:
         }
         return false;
     }
+    // Whether a document has video or audio elements, whose playback the script host drives (it plays them also where
+    // the page has no scripts, or may not run them)
+    static bool hasMediaElements(const Node* root) {
+        for (std::vector<const Node*> st{root}; !st.empty();) {
+            const Node* n = st.back();
+            st.pop_back();
+            if (n->type == Node::T::Element && n->ns == 0 && (n->name == "video" || n->name == "audio")) return true;
+            for (auto& k : n->kids) st.push_back(k.get());
+        }
+        return false;
+    }
     // A document's origin (HTML 7.1.1), as a string to compare: an about:blank or srcdoc frame has its parent's, and
     // a sandboxed document without allow-same-origin a new opaque one, the same as no other document's (7.1.5)
     std::string originOf(const Tab& t) {
@@ -1474,15 +1486,22 @@ public:
 
     void startScripts(Tab& t, const std::vector<ScriptSource>& scripts) {
         if (!t.page || !t.page->doc) return;
+        const Node* root = t.page->doc->root.get();
+        bool media = hasMediaElements(root);
         if (t.page->sandbox & SB_Scripts) {  // scripting is disabled in it (HTML 8.1.3.4); its scripts were not fetched
             bool any = false;
             for_each_element(t.page->doc->root.get(), [&](Node* n) { return !(any = n->is("script")); });
             if (any)
                 conAdd(3, L"Blocked script execution in '" + widen(t.page->url) +
                               L"' because the document's frame is sandboxed and the 'allow-scripts' permission is not set.");
+            if (media) {  // (its own scripts do not run, but its videos play)
+                makeHost(t);
+                t.page->script->runScripts({});
+                afterScript(t);
+            }
             return;
         }
-        if (scripts.empty() && !hasHandlerAttributes(t.page->doc->root.get()) && !getenv("TB_INJECT_JS")) return;
+        if (scripts.empty() && !media && !hasHandlerAttributes(root) && !getenv("TB_INJECT_JS")) return;
         Page& p = *t.page;
         makeHost(t);
         if (const char* inject = getenv("TB_INJECT_JS")) {  // debugging aid: a script to run before the page's own
@@ -1981,7 +2000,7 @@ public:
         }
     }
 
-    void restyle(Page& p, float vw) {
+    void restyle(Page& p, float vw, float vh) {
         double t0 = now_ms();
         userState(p, true);
         StyleEngine& se = p.styles;
@@ -2068,7 +2087,7 @@ public:
                 addSheet(known.second, scope, {}, nullptr, 0);
             }
         ts.setWebFamilies(&p.webFamilies, ((uint64_t)p.fontScope << 32) | (uint32_t)p.webFontsLoaded);
-        se.compute(*p.doc, vw, contentRect().h());
+        se.compute(*p.doc, vw, vh);
         ts.setWebFamilies(nullptr, 0);
         p.doc->restyleAll = p.doc->restyleSome = false;
         afterRestyle(p, t0);
@@ -2152,8 +2171,8 @@ public:
         }
         bool widthChanged = std::fabs(p.layoutW - vw) >= 0.5f;
         if (!widthChanged && !p.scrollDirty && !p.doc->restyleAll && !p.doc->restyleSome) return;
-        if (p.layoutW < 0 || p.doc->restyleAll || (p.hasMedia && widthChanged)) restyle(p, vw);
-        else if (p.doc->restyleSome && !restyleChanged(p)) restyle(p, vw);
+        if (p.layoutW < 0 || p.doc->restyleAll || (p.hasMedia && widthChanged)) restyle(p, vw, viewH(t));
+        else if (p.doc->restyleSome && !restyleChanged(p)) restyle(p, vw, viewH(t));
         p.scrollDirty = false;
         image_viewport(vw, viewH(t));  // what srcset and sizes are chosen for
         bindImages(p);
@@ -2179,7 +2198,7 @@ public:
             if (std::fabs(w - size.first) >= 0.5f || std::fabs(h - size.second) >= 0.5f) containersMoved = true;
         }
         if (containersMoved) {
-            restyle(p, vw);
+            restyle(p, vw, viewH(t));
             bindImages(p);
             p.lo = layout_document(in);
         }
@@ -2830,6 +2849,17 @@ public:
                 popupScroll = std::max(0, selected_index(n) - 5);
                 break;
             case WidgetKind::Button: pressButton(*p, n); break;
+            case WidgetKind::Media: {  // a click on the track seeks there; anywhere else plays or pauses
+                Tab* t = cur();
+                if (!t || !p->script) break;
+                RectF box{w.x, w.y, w.x + w.w, w.y + w.h}, track = mediaTrack(box);
+                if (track.w() > 0 && dy >= mediaBar(box).t && dx >= track.l - 6 && dx <= track.r + 6)
+                    p->script->mediaControl(n, 1, (dx - track.l) / track.w());
+                else
+                    p->script->mediaControl(n, 0, 0);
+                afterScript(*t);
+                break;
+            }
             default: break;
         }
         invalidate();
@@ -2896,7 +2926,7 @@ public:
         paintPage = &fp;
         paintTab = &f;
         bool running = paint_items(rt, brush.Get(), fp.lo, fp.images, f.scroll, f.scroll + it.h, paintGen, this);
-        if ((running || fp.animEventsPending) && hwnd) SetTimer(hwnd, kAnimTimer, 16, nullptr);
+        wantFrame(running || fp.animEventsPending, fp);
         paintPage = savedPage;
         paintTab = savedTab;
         rt->SetTransform(was);
@@ -2912,6 +2942,10 @@ public:
         WidgetKind k = widget_kind(n);
         bool focused = n == focus;  // (in whichever frame it is)
         D2D1_RECT_F r = D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h);
+        if (k == WidgetKind::Media) {
+            paintMediaControls(rt, RectF{it.x, it.y, it.x + it.w, it.y + it.h}, n);
+            return;
+        }
         if (k == WidgetKind::Check || k == WidgetKind::Radio) {
             bool on = control_checked(n);
             D2D1_RECT_F b = D2D1::RectF(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f);
@@ -3042,6 +3076,39 @@ public:
         return {w.x, w.y + w.h, w.x + std::max(w.w, 140.f), w.y + w.h + h};
     }
 
+    // A media element's controls (HTML 4.8.11.13): a bar along the bottom of its box with play or pause, the time and
+    // a track of how far it has played, which a click seeks along
+    static RectF mediaBar(const RectF& box) { return {box.l, std::max(box.t, box.b - 36), box.r, box.b}; }
+    static RectF mediaTrack(const RectF& box) {
+        RectF bar = mediaBar(box);
+        float l = bar.l + 36 + 100, r = bar.r - 14, mid = (bar.t + bar.b) / 2;
+        return r - l < 24 ? RectF{} : RectF{l, mid - 2, r, mid + 2};
+    }
+    static std::wstring clockText(double s) {
+        if (!std::isfinite(s) || s < 0) s = 0;
+        long t = (long)s, h = t / 3600, m = t / 60 % 60, sec = t % 60;
+        wchar_t buf[32];
+        if (h) swprintf(buf, 32, L"%ld:%02ld:%02ld", h, m, sec);
+        else swprintf(buf, 32, L"%ld:%02ld", m, sec);
+        return buf;
+    }
+    void paintMediaControls(ID2D1RenderTarget* rt, const RectF& box, Node* n) {
+        bool paused = true;
+        double time = 0, duration = NAN;
+        media_controls_state(n, paused, time, duration);
+        RectF bar = mediaBar(box), track = mediaTrack(box);
+        rt->PushAxisAlignedClip(box.d(), D2D1_ANTIALIAS_MODE_ALIASED);
+        fill(rt, bar, 0x000000, 0.55f);
+        text(rt, paused ? L"\uE768" : L"\uE769", fIcon.Get(), {bar.l, bar.t, bar.l + 36, bar.b}, 0xffffff);  // play, pause
+        text(rt, clockText(time) + L" / " + clockText(std::isfinite(duration) ? duration : 0), fSmall.Get(), {bar.l + 36, bar.t, bar.l + 36 + 96, bar.b}, 0xffffff);
+        if (track.w() > 0) {
+            fill(rt, track, 0xffffff, 0.35f);
+            double f = std::isfinite(duration) && duration > 0 ? std::clamp(time / duration, 0.0, 1.0) : 0;
+            fill(rt, {track.l, track.t, track.l + (float)(track.w() * f), track.b}, 0xffffff);
+        }
+        rt->PopAxisAlignedClip();
+    }
+
     // ------------------------------------------------------------------ drawing
     void text(ID2D1RenderTarget* rt, std::wstring_view s, IDWriteTextFormat* f, RectF r, uint32_t color, float alpha = 1) {
         brush->SetColor(hexc(color, alpha));
@@ -3071,6 +3138,20 @@ public:
         if (devOpen) drawDev(rt);
     }
 
+    // When the pages painted want painting again: at the next frame while animations run, or when an animated
+    // picture shows its next frame; the soonest of what a paint asks (its frames' pages included)
+    double frameDue = -1;
+    void wantFrame(bool running, const Page& p) {
+        double due = running ? 16 : -1, now = now_ms();
+        for (const ImageRes& im : p.images)
+            if (!im.frames.empty()) {
+                double in;
+                image_frame_at(im, now, &in);
+                if (in >= 0) due = due < 0 ? in : std::min(due, in);
+            }
+        if (due >= 0) frameDue = frameDue < 0 ? due : std::min(frameDue, due);
+    }
+
     void drawContent(ID2D1RenderTarget* rt, uint64_t gen) {
         RectF cr = contentRect();
         Tab* t = cur();
@@ -3086,7 +3167,9 @@ public:
             paintGen = gen;
             bool running = paint_items(rt, brush.Get(), p.lo, p.images, t->scroll, t->scroll + cr.h(), gen, this);
             paintTab = nullptr;
-            if ((running || p.animEventsPending) && hwnd) SetTimer(hwnd, kAnimTimer, 16, nullptr);  // the next frame
+            wantFrame(running || p.animEventsPending, p);
+            if (frameDue >= 0 && hwnd) SetTimer(hwnd, kAnimTimer, (UINT)std::max(1.0, frameDue), nullptr);  // the next frame
+            frameDue = -1;
             paintPage = nullptr;
             if (popup >= 0 && popup < (int)p.lo.widgets.size()) {
                 const WidgetArea& w = p.lo.widgets[popup];

@@ -29,5 +29,8 @@ void media_install(js::Vm& vm, js::JSObject* global, MediaHost& host);
 void media_pump(js::Vm& vm);
 // Stops and lets go of every player of this VM
 void media_release(js::Vm& vm);
+// The state a media element's controls show: whether it is paused, where it is and how long it is (NaN when not
+// known yet); false when it has no player
+bool media_controls_state(const Node* element, bool& paused, double& time, double& duration);
 
 }  // namespace tb

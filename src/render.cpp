@@ -266,6 +266,45 @@ Microsoft::WRL::ComPtr<ID2D1Geometry> clipGeometry(ID2D1RenderTarget* rt, const 
 }
 }  // namespace
 
+int image_frame_at(const ImageRes& im, double now, double* changesIn) {
+    if (changesIn) *changesIn = -1;
+    if (im.frames.size() < 2 || im.shownSince < 0) return 0;
+    double total = 0, t = now - im.shownSince;
+    for (int d : im.delays) total += d;
+    if (total <= 0) return 0;
+    if (im.loops > 0 && t >= total * im.loops) return (int)im.frames.size() - 1;  // played out: it stays on its last frame
+    t = std::fmod(t, total);
+    for (size_t i = 0; i < im.delays.size() && i < im.frames.size(); ++i) {
+        if (t < im.delays[i]) {
+            if (changesIn) *changesIn = im.delays[i] - t;
+            return (int)i;
+        }
+        t -= im.delays[i];
+    }
+    return (int)im.frames.size() - 1;
+}
+
+ID2D1Bitmap* image_bitmap(ID2D1RenderTarget* rt, ImageRes& im, uint64_t gen) {
+    int k = 0;
+    if (!im.frames.empty()) {  // an animation starts when it is first shown, as in other browsers
+        double now = now_ms();
+        if (im.shownSince < 0) im.shownSince = now;
+        k = image_frame_at(im, now);
+    }
+    const std::vector<uint8_t>& px = im.frames.empty() ? im.px : im.frames[(size_t)k];
+    if (!im.bmp || im.gen != gen) {
+        im.bmp.Reset();
+        D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        rt->CreateBitmap(D2D1::SizeU(im.w, im.h), px.data(), im.w * 4, bp, &im.bmp);
+        im.gen = gen;
+        im.shown = k;
+    } else if (k != im.shown) {
+        im.bmp->CopyFromMemory(nullptr, px.data(), im.w * 4);
+        im.shown = k;
+    }
+    return im.bmp.Get();
+}
+
 void paint_background(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DItem& it, std::vector<ImageRes>& imgs, uint64_t gen) {
     const BgPaint& p = *it.bg;
     const Background& bg = *p.bg;
@@ -327,12 +366,7 @@ void paint_background(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DIt
     }
     float alpha = it.c.a;
     if (picture) {
-        if (!picture->bmp || picture->gen != gen) {
-            picture->bmp.Reset();
-            D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-            rt->CreateBitmap(D2D1::SizeU(picture->w, picture->h), picture->px.data(), picture->w * 4, bp, &picture->bmp);
-            picture->gen = gen;
-        }
+        image_bitmap(rt, *picture, gen);
         if (picture->bmp) {
             Microsoft::WRL::ComPtr<ID2D1BitmapBrush> brush;
             rt->CreateBitmapBrush(picture->bmp.Get(),
@@ -716,13 +750,7 @@ bool paint_items(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo,
                 D2D1_RECT_F r = D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h);
                 if (it.img >= 0 && it.img < (int)imgs.size() && imgs[it.img].w > 0) {
                     ImageRes& im = imgs[it.img];
-                    if (!im.bmp || im.gen != gen) {
-                        im.bmp.Reset();
-                        D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(
-                            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-                        rt->CreateBitmap(D2D1::SizeU(im.w, im.h), im.px.data(), im.w * 4, bp, &im.bmp);
-                        im.gen = gen;
-                    }
+                    image_bitmap(rt, im, gen);
                     Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc;
                     if (im.bmp && g_colorFilter && it.objectFit == 0 && SUCCEEDED(rt->QueryInterface(IID_PPV_ARGS(&dc)))) {
                         // the picture through the filter's colour matrix (D2D's is applied to a row vector: transposed)

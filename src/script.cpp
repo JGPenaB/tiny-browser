@@ -6360,6 +6360,24 @@ void ScriptHost::windowMessage(const std::string& data, const std::string& origi
         im.reportError();
     }
 }
+void ScriptHost::mediaControl(Node* element, int action, double fraction) {
+    Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
+    if (im.dead) return;
+    Entry entry(im);
+    try {
+        Value el = im.wrap(element);
+        if (action == 0) {
+            Value fn = im.vm.get(el, im.vm.toBool(im.vm.get(el, "paused")) ? "play" : "pause");
+            if (im.vm.isCallable(fn)) im.vm.call(fn, el, nullptr, 0);
+        } else {
+            double d = im.vm.toNumber(im.vm.get(el, "duration"));
+            if (std::isfinite(d) && d > 0) im.vm.set(el, "currentTime", Value::dbl(std::clamp(fraction, 0.0, 1.0) * d));
+        }
+    } catch (JSThrow&) {
+        im.reportError();
+    }
+}
 std::string ScriptHost::origin() const {
     Impl& im = *impl_;
     RealmScope realmScope(im.vm, im.realm, true);

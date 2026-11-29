@@ -163,6 +163,8 @@ public:
     void fragmentNavigated(const std::string& url, bool push);
     bool restoresScroll() const;  // history.scrollRestoration is "auto"
     void exitFullscreen();
+    // The user used a media element's controls (HTML 4.8.11.13): 0 plays or pauses it, 1 seeks to `fraction` of it
+    void mediaControl(Node* element, int action, double fraction);
     void toggleDetails(Node* details);  // the activation behaviour of its summary (HTML 4.11.2): open or close it  // the user left fullscreen (Esc): fully exit fullscreen, with its events
     // Devtools console: evaluates in the page's global scope. Returns false and the error text on failure.
     bool eval(const std::wstring& source, std::wstring& out);

@@ -5,6 +5,8 @@
 #include <string>
 
 #include "css.h"
+#include "layout.h"
+#include "net.h"
 #include "html.h"
 #include "storage.h"
 #include "url.h"
@@ -125,6 +127,35 @@ int run_selftest(const std::wstring& outPath) {
         auto c = v2.find("https://example.com", "alice");
         t.check(c && c->pass == "s3cret-P4ss!" && v2.all().size() == 2, "vault round trip");
         DeleteFileW(path.c_str());
+    }
+
+    // An animated GIF (tests/pages/media/anim.gif): three frames of 200 ms looping without end, the last two drawn as
+    // a 20x20 square over what the frame before left (disposal 1)
+    {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const char* hex =
+            "4749463839613c002800810000dc000000000000000000000021ff0b4e45545343415045322e30030100000021f90404140000002c000000"
+            "003c0028000008500001081c48b0a0c18308132a5cc8b0a1c38710234a9c48b1a2c58b18336adcc8b1a3c78f20438a1c49b2a4c9932853aa"
+            "5cc9b2a5cb973063ca9c49b3a6cd9b3873eadcc9b3a7cf9f40830a1d4ad466400021f90405140002002c14000a00140014008100a000dc00"
+            "0000000000000008220001081c48b0a0c18308132a5cc8b0a1c38710234a9c48b1a2c58b18336adc6831200021f90405140002002c14000a"
+            "001400140081dc00000000dc00000000000008220003081c48b0a0c18308132a5cc8b0a1c38710234a9c48b1a2c58b18336adc683120003b";
+        std::string bytes;
+        for (size_t i = 0; hex[i] && hex[i + 1]; i += 2) bytes += (char)std::stoi(std::string(hex + i, 2), nullptr, 16);
+        ImageRes im;
+        bool ok = decode_image(bytes, im);
+        auto px = [&](size_t frame, int x, int y) {  // B, G, R of a pixel
+            const uint8_t* p = &im.frames[frame][((size_t)y * im.w + x) * 4];
+            return std::to_string(p[0]) + "," + std::to_string(p[1]) + "," + std::to_string(p[2]);
+        };
+        t.check(ok && im.frames.size() == 3 && im.w == 60 && im.h == 40 && im.loops == 0 && im.delays == std::vector<int>{200, 200, 200},
+                "animated GIF: frames, size, delays, loops");
+        t.check(ok && im.frames.size() == 3 && px(1, 30, 20) == "0,160,0" && px(1, 2, 2) == "0,0,220" && px(2, 30, 20) == "220,0,0" &&
+                    px(2, 55, 35) == "0,0,220",
+                "animated GIF: each frame over the one before");
+        im.shownSince = 0;
+        double in1 = 0, in2 = 0;
+        int f1 = image_frame_at(im, 250, &in1), f2 = image_frame_at(im, 650, &in2);
+        t.check(f1 == 1 && in1 == 150 && f2 == 0 && in2 == 150, "animated GIF: the frame shown over time, looping");
     }
 
     t.log += "\n" + std::to_string(t.pass) + " passed, " + std::to_string(t.fail) + " failed\n";

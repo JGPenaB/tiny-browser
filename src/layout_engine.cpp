@@ -27,6 +27,7 @@ WidgetKind widget_kind(const Node* n) {
     if (nm == "textarea") return WidgetKind::TextArea;
     if (nm == "select") return WidgetKind::Select;
     if (nm == "button") return WidgetKind::Button;
+    if ((nm == "video" || nm == "audio") && n->ns == 0 && n->attr("controls")) return WidgetKind::Media;
     if (nm != "input") return WidgetKind::None;
     auto t = n->attr("type");
     std::string type = t ? lower(*t) : "text";
@@ -916,6 +917,17 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
         b.items.push_back(std::move(it));
         return;
     }
+    if (nm == "audio" && n->attr("controls")) {  // its controls alone, 300 by 54 unless the style says otherwise, as others draw them
+        replacedEdges(s, it.edge);
+        float eH = it.edge[1] + it.edge[3], eV = it.edge[0] + it.edge[2];
+        float w = replacedSize(s, s->width, eH), h = replacedSize(s, s->height, eV);
+        it.k = Item::Image;
+        it.img = -2;
+        it.w = (w < 0 ? 300 : w) + eH;
+        it.h = (h < 0 ? 54 : h) + eV;
+        b.items.push_back(std::move(it));
+        return;
+    }
     if (nm == "object" || nm == "embed" || nm == "audio") {
         if (s->width.u == Len::Px && s->height.u == Len::Px) {
             it.k = Item::Image;
@@ -1757,6 +1769,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
         if (&strut != &bs) c.in.ts->metrics(strut, sa, sd);
         float lh = strut.lh();
         float A = sa + (lh - (sa + sd)) / 2, D = lh - A;
+        if (b.fillItem) A = D = 0;  // a block-level replaced element is a box of its own, in no line box (CSS 2 10.6.2)
         shifts.assign(line.size(), 0.f);
         for (size_t k = 0; k < line.size(); ++k) {
             Item& it = *line[k].it;
@@ -1873,6 +1886,17 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                             DItem pop;
                             pop.k = DItem::K::PopClip;
                             push(c, std::move(pop));
+                        }
+                        if (it.node && widget_kind(it.node) == WidgetKind::Media) {  // its controls, over the content box
+                            c.out.widgets.push_back({it.node, cx, cy, cw, ch, it.st, (int16_t)std::clamp(c.layer, -30000, 30000)});
+                            DItem bar;
+                            bar.k = DItem::K::Widget;
+                            bar.x = cx;
+                            bar.y = cy;
+                            bar.w = cw;
+                            bar.h = ch;
+                            bar.img = (int)c.out.widgets.size() - 1;
+                            push(c, std::move(bar));
                         }
                     } else {
                         c.out.widgets.push_back({it.node, fx, iy, it.w, it.h, it.st, (int16_t)std::clamp(c.layer, -30000, 30000)});

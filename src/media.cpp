@@ -521,6 +521,18 @@ void media_pump(Vm& vm) {
     if (playing) m.host->wakeSoon(15);  // the next frame
 }
 
+bool media_controls_state(const Node* element, bool& paused, double& time, double& duration) {
+    for (auto& [key, m] : registry())
+        for (auto& [id, p] : m.players)
+            if (p.element == element && p.engine) {
+                paused = p.engine->IsPaused() || p.engine->IsEnded();
+                time = p.engine->GetCurrentTime();
+                duration = p.engine->GetDuration();
+                return true;
+            }
+    return false;
+}
+
 void media_release(Vm& vm) {
     auto it = registry().find({&vm, vm.currentRealm});
     if (it == registry().end()) return;
