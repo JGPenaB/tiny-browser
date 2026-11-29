@@ -251,6 +251,10 @@ and the new pages pass in a reference browser too.
 - **Text selection**: drag, double and triple click, Ctrl+A and Ctrl+C, painted in the system highlight colours, and
   a real `getSelection()` (Selection API) with `selectionchange`.
 - `normalize()` and `isEqualNode()` as DOM 4.4 says; `vh` units and `innerHeight` in frames are the frame's.
+- **Focus** as HTML 6.6 says: focus, blur, focusin and focusout from clicks, the Tab key and scripts; change when
+  leaving a changed text field; links, tabindex elements and the other focusable areas; Tab order by tabindex;
+  Enter and Space activate. `:user-valid` and `:user-invalid` by user validity.
+- **::selection**, **container query units** (`cqw`, `cqh`, `cqi`, `cqb`, `cqmin`, `cqmax`) and **column-span: all**.
 
 ## Known gaps
 
@@ -259,10 +263,9 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Frames.** `allow` and lazy loading are not applied, and `<object>`/`<embed>` documents are not loaded. A removed
   same-origin frame's document can no longer be reached from its old window (browsers keep it). A window opened by
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
-- **Pseudo-elements.** `::selection` and `::file-selector-button` are not styled, and `::first-letter` is not found
-  inside a child element.
-- **Pseudo-classes.** `:user-valid` and `:user-invalid` never match (no record of user interaction yet), and
-  `:playing`, `:paused` and the other media states are unknown.
+- **Pseudo-elements.** `::file-selector-button` is not styled, `::first-letter` is not found inside a child
+  element, and other highlight pseudo-elements (`::target-text`, `::spelling-error`, `::highlight()`) are not there.
+- **Pseudo-classes.** `:playing`, `:paused` and the other media states are unknown.
 - **DOM.** Ranges are not live (a change to the tree does not move them), nor is the selection's (a change before it
   can shift it); selection keyboard extension (Shift+arrows) and `Selection.modify()` are not there;
   `document.doctype` and `Attr` nodes are approximations; namespaced attribute methods ignore the namespace.
@@ -273,7 +276,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
   `createImageBitmap`, `FontFace`, `CSS.registerProperty` and `@property`, `visualViewport`, XPath
   `document.evaluate`, `ElementInternals`, the Reporting API, `URLPattern`.
-- **CSS not there yet.** `column-span`, container query units (`cqw`...), `@scope`, subgrid, `filter: blur()` and `drop-shadow()`,
+- **CSS not there yet.** A spanner deeper than a multi-column container's child, `@scope`, subgrid, `filter: blur()` and `drop-shadow()`,
   `backdrop-filter`, horizontal scrolling of boxes, writing modes other than horizontal left to right.
 - **Rendering.** SVG `<image>` and SVG text, `clip-path: url()`.
 

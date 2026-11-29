@@ -18,7 +18,8 @@ Opened as `file:` URLs: `dom.html`, `components.html`, `layout.html`, `svg.html`
 `forms.html` (constraint validation, input values as numbers and dates, select, tables, progress and meter),
 `rendered-text.html` (innerText, Range, compareDocumentPosition), `webanimations.html`, `containers.html`,
 `firstline.html` (`::first-line`), `multicol.html` (multi-column layout), `mediadocs.html` (pictures and videos
-opened as pages; needs the generated test clip), `selection.html` (Selection API, and selecting with the mouse),
+opened as pages; needs the generated test clip), `selection.html` (Selection API, and selecting with the mouse), `focus.html` (focus events, focusable elements,
+change on blur, `:user-invalid`), `selector-parsing.html` (invalid selectors, attribute case flags),
 `pointer.html` and `details.html`.
 
 Served by the test server (`python tests/server.py`, then `http://localhost:8765/pages/...`): `net.html`,
@@ -51,6 +52,7 @@ Some want scripted input with `--do`:
 | `windows.html` | `wait:2000` |
 | `mediadocs.html` | `wait:2500` |
 | `selection.html` | `wait:200;down:20,142;move:110,142;up:110,142;wait:100;click:40,172;click:40,172;wait:100` |
+| `focus.html` | `wait:200;click:60,144;type:ab;click:700,600;wait:100` |
 | `frames-input.html` | `wait:1500;click:150,234;type:abc;click:140,274;wheel:200,350,-120;wait:500` |
 | `video.html` | `wait:14000` |
 
