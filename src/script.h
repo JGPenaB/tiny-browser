@@ -40,6 +40,8 @@ public:
         virtual void elementScrolled() = 0;     // an element's scroll offset changed: lay out again
         // A script changed a control's value, checkedness or selectedness (which live on the node): draw it again
         virtual void controlChanged(Node* n) = 0;
+        // A FontFace of the document's FontFaceSet loaded (CSS Font Loading 3): text in that family takes it
+        virtual void addFontFace(const std::string& family, const std::string& bytes) {}
         virtual void focusNode(Node* n) = 0;
         virtual Node* focusedNode() = 0;
         virtual void imageSourceChanged(Node* img) = 0;  // a script gave an <img> another source: fetch it, then fire load or error

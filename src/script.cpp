@@ -2506,6 +2506,12 @@ JSFN(registerPropertyFn) {  // __registerProperty(name, syntax, inherits, initia
     }
     return Value::i32(r);
 }
+std::vector<uint8_t> bytesArg(Value v);
+JSFN(fontFaceFn) {  // __fontFace(family, bytes): a loaded FontFace of document.fonts, for the page's text
+    std::vector<uint8_t> b = bytesArg(ci.arg(1));
+    I(ci.vm).client.addFontFace(str8(ci.vm, ci.arg(0)), std::string(b.begin(), b.end()));
+    return Value::undef();
+}
 JSFN(mediaPseudoFn) {  // __mediaPseudo(element, MS_ bits): a media element's states now; restyled when they change
     Node* n = toNode(ci.arg(0));
     uint8_t bits = (uint8_t)ci.vm.toInt32(ci.arg(1));
@@ -5835,6 +5841,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__overlayHooks", overlayHooksSet, 1);
     vm.defFn(G, "__validity", validityFn, 2);
     vm.defFn(G, "__mediaPseudo", mediaPseudoFn, 2);
+    vm.defFn(G, "__fontFace", fontFaceFn, 2);
     vm.defFn(G, "__registerProperty", registerPropertyFn, 4);
     vm.defFn(G, "__topLayer", topLayerFn, 2);
     vm.defFn(G, "__animStyle", animStyleFn, 2);

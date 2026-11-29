@@ -295,6 +295,10 @@ and the new pages pass in a reference browser too.
 - **crypto.subtle**: AES-KW (RFC 3394) and `wrapKey`/`unwrapKey` with it, AES-GCM, AES-CBC, AES-CTR and RSA-OAEP
   (they always failed); errors in the standard's order; JWK imports of secret keys check `use`, `key_ops`, `ext`
   and `alg`.
+- **CSS Font Loading** (`FontFace`, `document.fonts`): faces from URLs or bytes, their descriptors checked, their
+  status and promises, the set's `add`, `delete`, `check`, `load`, `ready` and its events; a loaded face of the set
+  is used by the page's text at once. Not yet: the faces of `@font-face` rules in the set, and weight and style
+  descriptors choosing between faces (the font's own are used).
 
 ## Known gaps
 
@@ -315,7 +319,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), CSS animations as
   `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
-  `createImageBitmap`, `FontFace`, XPath
+  `createImageBitmap`, XPath
   `document.evaluate`, `ElementInternals`, the Reporting API, `URLPattern`.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child, `@scope`, subgrid, SVG filters
   through `filter: url()` (a reference to a `<filter>` element is passed over), writing modes other than horizontal

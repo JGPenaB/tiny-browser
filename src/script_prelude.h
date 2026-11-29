@@ -532,7 +532,6 @@ function inertDocument(title) {
   return d;
 }
 Object.defineProperty(Document.prototype, 'implementation', { get: function () { return { hasFeature: function () { return true; }, createHTMLDocument: inertDocument, createDocument: function () { return inertDocument(); }, createDocumentType: function () { return null; } }; }, configurable: true });
-Object.defineProperty(Document.prototype, 'fonts', { get: function () { return { ready: Promise.resolve(), status: 'loaded', check: function () { return true; }, load: function () { return Promise.resolve([]); }, addEventListener: function () {}, removeEventListener: function () {} }; }, configurable: true });
 Object.defineProperty(Document.prototype, 'scrollingElement', { get: function () { return document.documentElement; }, configurable: true });
 Element.prototype.animate = function () { return { cancel: function () {}, finish: function () {}, play: function () {}, pause: function () {}, finished: Promise.resolve(), addEventListener: function () {}, removeEventListener: function () {} }; };
 Element.prototype.setPointerCapture = Element.prototype.releasePointerCapture = function () {};
@@ -5511,6 +5510,216 @@ R"JS(
     }
   });
 });
+)JS"
+R"JS(
+// ---- CSS Font Loading 3: FontFace and the document's FontFaceSet. A face of the set that has loaded gives its bytes
+// to the page's text at once (__fontFace). The faces of the document's @font-face rules are not in the set, and one
+// deleted from it stays in use. Only the family descriptor picks a face: weight and style are the font's own.
+var fontFaceKey = {}, fontFaceState = new WeakMap(), giveFontFace = G.__fontFace;
+delete G.__fontFace;
+function fontSyntaxError(what) { return new DOMException('Failed to set the \'' + what + '\' property on \'FontFace\': The value is not valid.', 'SyntaxError'); }
+var fontDescriptors = {  // each descriptor's check and canonical form (CSS Fonts 4, 4.2-4.9; Fonts 5 for the overrides)
+  style: function (v) {
+    var m = /^(normal|italic|oblique)(?:\s+(-?[\d.]+)deg(?:\s+(-?[\d.]+)deg)?)?$/i.exec(v);
+    if (!m || (m[1].toLowerCase() !== 'oblique' && m[2] !== undefined)) return null;
+    for (var a of [m[2], m[3]]) if (a !== undefined && !(Math.abs(+a) <= 90)) return null;
+    return m[1].toLowerCase() + (m[2] !== undefined ? ' ' + +m[2] + 'deg' : '') + (m[3] !== undefined ? ' ' + +m[3] + 'deg' : '');
+  },
+  weight: function (v) {
+    var l = v.toLowerCase();
+    if (l === 'normal' || l === 'bold') return l;
+    var parts = l.split(/\s+/);
+    if (parts.length > 2 || !parts.every(function (p) { return /^[\d.]+$/.test(p) && +p >= 1 && +p <= 1000; })) return null;
+    return parts.map(Number).join(' ');
+  },
+  stretch: function (v) {
+    var l = v.toLowerCase(), kw = ['normal', 'ultra-condensed', 'extra-condensed', 'condensed', 'semi-condensed', 'semi-expanded', 'expanded', 'extra-expanded', 'ultra-expanded'];
+    if (kw.indexOf(l) >= 0) return l;
+    var parts = l.split(/\s+/);
+    return parts.length <= 2 && parts.every(function (p) { return /^[\d.]+%$/.test(p); }) ? parts.map(function (p) { return +p.slice(0, -1) + '%'; }).join(' ') : null;
+  },
+  unicodeRange: function (v) {
+    var out = [];
+    for (var r of v.split(',')) {
+      var m = /^\s*u\+([0-9a-f?]{1,6})(?:-([0-9a-f]{1,6}))?\s*$/i.exec(r);
+      if (!m || (m[2] !== undefined && m[1].indexOf('?') >= 0)) return null;
+      var lo = parseInt(m[1].replace(/\?/g, '0'), 16), hi = m[2] !== undefined ? parseInt(m[2], 16) : m[1].indexOf('?') >= 0 ? parseInt(m[1].replace(/\?/g, 'f'), 16) : lo;
+      if (hi > 0x10ffff || lo > hi) return null;
+      out.push('U+' + lo.toString(16).toUpperCase() + (hi !== lo ? '-' + hi.toString(16).toUpperCase() : ''));
+    }
+    return out.join(', ');
+  },
+  featureSettings: function (v) { return /^(normal|(["'][\x20-\x7e]{4}["'](\s+(on|off|\d+))?\s*(,\s*|$))+)$/i.test(v.trim()) ? v.trim() : null; },
+  variationSettings: function (v) { return /^(normal|(["'][\x20-\x7e]{4}["']\s+-?[\d.]+\s*(,\s*|$))+)$/i.test(v.trim()) ? v.trim() : null; },
+  display: function (v) { var l = v.toLowerCase(); return ['auto', 'block', 'swap', 'fallback', 'optional'].indexOf(l) >= 0 ? l : null; },
+  ascentOverride: function (v) { return /^(normal|[\d.]+%)$/i.test(v) ? v.toLowerCase() : null; },
+  descentOverride: function (v) { return /^(normal|[\d.]+%)$/i.test(v) ? v.toLowerCase() : null; },
+  lineGapOverride: function (v) { return /^(normal|[\d.]+%)$/i.test(v) ? v.toLowerCase() : null; },
+  sizeAdjust: function (v) { return /^[\d.]+%$/.test(v) ? v : null; }
+};
+var fontDefaults = { style: 'normal', weight: 'normal', stretch: 'normal', unicodeRange: 'U+0-10FFFF', featureSettings: 'normal', variationSettings: 'normal',
+                     display: 'auto', ascentOverride: 'normal', descentOverride: 'normal', lineGapOverride: 'normal', sizeAdjust: '100%' };
+// A family name as CSS writes it: as is when it is one identifier, else a string
+function familyText(name) { return /^-?(?:[_a-zA-Z]|[^\x00-\x7f])(?:[-\w]|[^\x00-\x7f])*$/.test(name) ? name : JSON.stringify(name); }
+function fontSignature(b) {  // TrueType, OpenType, a collection, WOFF or WOFF2
+  if (b.length < 12) return false;
+  var tag = String.fromCharCode(b[0], b[1], b[2], b[3]);
+  return (b[0] === 0 && b[1] === 1 && b[2] === 0 && b[3] === 0) || ['OTTO', 'true', 'ttcf', 'wOFF', 'wOF2'].indexOf(tag) >= 0;
+}
+class FontFace {
+  constructor(family, source, descriptors) {
+    var st = { family: String(family), status: 'unloaded', source: null, bytes: null, settle: null };
+    fontFaceState.set(this, st);
+    st.loaded = new Promise(function (resolve, reject) { st.settle = { resolve: resolve, reject: reject }; });
+    st.loaded.catch(function () {});
+    var d = descriptors === undefined || descriptors === null ? {} : descriptors, bad = false;
+    for (var k of Object.keys(fontDefaults)) {
+      var v = d[k] === undefined ? fontDefaults[k] : fontDescriptors[k](String(d[k]));
+      if (v === null) bad = true;
+      st[k] = v === null ? fontDefaults[k] : v;
+    }
+    var self = this;
+    if (bad) { fontFaceFailed(this, new DOMException('A descriptor of the font face is not valid.', 'SyntaxError')); return; }
+    if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) {  // binary data: loading, and parsed after this task
+      st.bytes = source instanceof ArrayBuffer ? new Uint8Array(source.slice(0)) : new Uint8Array(source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength));
+      st.status = 'loading';
+      queueMicrotask(function () { fontSignature(st.bytes) ? fontFaceLoaded(self) : fontFaceFailed(self, new DOMException('The font data is not a font.', 'SyntaxError')); });
+    } else {
+      st.source = String(source);
+      if (!/url\(|local\(/i.test(st.source)) fontFaceFailed(this, new DOMException('The source is not a list of url() and local() sources.', 'SyntaxError'));
+    }
+  }
+  get family() { return familyText(fontFaceState.get(this).family); }
+  set family(v) { fontFaceState.get(this).family = String(v); fontFacesChanged(); }
+  get status() { return fontFaceState.get(this).status; }
+  get loaded() { return fontFaceState.get(this).loaded; }
+  load() {
+    var st = fontFaceState.get(this), self = this;
+    if (st.status !== 'unloaded') return st.loaded;
+    st.status = 'loading';
+    fontSetLoading(this);
+    // the first source this engine can read: a url() of a font format, its bytes checked
+    var srcs = st.source.split(/,(?![^(]*\))/), url = null;
+    for (var s of srcs) {
+      var m = /url\(\s*(['"]?)(.*?)\1\s*\)\s*(?:format\(\s*['"]?([^'")]+)['"]?\s*\))?/i.exec(s);
+      if (m && (!m[3] || /^(woff2?|truetype|opentype|collection)(-variations)?$/i.test(m[3]))) { url = new URL(m[2], document.baseURI).href; break; }
+    }
+    if (!url) { fontFaceFailed(this, new DOMException('No source of the font face could be loaded.', 'NetworkError')); return st.loaded; }
+    fetch(url).then(function (r) { if (!r.ok) throw new Error(); return r.arrayBuffer(); }).then(function (buf) {
+      var b = new Uint8Array(buf);
+      if (!fontSignature(b)) throw new Error();
+      st.bytes = b;
+      fontFaceLoaded(self);
+    }).catch(function () { fontFaceFailed(self, new DOMException('A network error occurred.', 'NetworkError')); });
+    return st.loaded;
+  }
+}
+Object.keys(fontDefaults).forEach(function (k) {
+  Object.defineProperty(FontFace.prototype, k, {
+    get: function () { return fontFaceState.get(this)[k]; },
+    set: function (v) { var c = fontDescriptors[k](String(v)); if (c === null) throw fontSyntaxError(k); fontFaceState.get(this)[k] = c; fontFacesChanged(); },
+    enumerable: true, configurable: true
+  });
+});
+function fontFaceLoaded(face) {
+  var st = fontFaceState.get(face);
+  st.status = 'loaded';
+  st.settle.resolve(face);
+  fontFacesChanged();
+  fontSetSettled(face);
+}
+function fontFaceFailed(face, error) {
+  var st = fontFaceState.get(face);
+  st.status = 'error';
+  st.settle.reject(error);
+  fontSetSettled(face);
+}
+// The document's FontFaceSet (2.4): a set of faces, loading while any of them loads
+var fontSetKey = {}, documentFonts = null;
+class FontFaceSetLoadEvent extends Event {
+  constructor(type, init) { super(type, init); this.fontfaces = Object.freeze(init && init.fontfaces ? Array.from(init.fontfaces) : []); }
+}
+class FontFaceSet extends EventTarget {
+  constructor(key) {
+    if (key !== fontSetKey) throw new TypeError('Illegal constructor');
+    super();
+    this._faces = new Set(); this._loading = new Set(); this._loaded = []; this._failed = [];
+    this._ready = Promise.resolve(this); this._readySettle = null;
+  }
+  get size() { return this._faces.size; }
+  get status() { return this._loading.size ? 'loading' : 'loaded'; }
+  get ready() { return this._ready; }
+  add(face) {
+    if (!(face instanceof FontFace)) throw new TypeError("Failed to execute 'add' on 'FontFaceSet': parameter 1 is not of type 'FontFace'.");
+    if (!this._faces.has(face)) { this._faces.add(face); if (face.status === 'loading') fontSetLoading(face); fontFacesChanged(); }
+    return this;
+  }
+  delete(face) { var had = this._faces.delete(face); this._loading.delete(face); if (had) fontFacesChanged(); return had; }
+  clear() { this._faces.clear(); this._loading.clear(); fontFacesChanged(); }
+  has(face) { return this._faces.has(face); }
+  forEach(fn, thisArg) { for (var f of Array.from(this._faces)) fn.call(thisArg, f, f, this); }
+  values() { return this._faces.values(); }
+  keys() { return this._faces.values(); }
+  entries() { return this._faces.entries(); }
+  check(font, text) { return fontSetMatching(this, font).every(function (f) { return f.status === 'loaded'; }); }
+  load(font, text) {
+    var self = this;
+    return new Promise(function (resolve) { resolve(Promise.all(fontSetMatching(self, font).map(function (f) { return f.load(); }))); });
+  }
+}
+// the faces of a set that a font shorthand's families name (2.5.1); SyntaxError for one that does not parse
+function fontSetMatching(set, font) {
+    var m = /^\s*(?:(?:normal|italic|oblique|small-caps|bold|bolder|lighter|\d{3}|[\w-]+)\s+)*(?:[\d.]+(?:px|pt|em|rem|%|ex|ch|vw|vh)|xx-small|x-small|small|medium|large|x-large|xx-large|smaller|larger)(?:\s*\/\s*\S+)?\s+(.+)$/i.exec(String(font));
+    if (!m) throw new DOMException("Failed to execute on 'FontFaceSet': Could not resolve '" + font + "' as a font.", 'SyntaxError');
+    var families = m[1].split(',').map(function (f) { return f.trim().replace(/^(['"])(.*)\1$/, '$2').toLowerCase(); });
+    return Array.from(set._faces).filter(function (f) { return families.indexOf(fontFaceState.get(f).family.toLowerCase()) >= 0; });
+}
+eventHandler(FontFaceSet.prototype, 'onloading');
+eventHandler(FontFaceSet.prototype, 'onloadingdone');
+eventHandler(FontFaceSet.prototype, 'onloadingerror');
+FontFaceSet.prototype[Symbol.iterator] = FontFaceSet.prototype.values;
+Object.defineProperty(FontFaceSet.prototype, Symbol.toStringTag, { value: 'FontFaceSet', configurable: true });
+Object.defineProperty(FontFace.prototype, Symbol.toStringTag, { value: 'FontFace', configurable: true });
+function fontSetLoading(face) {  // (2.4: a face of the set started loading; the set is loading, with a new ready promise)
+  var set = documentFonts;
+  if (!set || !set._faces.has(face) || set._loading.has(face)) return;
+  var was = set._loading.size;
+  set._loading.add(face);
+  if (!was) {
+    set._ready = new Promise(function (resolve) { set._readySettle = resolve; });
+    setTimeout(function () { set.dispatchEvent(new FontFaceSetLoadEvent('loading', { fontfaces: [] })); }, 0);
+  }
+}
+function fontSetSettled(face) {  // (one done: when none is left, loadingdone or loadingerror, and ready resolves)
+  var set = documentFonts;
+  if (!set || !set._loading.delete(face)) return;
+  (face.status === 'loaded' ? set._loaded : set._failed).push(face);
+  if (set._loading.size) return;
+  var loaded = set._loaded, failed = set._failed, settle = set._readySettle;
+  set._loaded = []; set._failed = []; set._readySettle = null;
+  setTimeout(function () {
+    set.dispatchEvent(new FontFaceSetLoadEvent('loadingdone', { fontfaces: loaded }));
+    if (failed.length) set.dispatchEvent(new FontFaceSetLoadEvent('loadingerror', { fontfaces: failed }));
+    if (settle) settle(set);
+  }, 0);
+}
+// the loaded faces of the set that the page's text has not got yet, given to it under their family
+function fontFacesChanged() {
+  if (!documentFonts) return;
+  documentFonts._faces.forEach(function (f) {
+    var st = fontFaceState.get(f);
+    if (st.status !== 'loaded' || st.given === st.family) return;
+    st.given = st.family;
+    giveFontFace(st.family, st.bytes);
+  });
+}
+documentFonts = new FontFaceSet(fontSetKey);
+Object.defineProperty(Document.prototype, 'fonts', {
+  get: function () { return this === document ? documentFonts : null; }, enumerable: true, configurable: true
+});
+G.FontFace = FontFace; G.FontFaceSet = FontFaceSet; G.FontFaceSetLoadEvent = FontFaceSetLoadEvent;
+)JS"
+R"JS(
 // attachShadow: the engine's refusals become DOMExceptions, and a custom element may have opted out of shadow trees
 var nativeAttachShadow = Element.prototype.attachShadow;
 Element.prototype.attachShadow = function attachShadow(init) {

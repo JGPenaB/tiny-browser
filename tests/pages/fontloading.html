@@ -1,0 +1,69 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Font loading test</title>
+<style>body{font:16px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}#probe{font:20px 'Loaded Mono', sans-serif;white-space:pre}</style></head>
+<body>
+<span id="probe">iiiiiiiiii</span>
+<div id="results"></div>
+<script>
+// CSS Font Loading 3: FontFace (2.1-2.3) and the document's FontFaceSet (2.4-2.5). The last checks load a face from
+// a font file of Windows by its file: URL, so the page is opened from a file; a reference browser passes the others.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function err(f) { try { f(); return 'ok'; } catch (e) { return e.name; } }
+var f = new FontFace('My Font', 'url(x.woff2)');
+t('a new face: its descriptors\' initial values, unloaded', function () {
+  return [f.family, f.status, f.style, f.weight, f.stretch, f.unicodeRange, f.featureSettings, f.variationSettings, f.display, f.ascentOverride].join(' | ');
+}, '"My Font" | unloaded | normal | normal | normal | U+0-10FFFF | normal | normal | auto | normal');
+t('descriptors given, in their canonical form', function () {
+  var g = new FontFace('Quoted', 'url(x.woff2)', { weight: '300 700', style: 'oblique 10deg', unicodeRange: 'U+0-7F, u+0100-024F', display: 'SWAP' });
+  return [g.family, g.weight, g.style, g.unicodeRange, g.display].join(' | ');
+}, 'Quoted | 300 700 | oblique 10deg | U+0-7F, U+100-24F | swap');
+t('a bad descriptor in the constructor: an error face, no exception; one set later: SyntaxError', function () {
+  var bad = new FontFace('x', 'url(x)', { weight: 'heavy' });
+  return [bad.status, err(function () { f.weight = 'heavy'; }), (f.weight = 'bold', f.weight), err(function () { f.style = 'oblique 91deg'; }), err(function () { f.display = 'sometimes'; })].join();
+}, 'error,SyntaxError,bold,SyntaxError,SyntaxError');
+t('the set', function () {
+  var s = document.fonts;
+  return [s === document.fonts, s instanceof FontFaceSet, s instanceof EventTarget, s.size, s.status, Object.getOwnPropertyNames(FontFaceSet.prototype).sort().join(' ')].join(' | ');
+}, 'true | true | true | 0 | loaded | add check clear constructor delete entries forEach has keys load onloading onloadingdone onloadingerror ready size status values');
+t('add, has, size, iteration, check, delete', function () {
+  var s = document.fonts;
+  s.add(f); s.add(f);
+  var r = [s.size, s.has(f), Array.from(s).length, s.status, f.status, s.check('12px "My Font"'), s.check('12px nothere'), err(function () { s.check('nonsense'); })];
+  r.push(s.delete(f), s.delete(f), s.size, err(function () { s.add({}); }));
+  return r.join();
+}, '1,true,1,loaded,unloaded,false,true,SyntaxError,true,false,0,TypeError');
+var waits = [];
+var bin = new FontFace('bin', new Uint8Array([1, 2, 3, 4]));
+// (2.1: binary data is loading until it is parsed in parallel; the reference browser parses it at once, and says error)
+t('binary data is loading at once', function () { return bin.status; }, 'loading');
+waits.push(bin.loaded.then(function () { return 'loaded'; }, function (e) { return e.name; }).then(function (r) {
+  t('binary data that is no font: an error', function () { return [r, bin.status].join(); }, 'SyntaxError,error');
+}));
+// loading a real face, and what it changes on the page
+var before = document.getElementById('probe').getBoundingClientRect().width, events = [];
+['loading', 'loadingdone', 'loadingerror'].forEach(function (type) { document.fonts.addEventListener(type, function (e) { events.push(type + ':' + e.fontfaces.length); }); });
+var mono = new FontFace('Loaded Mono', 'url(file:///C:/Windows/Fonts/cour.ttf) format("truetype")');
+document.fonts.add(mono);
+var loading = mono.load();
+t('loading: the face and the set', function () { return [mono.status, document.fonts.status, loading === mono.loaded].join(); }, 'loading,loading,true');
+waits.push(document.fonts.ready.then(function () {
+  return new Promise(function (r) { setTimeout(r, 0); });
+}).then(function () {
+  t('loaded: the events, the set, the text in the new face', function () {
+    var after = document.getElementById('probe').getBoundingClientRect().width;
+    return [mono.status, document.fonts.status, events.join(' '), after > before * 1.3].join();
+  }, 'loaded,loaded,loading:0 loadingdone:1,true');
+}));
+Promise.all(waits).then(function () { console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed'); });
+</script></body></html>

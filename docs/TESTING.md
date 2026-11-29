@@ -20,7 +20,8 @@ Opened as `file:` URLs: `dom.html`, `components.html`, `layout.html`, `svg.html`
 `firstline.html` (`::first-line`), `multicol.html` (multi-column layout), `mediadocs.html` (pictures and videos
 opened as pages; needs the generated test clip), `selection.html` (Selection API, and selecting with the mouse), `focus.html` (focus events, focusable elements,
 change on blur, `:user-invalid`), `selector-parsing.html` (invalid selectors, attribute case flags),
-`textselection.html` (the text control selection APIs), `hscroll.html` (scrolling across, element scroll methods,
+`textselection.html` (the text control selection APIs), `fontloading.html` (`FontFace` and `document.fonts`, loading
+a font of Windows by its file URL), `hscroll.html` (scrolling across, element scroll methods,
 the client metrics), `mediastates.html` (`:playing`, `:paused` and the other media states; needs the clip of
 `video.html`), `viewport.html` (the visual viewport, the resize steps, the root's and body's metrics),
 `validation.html` (what each property's grammar takes, in style sheets, `CSS.supports()` and
@@ -63,6 +64,7 @@ Some want scripted input with `--do`:
 | `focus.html` | `wait:200;click:60,144;type:ab;click:700,600;wait:100` |
 | `textselection.html` | `wait:300` |
 | `mediastates.html` | `wait:4000` |
+| `fontloading.html` | `wait:1500` |
 | `viewport.html` | `wait:200;size:1000,700;wait:300` |
 | `hscroll.html` | `wait:300;hwheel:100,250,120;hwheel:100,160,120;wait:400` |
 | `cursor.html` | `wait:200;cursor:70,147;cursor:190,147;cursor:290,147;cursor:430,147;cursor:70,207;cursor:150,207;cursor:270,207;cursor:400,207;cursor:520,207` |

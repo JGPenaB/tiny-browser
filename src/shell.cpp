@@ -1262,6 +1262,14 @@ public:
             if (Page* p = page(); p && p->lo.fixed) p->scrollDirty = true;  // the script may ask where a fixed box is now
             app.invalidate();
         }
+        void addFontFace(const std::string& family, const std::string& bytes) override {
+            Page* p = page();
+            if (!p) return;
+            if (app.ts.addWebFont(app.webFamily(*p, family), bytes)) ++p->webFontsLoaded;
+            p->layoutW = -1;  // (laid out again in the family's new face)
+            p->domDirty = true;
+            app.invalidate();
+        }
         void controlChanged(Node* n) override {
             Page* p = page();
             if (!p) return;
@@ -1942,14 +1950,19 @@ public:
     }
     // The @font-face rules of a sheet: each family gets a name of the page's own, and the file of each face that
     // covers Latin text is fetched (the first source in a format DirectWrite reads)
-    void requestFonts(Page& p, const Sheet& sheet) {
+    // The name the page's own family of a web font goes by (each page's are apart)
+    std::wstring webFamily(Page& p, const std::string& family) {
         static int scopes = 0;
         if (!p.fontScope) p.fontScope = ++scopes;
+        std::string fam = lower(family);
+        std::wstring name = L"wf" + std::to_wstring(p.fontScope) + L"-" + widen(fam);
+        p.webFamilies.emplace(fam, name);
+        return name;
+    }
+    void requestFonts(Page& p, const Sheet& sheet) {
         for (const FontFace& face : sheet.fontFaces) {
             if (!face.unicodeRange.empty() && !covers_latin(face.unicodeRange)) continue;
-            std::string fam = lower(face.family);
-            std::wstring name = L"wf" + std::to_wstring(p.fontScope) + L"-" + widen(fam);
-            p.webFamilies.emplace(fam, name);
+            std::wstring name = webFamily(p, face.family);
             for (auto& [src, format] : face.src) {
                 if (istarts(src, "local:")) continue;
                 if (!format.empty() && format != "woff2" && format != "woff" && format != "truetype" && format != "opentype" &&
