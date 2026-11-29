@@ -199,8 +199,16 @@ struct TransitionLists {
 };
 struct AnimationDecl;
 struct TransitionDecl;
+// The inherited properties that ::first-line can set (CSS Pseudo 4, 2.1.3), as bits of Style::ownLine
+enum LineProp : uint16_t {
+    LP_Color = 1, LP_Family = 2, LP_Size = 4, LP_Weight = 8, LP_Italic = 16, LP_LineHeight = 32, LP_LetterSpacing = 64,
+    LP_WordSpacing = 128, LP_Transform = 256, LP_Shadow = 512,
+};
 struct Style {
     Display display = Display::Inline;
+    // which of the LineProp properties the element's own rules set (not to inherit or unset): what it keeps on a
+    // first line, where it takes the others from the line (not inherited)
+    uint16_t ownLine = 0;
     Color color{0, 0, 0, 1};
     Color bg{};
     std::shared_ptr<const Background> bgImages;  // null: no background-image
@@ -360,7 +368,9 @@ struct Compound {
     std::vector<AttrSel> attrs;
     std::vector<Pseudo> pseudos;
     bool never = false;
-    uint8_t pseudoElement = 0;  // ::before 1, ::after 2 (CSS Pseudo-Elements 4): only on the last compound of a selector
+    // ::before 1, ::after 2, ::backdrop 3, ::placeholder 4, ::marker 5, ::first-letter 6, ::first-line 7 (CSS
+    // Pseudo-Elements 4): only on the last compound of a selector
+    uint8_t pseudoElement = 0;
 };
 struct Selector {
     std::vector<Compound> parts;
@@ -517,6 +527,7 @@ private:
     void computeElem(Node* e, const Style& parent);
     using Cascade = std::vector<std::pair<uint64_t, const Decl*>>;
     void computePseudo(Node* e, uint8_t kind, Cascade& L);
+    void firstLineStyles(Node* e, Cascade& L);
     void makeMarker(Node* e, Cascade& L);
     void resolveAnimations(Node* e, Style& s);
     std::unordered_map<std::string, std::shared_ptr<const Keyframes>> keyframes_;

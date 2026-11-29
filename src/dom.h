@@ -57,6 +57,9 @@ struct Node {
     // text, which stand for the text node firstLetterOf in the flat tree
     std::unique_ptr<Node> firstLetter, firstLetterRest;
     const Node* firstLetterOf = nullptr;
+    // Its style on the first formatted line of its block (CSS Pseudo 4, 2.1), when ::first-line styles that line: a
+    // block container's is the line's own; an inline box's is its own style on that line
+    std::unique_ptr<Style> firstLine;
     uint32_t elemIndex = 0, elemCount = 1;
     // Border box from the last layout (document coordinates), used by devtools.
     float bx = 0, by = 0, bw = 0, bh = 0;

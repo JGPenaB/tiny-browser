@@ -1324,14 +1324,15 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 spec += 1;
                 continue;
             }
-            if ((name == "placeholder" || name == "marker" || name == "first-letter") && arg.empty() && (elem || name == "first-letter")) {
-                // CSS Pseudo 4, 4.2, 4.3 and 2.2 (::first-letter also with CSS 2's one colon)
+            if ((name == "placeholder" || name == "marker" || name == "first-letter" || name == "first-line") && arg.empty() &&
+                (elem || name == "first-letter" || name == "first-line")) {
+                // CSS Pseudo 4, 4.2, 4.3, 2.2 and 2.1 (::first-letter and ::first-line also with CSS 2's one colon)
                 if (c.pseudoElement) c.never = true;
-                c.pseudoElement = name == "placeholder" ? 4 : name == "marker" ? 5 : 6;
+                c.pseudoElement = name == "placeholder" ? 4 : name == "marker" ? 5 : name == "first-letter" ? 6 : 7;
                 spec += 1;
                 continue;
             }
-            if (elem || in(name, {"first-line", "selection", "file-selector-button"})) {
+            if (elem || in(name, {"selection", "file-selector-button"})) {
                 c.never = true;
                 continue;
             }
@@ -5217,6 +5218,34 @@ std::string counter_text(int value, uint8_t style) {
     return std::to_string(value);
 }
 
+namespace {
+// Which LineProp properties an element's sorted cascade sets: the last declaration of each decides, and inherit or
+// unset leave it to what the element inherits from (on a first line, the line)
+uint16_t own_line_props(const std::vector<std::pair<uint64_t, const Decl*>>& L) {
+    uint16_t bits = 0;
+    for (auto& p : L) {
+        const std::string& prop = p.second->prop;
+        uint16_t b = prop == "color"            ? LP_Color
+                     : prop == "font"           ? LP_Family | LP_Size | LP_Weight | LP_Italic | LP_LineHeight
+                     : prop == "font-family"    ? LP_Family
+                     : prop == "font-size"      ? LP_Size
+                     : prop == "font-weight"    ? LP_Weight
+                     : prop == "font-style"     ? LP_Italic
+                     : prop == "line-height"    ? LP_LineHeight
+                     : prop == "letter-spacing" ? LP_LetterSpacing
+                     : prop == "word-spacing"   ? LP_WordSpacing
+                     : prop == "text-transform" ? LP_Transform
+                     : prop == "text-shadow"    ? LP_Shadow
+                                                : 0;
+        if (!b) continue;
+        std::string v = lower(trim(p.second->val));
+        if (v == "inherit" || v == "unset") bits &= ~b;
+        else bits |= b;
+    }
+    return bits;
+}
+}  // namespace
+
 void StyleEngine::computeElem(Node* e, const Style& parent) {
     auto s = std::make_unique<Style>();
     inherit(*s, parent);
@@ -5298,6 +5327,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
             if (p.second->prop.size() > 2 && p.second->prop[0] == '-' && p.second->prop[1] == '-') set[p.second->prop] = p.second->val;
         s->vars = VarMap::over(s->vars, std::move(set));
     }
+    s->ownLine = own_line_props(L);
     // Pass 1: font properties (em units elsewhere depend on font-size). Pass 2: the rest.
     for (auto& p : L)
         if (istarts(p.second->prop, "font")) apply(*s, parent, p.second->prop, p.second->val);
@@ -5358,11 +5388,12 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     e->firstLetter.reset();
     e->firstLetterRest.reset();
     e->firstLetterOf = nullptr;
+    e->firstLine.reset();
     bool rendered = e->style->display != Display::None && noneDepth_ == 0;
     bool topLayer = (e->overlay & TL_InTopLayer) && e->style->display != Display::None;  // it has a ::backdrop
     bool listItem = rendered && e->style->display == Display::ListItem && !replaced_like(e);
     bool placeholder = rendered && e->ns == 0 && (e->name == "input" || e->name == "textarea") && e->attr("placeholder");
-    Cascade P[7];
+    Cascade P[8];
     if (!rendered && !topLayer) return;
     cand_.clear();
     if (++stamp_ == 0) {
@@ -5444,6 +5475,79 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
             }
         }
     }
+    if (rendered) firstLineStyles(e, P[7]);
+}
+
+namespace {
+// An element's style on a first formatted line (CSS Pseudo 4, 2.1.1): the line is as an inline box round its
+// content, so what ::first-line can set comes from the line's style wherever the element's own rules do not set it.
+// Text decorations go on to everything on the line (CSS Text Decoration 3, 2.1).
+std::unique_ptr<Style> style_on_line(const Style& own, const Style& line) {
+    auto s = std::make_unique<Style>(own);
+    uint16_t keep = own.ownLine;
+    if (!(keep & LP_Color)) s->color = line.color;
+    if (!(keep & LP_Family)) s->family = line.family;
+    if (!(keep & LP_Size)) s->fontSize = line.fontSize, s->fontKw = line.fontKw;
+    if (!(keep & LP_Weight)) s->weight = line.weight;
+    if (!(keep & LP_Italic)) s->italic = line.italic;
+    if (!(keep & LP_LineHeight)) s->lhPx = line.lhPx, s->lhFactor = line.lhFactor;
+    if (!(keep & LP_LetterSpacing)) s->letterSpacing = line.letterSpacing;
+    if (!(keep & LP_WordSpacing)) s->wordSpacing = line.wordSpacing;
+    if (!(keep & LP_Transform)) s->textTransform = line.textTransform;
+    if (!(keep & LP_Shadow)) s->textShadow = line.textShadow;
+    s->underline = own.underline || line.underline;
+    s->strike = own.strike || line.strike;
+    return s;
+}
+// What ::first-line rules may set (CSS Pseudo 4, 2.1.3): font, color and background properties, the inline
+// typesetting ones and text decoration
+bool first_line_property(std::string_view p) {
+    return istarts(p, "font") || p == "color" || istarts(p, "background") || p == "letter-spacing" || p == "word-spacing" ||
+           p == "line-height" || p == "text-transform" || istarts(p, "text-decoration") || p == "text-shadow";
+}
+}  // namespace
+
+// The styles of e's boxes on its block's first formatted line (CSS Pseudo 4, 2.1). A block container's first line
+// has its ::first-line rules over what the block parent's first line passes down, when it is that line too (e is
+// the first thing in its parent's flow); an inline box on such a line, and generated content there, have their own
+// style on it.
+void StyleEngine::firstLineStyles(Node* e, Cascade& L) {
+    const Style& own = *e->style;
+    Display d = own.display;
+    Node* fp = flat_parent(e);
+    const Style* outer = fp && fp->firstLine ? fp->firstLine.get() : nullptr;
+    if (outer && d != Display::Inline && d != Display::Contents) {
+        bool inFlow = (d == Display::Block || d == Display::ListItem) && !own.floatSide && own.position != 2 && own.position != 3;
+        bool first = inFlow && fp == e->parent && !fp->before && !fp->marker;
+        for (auto& k : fp->kids) {  // nothing before it in the parent's flow: no text and no other box
+            if (!first || k.get() == e) break;
+            if (k->type == Node::T::Text) first = k->text.find_first_not_of(" \t\n\r\f") == std::string::npos;
+            else if (k->type == Node::T::Element && k->style && k->style->display != Display::None)
+                first = k->style->floatSide || k->style->position == 2 || k->style->position == 3;
+        }
+        if (!first) outer = nullptr;
+    }
+    std::unique_ptr<Style> line = outer ? style_on_line(own, *outer) : nullptr;
+    bool container = d == Display::Block || d == Display::ListItem || d == Display::InlineBlock || d == Display::Cell;
+    if (container && (line || !L.empty())) {
+        // the line of a block: its background is its own (an inline box's round the line), else what passes down
+        Color passedBg = outer ? outer->bg : Color{};
+        if (!line) line = std::make_unique<Style>(own);
+        line->bg = passedBg;
+        line->bgImages = nullptr;
+        std::stable_sort(L.begin(), L.end(), [](auto& a, auto& b) { return a.first < b.first; });
+        const Style base = *line;
+        for (auto& p : L)
+            if (istarts(p.second->prop, "font")) apply(*line, base, p.second->prop, p.second->val);
+        resolve_keyword_font_size(*line);
+        for (auto& p : L)
+            if (!istarts(p.second->prop, "font") && first_line_property(p.second->prop)) apply(*line, base, p.second->prop, p.second->val);
+    } else if (!container && d != Display::Inline && d != Display::Contents)
+        line.reset();  // (an atomic box, a flex or grid container: the line does not go into it)
+    e->firstLine = std::move(line);
+    if (!e->firstLine) return;
+    for (Node* g : {e->before.get(), e->after.get(), e->marker.get(), e->firstLetter.get()})
+        if (g && g->style) g->firstLine = style_on_line(*g->style, *e->firstLine);
 }
 
 // A list item's ::marker (CSS Lists 3, 3): the counter in its list style, or what its content says; the properties
@@ -5567,6 +5671,7 @@ void StyleEngine::computePseudo(Node* e, uint8_t kind, Cascade& L) {
     for (auto& p : L)
         if (p.second->prop.size() > 2 && p.second->prop[0] == '-' && p.second->prop[1] == '-') set[p.second->prop] = p.second->val;
     if (!set.empty()) s->vars = VarMap::over(s->vars, std::move(set));
+    s->ownLine = own_line_props(L);
     for (auto& p : L)
         if (istarts(p.second->prop, "font")) apply(*s, parent, p.second->prop, p.second->val);
     resolve_keyword_font_size(*s);

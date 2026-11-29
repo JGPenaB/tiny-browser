@@ -1,0 +1,51 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>::first-line test</title>
+<style>
+body{font:16px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.box{width:320px;margin:8px 0}
+#big::first-line{font-size:32px;color:rgb(0,128,0);background:#fde}
+#outer::first-line{font-size:32px}
+#upper:first-line{text-transform:uppercase}
+#lh::first-line{line-height:60px}
+</style></head>
+<body><h1>::first-line</h1>
+<div class="box" id="big"><span id="b1">first</span> <span id="b3" style="font-size:16px">own</span> words that go on until the line is
+  full and more of them go on the next line, where <span id="b2">later</span> words are</div>
+<div class="box" id="outer"><p id="p1"><span id="o1">into</span> the first paragraph</p><p><span id="o2">not</span> the second</p></div>
+<div class="box"><span id="upper">abc def</span></div>
+<div class="box" id="upperBlock"></div>
+<div class="box"><span id="ref" style="text-transform:uppercase">abc def</span> <span id="low">abc def</span></div>
+<div class="box" id="lh">one line</div>
+<div id="results"></div>
+<script>
+// CSS Pseudo 4, 2.1: ::first-line styles the first formatted line of a block container, measured with those styles,
+// also when that line is in its first child block; what an element's own rules set stays its own
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function $(id) { return document.getElementById(id); }
+function h(id) { return $(id).getBoundingClientRect().height; }
+t('the first line is in its font size, the next ones are not', function () { return [h('b1') > h('b2') * 1.6, $('b1').getBoundingClientRect().top < $('b2').getBoundingClientRect().top].join(); }, 'true,true');
+t('an element on it keeps what its own rules set', function () {
+  return [$('b3').getBoundingClientRect().bottom <= $('b1').getBoundingClientRect().bottom + 1, Math.abs(h('b3') - h('b2')) < 1].join();
+}, 'true,true');
+t('the computed style of what is on it does not change', function () { return [getComputedStyle($('b1')).fontSize, getComputedStyle($('b1')).color].join(); }, '16px,rgb(0, 0, 0)');
+t('a first child block has the first line', function () { return [h('o1') > h('o2') * 1.6].join(); }, 'true');
+var upper = document.createElement('style');
+upper.textContent = '#upperBlock:first-line { text-transform: uppercase }';
+document.head.appendChild(upper);
+$('upperBlock').innerHTML = '<span id="up">abc def</span>';
+t('text-transform, with CSS 2 one colon', function () { return Math.abs($('up').getBoundingClientRect().width - $('ref').getBoundingClientRect().width) < 0.5 && $('ref').getBoundingClientRect().width > $('low').getBoundingClientRect().width + 1; }, 'true');
+t('::first-line does not apply to an inline element', function () { return Math.abs($('upper').getBoundingClientRect().width - $('low').getBoundingClientRect().width) < 0.5; }, 'true');
+t('line-height makes the line taller', function () { return $('lh').getBoundingClientRect().height; }, '60');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

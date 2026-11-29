@@ -128,6 +128,13 @@ struct Box {
     bool fillItem = false;  // (Anon inside a replaced wrapper) the image/control takes the wrapper's width
     bool topAbsorbed = false;  // its first child's top margin went into its own (collapsed through its top edge)
     bool firstLines = false;  // (Anon) its first line is the first line of its block: text-indent applies
+    // (Anon, under ::first-line) what each item is off the first line, kept while it is drawn in its first-line style
+    struct OwnItem {
+        const Style* st;
+        Color bg;
+        std::wstring text;
+    };
+    std::vector<OwnItem> ownItems;
     float naturalH = 0;  // the height of the content, whatever height the box itself was given
     // A box that clips its content: what it holds in the display list and the place kept for its scroll thumb.
     // placeScrolled() uses these once every box has its final size.
@@ -1612,6 +1619,29 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
     };
     std::vector<Placed> line;
     std::deque<Item> pieces;  // items made while laying out: parts of words broken across lines, ellipses
+    // ::first-line (CSS Pseudo 4, 2.1): the text of the block's first line is measured and drawn in its styles on
+    // that line, and what does not go on it gets its own back once that line is done
+    const Style* lineSt = b.firstLines && b.node ? b.node->firstLine.get() : nullptr;
+    if (lineSt && b.ownItems.size() != b.items.size()) {
+        b.ownItems.clear();
+        for (auto& it : b.items) b.ownItems.push_back({it.st, it.bg, it.text});
+    }
+    size_t at = 0;  // the item being laid out
+    auto onFirstLine = [&](size_t from, bool on) {
+        for (size_t i = from; i < b.items.size(); ++i) {
+            Item& it = b.items[i];
+            if (it.k != Item::Word && it.k != Item::Space) continue;
+            const Box::OwnItem& own = b.ownItems[i];
+            const Node* holder = it.inl ? it.inl : b.node;
+            const Style* st = on && holder->firstLine ? holder->firstLine.get() : own.st;
+            bool measured = it.w >= 0;
+            it.st = st;
+            it.bg = on && own.bg.transparent() ? lineSt->bg : own.bg;
+            it.text = on && st->textTransform && st->textTransform != own.st->textTransform ? transformText(own.text, st->textTransform) : own.text;
+            it.w = measured ? c.in.ts->width(*st, it.text) : -1;
+        }
+    };
+    if (lineSt) onFirstLine(0, true);
     float indent = b.firstLines ? bs.textIndent.resolve(avail) : 0;  // CSS Text 3, 8.1
     float x = indent, y = y0;
     bool first = true;
@@ -1722,8 +1752,11 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
             line.push_back({&pieces.back(), line.empty() ? 0.f : line.back().x + line.back().it->w});
             lineW = line.back().x + ew;
         }
-        float lh = bs.lh();
-        float A = sasc + (lh - (sasc + sdesc)) / 2, D = lh - A;
+        const Style& strut = first && lineSt ? *lineSt : bs;  // the line's own box (a first line's: ::first-line's)
+        float sa = sasc, sd = sdesc;
+        if (&strut != &bs) c.in.ts->metrics(strut, sa, sd);
+        float lh = strut.lh();
+        float A = sa + (lh - (sa + sd)) / 2, D = lh - A;
         shifts.assign(line.size(), 0.f);
         for (size_t k = 0; k < line.size(); ++k) {
             Item& it = *line[k].it;
@@ -1891,6 +1924,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
         if (first) {
             b.firstBaseline = baseline;
             first = false;
+            if (lineSt) onFirstLine(at, false);
         }
         lastEndX = lineX0 + off + lineW;
         lastLineY = y;
@@ -1925,6 +1959,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
     };
 
     for (auto& it : b.items) {
+        at = (size_t)(&it - b.items.data());
         switch (it.k) {
             case Item::Break: commit(true); break;
             case Item::Space:
@@ -1999,6 +2034,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
             }
         }
     }
+    at = b.items.size();
     if (!line.empty()) commit(false);
     placeAbs(SIZE_MAX, lastEndX, lastLineY);
     return y - y0;
