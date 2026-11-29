@@ -3227,6 +3227,11 @@ JSFN(viewportGet) {  // data: 0 innerWidth, 1 innerHeight, 2 scrollY, 3 scrollX
     return Value::num(std::round(which == 0 ? w : which == 1 ? h : which == 2 ? sy : 0));
 }
 JSFN(windowSelfFn) { return V(ci.vm.global); }
+JSFN(windowNameGet) { return val8(ci.vm, I(ci.vm).client.windowName()); }
+JSFN(windowNameSet) {
+    I(ci.vm).client.setWindowName(str8(ci.vm, ci.arg(0)));
+    return Value::undef();
+}
 // ---- MessagePorts entangled across script environments (HTML 9.4.4): a port transferred to a worker or another
 // window becomes a pair of ends, one in each environment, between which messages go serialized. The ends are kept
 // here for the whole process (one UI thread), each with the environment that holds it and what was sent to it.
@@ -5441,7 +5446,8 @@ void ScriptHost::Impl::setup() {
     getter(G, "scrollX", viewportGet, nullptr, 3);
     getter(G, "pageXOffset", viewportGet, nullptr, 3);
     vm.def(G, "devicePixelRatio", Value::i32(1), PF_ALL);
-    vm.def(G, "name", V(vm.a.empty), PF_ALL);
+    vm.defineAccessor(G, PropKey::of(vm.atom("name")), V(vm.newNative(windowNameGet, "name", 0)), V(vm.newNative(windowNameSet, "name", 1)),
+                      PF_C | PF_E);
     {  // a potentially trustworthy origin (Secure Contexts, 3.1): https, wss, file, and the loopback hosts
         Url u = Url::parse(url);
         std::string h = lower(u.host);

@@ -78,6 +78,11 @@ public:
         virtual bool windowAlive(int id) { return false; }
         virtual int windowParentOf(int id) { return 0; }
         virtual int windowFrameCount(int id) { return 0; }
+        // window.name: the name of the browsing context (HTML 7.3.1), which outlives its documents; a frame's starts
+        // as its iframe's name attribute
+        virtual std::string windowName() { return windowNameStore; }
+        virtual void setWindowName(const std::string& name) { windowNameStore = name; }
+        std::string windowNameStore;
         // a child window of window `id` by its index, or by its name (the iframe's name attribute); 0 when none
         virtual int windowChild(int id, int index) { return 0; }
         virtual int windowChildNamed(int id, const std::string& name) { return 0; }

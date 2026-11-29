@@ -350,6 +350,7 @@ struct Tab {
     Node* frameElement = nullptr;
     float frameW = 300, frameH = 150;
     std::string frameSrc, srcdoc;  // what it was asked to load: a URL, or the iframe's srcdoc as about:srcdoc
+    std::string windowName;        // its browsing context's name (window.name), kept across its documents
     bool frameLoadPending = false;  // to load at the next safe point (never from inside layout)
     std::unordered_map<const Node*, std::unique_ptr<Tab>> frames;  // the frames of this tab's page, by iframe
     struct Message {
@@ -983,6 +984,7 @@ public:
             slot->id = nextId++;
             slot->parent = &t;
             slot->frameElement = n;
+            if (const std::string* name = n->attr("name")) slot->windowName = *name;
         }
         Tab& f = *slot;
         const std::string* srcdoc = n->attr("srcdoc");
@@ -1083,6 +1085,8 @@ public:
         }
         void ensureLayout() override { app.ensureLayout(tab); }
         int windowId() override { return tab.id; }
+        std::string windowName() override { return tab.windowName; }
+        void setWindowName(const std::string& name) override { tab.windowName = name; }
         int windowParent() override { return tab.parent ? tab.parent->id : 0; }
         int windowTop() override {
             Tab* top = &tab;
@@ -1120,7 +1124,7 @@ public:
                 Node* n = st.back();
                 st.pop_back();
                 for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
-                if (n->is("iframe") && n->attr("name") && *n->attr("name") == name) found = app.frameFor(*t, n).id;
+                if (n->is("iframe") && app.frameFor(*t, n).windowName == name) found = app.frameFor(*t, n).id;
             }
             return found;
         }

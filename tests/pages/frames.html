@@ -3,7 +3,7 @@
 <style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:240px;height:80px}</style></head>
 <body><h1>Frames</h1>
 <iframe id="a" src="frames/child.html"></iframe>
-<iframe id="b" name="bee" srcdoc="<p>srcdoc frame</p><script>parent.postMessage('srcdoc says hi', '*')</script>"></iframe>
+<iframe id="b" name="bee" srcdoc="<p>srcdoc frame</p><script>parent.postMessage('srcdoc says hi to ' + name, '*')</script>"></iframe>
 <iframe id="blank" style="display:none"></iframe>
 <div id="results"></div>
 <script>
@@ -40,8 +40,8 @@ addEventListener('message', function (e) {
     t('a message to the frame, and its answer', function () { return [e.data.n, e.data.fromParent, e.data.origin === location.origin].join(); }, '2,true,true');
     t('the load event fired at the iframe', function () { return loads; }, 1);
     win.location.href = 'frames/other.html';
-  } else if (e.data === 'srcdoc says hi') {
-    t('a srcdoc frame runs its scripts too', function () { return e.source === b.contentWindow; }, 'true');
+  } else if (typeof e.data === 'string' && e.data.indexOf('srcdoc says hi') === 0) {
+    t('a srcdoc frame runs its scripts too, its window named by its iframe', function () { return [e.source === b.contentWindow, e.data].join(); }, 'true,srcdoc says hi to bee');
   } else if (typeof e.data === 'string' && e.data.indexOf('navigated:') === 0) {
     t('setting location.href navigates the frame, and its window stays', function () { return [e.data, a.contentWindow === win].join(); }, 'navigated:/pages/frames/other.html,true');
     a.remove();
