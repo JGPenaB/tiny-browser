@@ -3024,17 +3024,19 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
     }
     if (own && b.node && !b.replaced) setBox(c, b.node, b.x, b.y, b.w, b.h);
 
-    if (b.kind == BK::Block && own && s->display == Display::ListItem && s->listStyle != 4 && !s->hidden && !(b.node && b.node->marker)) {
-        // the list-item counter in the list style, with a full stop after a number (CSS Lists 3, 3.1)
-        std::wstring m = widen(counter_text(s->listItem, s->listStyle));
-        if (list_style_numeric(s->listStyle)) m += L".";
-        float a, d;
-        c.in.ts->metrics(*s, a, d);
-        float mw = c.in.ts->width(*s, m);
-        float base = b.firstBaseline >= 0 ? b.firstBaseline : iy + a;
-        Style ms = *s;
+    if (b.kind == BK::Block && own && s->display == Display::ListItem && !s->hidden && b.node && b.node->outsideMarker &&
+        !b.node->outsideMarker->kids.empty()) {
+        // the outside ::marker (CSS Lists 3, 3.1): its text in its style, ending a little before the first line
+        const Style& mst = *b.node->outsideMarker->style;
+        std::wstring m = widen(b.node->outsideMarker->kids[0]->text);
+        float a, d, la, ld;
+        c.in.ts->metrics(mst, a, d);
+        c.in.ts->metrics(*s, la, ld);
+        float mw = c.in.ts->width(mst, m);
+        float base = b.firstBaseline >= 0 ? b.firstBaseline : iy + la;
+        Style ms = mst;
         ms.underline = ms.strike = false;
-        emitText(c, ix - mw - s->fontSize * 0.45f, base - a, mw, a + d, ms, m);
+        emitText(c, ix - mw - mst.fontSize * 0.45f, base - a, mw, a + d, ms, m);
     }
 
     for (size_t i = 0; i < b.abs.size(); ++i) layoutAbs(c, b, *b.abs[i]);

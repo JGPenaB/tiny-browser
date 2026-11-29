@@ -2,6 +2,8 @@
 
 #include <cstring>
 #include <initializer_list>
+#include <cmath>
+#include <regex>
 #include <unordered_set>
 
 #include "url.h"
@@ -391,6 +393,307 @@ void reset_control(Node* n) {
     n->control.reset();
     if (n->is("select"))
         for (Node* o : select_options(n)) o->control.reset();
+}
+// ---- constraint validation
+bool actually_disabled(const Node* e) {
+    if (e->attr("disabled")) return true;
+    for (const Node* n = e->parent; n; n = n->parent) {  // inside a disabled fieldset, outside its first legend
+        if (n->type != Node::T::Element || n->name != "fieldset" || !n->attr("disabled")) continue;
+        const Node* legend = nullptr;
+        for (auto& k : n->kids)
+            if (k->type == Node::T::Element && k->name == "legend") {
+                legend = k.get();
+                break;
+            }
+        bool inLegend = false;
+        for (const Node* m = e; m && m != n; m = m->parent) inLegend = inLegend || m == legend;
+        if (!inLegend) return true;
+    }
+    return false;
+}
+namespace {
+bool readonly_applies(const std::string& type) {
+    static const std::unordered_set<std::string> no{"hidden", "range", "color", "checkbox", "radio", "file", "submit", "image", "reset", "button"};
+    return !no.count(type);
+}
+bool read_only(const Node* e) { return e->attr("readonly") && (e->is("textarea") || (e->is("input") && readonly_applies(input_type(e)))); }
+int64_t days_from_civil(int64_t y, unsigned m, unsigned d) {  // days since 1970-01-01 of a proleptic Gregorian date
+    y -= m <= 2;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (int64_t)doe - 719468;
+}
+bool leap(int64_t y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; }
+unsigned days_in_month(int64_t y, unsigned m) { return m == 2 ? (leap(y) ? 29 : 28) : (m == 4 || m == 6 || m == 9 || m == 11) ? 30 : 31; }
+bool digits(const std::string& s, size_t at, size_t n, int64_t& out) {
+    if (at + n > s.size()) return false;
+    out = 0;
+    for (size_t i = at; i < at + n; ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+        out = out * 10 + (s[i] - '0');
+    }
+    return true;
+}
+const double kDay = 86400000.0;
+double parse_date(const std::string& s) {  // yyyy-mm-dd (four or more year digits)
+    size_t dash = s.find('-');
+    int64_t y, m, d;
+    if (dash < 4 || dash == std::string::npos || !digits(s, 0, dash, y) || s.size() != dash + 6 || s[dash + 3] != '-' || !digits(s, dash + 1, 2, m) ||
+        !digits(s, dash + 4, 2, d) || y < 1 || m < 1 || m > 12 || d < 1 || d > days_in_month(y, (unsigned)m))
+        return NAN;
+    return days_from_civil(y, (unsigned)m, (unsigned)d) * kDay;
+}
+double parse_time(const std::string& s) {  // hh:mm[:ss[.sss]]
+    int64_t h, mi, sec = 0, ms = 0;
+    if (s.size() < 5 || s[2] != ':' || !digits(s, 0, 2, h) || !digits(s, 3, 2, mi) || h > 23 || mi > 59) return NAN;
+    if (s.size() > 5) {
+        if (s[5] != ':' || !digits(s, 6, 2, sec) || sec > 59) return NAN;
+        if (s.size() > 8) {
+            size_t n = s.size() - 9;
+            if (s[8] != '.' || n < 1 || n > 3 || !digits(s, 9, n, ms)) return NAN;
+            while (n++ < 3) ms *= 10;
+        }
+    }
+    return (double)(((h * 60 + mi) * 60 + sec) * 1000 + ms);
+}
+}  // namespace
+double input_number(const Node* input, const std::string& v) {
+    std::string type = input_type(input);
+    if (type == "number" || type == "range") return valid_float(v) ? strtod(v.c_str(), nullptr) : NAN;
+    if (type == "date") return parse_date(v);
+    if (type == "time") return parse_time(v);
+    if (type == "datetime-local") {
+        size_t t = v.find_first_of("T ");
+        return t == std::string::npos ? NAN : parse_date(v.substr(0, t)) + parse_time(v.substr(t + 1));
+    }
+    if (type == "month") {
+        size_t dash = v.find('-');
+        int64_t y, m;
+        if (dash < 4 || dash == std::string::npos || v.size() != dash + 3 || !digits(v, 0, dash, y) || !digits(v, dash + 1, 2, m) || y < 1 || m < 1 || m > 12)
+            return NAN;
+        return (double)((y - 1970) * 12 + m - 1);
+    }
+    if (type == "week") {
+        size_t dash = v.find("-W");
+        int64_t y, w;
+        if (dash < 4 || dash == std::string::npos || v.size() != dash + 4 || !digits(v, 0, dash, y) || !digits(v, dash + 2, 2, w) || y < 1) return NAN;
+        int64_t jan1 = days_from_civil(y, 1, 1), dow = ((jan1 % 7) + 10) % 7;  // 0 Monday
+        int64_t weeks = (dow == 3 || (leap(y) && dow == 2)) ? 53 : 52;  // a year that starts on a Thursday has 53
+        if (w < 1 || w > weeks) return NAN;
+        int64_t jan4 = jan1 + 3, monday = jan4 - (((jan4 % 7) + 10) % 7);
+        return (monday + (w - 1) * 7) * kDay;
+    }
+    return NAN;
+}
+namespace {
+// the allowed value step (4.10.5.3.8) in the type's units, 0 for "any" or a type without steps; its step base
+double allowed_step(const Node* e, const std::string& type) {
+    double dflt = type == "date" ? kDay : type == "week" ? 7 * kDay : type == "time" || type == "datetime-local" ? 60000 : 1;
+    double scale = type == "date" ? kDay : type == "week" ? 7 * kDay : type == "time" || type == "datetime-local" ? 1000 : 1;
+    const std::string* s = e->attr("step");
+    if (s && lower(*s) == "any") return 0;
+    if (!s || !valid_float(*s) || strtod(s->c_str(), nullptr) <= 0) return dflt;
+    double n = strtod(s->c_str(), nullptr);
+    if (type == "date" || type == "week" || type == "month") n = std::max(1.0, std::round(n));
+    return n * scale;
+}
+double step_base(const Node* e, const std::string& type) {
+    const std::string* min = e->attr("min");
+    const std::string* value = e->attr("value");
+    double b = min ? input_number(e, *min) : NAN;
+    if (std::isnan(b) && value) b = input_number(e, *value);
+    return std::isnan(b) ? (type == "week" ? -259200000.0 : 0) : b;
+}
+bool numeric_type(const std::string& t) {
+    return t == "number" || t == "range" || t == "date" || t == "month" || t == "week" || t == "time" || t == "datetime-local";
+}
+}  // namespace
+bool validation_candidate(const Node* e) {
+    if (e->ns != 0 || e->type != Node::T::Element) return false;
+    if (e->is("input")) {
+        std::string t = input_type(e);
+        if (t == "hidden" || t == "reset" || t == "button") return false;
+    } else if (e->is("button")) {
+        const std::string* t = e->attr("type");
+        std::string type = t ? lower(*t) : "submit";
+        if (type == "reset" || type == "button") return false;
+    } else if (!e->is("select") && !e->is("textarea"))
+        return false;
+    if (read_only(e) || actually_disabled(e)) return false;
+    for (const Node* p = e->parent; p; p = p->parent)
+        if (p->is("datalist")) return false;
+    return true;
+}
+bool has_range_limits(const Node* e) {
+    if (!e->is("input")) return false;
+    std::string t = input_type(e);
+    return numeric_type(t) && (t == "range" || e->attr("min") || e->attr("max"));
+}
+uint16_t control_validity(const Node* e) {
+    uint16_t v = 0;
+    if (e->control && !e->control->customError.empty()) v |= V_CustomError;
+    if (!e->is("input") && !e->is("select") && !e->is("textarea")) return v;
+    std::string type = e->is("input") ? input_type(e) : "";
+    std::string value = narrow(control_value(e));
+    bool mutable_ = !actually_disabled(e) && !read_only(e);
+    if (e->attr("required") && mutable_) {
+        if (e->is("select")) {
+            auto opts = select_options(e);
+            const Node* placeholder = nullptr;
+            if (!e->attr("multiple") && (!e->attr("size") || atoi(e->attr("size")->c_str()) <= 1) && !opts.empty() && option_value(opts[0]).empty() &&
+                opts[0]->parent == e)
+                placeholder = opts[0];
+            int selected = 0;
+            bool onlyPlaceholder = true;
+            for (Node* o : opts)
+                if (option_selected(o)) {
+                    ++selected;
+                    if (o != placeholder) onlyPlaceholder = false;
+                }
+            if (!selected || onlyPlaceholder) v |= V_ValueMissing;
+        } else if (type == "checkbox") {
+            if (!control_checked(e)) v |= V_ValueMissing;
+        } else if (type == "radio") {  // no radio button of its group is checked
+            const std::string* name = e->attr("name");
+            bool any = control_checked(e);
+            if (name && !name->empty()) {
+                const Node* root = e;
+                while (root->parent) root = root->parent;
+                Node* form = form_owner(const_cast<Node*>(e));
+                std::vector<const Node*> st{root};
+                while (!st.empty() && !any) {
+                    const Node* n = st.back();
+                    st.pop_back();
+                    if (n->is("input") && input_type(n) == "radio" && n->attr("name") && *n->attr("name") == *name &&
+                        form_owner(const_cast<Node*>(n)) == form && control_checked(n))
+                        any = true;
+                    for (auto& k : n->kids) st.push_back(k.get());
+                }
+            }
+            if (!any) v |= V_ValueMissing;
+        } else if (type == "file") {
+            v |= V_ValueMissing;  // (no file is ever chosen)
+        } else if (e->is("textarea") || readonly_applies(type)) {
+            if (value.empty()) v |= V_ValueMissing;
+        }
+    }
+    if (!e->is("input") || value.empty()) return v;
+    std::vector<std::string> values{value};
+    if (type == "email" && e->attr("multiple")) {
+        values.clear();
+        size_t i = 0;
+        while (i <= value.size()) {
+            size_t c = std::min(value.find(',', i), value.size());
+            std::string one = value.substr(i, c - i);
+            size_t a = one.find_first_not_of(" \t\n\f\r"), b = one.find_last_not_of(" \t\n\f\r");
+            values.push_back(a == std::string::npos ? "" : one.substr(a, b - a + 1));
+            i = c + 1;
+        }
+    }
+    if (type == "email") {  // a valid email address (4.10.5.1.5)
+        static const std::regex email(
+            R"(^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$)");
+        for (auto& one : values)
+            if (!std::regex_match(one, email)) v |= V_TypeMismatch;
+    } else if (type == "url") {  // a valid absolute URL: a scheme, and for the special ones a URL that parses
+        size_t colon = value.find(':');
+        bool ok = colon != std::string::npos && colon > 0 && isalpha((unsigned char)value[0]);
+        for (size_t i = 1; ok && i < colon; ++i) ok = isalnum((unsigned char)value[i]) || value[i] == '+' || value[i] == '-' || value[i] == '.';
+        std::string scheme = ok ? lower(value.substr(0, colon)) : "";
+        if (ok && (scheme == "http" || scheme == "https" || scheme == "ftp" || scheme == "ws" || scheme == "wss" || scheme == "file"))
+            ok = Url::parse(value).valid;
+        if (!ok) v |= V_TypeMismatch;
+    }
+    if (const std::string* pattern = e->attr("pattern"); pattern && (type == "text" || type == "search" || type == "url" || type == "tel" ||
+                                                                       type == "email" || type == "password")) {
+        try {  // the pattern as an ECMAScript regular expression of the whole value; one that does not compile is ignored
+            std::regex re("^(?:" + *pattern + ")$", std::regex::ECMAScript);
+            for (auto& one : values)
+                if (!std::regex_match(one, re)) v |= V_PatternMismatch;
+        } catch (const std::regex_error&) {
+        }
+    }
+    if (numeric_type(type)) {
+        double n = input_number(e, value);
+        if (!std::isnan(n)) {
+            const std::string* mn = e->attr("min");
+            const std::string* mx = e->attr("max");
+            double lo = mn ? input_number(e, *mn) : NAN, hi = mx ? input_number(e, *mx) : NAN;
+            if (type == "range") {
+                if (std::isnan(lo)) lo = 0;
+                if (std::isnan(hi)) hi = 100;
+            }
+            if (!std::isnan(lo) && n < lo) v |= V_RangeUnderflow;
+            if (!std::isnan(hi) && n > hi) v |= V_RangeOverflow;
+            double step = allowed_step(e, type);
+            if (step > 0) {
+                double off = (n - step_base(e, type)) / step;
+                if (std::fabs(off - std::round(off)) > 1e-9) v |= V_StepMismatch;
+            }
+        }
+    }
+    return v;
+}
+bool control_indeterminate(const Node* e) {
+    if (e->is("input")) {
+        std::string type = input_type(e);
+        if (type == "checkbox") return e->control && e->control->indeterminate;
+        if (type != "radio") return false;
+        // a radio button whose group has none checked
+        const std::string* name = e->attr("name");
+        if (control_checked(e)) return false;
+        if (!name || name->empty()) return true;
+        const Node* root = e;
+        while (root->parent) root = root->parent;
+        Node* form = form_owner(const_cast<Node*>(e));
+        std::vector<const Node*> st{root};
+        while (!st.empty()) {
+            const Node* n = st.back();
+            st.pop_back();
+            if (n->is("input") && input_type(n) == "radio" && n->attr("name") && *n->attr("name") == *name && form_owner(const_cast<Node*>(n)) == form &&
+                control_checked(n))
+                return false;
+            for (auto& k : n->kids) st.push_back(k.get());
+        }
+        return true;
+    }
+    return e->is("progress") && !e->attr("value");
+}
+namespace {
+int strong_direction(const std::string& utf8) {  // the first strong character's: 1 right to left, 0 left to right, -1 none
+    std::wstring w = widen(utf8);
+    for (wchar_t c : w) {
+        if ((c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFF)) return 1;
+        if (iswalpha(c)) return 0;
+    }
+    return -1;
+}
+int auto_direction(const Node* e) {  // dir=auto: the first strong character of its text, skipping what has a direction of its own
+    if (e->is("input") || e->is("textarea")) return strong_direction(narrow(control_value(e)));
+    for (auto& k : e->kids) {
+        if (k->type == Node::T::Text) {
+            int d = strong_direction(k->text);
+            if (d >= 0) return d;
+        } else if (k->type == Node::T::Element && !k->is("bdi") && !k->is("script") && !k->is("style") && !k->is("textarea") && !k->attr("dir")) {
+            int d = auto_direction(k.get());
+            if (d >= 0) return d;
+        }
+    }
+    return -1;
+}
+}  // namespace
+bool rtl_directionality(const Node* e) {
+    for (const Node* n = e; n && n->type == Node::T::Element; n = n->parent) {
+        const std::string* d = n->attr("dir");
+        if (!d) continue;
+        std::string v = lower(*d);
+        if (v == "rtl") return true;
+        if (v == "ltr") return false;
+        if (v == "auto") return auto_direction(n) == 1;
+    }
+    return false;
 }
 bool closed_details(const Node* n) { return n->type == Node::T::Element && n->ns == 0 && n->name == "details" && !n->attr("open"); }
 

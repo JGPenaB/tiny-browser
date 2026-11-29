@@ -343,7 +343,7 @@ struct Pseudo {
         // Selectors 4: of-type counting (14.4), selector lists (4), user actions (10), input states (13), the target (9.2)
         NthOfType, NthLastOfType, OnlyOfType, Is, Has, Hover, Active, Focus, FocusWithin, FocusVisible, Checked, Disabled, Enabled,
         Required, Optional, ReadOnly, ReadWrite, PlaceholderShown, Target, Fullscreen, Lang, Never, HasAnchor, Modal, PopoverOpen,
-        Open
+        Open, Valid, Invalid, InRange, OutOfRange, Indeterminate, Dir, Scope
     };
     K k = FirstChild;
     int a = 0, b = 0;
@@ -419,14 +419,14 @@ struct UserState {
     bool focusVisible = false;        // the focus came from the keyboard, or is in a text control
     const Node* target = nullptr;     // the element the URL's fragment names
     const Node* fullscreen = nullptr; // the document's fullscreen element (Fullscreen 4: :fullscreen)
-    // the live checkedness and emptiness of a form control, which can differ from its attributes
-    std::function<bool(const Node*)> checked;
-    std::function<bool(const Node*)> valueEmpty;
 };
 extern UserState g_userState;
 // Selectors of a shadow tree's style sheet are matched with that tree as their scope: nothing above its root is
 // seen, except the host through :host. Set while such a rule is matched; null for the document's own rules.
 extern const Node* g_selectorScope;
+// What :scope matches (Selectors 4, 14.3): the element a script's querySelector, matches or closest was called on,
+// while it runs; otherwise the root element
+extern const Node* g_queryScope;
 
 // base: the URL of the sheet, which the url()s in it are relative to (empty for a sheet in the page itself)
 Sheet parse_sheet(std::string_view css, const std::string& base = {});
@@ -502,6 +502,7 @@ private:
     void computeElem(Node* e, const Style& parent);
     using Cascade = std::vector<std::pair<uint64_t, const Decl*>>;
     void computePseudo(Node* e, uint8_t kind, Cascade& L);
+    void makeMarker(Node* e, Cascade& L);
     void resolveAnimations(Node* e, Style& s);
     std::unordered_map<std::string, std::shared_ptr<const Keyframes>> keyframes_;
     // CSS Lists 3, 4.5: the counters in scope where styling has got to in tree order, innermost last. A counter lives

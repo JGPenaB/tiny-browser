@@ -46,6 +46,7 @@ dialog::backdrop{background:rgba(0,0,0,.1)}
 dialog:popover-open{display:block}
 [popover]{position:fixed;inset:0;width:fit-content;height:fit-content;margin:auto;border:solid;padding:.25em;overflow:auto;color:CanvasText;background-color:Canvas}
 ::backdrop{position:fixed;inset:0}
+::placeholder{color:#757575}
 :popover-open::backdrop{position:fixed;inset:0;pointer-events:none!important;background-color:transparent}
 video{object-fit:contain}
 :not(:root):fullscreen{position:fixed!important;inset:0!important;margin:0!important;box-sizing:border-box!important;min-width:0!important;max-width:none!important;min-height:0!important;max-height:none!important;width:100%!important;height:100%!important;transform:none!important;object-fit:contain}
@@ -1849,12 +1850,6 @@ public:
     }
     bool userState(Page& p, bool styling, bool* onlyChains = nullptr) {
         UserState& u = g_userState;
-        if (!u.checked) {
-            u.checked = [](const Node* n) {
-                return n->name == "input" ? control_checked(n) : option_selected(n);  // an input, or an option
-            };
-            u.valueEmpty = [](const Node* n) { return control_value(n).empty(); };
-        }
         bool front = &p == curPage();
         u.hover = front ? p.hoverChain : std::vector<const Node*>{};
         u.active = front ? p.activeChain : std::vector<const Node*>{};
@@ -2525,9 +2520,10 @@ public:
             }
             case WidgetKind::TextArea: {
                 std::wstring value = control_value(n);
-                auto L = widgetTextLayout(w, value, true);
+                bool ph = value.empty() && n->attr("placeholder") && n->placeholder;  // drawn in its ::placeholder style
+                auto L = widgetTextLayout(w, ph ? widen(*n->attr("placeholder")) : value, true);
                 if (L) {
-                    brush->SetColor(colf(st.color));
+                    brush->SetColor(ph ? colf(n->placeholder->style->color) : colf(st.color));
                     rt->DrawTextLayout(D2D1::Point2F(il, it.y + padT), L.Get(), brush.Get(), opt);
                     if (focused) {
                         float cx = 0, cy = 0;
@@ -2564,7 +2560,7 @@ public:
                     }
                 }
                 if (L) {
-                    brush->SetColor(ph ? hexc(0x757575) : colf(st.color));
+                    brush->SetColor(!ph ? colf(st.color) : n->placeholder ? colf(n->placeholder->style->color) : hexc(0x757575));
                     rt->DrawTextLayout(D2D1::Point2F(il - scroll, ty), L.Get(), brush.Get(), opt);
                 }
                 if (focused) {

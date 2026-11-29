@@ -1,4 +1,5 @@
 #include "css.h"
+#include "html.h"
 #include "url.h"
 #include "anim.h"
 
@@ -1323,7 +1324,13 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 spec += 1;
                 continue;
             }
-            if (elem || in(name, {"first-line", "first-letter", "selection", "placeholder", "marker", "file-selector-button"})) {
+            if ((name == "placeholder" || name == "marker") && elem && arg.empty()) {  // CSS Pseudo 4, 4.2 and 4.3
+                if (c.pseudoElement) c.never = true;
+                c.pseudoElement = name == "placeholder" ? 4 : 5;
+                spec += 1;
+                continue;
+            }
+            if (elem || in(name, {"first-line", "first-letter", "selection", "file-selector-button"})) {
                 c.never = true;
                 continue;
             }
@@ -1430,10 +1437,17 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 p.k = Pseudo::Lang;
                 p.arg = lower(trim(arg));
                 if (p.arg.size() >= 2 && (p.arg[0] == '"' || p.arg[0] == '\'')) p.arg = p.arg.substr(1, p.arg.size() - 2);
-            } else if (in(name, {"scope", "dir", "valid", "in-range"})) {
-                // treated as always true: there is no scoping root but the document, text runs left to right, and
-                // form controls are not validated
-                continue;
+            } else if (name == "scope") {
+                p.k = Pseudo::Scope;
+            } else if (name == "dir") {  // :dir(ltr) and :dir(rtl) (Selectors 4, 7.1); other values match nothing
+                p.k = Pseudo::Dir;
+                p.arg = lower(trim(arg));
+            } else if (name == "valid" || name == "invalid") {
+                p.k = name == "valid" ? Pseudo::Valid : Pseudo::Invalid;
+            } else if (name == "in-range" || name == "out-of-range") {
+                p.k = name == "in-range" ? Pseudo::InRange : Pseudo::OutOfRange;
+            } else if (name == "indeterminate") {
+                p.k = Pseudo::Indeterminate;
             } else if (name == "fullscreen") {
                 p.k = Pseudo::Fullscreen;
             } else if (name == "modal") {
@@ -1442,12 +1456,10 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 p.k = Pseudo::PopoverOpen;
             } else if (name == "open") {
                 p.k = Pseudo::Open;
-            } else if (in(name, {"visited", "indeterminate", "invalid", "out-of-range", "playing",
-                                 "paused", "autofill", "user-invalid", "picture-in-picture", "closed"})) {
+            } else if (in(name, {"visited", "autofill", "user-invalid", "user-valid", "picture-in-picture"})) {
                 p.k = Pseudo::Never;  // states that never hold here (a link is never reported as visited: Selectors 4, 8.1)
             } else {
-                c.never = true;  // vendor and unknown pseudo-classes make the whole rule invalid
-                continue;
+                return false;  // vendor and unknown pseudo-classes make the selector invalid, and its whole rule (Selectors 4, 3.9)
             }
             c.pseudos.push_back(std::move(p));
             continue;
@@ -2402,19 +2414,6 @@ int g_scopeRole = 0;
 bool match_at(const Selector& s, int idx, const Node* e, int budget = 0);
 // The form-associated elements that can be disabled (HTML 4.10.18.5)
 bool form_control(const Node* e) { return in(e->name, {"button", "input", "select", "textarea", "optgroup", "option", "fieldset"}); }
-bool actually_disabled(const Node* e) {
-    if (e->attr("disabled")) return true;
-    for (const Node* n = e->parent; n; n = n->parent) {  // inside a disabled fieldset, outside its first legend
-        if (n->type != Node::T::Element || n->name != "fieldset" || !n->attr("disabled")) continue;
-        const Node* legend = nullptr;
-        for (auto& k : n->kids)
-            if (k->type == Node::T::Element && k->name == "legend") { legend = k.get(); break; }
-        bool inLegend = false;
-        for (const Node* m = e; m && m != n; m = m->parent) inLegend = inLegend || m == legend;
-        if (!inLegend) return true;
-    }
-    return false;
-}
 bool text_input(const Node* e) {
     const std::string* t = e->attr("type");
     std::string type = t ? lower(*t) : "text";
@@ -2595,7 +2594,8 @@ bool match_compound(const Compound& c, const Node* e) {
                 break;
             case Pseudo::Checked: {
                 bool on = false;
-                if (e->name == "input" || e->name == "option") on = g_userState.checked ? g_userState.checked(e) : (e->attr("checked") || e->attr("selected"));
+                if (e->ns == 0 && e->name == "input") on = (input_type(e) == "checkbox" || input_type(e) == "radio") && control_checked(e);
+                else if (e->ns == 0 && e->name == "option") on = option_selected(e);
                 if (!on) return false;
                 break;
             }
@@ -2623,7 +2623,7 @@ bool match_compound(const Compound& c, const Node* e) {
             }
             case Pseudo::PlaceholderShown: {
                 if (!((e->name == "input" && text_input(e)) || e->name == "textarea") || !e->attr("placeholder")) return false;
-                bool empty = g_userState.valueEmpty ? g_userState.valueEmpty(e) : !(e->attr("value") && !e->attr("value")->empty());
+                bool empty = control_value(e).empty();
                 if (!empty) return false;
                 break;
             }
@@ -2632,6 +2632,53 @@ bool match_compound(const Compound& c, const Node* e) {
                 break;
             case Pseudo::Fullscreen:
                 if (!g_userState.fullscreen || g_userState.fullscreen != e) return false;
+                break;
+            case Pseudo::Valid:
+            case Pseudo::Invalid: {  // a control by its validity; a form or fieldset by its controls' (Selectors 4, 13.3.3)
+                bool invalid = false;
+                if (e->ns == 0 && (e->name == "form" || e->name == "fieldset")) {
+                    std::vector<const Node*> st;
+                    if (e->name == "fieldset") {
+                        for (auto& k : e->kids) st.push_back(k.get());
+                        while (!st.empty() && !invalid) {
+                            const Node* n = st.back();
+                            st.pop_back();
+                            invalid = validation_candidate(n) && control_validity(n);
+                            for (auto& k : n->kids) st.push_back(k.get());
+                        }
+                    } else {
+                        const Node* root = e;
+                        while (root->parent) root = root->parent;
+                        st.push_back(root);
+                        while (!st.empty() && !invalid) {
+                            const Node* n = st.back();
+                            st.pop_back();
+                            invalid = validation_candidate(n) && control_validity(n) && form_owner(const_cast<Node*>(n)) == e;
+                            for (auto& k : n->kids) st.push_back(k.get());
+                        }
+                    }
+                } else {
+                    if (!validation_candidate(e)) return false;
+                    invalid = control_validity(e) != 0;
+                }
+                if (invalid != (p.k == Pseudo::Invalid)) return false;
+                break;
+            }
+            case Pseudo::InRange:
+            case Pseudo::OutOfRange: {
+                if (!has_range_limits(e) || !validation_candidate(e)) return false;
+                bool out = control_validity(e) & (V_RangeUnderflow | V_RangeOverflow);
+                if (out != (p.k == Pseudo::OutOfRange)) return false;
+                break;
+            }
+            case Pseudo::Indeterminate:
+                if (e->ns != 0 || !control_indeterminate(e)) return false;
+                break;
+            case Pseudo::Dir:
+                if ((p.arg != "ltr" && p.arg != "rtl") || rtl_directionality(e) != (p.arg == "rtl")) return false;
+                break;
+            case Pseudo::Scope:
+                if (g_queryScope ? e != g_queryScope : !(e->parent && e->parent->type == Node::T::Document)) return false;
                 break;
             case Pseudo::Modal:  // a modal dialog, or the fullscreen element (Selectors 4, 9.5)
                 if (!(e->overlay & TL_Modal) && g_userState.fullscreen != e) return false;
@@ -4500,6 +4547,7 @@ void hints(const Node* e, std::vector<Decl>& out) {
 }  // namespace
 const Node* g_selectorScope = nullptr;
 UserState g_userState;
+const Node* g_queryScope = nullptr;
 namespace {
 // The cascade's order of precedence (CSS Cascade 5, 6): origin and importance, then the layer, then specificity,
 // then order of appearance. Important declarations of a layer beat those of later layers and unlayered ones.
@@ -5197,33 +5245,21 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     e->style = std::move(s);
     if (e->style->display != Display::None && noneDepth_ == 0) applyCounters(*e->style, e->style->display == Display::ListItem, depth_);
 
-    // An inside ::marker (CSS Lists 3, 3.1) is an inline box at the very start of the list item; an outside one is
-    // drawn by layout beside the first line
+    // The pseudo-elements (CSS Pseudo 4): ::marker of a list item (CSS Lists 3, 3.1), ::before and ::after (CSS 2
+    // 12.1), ::backdrop under an element of the top layer (CSS Position 4, 5.2) and ::placeholder of a control with a
+    // placeholder. The rules for them cascade like the element's own, over its style.
     e->marker.reset();
-    if (e->style->display == Display::ListItem && e->style->listStyle != 4 && noneDepth_ == 0 && !replaced_like(e) &&
-        *style_keyword(*e->style, "list-style-position") == "inside") {
-        auto ms = std::make_unique<Style>();
-        inherit(*ms, *e->style);
-        ms->display = Display::Inline;
-        ms->whiteSpace = 1;  // the space after the marker is kept
-        std::string text = counter_text(e->style->listItem, e->style->listStyle) + (list_style_numeric(e->style->listStyle) ? ". " : " ");
-        auto box = std::make_unique<Node>();
-        box->type = Node::T::Element;
-        box->name = "::marker";
-        box->parent = e;
-        box->style = std::move(ms);
-        auto t = std::make_unique<Node>();
-        t->type = Node::T::Text;
-        t->text = std::move(text);
-        box->append(std::move(t));
-        e->marker = std::move(box);
-    }
-    // ::before and ::after (CSS 2 12.1): their rules cascade like the element's own, over its style
+    e->outsideMarker.reset();
     e->before.reset();
     e->after.reset();
     e->backdrop.reset();
+    e->placeholder.reset();
+    bool rendered = e->style->display != Display::None && noneDepth_ == 0;
     bool topLayer = (e->overlay & TL_InTopLayer) && e->style->display != Display::None;  // it has a ::backdrop
-    if ((e->style->display == Display::None || noneDepth_ > 0 || replaced_like(e)) && !topLayer) return;
+    bool listItem = rendered && e->style->display == Display::ListItem && !replaced_like(e);
+    bool placeholder = rendered && e->ns == 0 && (e->name == "input" || e->name == "textarea") && e->attr("placeholder");
+    Cascade P[6];
+    if (!rendered && !topLayer) return;
     cand_.clear();
     if (++stamp_ == 0) {
         std::fill(seen_.begin(), seen_.end(), 0);
@@ -5239,8 +5275,6 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         addAll(b.pseudoByTag, e->name);
         addList(b.pseudoUni);
     }
-    if (cand_.empty()) return;
-    Cascade P[4];
     for (uint32_t idx : cand_) {
         const IR& ir = all_[idx];
         int role = ir.ua || ir.scope == own ? 0 : asHost && ir.scope == asHost ? 1 : asSlotted && ir.scope == asSlotted ? 2 : -1;
@@ -5257,10 +5291,53 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
                 {key(lvl, role ? 0 : ir.r->sel.spec, role ? 0 : ir.order, role ? 0 : ir.layerRank), &d});
         }
     }
-    bool generated = e->style->display != Display::None && noneDepth_ == 0 && !replaced_like(e);
+    if (listItem) makeMarker(e, P[5]);
+    bool generated = rendered && !replaced_like(e);
     for (uint8_t kind = 1; kind <= 2; ++kind)
         if (generated && !P[kind].empty()) computePseudo(e, kind, P[kind]);
     if (topLayer && !P[3].empty()) computePseudo(e, 3, P[3]);
+    if (placeholder) computePseudo(e, 4, P[4]);
+}
+
+// A list item's ::marker (CSS Lists 3, 3): the counter in its list style, or what its content says; the properties
+// that apply to markers (3.2) from the rules for it. An inside marker is an inline box at the very start of the list
+// item; an outside one is drawn by layout beside the first line.
+void StyleEngine::makeMarker(Node* e, Cascade& L) {
+    std::stable_sort(L.begin(), L.end(), [](auto& a, auto& b) { return a.first < b.first; });
+    const Style& li = *e->style;
+    auto ms = std::make_unique<Style>();
+    inherit(*ms, li);
+    ms->display = Display::Inline;
+    ms->whiteSpace = 1;  // the UA's white-space: pre, which keeps the space after the counter
+    ms->textTransform = 0;
+    auto applies = [](const std::string& p) {
+        return istarts(p, "font") || p == "color" || p == "white-space" || p == "content" || p == "direction" || p == "unicode-bidi" ||
+               p == "text-combine-upright" || istarts(p, "animation") || istarts(p, "transition") || (p.size() > 2 && p[0] == '-' && p[1] == '-');
+    };
+    for (auto& p : L)
+        if (istarts(p.second->prop, "font")) apply(*ms, li, p.second->prop, p.second->val);
+    resolve_keyword_font_size(*ms);
+    for (auto& p : L)
+        if (applies(p.second->prop) && !istarts(p.second->prop, "font")) apply(*ms, li, p.second->prop, p.second->val);
+    bool inside = *style_keyword(li, "list-style-position") == "inside";
+    std::string content = lower(trim(ms->content)), text;
+    if (content == "none") return;
+    if (content.empty() || content == "normal") {
+        if (li.listStyle == 4) return;  // list-style-type: none
+        bool numeric = list_style_numeric(li.listStyle);
+        text = counter_text(li.listItem, li.listStyle) + (numeric ? "." : "") + (inside ? " " : "");
+    } else if (!generatedText(e, *ms, text))
+        return;
+    auto box = std::make_unique<Node>();
+    box->type = Node::T::Element;
+    box->name = "::marker";
+    box->parent = e;
+    box->style = std::move(ms);
+    auto tx = std::make_unique<Node>();
+    tx->type = Node::T::Text;
+    tx->text = std::move(text);
+    box->append(std::move(tx));
+    (inside ? e->marker : e->outsideMarker) = std::move(box);
 }
 
 namespace {
@@ -5362,14 +5439,14 @@ void StyleEngine::computePseudo(Node* e, uint8_t kind, Cascade& L) {
         else if (s->display == Display::InlineFlex) s->display = Display::Flex;
         else if (s->display == Display::InlineGrid) s->display = Display::Grid;
     }
-    if (kind == 3) {  // ::backdrop: a box of its own, which content does not apply to
+    if (kind == 3 || kind == 4) {  // ::backdrop and ::placeholder: boxes of their own, which content does not apply to
         if (s->display == Display::None) return;
         auto box = std::make_unique<Node>();
         box->type = Node::T::Element;
-        box->name = "::backdrop";
+        box->name = kind == 3 ? "::backdrop" : "::placeholder";
         box->parent = e;
         box->style = std::move(s);
-        e->backdrop = std::move(box);
+        (kind == 3 ? e->backdrop : e->placeholder) = std::move(box);
         return;
     }
     std::string content = lower(trim(s->content));

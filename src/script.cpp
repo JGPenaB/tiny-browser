@@ -1939,9 +1939,17 @@ JSFN(insertMany) {
 }
 
 // ---------------------------------------------------------------------------- queries
+// The scoping root of a script's selectors, which :scope matches (DOM 4.2.6 "scope-match a selectors string"): an
+// element; for a document or fragment, none, so that :scope is the root element
+struct QueryScope {
+    const Node* saved = g_queryScope;
+    explicit QueryScope(const Node* n) { g_queryScope = n->type == Node::T::Element && !Impl::isFragment(n) && !n->isShadowRoot() ? n : nullptr; }
+    ~QueryScope() { g_queryScope = saved; }
+};
 JSFN(querySelector) {
     Impl& im = I(ci.vm);
     Node* root = thisNode(ci);
+    QueryScope scope(root);
     const auto& sels = im.selectors(str8(ci.vm, ci.arg(0)));
     Node* found = nullptr;
     eachElement(root, [&](Node* e) {
@@ -1954,6 +1962,7 @@ JSFN(querySelector) {
 JSFN(querySelectorAll) {
     Impl& im = I(ci.vm);
     Node* root = thisNode(ci);
+    QueryScope scope(root);
     const auto& sels = im.selectors(str8(ci.vm, ci.arg(0)));
     std::vector<Node*> out;
     eachElement(root, [&](Node* e) {
@@ -1965,10 +1974,12 @@ JSFN(querySelectorAll) {
 JSFN(elementMatches) {
     Impl& im = I(ci.vm);
     Node* e = thisElem(ci);
+    QueryScope scope(e);
     return Value::boolean(Impl::matches(im.selectors(str8(ci.vm, ci.arg(0))), e));
 }
 JSFN(elementClosest) {
     Impl& im = I(ci.vm);
+    QueryScope scope(thisElem(ci));
     const auto& sels = im.selectors(str8(ci.vm, ci.arg(0)));
     for (Node* e = thisElem(ci); e && e->type == Node::T::Element; e = e->parent)
         if (Impl::matches(sels, e)) return im.wrap(e);
@@ -2509,6 +2520,28 @@ JSFN(checkedSet) {
     bool on = ci.vm.toBool(ci.arg(0));
     if (on && input_type(n) == "radio") uncheck_radio_group(n);
     set_control_checked(n, on);
+    im.client.controlChanged(n);
+    im.changed(n);
+    return Value::undef();
+}
+JSFN(validityFn) {  // __validity(element[, message]): its V_ bits; with a message, sets its custom validity first
+    Impl& im = I(ci.vm);
+    Node* n = toNode(ci.arg(0));
+    if (!n || n->type != Node::T::Element) return Value::i32(0);
+    if (ci.argc > 1) {
+        std::u16string m = ci.vm.toStr16(ci.arg(1));
+        if (!n->control) n->control = std::make_unique<ControlState>();
+        n->control->customError.assign(m.begin(), m.end());
+        im.changed(n);
+    }
+    return Value::i32(control_validity(n) | (validation_candidate(n) ? 0x10000 : 0));
+}
+JSFN(indeterminateGet) { Node* n = thisElem(ci); return Value::boolean(n->control && n->control->indeterminate); }
+JSFN(indeterminateSet) {
+    Impl& im = I(ci.vm);
+    Node* n = thisElem(ci);
+    if (!n->control) n->control = std::make_unique<ControlState>();
+    n->control->indeterminate = ci.vm.toBool(ci.arg(0));
     im.client.controlChanged(n);
     im.changed(n);
     return Value::undef();
@@ -5042,6 +5075,7 @@ void ScriptHost::Impl::setup() {
     method(formProto, "reset", ce<formReset>, 0);
     getter(tagProtos["option"], "selected", selectedGet, ce<selectedSet>);
     getter(tagProtos["option"], "text", optionTextGet, nullptr);  // (its setter, in the prelude: textContent)
+    getter(tagProtos["input"], "indeterminate", indeterminateGet, ce<indeterminateSet>);
     getter(tagProtos["select"], "selectedIndex", selectedIndexGet, ce<selectedIndexSet>);
     iface("HTMLLabelElement", htmlProto, {"label"}, {{"htmlFor", "for", 0}});
     iface("HTMLFieldSetElement", htmlProto, {"fieldset"}, {{"name", "name", 0}, {"disabled", "disabled", 1}});
@@ -5152,6 +5186,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__detailsHook", detailsHookSet, 1);
     vm.defFn(G, "__validityHook", validityHookSet, 1);
     vm.defFn(G, "__overlayHooks", overlayHooksSet, 1);
+    vm.defFn(G, "__validity", validityFn, 2);
     vm.defFn(G, "__topLayer", topLayerFn, 2);
     vm.defFn(G, "__elementsAt", elementsAtFn, 2);
     {

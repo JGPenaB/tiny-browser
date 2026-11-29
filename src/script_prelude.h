@@ -1314,72 +1314,16 @@ HTMLInputElement.prototype.stepUp = function (n) { stepBy(this, n === undefined 
 HTMLInputElement.prototype.stepDown = function (n) { stepBy(this, n === undefined ? 1 : n >> 0, -1); };
 )JS"
 R"JS(
-// ---- constraint validation (HTML 4.10.20)
+// ---- constraint validation (HTML 4.10.20): the checks are native (__validity), shared with :valid and :invalid
+var nativeValidity = G.__validity;
+delete G.__validity;
+var validityFlags = ['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong', 'tooShort', 'rangeUnderflow', 'rangeOverflow', 'stepMismatch', 'badInput', 'customError'];
 var customMessages = new WeakMap();
-function barred(e) {  // not a candidate for constraint validation
-  var n = e.localName, type = e.type;
-  if (n !== 'input' && n !== 'select' && n !== 'textarea' && n !== 'button') return true;
-  if (n === 'input' && (type === 'hidden' || type === 'reset' || type === 'button')) return true;
-  if (n === 'button' && type !== 'submit') return true;
-  if (e.hasAttribute('readonly') && (n === 'textarea' || (n === 'input' && readonlyApplies(type)))) return true;
-  if (actuallyDisabled(e)) return true;
-  for (var p = e.parentNode; p && p.nodeType === 1; p = p.parentNode) if (p.localName === 'datalist') return true;
-  return false;
-}
-function readonlyApplies(type) { return !/^(hidden|range|color|checkbox|radio|file|submit|image|reset|button)$/.test(type); }
-// disabled (4.10.18.5): its own attribute, or a disabled fieldset ancestor's, unless it is in that fieldset's first legend
-function actuallyDisabled(e) {
-  if (e.hasAttribute('disabled')) return true;
-  for (var c = e, p = e.parentNode; p && p.nodeType === 1; c = p, p = p.parentNode)
-    if (p.localName === 'fieldset' && p.hasAttribute('disabled')) {
-      var legend = null;
-      for (var k = p.firstElementChild; k; k = k.nextElementSibling) if (k.localName === 'legend') { legend = k; break; }
-      if (c !== legend) return true;
-    }
-  return false;
-}
-var emailRe = /^[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
-function radioGroup(e) {
-  if (!e.name) return [e];
-  var root = e.getRootNode(), form = e.form;
-  return Array.prototype.filter.call(root.querySelectorAll('input[type=radio i]'), function (r) { return r.name === e.name && r.form === form; });
-}
+function barred(e) { return !(nativeValidity(e) & 0x10000); }
 function validityOf(e) {
-  var v = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false,
-            rangeOverflow: false, stepMismatch: false, badInput: false, customError: !!customMessages.get(e) };
-  var n = e.localName, type = e.type, value = n === 'select' || n === 'textarea' || n === 'input' ? e.value : '';
-  var mutable = !actuallyDisabled(e) && !(e.hasAttribute('readonly') && (n === 'textarea' || readonlyApplies(type)));
-  if (e.hasAttribute('required') && mutable) {
-    if (n === 'select') {
-      var opts = e.options, sel = e.selectedOptions;
-      var placeholder = !e.multiple && e.size <= 1 && opts.length && opts[0].value === '' && opts[0].parentNode === e ? opts[0] : null;
-      v.valueMissing = !sel.length || (sel.length === 1 && sel[0] === placeholder);
-    } else if (n === 'input' && type === 'checkbox') v.valueMissing = !e.checked;
-    else if (n === 'input' && type === 'radio') v.valueMissing = !radioGroup(e).some(function (r) { return r.checked; });
-    else if (n === 'input' && type === 'file') v.valueMissing = true;
-    else if (n === 'textarea' || (n === 'input' && readonlyApplies(type))) v.valueMissing = value === '';
-  }
-  if (n === 'input' && value !== '') {
-    if (type === 'email') v.typeMismatch = (e.multiple ? value.split(',') : [value]).some(function (a) { return !emailRe.test(a.trim()); });
-    if (type === 'url') { try { new URL(value); } catch (err) { v.typeMismatch = true; } }
-    var pattern = e.getAttribute('pattern');
-    if (pattern !== null && /^(text|search|url|tel|email|password)$/.test(type)) {
-      var re = null;
-      try { re = new RegExp('^(?:' + pattern + ')$', 'v'); } catch (err) { try { re = new RegExp('^(?:' + pattern + ')$', 'u'); } catch (err2) {} }
-      if (re) v.patternMismatch = (e.multiple && type === 'email' ? value.split(',') : [value]).some(function (x) { return !re.test(x); });
-    }
-    var t = numbersOf(e);
-    if (t) {
-      var num = t.parse(value), min = t.parse(e.getAttribute('min') || ''), max = t.parse(e.getAttribute('max') || '');
-      if (!isNaN(num)) {
-        if (!isNaN(min) && num < min) v.rangeUnderflow = true;
-        if (!isNaN(max) && num > max) v.rangeOverflow = true;
-        var step = allowedStep(e, t);
-        if (step !== null) { var off = (num - stepBase(e, t)) / step; v.stepMismatch = Math.abs(off - Math.round(off)) > 1e-9; }
-      }
-    }
-  }
-  v.valid = !Object.keys(v).some(function (k) { return v[k]; });
+  var bits = nativeValidity(e), v = {};
+  validityFlags.forEach(function (k, i) { v[k] = !!(bits & (1 << i)); });
+  v.valid = !(bits & 0x3ff);
   return v;
 }
 class ValidityState {
@@ -1412,7 +1356,7 @@ function checkOne(e) {
     for (var k in validationMessages) if (v[k]) return validationMessages[k];
     return '';
   });
-  c.prototype.setCustomValidity = function (message) { customMessages.set(this, String(message)); };
+  c.prototype.setCustomValidity = function (message) { customMessages.set(this, String(message)); nativeValidity(this, String(message)); };
   c.prototype.checkValidity = c.prototype.reportValidity = function () { return !candidate || checkOne(this); };
 });
 F.checkValidity = F.reportValidity = function () {

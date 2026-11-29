@@ -1,0 +1,54 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Pseudo-classes and pseudo-elements test</title>
+<style>
+body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+input:invalid{outline-color:rgb(255,0,0)} input:valid{outline-color:rgb(0,128,0)}
+#marked li::marker{color:rgb(255,0,0)}
+</style></head>
+<body><h1>Pseudo-classes and pseudo-elements</h1>
+<form id="f"><input id="req" required><input id="num" type="number" min="1" max="5" value="9"><input id="cb" type="checkbox">
+<input type="radio" name="g" id="r1"><input type="radio" name="g" id="r2"><fieldset id="fs"><input id="inner" type="email" value="nope"></fieldset></form>
+<div id="ltr"><p id="rtl" dir="rtl"><span id="inrtl">x</span></p><p dir="auto" id="auto">שלום</p></div>
+<ul id="marked"><li>one</li></ul>
+<details id="det" open><summary>s</summary>d</details>
+<div id="results"></div>
+<script>
+// Selectors 4: :valid, :invalid, :in-range, :out-of-range, :indeterminate, :checked, :dir(), :scope, :open;
+// CSS Pseudo 4 ::marker and ::placeholder
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function $(id) { return document.getElementById(id); }
+t(':valid and :invalid follow constraint validation', function () { return [$('req').matches(':invalid'), $('num').matches(':invalid'), $('cb').matches(':valid')].join(); }, 'true,true,true');
+t('a form and a fieldset are :invalid when a control of theirs is', function () { return [$('f').matches(':invalid'), $('fs').matches(':invalid')].join(); }, 'true,true');
+t('and the style sees it', function () { return getComputedStyle($('req')).outlineColor; }, 'rgb(255, 0, 0)');
+$('req').value = 'x';
+$('inner').value = 'a@b.c';
+t('typing makes them valid', function () { return [$('req').matches(':valid'), $('fs').matches(':valid'), getComputedStyle($('req')).outlineColor].join(); }, 'true,true,rgb(0, 128, 0)');
+t('setCustomValidity makes it :invalid', function () { $('req').setCustomValidity('no'); var a = $('req').matches(':invalid'); $('req').setCustomValidity(''); return a + ',' + $('req').matches(':invalid'); }, 'true,false');
+t(':in-range and :out-of-range', function () { var a = $('num').matches(':out-of-range'); $('num').value = '3'; return [a, $('num').matches(':in-range'), $('req').matches(':in-range'), $('req').matches(':out-of-range')].join(); }, 'true,true,false,false');
+t(':indeterminate: a checkbox that says so, a radio group with none checked', function () {
+  var a = $('cb').matches(':indeterminate'); $('cb').indeterminate = true;
+  var b = $('cb').matches(':indeterminate'), c = $('r1').matches(':indeterminate');
+  $('r2').checked = true;
+  return [a, b, c, $('r1').matches(':indeterminate'), document.createElement('progress').matches(':indeterminate')].join();
+}, 'false,true,true,false,true');
+t(':checked is for checkboxes, radio buttons and options', function () { $('cb').indeterminate = false; $('cb').checked = true; return [$('cb').matches(':checked'), $('r2').matches(':checked'), $('req').matches(':checked')].join(); }, 'true,true,false');
+t(':dir() by the dir attribute, inherited, and auto', function () { return [$('ltr').matches(':dir(ltr)'), $('rtl').matches(':dir(rtl)'), $('inrtl').matches(':dir(rtl)'), $('auto').matches(':dir(rtl)')].join(); }, 'true,true,true,true');
+t(':scope is the element queried from, or the root', function () {
+  return [$('ltr').querySelectorAll(':scope > p').length, $('ltr').matches(':scope'), document.querySelector(':scope') === document.documentElement, $('inrtl').closest(':scope') === $('inrtl')].join();
+}, '2,true,true,true');
+t(':open', function () { return [$('det').matches(':open'), document.createElement('details').matches(':open')].join(); }, 'true,false');
+t('::marker rules apply to the marker, not the item', function () { return getComputedStyle($('marked').firstChild).color; }, 'rgb(0, 0, 0)');
+t('unsupported pseudo-classes make a selector invalid', function () { try { document.querySelector(':no-such-state'); return 'parsed'; } catch (e) { return e.name; } }, 'SyntaxError');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

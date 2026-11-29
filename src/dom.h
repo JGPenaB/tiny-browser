@@ -12,6 +12,8 @@ struct Style;
 struct ControlState {
     std::wstring value;
     bool dirtyValue = false, checked = false, dirtyChecked = false, selected = false, dirtySelected = false;
+    bool indeterminate = false;  // a checkbox's indeterminate IDL attribute (4.10.5.4)
+    std::wstring customError;    // the custom validity error message (4.10.20.3)
 };
 
 // Node::overlay: in the top layer; a modal dialog (:modal); a popover that is showing (:popover-open)
@@ -43,6 +45,11 @@ struct Node {
     // In the top layer (CSS Position 4, 5): shown over the page with its ::backdrop under it (TL_ bits below)
     uint8_t overlay = 0;
     std::unique_ptr<Node> backdrop;  // its ::backdrop box while it is in the top layer, made with its style
+    // An input's or textarea's ::placeholder (CSS Pseudo 4, 4.3): the style its placeholder text is drawn with
+    std::unique_ptr<Node> placeholder;
+    // A list item's outside ::marker (CSS Lists 3, 3.1): its style and text, which layout draws beside the first line
+    // (an inside one is `marker`, among its children)
+    std::unique_ptr<Node> outsideMarker;
     uint32_t elemIndex = 0, elemCount = 1;
     // Border box from the last layout (document coordinates), used by devtools.
     float bx = 0, by = 0, bw = 0, bh = 0;

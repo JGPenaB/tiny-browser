@@ -49,5 +49,18 @@ void set_selected_index(Node* select, int index);
 // owner and name
 void uncheck_radio_group(Node* radio);
 void reset_control(Node* n);  // the reset algorithm (4.10.22): what the content attributes say again
+// ---- constraint validation (HTML 4.10.20)
+bool actually_disabled(const Node* e);  // its disabled attribute, or a disabled fieldset's outside that one's first legend
+bool validation_candidate(const Node* e);  // a submittable element that nothing bars from constraint validation
+// The ways a control's value is invalid (ValidityState's flags): V_ bits, 0 when it is valid
+enum : uint16_t { V_ValueMissing = 1, V_TypeMismatch = 2, V_PatternMismatch = 4, V_TooLong = 8, V_TooShort = 16, V_RangeUnderflow = 32,
+                  V_RangeOverflow = 64, V_StepMismatch = 128, V_BadInput = 256, V_CustomError = 512 };
+uint16_t control_validity(const Node* e);
+bool has_range_limits(const Node* e);  // an input whose type and min or max give its value a range (for :in-range)
+// The value of an input of a date, time or number type as a number (4.10.5.1): days and times in milliseconds, months
+// since 1970; NaN when it is none
+double input_number(const Node* input, const std::string& value);
+bool control_indeterminate(const Node* e);  // :indeterminate (Selectors 4, 13.4)
+bool rtl_directionality(const Node* e);     // HTML 3.2.6.4: right to left, by dir attributes or the text
 
 }  // namespace tb
