@@ -214,6 +214,9 @@ and the new pages pass in a reference browser too.
   `length`, child windows by index and by name, `closed`, and `location.href` and `replace()`.
 - **Input goes into frames**: clicks, pointer moves, the wheel and typing reach the frame under the pointer or with
   the focus.
+- **Same-origin frames share their parent's engine** as realms of their own: `contentWindow` (a stable
+  WindowProxy), `contentDocument`, `parent`, `top` and `frameElement` are the objects themselves, messages carry
+  their real source, and an about:blank frame has its document at once.
 - **Google's reCAPTCHA** widget renders and runs in its frames (the demo at google.com/recaptcha/api2/demo).
 - On the way: `border-spacing` as a real property, tables that give rows their extra height, and opacity 0 kept
   invisible under animations of other properties.
@@ -234,10 +237,9 @@ and the new pages pass in a reference browser too.
 
 What the audit found still missing or approximate, roughly by how often pages meet it.
 
-- **Frames.** Each frame runs in a script environment of its own, so a same-origin frame's document is not
-  reachable through `contentDocument`, and an about:blank frame's window has its built-ins but no document yet.
-  `sandbox`, `allow` and lazy loading are not applied, and `<object>`/`<embed>` documents are not loaded.
-  reCAPTCHA still reports some script errors in its challenge frame.
+- **Frames.** `sandbox`, `allow` and lazy loading are not applied, and `<object>`/`<embed>` documents are not
+  loaded. A removed same-origin frame's document can no longer be reached from its old window (browsers keep it),
+  and a `MessagePort` sent from a same-origin frame to its top-level parent does not arrive.
 - **Pseudo-elements.** `::first-line`, `::selection` and `::file-selector-button` are not styled, and `::first-letter`
   is not found inside a child element.
 - **Pseudo-classes.** `:user-valid` and `:user-invalid` never match (no record of user interaction yet), and
