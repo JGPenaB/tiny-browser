@@ -14,6 +14,7 @@ add_executable(tinybrowser WIN32
   src/css.cpp
   src/anim.cpp
   src/svg.cpp
+  src/deflate.cpp
   src/text.cpp
   src/webgl.cpp
   src/canvas2d.cpp

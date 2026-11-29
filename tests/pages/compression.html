@@ -1,0 +1,39 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Compression streams test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><h1>CompressionStream and DecompressionStream</h1><div id="results"></div>
+<script>
+// WHATWG Compression: deflate, deflate-raw and gzip. The compressed inputs are what a reference browser made.
+var pass = 0, fail = 0;
+function row(name, got, want) {
+  var ok = got === want;
+  ok ? pass++ : fail++;
+  var r = document.createElement('div');
+  r.className = ok ? 'ok' : 'bad';
+  r.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(want) + ')');
+  document.getElementById('results').appendChild(r);
+  console.log(r.textContent);
+}
+function bytes(h) { var a = new Uint8Array(h.length / 2); for (var i = 0; i < a.length; i++) a[i] = parseInt(h.substr(i * 2, 2), 16); return a; }
+async function through(stream, data) {
+  var w = stream.writable.getWriter();
+  w.write(data).catch(function () {}); w.close().catch(function () {});
+  return new Uint8Array(await new Response(stream.readable).arrayBuffer());
+}
+var text = function (b) { return new TextDecoder().decode(b); };
+(async function () {
+  try {
+    row('gzip from another browser', text(await through(new DecompressionStream('gzip'), bytes('1f8b080000000000000acb48cdc9c957c8402701e3513d8d17000000'))), 'hello hello hello hello');
+    row('deflate (zlib)', text(await through(new DecompressionStream('deflate'), bytes('789c4b4c4a4e444500417c06e5'))), 'abcabcabcabcabcabc');
+    row('deflate-raw', text(await through(new DecompressionStream('deflate-raw'), bytes('aba81805c40200'))), 'x'.repeat(300));
+    var big = 'Lorem ipsum dolor sit amet, '.repeat(200) + 'é中';
+    for (var f of ['gzip', 'deflate', 'deflate-raw']) {
+      var packed = await through(new CompressionStream(f), new TextEncoder().encode(big));
+      row('round trip through ' + f + ', smaller than it was', [text(await through(new DecompressionStream(f), packed)) === big, packed.length < big.length / 5].join(), 'true,true');
+    }
+    row('a bad stream is a TypeError', await through(new DecompressionStream('gzip'), bytes('1f8b0800ffff')).then(function () { return 'ok'; }, function (e) { return e.name; }), 'TypeError');
+    row('an unknown format', (function () { try { new CompressionStream('zip'); } catch (e) { return e.name; } })(), 'TypeError');
+  } catch (e) { row('no exception', String(e), ''); }
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+})();
+</script></body></html>

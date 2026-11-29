@@ -1,5 +1,6 @@
 // DOM bindings: exposes a page's document to the JavaScript engine and runs its scripts, events and timers.
 #include <windows.h>
+#include <bcrypt.h>
 
 #include <algorithm>
 #include <atomic>
@@ -17,6 +18,7 @@
 #include "script.h"
 #include "anim.h"
 #include "script_prelude.h"
+#include "deflate.h"
 #include "url.h"
 #include "media.h"
 #include "profiler.h"
@@ -3227,6 +3229,136 @@ JSFN(viewportGet) {  // data: 0 innerWidth, 1 innerHeight, 2 scrollY, 3 scrollX
     return Value::num(std::round(which == 0 ? w : which == 1 ? h : which == 2 ? sy : 0));
 }
 JSFN(windowSelfFn) { return V(ci.vm.global); }
+// ---- the primitives of crypto.subtle (W3C Web Cryptography API), on Windows' CNG (bcrypt): hashes, HMAC, AES in
+// GCM, CBC and CTR modes, and PBKDF2. The prelude's SubtleCrypto checks the algorithms and keys and calls these.
+std::vector<uint8_t> bytesArg(Value v) {  // an ArrayBuffer or a view's bytes
+    std::vector<uint8_t> out;
+    if (!v.isObject()) return out;
+    JSObject* o = v.asObject();
+    if (o->cls == Cls::ArrayBuffer) {
+        JSArrayBuffer* b = (JSArrayBuffer*)o;
+        out.assign(b->data(), b->data() + b->size());
+    } else if (o->cls == Cls::TypedArray || o->cls == Cls::DataView) {
+        JSTypedArray* ta = (JSTypedArray*)o;
+        size_t n = o->cls == Cls::DataView ? ta->length : (size_t)typedLength(ta) * kTaSize[(int)ta->type];
+        const uint8_t* p = ta->buffer->data() + ta->offset;
+        out.assign(p, p + n);
+    }
+    return out;
+}
+Value bufferValue(Vm& vm, const std::vector<uint8_t>& bytes) {
+    JSArrayBuffer* b = vm.alloc<JSArrayBuffer>();
+    b->proto = vm.arrayBufferProto;
+    b->bytes = bytes;
+    return Value::cell(b);
+}
+const wchar_t* hashAlg(const std::string& name) {
+    return name == "SHA-1" ? BCRYPT_SHA1_ALGORITHM : name == "SHA-256" ? BCRYPT_SHA256_ALGORITHM : name == "SHA-384" ? BCRYPT_SHA384_ALGORITHM
+           : name == "SHA-512" ? BCRYPT_SHA512_ALGORITHM : nullptr;
+}
+// a hash, or an HMAC when there is a key
+bool cngHash(const std::string& hash, const std::vector<uint8_t>* key, const std::vector<uint8_t>& data, std::vector<uint8_t>& out) {
+    const wchar_t* alg = hashAlg(hash);
+    if (!alg) return false;
+    BCRYPT_ALG_HANDLE h = nullptr;
+    if (BCryptOpenAlgorithmProvider(&h, alg, nullptr, key ? BCRYPT_ALG_HANDLE_HMAC_FLAG : 0) < 0) return false;
+    DWORD len = 0, got = 0;
+    BCryptGetProperty(h, BCRYPT_HASH_LENGTH, (PUCHAR)&len, sizeof len, &got, 0);
+    out.assign(len, 0);
+    BCRYPT_HASH_HANDLE hh = nullptr;
+    bool ok = BCryptCreateHash(h, &hh, nullptr, 0, key ? const_cast<PUCHAR>(key->data()) : nullptr, key ? (ULONG)key->size() : 0, 0) >= 0 &&
+              BCryptHashData(hh, const_cast<PUCHAR>(data.data()), (ULONG)data.size(), 0) >= 0 && BCryptFinishHash(hh, out.data(), len, 0) >= 0;
+    if (hh) BCryptDestroyHash(hh);
+    BCryptCloseAlgorithmProvider(h, 0);
+    return ok;
+}
+// AES: mode "GCM", "CBC" (PKCS#7 padding) or "ECB" (the block function, for CTR); false when it fails, which for
+// GCM decryption means the tag did not match
+bool cngAes(const std::string& mode, bool encrypt, const std::vector<uint8_t>& key, std::vector<uint8_t> iv, const std::vector<uint8_t>& data,
+            int tagBytes, const std::vector<uint8_t>& aad, std::vector<uint8_t>& out) {
+    BCRYPT_ALG_HANDLE h = nullptr;
+    if (BCryptOpenAlgorithmProvider(&h, BCRYPT_AES_ALGORITHM, nullptr, 0) < 0) return false;
+    const wchar_t* chain = mode == "GCM" ? BCRYPT_CHAIN_MODE_GCM : mode == "CBC" ? BCRYPT_CHAIN_MODE_CBC : BCRYPT_CHAIN_MODE_ECB;
+    BCryptSetProperty(h, BCRYPT_CHAINING_MODE, (PUCHAR)chain, (ULONG)((wcslen(chain) + 1) * sizeof(wchar_t)), 0);
+    BCRYPT_KEY_HANDLE k = nullptr;
+    bool ok = BCryptGenerateSymmetricKey(h, &k, nullptr, 0, const_cast<PUCHAR>(key.data()), (ULONG)key.size(), 0) >= 0;
+    if (ok && mode == "GCM") {
+        std::vector<uint8_t> text = data, tag((size_t)tagBytes);
+        if (!encrypt) {
+            if ((int)text.size() < tagBytes) ok = false;
+            else {
+                tag.assign(text.end() - tagBytes, text.end());
+                text.resize(text.size() - tagBytes);
+            }
+        }
+        BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO info;
+        BCRYPT_INIT_AUTH_MODE_INFO(info);
+        info.pbNonce = iv.data();
+        info.cbNonce = (ULONG)iv.size();
+        info.pbAuthData = aad.empty() ? nullptr : const_cast<PUCHAR>(aad.data());
+        info.cbAuthData = (ULONG)aad.size();
+        info.pbTag = tag.data();
+        info.cbTag = (ULONG)tag.size();
+        out.assign(text.size(), 0);
+        ULONG n = 0;
+        if (ok) ok = (encrypt ? BCryptEncrypt(k, text.data(), (ULONG)text.size(), &info, nullptr, 0, out.data(), (ULONG)out.size(), &n, 0)
+                              : BCryptDecrypt(k, text.data(), (ULONG)text.size(), &info, nullptr, 0, out.data(), (ULONG)out.size(), &n, 0)) >= 0;
+        if (ok && encrypt) out.insert(out.end(), tag.begin(), tag.end());
+    } else if (ok) {
+        ULONG flags = mode == "CBC" ? BCRYPT_BLOCK_PADDING : 0, n = 0;
+        PUCHAR ivp = mode == "CBC" ? iv.data() : nullptr;
+        ULONG ivn = mode == "CBC" ? (ULONG)iv.size() : 0;
+        ok = (encrypt ? BCryptEncrypt(k, const_cast<PUCHAR>(data.data()), (ULONG)data.size(), nullptr, ivp, ivn, nullptr, 0, &n, flags)
+                      : BCryptDecrypt(k, const_cast<PUCHAR>(data.data()), (ULONG)data.size(), nullptr, ivp, ivn, nullptr, 0, &n, flags)) >= 0;
+        out.assign(n, 0);
+        if (mode == "CBC") ivp = iv.data();
+        if (ok) ok = (encrypt ? BCryptEncrypt(k, const_cast<PUCHAR>(data.data()), (ULONG)data.size(), nullptr, ivp, ivn, out.data(), n, &n, flags)
+                              : BCryptDecrypt(k, const_cast<PUCHAR>(data.data()), (ULONG)data.size(), nullptr, ivp, ivn, out.data(), n, &n, flags)) >= 0;
+        out.resize(n);
+    }
+    if (k) BCryptDestroyKey(k);
+    BCryptCloseAlgorithmProvider(h, 0);
+    return ok;
+}
+JSFN(subtleOp) {  // data: 0 digest(hash, data), 1 hmac(hash, key, data), 2 aes(mode, encrypt, key, iv, data, tagBytes, aad),
+                  // 3 pbkdf2(hash, password, salt, iterations, bytes); null when the operation fails
+    Vm& vm = ci.vm;
+    std::vector<uint8_t> out;
+    bool ok = false;
+    switch (ci.callee->data.asInt()) {
+        case 0: ok = cngHash(str8(vm, ci.arg(0)), nullptr, bytesArg(ci.arg(1)), out); break;
+        case 1: {
+            std::vector<uint8_t> key = bytesArg(ci.arg(1));
+            ok = cngHash(str8(vm, ci.arg(0)), &key, bytesArg(ci.arg(2)), out);
+            break;
+        }
+        case 2:
+            ok = cngAes(str8(vm, ci.arg(0)), vm.toBool(ci.arg(1)), bytesArg(ci.arg(2)), bytesArg(ci.arg(3)), bytesArg(ci.arg(4)), vm.toInt32(ci.arg(5)),
+                        bytesArg(ci.arg(6)), out);
+            break;
+        case 3: {
+            const wchar_t* alg = hashAlg(str8(vm, ci.arg(0)));
+            std::vector<uint8_t> pw = bytesArg(ci.arg(1)), salt = bytesArg(ci.arg(2));
+            BCRYPT_ALG_HANDLE h = nullptr;
+            out.assign((size_t)std::max(0, vm.toInt32(ci.arg(4))), 0);
+            ok = alg && BCryptOpenAlgorithmProvider(&h, alg, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG) >= 0 &&
+                 BCryptDeriveKeyPBKDF2(h, pw.empty() ? nullptr : pw.data(), (ULONG)pw.size(), salt.empty() ? nullptr : salt.data(), (ULONG)salt.size(),
+                                       (ULONGLONG)vm.toNumber(ci.arg(3)), out.data(), (ULONG)out.size(), 0) >= 0;
+            if (h) BCryptCloseAlgorithmProvider(h, 0);
+            break;
+        }
+    }
+    return ok ? bufferValue(vm, out) : Value::null();
+}
+// __compression(compress, format, bytes): the bytes compressed, or decompressed (null when they are not a valid
+// stream of the format); format 0 deflate-raw, 1 deflate, 2 gzip
+JSFN(compressionFn) {
+    Vm& vm = ci.vm;
+    std::vector<uint8_t> in = bytesArg(ci.arg(2)), out;
+    int format = vm.toInt32(ci.arg(1));
+    if (vm.toBool(ci.arg(0))) return bufferValue(vm, deflate_data(in.data(), in.size(), format));
+    return inflate_data(in.data(), in.size(), format, out) ? bufferValue(vm, out) : Value::null();
+}
 // __animStyle(element, [[property, value], ...] or null): what script animations make an element's properties now
 JSFN(animStyleFn) {
     Impl& im = I(ci.vm);
@@ -5346,6 +5478,17 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__validity", validityFn, 2);
     vm.defFn(G, "__topLayer", topLayerFn, 2);
     vm.defFn(G, "__animStyle", animStyleFn, 2);
+    {
+        JSObject* s = vm.newObject();
+        const char* ops[] = {"digest", "hmac", "aes", "pbkdf2"};
+        for (int i = 0; i < 4; ++i) {
+            JSNative* fn = vm.newNative(subtleOp, ops[i], 2);
+            fn->data = Value::i32(i);
+            vm.def(s, ops[i], V(fn), PF_ALL);
+        }
+        vm.def(G, "__subtle", V(s), PF_ALL);
+        vm.defFn(G, "__compression", compressionFn, 3);
+    }
     vm.defFn(G, "__elementsAt", elementsAtFn, 2);
     {
         JSObject* w = vm.newObject();

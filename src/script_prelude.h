@@ -2176,6 +2176,243 @@ G.Animation = Animation; G.AnimationEffect = AnimationEffect; G.KeyframeEffect =
 G.AnimationTimeline = AnimationTimeline; G.DocumentTimeline = DocumentTimeline; G.AnimationPlaybackEvent = AnimationPlaybackEvent;
 )JS"
 R"JS(
+// ---- crypto.subtle (W3C Web Cryptography API): digests, HMAC, AES-GCM, AES-CBC, AES-CTR, PBKDF2 and HKDF with
+// secret keys; the primitives are Windows' (__subtle). Public-key algorithms are not here yet: NotSupportedError.
+var subtleNative = G.__subtle;
+delete G.__subtle;
+var cryptoKeyKey = {}, keyBytes = new WeakMap();
+var algNames = ['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512', 'HMAC', 'AES-GCM', 'AES-CBC', 'AES-CTR', 'AES-KW', 'PBKDF2', 'HKDF', 'RSASSA-PKCS1-v1_5', 'RSA-PSS', 'RSA-OAEP', 'ECDSA', 'ECDH', 'Ed25519', 'X25519'];
+function cryptoError(name, message) { return new DOMException(message, name); }
+function normalizeAlg(alg) {  // 18.4: a name or a dictionary with one, matched without regard to case
+  if (typeof alg === 'string') alg = { name: alg };
+  if (!alg || typeof alg !== 'object' || alg.name === undefined) throw new TypeError("Algorithm: name is missing");
+  var name = String(alg.name), canon = algNames.find(function (n) { return n.toLowerCase() === name.toLowerCase(); });
+  if (!canon) throw cryptoError('NotSupportedError', 'Algorithm: Unrecognized name');
+  var out = Object.assign({}, alg, { name: canon });
+  if (out.hash !== undefined) out.hash = normalizeAlg(out.hash);
+  return out;
+}
+function bytesOf(data, what) {
+  if (data instanceof ArrayBuffer) return new Uint8Array(data.slice(0));
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+  throw new TypeError("Failed to execute '" + what + "' on 'SubtleCrypto': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
+}
+var hashBytes = { 'SHA-1': 20, 'SHA-256': 32, 'SHA-384': 48, 'SHA-512': 64 }, blockBits = { 'SHA-1': 512, 'SHA-256': 512, 'SHA-384': 1024, 'SHA-512': 1024 };
+function needHash(alg) { if (!alg.hash || !hashBytes[alg.hash.name]) throw cryptoError('NotSupportedError', 'Algorithm: hash is not supported'); return alg.hash.name; }
+class CryptoKey {
+  constructor(key) { if (key !== cryptoKeyKey) throw new TypeError('Illegal constructor'); }
+  get type() { return this._type; }
+  get extractable() { return this._extractable; }
+  get algorithm() { return this._algorithm; }
+  get usages() { return this._usages.slice(); }
+}
+Object.defineProperty(CryptoKey.prototype, Symbol.toStringTag, { value: 'CryptoKey', configurable: true });
+var allowedUsages = { HMAC: ['sign', 'verify'], 'AES-GCM': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'], 'AES-CBC': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'],
+  'AES-CTR': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'], PBKDF2: ['deriveBits', 'deriveKey'], HKDF: ['deriveBits', 'deriveKey'] };
+function makeKey(alg, bytes, extractable, usages) {
+  var allowed = allowedUsages[alg.name];
+  if (!allowed) throw cryptoError('NotSupportedError', 'Algorithm: ' + alg.name + ' keys are not supported here');
+  usages = Array.from(usages || []).map(String);
+  for (var u of usages) if (allowed.indexOf(u) < 0) throw cryptoError('SyntaxError', "Cannot create a key using the specified key usages.");
+  if (!usages.length) throw cryptoError('SyntaxError', 'Usages cannot be empty when creating a key.');
+  var k = new CryptoKey(cryptoKeyKey), a = { name: alg.name };
+  if (alg.name === 'HMAC') { a.hash = { name: alg.hash.name }; a.length = bytes.length * 8; }
+  if (/^AES/.test(alg.name)) a.length = bytes.length * 8;
+  k._type = 'secret'; k._extractable = !!extractable; k._algorithm = a; k._usages = usages;
+  keyBytes.set(k, bytes);
+  return k;
+}
+function checkKey(key, alg, usage) {
+  if (!(key instanceof CryptoKey)) throw new TypeError("parameter is not of type 'CryptoKey'.");
+  if (key._algorithm.name !== alg.name) throw cryptoError('InvalidAccessError', 'The requested operation is not valid for the provided key');
+  if (key._usages.indexOf(usage) < 0) throw cryptoError('InvalidAccessError', 'key.usages does not permit this operation');
+  return keyBytes.get(key);
+}
+function b64url(bytes) { return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+function fromB64url(s) { s = String(s).replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return base64ToBytes(s); }
+function aesCtr(key, counter, bits, data) {  // CTR mode from the block function: the counter's low `bits` bits count up
+  var out = new Uint8Array(data.length), block = new Uint8Array(counter);
+  for (var off = 0; off < data.length; off += 16) {
+    var ks = new Uint8Array(subtleNative.aes('ECB', true, key, new Uint8Array(0), block, 0, new Uint8Array(0)));
+    for (var i = 0; i < 16 && off + i < data.length; i++) out[off + i] = data[off + i] ^ ks[i];
+    for (var j = 15, carry = 1, done = 0; j >= 0 && carry && done < bits; j--, done += 8) {  // increment within the low bits
+      var v = block[j] + carry; block[j] = v & 255; carry = v > 255 ? 1 : 0;
+    }
+  }
+  return out.buffer;
+}
+function hkdf(hash, ikm, salt, info, bytes) {  // RFC 5869
+  var n = hashBytes[hash];
+  if (bytes > 255 * n) throw cryptoError('OperationError', 'The length is too long');
+  var prk = new Uint8Array(subtleNative.hmac(hash, salt.length ? salt : new Uint8Array(n), ikm)), out = new Uint8Array(bytes), t = new Uint8Array(0);
+  for (var i = 0, pos = 0; pos < bytes; i++) {
+    var input = new Uint8Array(t.length + info.length + 1);
+    input.set(t); input.set(info, t.length); input[input.length - 1] = i + 1;
+    t = new Uint8Array(subtleNative.hmac(hash, prk, input));
+    out.set(t.subarray(0, Math.min(t.length, bytes - pos)), pos);
+    pos += t.length;
+  }
+  return out.buffer;
+}
+class SubtleCrypto {
+  constructor(key) { if (key !== cryptoKeyKey) throw new TypeError('Illegal constructor'); }
+  digest(algorithm, data) {
+    return new Promise(function (resolve) {
+      var alg = normalizeAlg(algorithm), d = bytesOf(data, 'digest');
+      if (!hashBytes[alg.name]) throw cryptoError('NotSupportedError', 'Algorithm: Unrecognized name');
+      resolve(subtleNative.digest(alg.name, d));
+    });
+  }
+  generateKey(algorithm, extractable, usages) {
+    return new Promise(function (resolve) {
+      var alg = normalizeAlg(algorithm), bytes;
+      if (alg.name === 'HMAC') bytes = new Uint8Array((alg.length || blockBits[needHash(alg)]) / 8);
+      else if (/^AES-(GCM|CBC|CTR)$/.test(alg.name)) {
+        if ([128, 192, 256].indexOf(alg.length) < 0) throw cryptoError('OperationError', 'AES key length must be 128, 192 or 256 bits');
+        bytes = new Uint8Array(alg.length / 8);
+      } else throw cryptoError('NotSupportedError', 'Algorithm: ' + alg.name + ' keys are not supported here');
+      crypto.getRandomValues(bytes);
+      resolve(makeKey(alg, bytes, extractable, usages));
+    });
+  }
+  importKey(format, keyData, algorithm, extractable, usages) {
+    return new Promise(function (resolve) {
+      var alg = normalizeAlg(algorithm), bytes;
+      if (alg.name === 'HMAC') needHash(alg);
+      if (format === 'raw') bytes = bytesOf(keyData, 'importKey');
+      else if (format === 'jwk') {
+        if (!keyData || keyData.kty !== 'oct' || typeof keyData.k !== 'string') throw cryptoError('DataError', 'The JWK is not a secret key');
+        bytes = fromB64url(keyData.k);
+      } else throw cryptoError('NotSupportedError', 'The key format ' + format + ' is not supported here');
+      if (/^AES/.test(alg.name) && [16, 24, 32].indexOf(bytes.length) < 0) throw cryptoError('DataError', 'AES key data must be 128, 192 or 256 bits');
+      if ((alg.name === 'PBKDF2' || alg.name === 'HKDF') && (extractable || format !== 'raw')) throw cryptoError('SyntaxError', 'Key derivation keys are raw and not extractable');
+      resolve(makeKey(alg, bytes, extractable, usages));
+    });
+  }
+  exportKey(format, key) {
+    return new Promise(function (resolve) {
+      if (!(key instanceof CryptoKey)) throw new TypeError("parameter 2 is not of type 'CryptoKey'.");
+      if (!key._extractable) throw cryptoError('InvalidAccessError', 'key is not extractable');
+      var bytes = keyBytes.get(key);
+      if (format === 'raw') return resolve(bytes.slice().buffer);
+      if (format !== 'jwk') throw cryptoError('NotSupportedError', 'The key format ' + format + ' is not supported here');
+      var a = key._algorithm, jwk = { kty: 'oct', k: b64url(bytes), key_ops: key._usages.slice(), ext: true };
+      if (a.name === 'HMAC') jwk.alg = 'HS' + a.hash.name.slice(4);
+      else jwk.alg = 'A' + a.length + a.name.slice(4);
+      resolve(jwk);
+    });
+  }
+  sign(algorithm, key, data) {
+    return new Promise(function (resolve) {
+      var alg = normalizeAlg(algorithm), d = bytesOf(data, 'sign');
+      if (alg.name !== 'HMAC') throw cryptoError('NotSupportedError', 'Algorithm: ' + alg.name + ' is not supported here');
+      var k = checkKey(key, alg, 'sign');
+      resolve(subtleNative.hmac(key._algorithm.hash.name, k, d));
+    });
+  }
+  verify(algorithm, key, signature, data) {
+    return new Promise(function (resolve) {
+      var alg = normalizeAlg(algorithm), sig = bytesOf(signature, 'verify'), d = bytesOf(data, 'verify');
+      if (alg.name !== 'HMAC') throw cryptoError('NotSupportedError', 'Algorithm: ' + alg.name + ' is not supported here');
+      var k = checkKey(key, alg, 'verify'), mac = new Uint8Array(subtleNative.hmac(key._algorithm.hash.name, k, d)), same = mac.length === sig.length;
+      for (var i = 0; i < mac.length && same; i++) same = mac[i] === sig[i];
+      resolve(same);
+    });
+  }
+  encrypt(algorithm, key, data) { return aesOp(algorithm, key, data, true); }
+  decrypt(algorithm, key, data) { return aesOp(algorithm, key, data, false); }
+  deriveBits(algorithm, key, length) {
+    return new Promise(function (resolve) {
+      var alg = normalizeAlg(algorithm), base = checkKey(key, alg, 'deriveBits');
+      if (length === null || length === undefined || length % 8) throw cryptoError('OperationError', 'The length must be a multiple of 8');
+      var hash = needHash(alg);
+      if (alg.name === 'PBKDF2') {
+        if (!(alg.iterations > 0)) throw cryptoError('OperationError', 'iterations must be positive');
+        resolve(subtleNative.pbkdf2(hash, base, bytesOf(alg.salt, 'deriveBits'), alg.iterations, length / 8));
+      } else if (alg.name === 'HKDF') resolve(hkdf(hash, base, bytesOf(alg.salt, 'deriveBits'), bytesOf(alg.info, 'deriveBits'), length / 8));
+      else throw cryptoError('NotSupportedError', 'Algorithm: ' + alg.name + ' is not supported here');
+    });
+  }
+  deriveKey(algorithm, key, derivedKeyType, extractable, usages) {
+    var self = this;
+    return new Promise(function (resolve) {
+      var alg = normalizeAlg(algorithm), target = normalizeAlg(derivedKeyType);
+      checkKey(key, alg, 'deriveKey');
+      var bits = target.name === 'HMAC' ? (target.length || blockBits[needHash(target)]) : target.length;
+      if (!bits) throw cryptoError('OperationError', 'The derived key type has no length');
+      var k2 = Object.create(CryptoKey.prototype);
+      k2._algorithm = key._algorithm; k2._usages = ['deriveBits']; keyBytes.set(k2, keyBytes.get(key));
+      resolve(self.deriveBits(alg, k2, bits).then(function (raw) { return self.importKey('raw', raw, target, extractable, usages); }));
+    });
+  }
+  wrapKey() { return Promise.reject(cryptoError('NotSupportedError', 'wrapKey is not supported here')); }
+  unwrapKey() { return Promise.reject(cryptoError('NotSupportedError', 'unwrapKey is not supported here')); }
+}
+function aesOp(algorithm, key, data, encrypt) {
+  return new Promise(function (resolve) {
+    var alg = normalizeAlg(algorithm), what = encrypt ? 'encrypt' : 'decrypt', d = bytesOf(data, what), k = checkKey(key, alg, what), r;
+    if (alg.name === 'AES-GCM') {
+      var iv = bytesOf(alg.iv, what), tag = alg.tagLength === undefined ? 128 : alg.tagLength;
+      if ([32, 64, 96, 104, 112, 120, 128].indexOf(tag) < 0) throw cryptoError('OperationError', 'The tag length is not supported');
+      r = subtleNative.aes('GCM', encrypt, k, iv, d, tag / 8, alg.additionalData === undefined ? new Uint8Array(0) : bytesOf(alg.additionalData, what));
+    } else if (alg.name === 'AES-CBC') {
+      var iv2 = bytesOf(alg.iv, what);
+      if (iv2.length !== 16) throw cryptoError('OperationError', 'The iv must be 16 bytes');
+      r = subtleNative.aes('CBC', encrypt, k, iv2, d, 0, new Uint8Array(0));
+    } else if (alg.name === 'AES-CTR') {
+      var ctr = bytesOf(alg.counter, what);
+      if (ctr.length !== 16 || !(alg.length > 0 && alg.length <= 128)) throw cryptoError('OperationError', 'The counter must be 16 bytes and its length 1 to 128 bits');
+      r = aesCtr(k, ctr, alg.length, d);
+    } else throw cryptoError('NotSupportedError', 'Algorithm: ' + alg.name + ' is not supported here');
+    if (r === null) throw cryptoError('OperationError', 'The operation failed for an operation-specific reason');
+    resolve(r);
+  });
+}
+Object.defineProperty(crypto, 'subtle', { value: new SubtleCrypto(cryptoKeyKey), enumerable: true, configurable: true });
+G.SubtleCrypto = SubtleCrypto; G.CryptoKey = CryptoKey;
+// ---- CompressionStream and DecompressionStream (WHATWG Compression): transform streams of bytes in the deflate,
+// deflate-raw and gzip formats. What comes in is gathered and handed on at the end of the stream (__compression).
+var compressionNative = G.__compression;
+delete G.__compression;
+var compressionFormats = { 'deflate-raw': 0, deflate: 1, gzip: 2 };
+function compressionTransform(what, format, compress) {
+  if (!(format in compressionFormats)) throw new TypeError("Failed to construct '" + what + "': Unsupported compression format: '" + format + "'");
+  var chunks = [], size = 0;
+  return new TransformStream({
+    transform: function (chunk) {
+      if (!(chunk instanceof ArrayBuffer) && !ArrayBuffer.isView(chunk)) throw new TypeError("The provided value is not of type '(ArrayBuffer or ArrayBufferView)'");
+      var b = chunk instanceof ArrayBuffer ? new Uint8Array(chunk) : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      chunks.push(b.slice());
+      size += b.length;
+    },
+    flush: function (controller) {
+      var all = new Uint8Array(size), at = 0;
+      for (var c of chunks) { all.set(c, at); at += c.length; }
+      var out = compressionNative(compress, compressionFormats[format], all);
+      if (out === null) throw new TypeError('The compressed data was not valid.');
+      if (out.byteLength) controller.enqueue(new Uint8Array(out));
+    }
+  });
+}
+class CompressionStream {
+  constructor(format) {
+    if (arguments.length < 1) throw new TypeError("Failed to construct 'CompressionStream': 1 argument required, but only 0 present.");
+    var ts = compressionTransform('CompressionStream', String(format), true);
+    Object.defineProperty(this, 'readable', { value: ts.readable, enumerable: true });
+    Object.defineProperty(this, 'writable', { value: ts.writable, enumerable: true });
+  }
+}
+class DecompressionStream {
+  constructor(format) {
+    if (arguments.length < 1) throw new TypeError("Failed to construct 'DecompressionStream': 1 argument required, but only 0 present.");
+    var ts = compressionTransform('DecompressionStream', String(format), false);
+    Object.defineProperty(this, 'readable', { value: ts.readable, enumerable: true });
+    Object.defineProperty(this, 'writable', { value: ts.writable, enumerable: true });
+  }
+}
+G.CompressionStream = CompressionStream; G.DecompressionStream = DecompressionStream;
+)JS"
+R"JS(
 // ---- dialogs (HTML 4.11.4) and popovers (6.12): the top layer is native (__topLayer: TL_ bits 1 in it, 2 modal,
 // 4 a popover showing); the rest is here
 var topLayer = G.__topLayer, TL_IN = 1, TL_MODAL = 2, TL_POPOVER = 4;
