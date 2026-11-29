@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Frame input test</title></head>
+<body style="margin:0;font:14px sans-serif">
+<iframe src="frames/input.html" style="position:absolute;left:100px;top:100px;width:300px;height:200px;border:0"></iframe>
+<div id="results" style="position:absolute;top:320px;left:10px"></div>
+<script>
+// Input over an iframe goes to its document (HTML 7.3): a click focuses its text field, typing goes there, a click
+// on its button fires with coordinates of the frame's viewport, and the wheel scrolls the frame.
+// Wants --do "wait:1500;click:150,234;type:abc;click:140,274;wheel:200,350,-120;wait:500"
+var pass = 0, fail = 0, seen = [];
+function t(name, got, want) {
+  var ok = got === want;
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(want) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+addEventListener('message', function (e) {
+  seen.push(e.data);
+  if (/^clicked:/.test(e.data)) t('typing and a click in the frame, in its own coordinates', e.data, 'clicked:abc:40,62');
+  if (/^scrolled:/.test(e.data)) {
+    t('the wheel scrolls the frame', e.data, 'scrolled:100');
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  }
+});
+</script></body></html>

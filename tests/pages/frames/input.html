@@ -1,0 +1,8 @@
+<!doctype html><html><body style="margin:0;font:14px sans-serif">
+<input id="i" style="position:absolute;left:10px;top:10px;width:150px;height:24px">
+<button id="b" style="position:absolute;left:10px;top:50px;width:80px;height:24px">Send</button>
+<div style="height:600px"></div>
+<script>
+document.getElementById('b').onclick = function (e) { parent.postMessage('clicked:' + document.getElementById('i').value + ':' + e.clientX + ',' + e.clientY, '*'); };
+addEventListener('scroll', function () { parent.postMessage('scrolled:' + scrollY, '*'); }, { once: true });
+</script></body></html>

@@ -529,7 +529,14 @@ public:
         mkf(L"Consolas", 12.f, DWRITE_FONT_WEIGHT_NORMAL, false, fMono);
     }
 
-    Tab* cur() { return (active >= 0 && active < (int)tabs.size()) ? tabs[active].get() : nullptr; }
+    // While input is routed into a frame (FrameRoute below), that frame stands for the tab in front, and its iframe's
+    // content box for the page area
+    Tab* routeTab = nullptr;
+    RectF routeRect;
+    Tab* cur() {
+        if (routeTab) return routeTab;
+        return (active >= 0 && active < (int)tabs.size()) ? tabs[active].get() : nullptr;
+    }
     // Every tab under t (t first, then its frames' tabs, as deep as they go)
     static void eachTab(Tab& t, const std::function<void(Tab&)>& fn) {
         fn(t);
@@ -579,7 +586,10 @@ public:
         for (Row r : rows) h += rowHeight(r);
         return pageFullscreen ? 0 : h;
     }
-    RectF contentRect() const { return {0, chromeH(), W - (devOpen ? kDevW : 0), H}; }
+    RectF contentRect() const {
+        if (routeTab) return routeRect;
+        return {0, chromeH(), W - (devOpen ? kDevW : 0), H};
+    }
     float tabW() const {
         float n = (float)std::max<size_t>(1, tabs.size());
         return std::min(240.f, std::max(60.f, (W - 60) / n));
@@ -2683,7 +2693,7 @@ public:
         Node* n = w.node;
         const Style& st = *w.st;
         WidgetKind k = widget_kind(n);
-        bool focused = n == focus && pp == curPage();
+        bool focused = n == focus;  // (in whichever frame it is)
         D2D1_RECT_F r = D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h);
         if (k == WidgetKind::Check || k == WidgetKind::Radio) {
             bool on = control_checked(n);
@@ -3360,6 +3370,65 @@ public:
     }
 
     // ------------------------------------------------------------------ hit testing
+    // ---- input to frames: a pointer event over an iframe goes to its document, keys to the frame that has the focus
+    struct FrameRoute {
+        App& app;
+        Tab* savedTab;
+        RectF savedRect;
+        FrameRoute(App& a, Tab* t, RectF r) : app(a), savedTab(a.routeTab), savedRect(a.routeRect) {
+            a.routeTab = t;
+            a.routeRect = r;
+        }
+        ~FrameRoute() {
+            app.routeTab = savedTab;
+            app.routeRect = savedRect;
+        }
+    };
+    // Where frame f's content box is in the window, through the iframes it is in; false when it is not laid out
+    bool frameRect(Tab& f, RectF& out) {
+        if (!f.parent) {
+            Tab* front = (active >= 0 && active < (int)tabs.size()) ? tabs[active].get() : nullptr;
+            if (&f != front) return false;
+            out = {0, chromeH(), W - (devOpen ? kDevW : 0), H};
+            return true;
+        }
+        RectF pr;
+        if (!f.parent->page || !frameRect(*f.parent, pr)) return false;
+        for (auto& it : f.parent->page->lo.items)
+            if (it.k == DItem::K::Frame && it.node == f.frameElement) {
+                out = {pr.l + it.x, pr.t + it.y - f.parent->scroll, pr.l + it.x + it.w, pr.t + it.y - f.parent->scroll + it.h};
+                return true;
+            }
+        return false;
+    }
+    // The innermost frame whose iframe is under a window point, if any
+    Tab* frameAt(float x, float y, RectF& rect) {
+        Tab* t = cur();
+        RectF r = contentRect();
+        Tab* found = nullptr;
+        while (t && t->page && t->page->doc && r.hit(x, y)) {
+            Node* n = nodeAt(*t->page, x - r.l, y - r.t + t->scroll);
+            auto f = n ? t->frames.find(n) : t->frames.end();
+            if (f == t->frames.end() || !f->second->page) break;
+            RectF fr;
+            if (!frameRect(*f->second, fr) || !fr.hit(x, y)) break;
+            found = f->second.get();
+            t = found;
+            r = fr;
+        }
+        rect = r;
+        return found;
+    }
+    Tab* tabOfNode(const Node* n) {
+        while (n && n->parent) n = n->parent;
+        Tab* found = nullptr;
+        for (auto& t : tabs)
+            eachTab(*t, [&](Tab& x) {
+                if (x.page && x.page->doc && x.page->doc->root.get() == n) found = &x;
+            });
+        return found;
+    }
+
     bool toDoc(float x, float y, float& dx, float& dy) {
         Tab* t = cur();
         RectF cr = contentRect();
@@ -3564,6 +3633,7 @@ public:
         if (!t) return;
         t->scroll += dy;
         clampScroll(*t);
+        if (t->parent && t->scroll != t->scrollSeen) scheduleScript(*t, 0);  // a frame's scroll event comes from its timers
         invalidate();
     }
 
@@ -3576,6 +3646,13 @@ public:
 
     // ------------------------------------------------------------------ input
     void onMouseDown(float x, float y, bool middle, bool ctrl) {
+        RectF fr;
+        if (!routeTab)
+            if (Tab* f = frameAt(x, y, fr)) {
+                FrameRoute route(*this, f, fr);
+                onMouseDown(x, y, middle, ctrl);
+                return;
+            }
         bool wasFocus = addrFocus;
         focusFromKey = false;
         if (Page* p = curPage(); p && !middle) {
@@ -3729,6 +3806,13 @@ public:
     // The release of a left-button press: pointerup and mouseup, then the click and what it does, when the release is
     // on the element pressed or inside it
     void onMouseUp(float x, float y) {
+        RectF fr;
+        if (!routeTab && !dragSb)
+            if (Tab* f = frameAt(x, y, fr)) {
+                FrameRoute route(*this, f, fr);
+                onMouseUp(x, y);
+                return;
+            }
         if (Page* p = curPage(); p && !p->activeChain.empty()) {
             p->activeChain.clear();
             invalidate();
@@ -3814,6 +3898,13 @@ public:
     }
 
     void onMouseMove(float x, float y) {
+        RectF fr;
+        if (!routeTab && !dragSb)
+            if (Tab* f = frameAt(x, y, fr)) {
+                FrameRoute route(*this, f, fr);
+                onMouseMove(x, y);
+                return;
+            }
         Tab* t = cur();
         if (dragSb && t && t->page) {
             RectF cr = contentRect();
@@ -3899,6 +3990,13 @@ public:
     }
 
     void onWheel(float x, float y, int delta) {
+        RectF fr;
+        if (!routeTab)
+            if (Tab* f = frameAt(x, y, fr)) {
+                FrameRoute route(*this, f, fr);
+                onWheel(x, y, delta);
+                return;
+            }
         if (devOpen && devRect().hit(x, y)) {
             devScroll = std::max(0.f, devScroll + (devTab == 3 ? 1 : -1) * delta / 120.f * kLine * 3);
             invalidate();
@@ -4041,6 +4139,15 @@ public:
     }
 
     void onChar(wchar_t ch) {
+        if (!routeTab && !addrFocus && !conFocus && focus)
+            if (Tab* f = tabOfNode(focus); f && f->parent) {
+                RectF fr;
+                if (frameRect(*f, fr)) {
+                    FrameRoute route(*this, f, fr);
+                    onChar(ch);
+                    return;
+                }
+            }
         if (conFocus && devOpen && devTab == 3) {
             conChar(ch);
             return;
@@ -4133,6 +4240,14 @@ public:
 
     bool onKey(WPARAM vk, bool alt) {
         bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+        if (!routeTab && !alt && !ctrl && !addrFocus && !conFocus && focus)  // (the browser's own shortcuts stay with the window)
+            if (Tab* f = tabOfNode(focus); f && f->parent) {
+                RectF fr;
+                if (frameRect(*f, fr)) {
+                    FrameRoute route(*this, f, fr);
+                    return onKey(vk, alt);
+                }
+            }
         Tab* t = cur();
         if (vk == VK_ESCAPE && !pageFullscreen && t && t->page && t->page->script && t->page->script->closeRequest()) {
             afterScript(*t);
