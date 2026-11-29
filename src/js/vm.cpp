@@ -554,7 +554,8 @@ void Vm::markRoots(Gc& g) {
     for (Value v : rejections) g.mark(v);
     for (auto* vec : rootVecs)
         for (Value v : *vec) g.mark(v);
-    for (auto& tracer : rootTracers) tracer(g);
+    for (auto& tracer : rootTracers)
+        if (tracer) tracer(g);  // (an embedder that went away leaves an empty one)
     for (auto& w : asyncWaiters) g.mark(w.resolve);
     g.mark(genReturnSignal);
 }
@@ -1132,7 +1133,8 @@ static bool virtualProp(Vm& vm, JSObject* o, PropKey k, Prop& out) {
             JSHost* h = (JSHost*)o;
             if (!h->hooks || !h->hooks->get || k.isSymbol()) return false;
             Value v;
-            if (!h->hooks->get(vm, o, k, v)) return false;
+            RealmScope hostRealm(vm, o->realm);  // an embedder's hooks run in the realm of their object
+            if (vm.detached || !h->hooks->get(vm, o, k, v)) return false;
             out = {k, v, h->hooks->attrs};
             return true;
         }
@@ -1280,7 +1282,8 @@ bool Vm::setObj(JSObject* o, PropKey k, Value v, Value receiver) {
     }
     if (o->cls == Cls::Host && !k.isSymbol()) {
         JSHost* h = (JSHost*)o;
-        if (h->hooks && h->hooks->set && h->hooks->set(*this, o, k, v)) return true;
+        RealmScope hostRealm(*this, o->realm);
+        if (!detached && h->hooks && h->hooks->set && h->hooks->set(*this, o, k, v)) return true;
     }
     bool self = receiver.isObject() && receiver.asObject() == o;
     if (o->cls == Cls::TypedArray) {  // 10.4.5.5
@@ -1485,6 +1488,8 @@ bool Vm::hasOwn(JSObject* o, PropKey k) {
         JSHost* h = (JSHost*)o;
         if (h->hooks && h->hooks->has) {
             if (o->find(k)) return true;
+            RealmScope hostRealm(*this, o->realm);
+            if (detached) return false;
             if (!h->hooks->has(*this, o, k)) return false;
             if (h->hostKind == kModuleHostKind) {  // [[GetOwnProperty]] reads the binding: a ReferenceError while it is uninitialised
                 Value unused;
@@ -1523,8 +1528,9 @@ bool Vm::del(JSObject* o, PropKey k) {
     }
     if (o->cls == Cls::Host && !k.isSymbol()) {
         JSHost* h = (JSHost*)o;
-        if (h->hooks && h->hooks->del && h->hooks->del(*this, o, k)) return true;
-        if (h->hooks && h->hooks->has && !(h->hooks->attrs & PF_C) && h->hooks->has(*this, o, k)) return false;
+        RealmScope hostRealm(*this, o->realm);
+        if (!detached && h->hooks && h->hooks->del && h->hooks->del(*this, o, k)) return true;
+        if (!detached && h->hooks && h->hooks->has && !(h->hooks->attrs & PF_C) && h->hooks->has(*this, o, k)) return false;
     }
     if (o->cls == Cls::TypedArray)
         if (int kind = typedKeyKind(*this, (JSTypedArray*)o, k)) return kind == 2;  // elements cannot be deleted
@@ -1576,7 +1582,8 @@ void Vm::ownKeys(JSObject* o, std::vector<PropKey>& out, bool strings, bool symb
     }
     if (strings && o->cls == Cls::Host) {
         JSHost* h = (JSHost*)o;
-        if (h->hooks && h->hooks->keys) h->hooks->keys(*this, o, out);
+        RealmScope hostRealm(*this, o->realm);
+        if (!detached && h->hooks && h->hooks->keys) h->hooks->keys(*this, o, out);
     }
     if (strings) {
         size_t firstIndex = out.size();
@@ -1753,6 +1760,7 @@ Value Vm::call(Value fn, Value thisv, const Value* args, int argc) {
                 JSNative* n = (JSNative*)o;
                 if (profileDue.load(std::memory_order_relaxed)) profileSample(n);
                 RealmScope realm(*this, n->realm);
+                if (detached) throwError(Err::TypeError, "The document of this window is gone");
                 CallInfo ci{*this, thisv, (Value*)args, argc, Value::undef(), n};
                 return profiling ? callNativeTimed(n, ci) : n->fn(ci);
             }
@@ -1853,6 +1861,7 @@ Value Vm::construct(Value fn, const Value* args, int argc, Value newTarget) {
         DepthGuard guard(*this);
         JSNative* n = (JSNative*)o;
         RealmScope realm(*this, n->realm);
+        if (detached) throwError(Err::TypeError, "The document of this window is gone");
         CallInfo ci{*this, Value::undef(), (Value*)args, argc, newTarget, n};
         return n->fn(ci);
     }

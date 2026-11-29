@@ -92,6 +92,9 @@ public:
     };
 
     ScriptHost(Document& doc, const std::string& url, Client& client);
+    // The window of a frame whose document has the same origin as `sameOrigin`'s: a realm of that page's engine, so
+    // that each reaches the other's objects (HTML 7.2.3)
+    ScriptHost(Document& doc, const std::string& url, Client& client, ScriptHost& sameOrigin);
     // A dedicated worker's script host (HTML 10.2): its scripts see a worker global, without window or document.
     // `parent` is the host of the page that made it, which pumps it and gets what it posts.
     struct Impl;

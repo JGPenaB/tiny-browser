@@ -206,7 +206,12 @@ struct ScriptHost::Impl {
     Document& doc;
     std::string url;
     Client& client;
-    Vm vm;
+    // The engine: this page's own, or for a frame of the same origin its parent's, where it is a realm of its own
+    // (HTML 8.1.3: one event loop for the windows that can reach each other)
+    std::unique_ptr<Vm> ownedVm;
+    Vm& vm;
+    uint16_t realm = 0;
+    size_t tracerIndex = 0;  // its entry in vm.rootTracers
     std::unordered_map<Node*, JSHost*> wrappers;               // one JavaScript object per node, kept for the page's life
     std::unordered_map<Node*, std::unique_ptr<Node>> orphans;  // nodes that are not in the tree (new or removed)
     std::unordered_map<const void*, std::vector<Listener>> listeners;  // keyed by node; the window uses `this`
@@ -350,7 +355,8 @@ struct ScriptHost::Impl {
     bool sheetsDirty = false;  // some have changed since
     Value ceHook;  // the prelude's function that carries a reaction out; set when the first element is defined
 
-    Impl(Document& d, const std::string& u, Client& c) : doc(d), url(u), client(c) {}
+    Impl(Document& d, const std::string& u, Client& c, Vm* shared = nullptr)
+        : doc(d), url(u), client(c), ownedVm(shared ? nullptr : std::make_unique<Vm>()), vm(shared ? *shared : *ownedVm) {}
 
     Value wrap(Node* n) {
         if (!n) return Value::null();
@@ -1247,7 +1253,8 @@ using Impl = ScriptHost::Impl;
 Node* toNode(Value v);
 struct Entry {
     Impl& im;
-    explicit Entry(Impl& i) : im(i) {
+    RealmScope realmScope;  // a task of this page's runs in its realm
+    explicit Entry(Impl& i) : im(i), realmScope(i.vm, i.realm, true) {
         // 8 seconds; TB_SCRIPT_DEADLINE_MS (a debugging aid) gives slowed-down runs more
         static const uint64_t limit = getenv("TB_SCRIPT_DEADLINE_MS") ? std::max(1000ull, strtoull(getenv("TB_SCRIPT_DEADLINE_MS"), nullptr, 10)) : 8000;
         if (im.depth++ == 0) {
@@ -1302,7 +1309,10 @@ struct Entry {
     }
 };
 
-Impl& I(Vm& vm) { return *(Impl*)vm.hostData; }
+Impl& I(Vm& vm) {
+    if (!vm.hostData) vm.throwError(Err::TypeError, "The document of this window is gone");
+    return *(Impl*)vm.hostData;
+}
 
 
 // Brings styles and boxes up to date for a script that reads them, with the sheets it changed
@@ -4937,9 +4947,14 @@ void drainNet(Impl& im) {
 // ---------------------------------------------------------------------------- setup
 void ScriptHost::Impl::setup() {
     profiler_start();
+    if (!ownedVm) realm = vm.createRealm();  // a frame's window beside its parent's
+    RealmScope inRealm(vm, realm, true);
     vm.hostData = this;
-    vm.traceThrows = getenv("TB_TRACE_THROWS") != nullptr;
-    vm.onConsole = [this](int level, const std::u16string& s) { client.consoleMessage(level, std::wstring(s.begin(), s.end())); };
+    if (ownedVm) {
+        vm.traceThrows = getenv("TB_TRACE_THROWS") != nullptr;
+        vm.onConsole = [this](int level, const std::u16string& s) { client.consoleMessage(level, std::wstring(s.begin(), s.end())); };
+    }
+    tracerIndex = vm.rootTracers.size();
     vm.rootTracers.push_back([this](Gc& g) {
         for (auto& w : wrappers) g.mark(w.second);
         for (auto& l : listeners)
@@ -5771,6 +5786,10 @@ void ScriptHost::Impl::setup() {
 
 // ---------------------------------------------------------------------------- public interface
 ScriptHost::ScriptHost(Document& doc, const std::string& url, Client& client) : impl_(std::make_unique<Impl>(doc, url, client)) { impl_->setup(); }
+ScriptHost::ScriptHost(Document& doc, const std::string& url, Client& client, ScriptHost& sameOrigin)
+    : impl_(std::make_unique<Impl>(doc, url, client, &sameOrigin.impl_->vm)) {
+    impl_->setup();
+}
 ScriptHost::ScriptHost(Document& doc, const std::string& url, Client& client, const WorkerLink& worker) : impl_(std::make_unique<Impl>(doc, url, client)) {
     impl_->workerParent = worker.parent;
     impl_->workerId = worker.id;
@@ -5780,6 +5799,7 @@ ScriptHost::ScriptHost(Document& doc, const std::string& url, Client& client, co
 bool ScriptHost::scriptsPending() const { return impl_->loadPending; }
 void ScriptHost::workerMessage(const std::string& data) {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead || !im.vm.isCallable(im.workerHook)) return;
     Entry entry(im);
     Value arg = im.vm.strv(utf8to16(data));
@@ -5793,9 +5813,19 @@ ScriptHost::~ScriptHost() {
     for (auto& [id, ends] : g_ports)  // its ends of entangled ports are held by nothing now
         for (auto& e : ends)
             if (e.owner == impl_.get()) e.owner = nullptr;
-    webgl_release(impl_->vm);
-    canvas2d_release(impl_->vm);
-    media_release(impl_->vm);
+    Impl& im = *impl_;
+    if (!im.ownedVm) {
+        // a realm in another page's engine: its window outlives it there, without a document, and what it keeps goes
+        im.vm.rootTracers[im.tracerIndex] = nullptr;
+        RealmFields& fields = im.vm.fieldsOf(im.realm);
+        fields.hostData = nullptr;
+        fields.detached = true;
+        for (auto& [node, wrapper] : im.wrappers) wrapper->ptr = nullptr;
+    } else {
+        webgl_release(im.vm);
+        canvas2d_release(im.vm);
+        media_release(im.vm);
+    }
     std::lock_guard<std::mutex> lk(impl_->net->mu);
     impl_->net->alive = false;  // results still on their way are dropped
 }
@@ -5816,6 +5846,7 @@ bool ScriptHost::busy() const {
 bool ScriptHost::stopped() const { return impl_->dead; }
 void ScriptHost::toggleDetails(Node* details) {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead) return;
     Entry entry(im);
     std::string empty;
@@ -5827,6 +5858,7 @@ void ScriptHost::toggleDetails(Node* details) {
 }
 void ScriptHost::exitFullscreen() {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead || !im.vm.isCallable(im.fullscreenHook)) return;
     Entry entry(im);
     Value arg = im.vm.strv("exit");
@@ -5850,6 +5882,7 @@ const std::string* ScriptHost::sheetEdit(const Node* owner, const std::string& s
 
 void ScriptHost::runScripts(const std::vector<ScriptSource>& scripts) {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     for (auto& s : scripts)
         if (s.node) im.startedScripts.insert(s.node);
     // First the scripts that run while the document is being parsed, in document order.
@@ -5908,6 +5941,7 @@ void ScriptHost::runScripts(const std::vector<ScriptSource>& scripts) {
 // The end of parsing (HTML 13.2.7): DOMContentLoaded now, then the window's load event once nothing delays it
 void ScriptHost::fireLoadEvents() {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     im.loadPending = im.loadDue = false;
     dispatch(im.docNode(), "DOMContentLoaded", true, false);
     im.windowLoadDue = true;
@@ -5921,6 +5955,7 @@ void ScriptHost::fireLoadEvents() {
 
 bool ScriptHost::dispatch(Node* target, const std::string& type, bool bubbles, bool cancelable) {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead) return true;
     Entry entry(im);
     try {
@@ -5933,6 +5968,7 @@ bool ScriptHost::dispatch(Node* target, const std::string& type, bool bubbles, b
 
 bool ScriptHost::pointerEvent(Node* target, const std::string& type, const PointerInfo& p) {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead || !target) return true;
     Entry entry(im);
     Vm& vm = im.vm;
@@ -5972,6 +6008,7 @@ bool ScriptHost::pointerEvent(Node* target, const std::string& type, const Point
 
 void ScriptHost::animationEvent(Node* target, const std::string& type, const std::string& name, double elapsed) {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead) return;
     Entry entry(im);
     try {
@@ -5987,6 +6024,7 @@ void ScriptHost::animationEvent(Node* target, const std::string& type, const std
 
 void ScriptHost::windowMessage(const std::string& data, const std::string& origin, int source) {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead || !im.framesHook.isObject()) return;
     Entry entry(im);
     try {
@@ -5999,10 +6037,12 @@ void ScriptHost::windowMessage(const std::string& data, const std::string& origi
 }
 std::string ScriptHost::origin() const {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     return utf16to8(im.vm.toStr16(im.vm.get(V(im.vm.global), "origin")));
 }
 bool ScriptHost::closeRequest() {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead || !im.overlayHooks.isObject()) return false;
     Entry entry(im);
     try {
@@ -6015,6 +6055,7 @@ bool ScriptHost::closeRequest() {
 }
 void ScriptHost::buttonActivated(Node* button) {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead || !im.overlayHooks.isObject()) return;
     Entry entry(im);
     try {
@@ -6027,6 +6068,7 @@ void ScriptHost::buttonActivated(Node* button) {
 }
 bool ScriptHost::submitEvent(Node* form, Node* submitter) {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead) return true;
     Entry entry(im);
     try {
@@ -6039,6 +6081,7 @@ bool ScriptHost::submitEvent(Node* form, Node* submitter) {
 
 int ScriptHost::beforeNavigate(const std::string& url, const std::string& type, bool userInitiated) {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead) return 0;
     if (im.skipNavigateEvent) {
         im.skipNavigateEvent = false;
@@ -6051,6 +6094,7 @@ int ScriptHost::beforeNavigate(const std::string& url, const std::string& type, 
 
 void ScriptHost::traversed(size_t index) {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead || index >= im.session.size() || index == im.sessionAt) return;
     Entry entry(im);
     std::string old = im.url;
@@ -6066,6 +6110,7 @@ void ScriptHost::traversed(size_t index) {
 
 void ScriptHost::fragmentNavigated(const std::string& url, bool push) {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead) return;
     Entry entry(im);
     std::string old = im.url;
@@ -6087,6 +6132,7 @@ bool ScriptHost::restoresScroll() const { return !impl_->manualScrollRestoration
 
 void ScriptHost::pump() {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead || im.depth) return;
     drainNet(im);
     deliverPorts(im);
@@ -6146,6 +6192,7 @@ void ScriptHost::pump() {
 
 bool ScriptHost::eval(const std::wstring& source, std::wstring& out) {
     Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
     Entry entry(im);
     im.vm.terminated = false;
     std::u16string result, error;

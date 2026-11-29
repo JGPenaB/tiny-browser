@@ -589,6 +589,10 @@ struct RealmFields {
     // once Temporal or Intl is built: the object its JavaScript filled in (prelude.cpp bundleNatives)
     Value temporalNatives, intlNatives;
     Value pristine;  // the built-ins as they were before any script ran (prelude.cpp snapshotIntrinsics)
+    void* hostData = nullptr;  // the embedder's context for this realm (the page whose window it is)
+    // The embedder's document for this realm is gone (a frame's window after its iframe went): its natives throw and
+    // its host objects show no properties of their own any more; its scripts' own functions still run
+    bool detached = false;
     struct PropWatch {  // one property of RegExp.prototype as the engine made it (regexp.cpp)
         PropKey key;
         uint64_t value;
@@ -634,7 +638,9 @@ public:
     template <class T>
     T* alloc() {
         void* mem = gc.allocate(sizeof(T));
-        return new (mem) T();
+        T* made = new (mem) T();
+        if constexpr (std::is_base_of_v<JSObject, T>) made->realm = currentRealm;  // (the embedder's objects find their realm by it)
+        return made;
     }
     JSString* str(std::u16string s);
     JSString* str(std::string_view ascii);
@@ -790,7 +796,11 @@ public:
     std::vector<Value> rejections;              // rejected promises nobody has handled yet
     std::vector<std::vector<Value>*> rootVecs;  // extra GC roots registered by natives
     std::vector<std::function<void(Gc&)>> rootTracers;  // embedder callbacks that mark what they keep alive
-    void* hostData = nullptr;                           // the embedder's context (the page a script belongs to)
+    // The realms that were running when another realm's function was entered, innermost last; kHostEntry where the
+    // embedder started a task. The last one is the incumbent realm (HTML 8.1.3.5): who called into this realm.
+    static constexpr uint16_t kHostEntry = 0xFFFF;
+    std::vector<uint16_t> realmCallers;
+    uint16_t incumbentRealm() const { return realmCallers.empty() || realmCallers.back() == kHostEntry ? currentRealm : realmCallers.back(); }
 
     // ---- well-known objects
     Atoms a;
@@ -877,10 +887,19 @@ void forgetWaiters(Vm& vm);          // typedarray.cpp: an engine that goes away
 struct RealmScope {
     Vm& vm;
     uint16_t from;
-    RealmScope(Vm& v, uint16_t realm) : vm(v), from(v.currentRealm) {
+    bool pushed = false;
+    RealmScope(Vm& v, uint16_t realm, bool hostEntry = false) : vm(v), from(v.currentRealm) {
+        if (hostEntry) {
+            vm.realmCallers.push_back(Vm::kHostEntry);
+            pushed = true;
+        } else if (realm != from) {
+            vm.realmCallers.push_back(from);
+            pushed = true;
+        }
         if (realm != from) vm.enterRealm(realm);
     }
     ~RealmScope() {
+        if (pushed) vm.realmCallers.pop_back();
         if (vm.currentRealm != from) vm.enterRealm(from);
     }
 };
