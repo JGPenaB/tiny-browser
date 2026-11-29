@@ -474,7 +474,8 @@ public:
     float fScroll = 0;
     int popup = -1;  // widget index of the open <select> list
     int popupScroll = 0;
-    bool hoverText = false, hoverClick = false;
+    bool hoverText = false;
+    std::string hoverCursor = "default";  // the page's cursor under the pointer (cursorAt)
     std::optional<PendingSave> pendSave;
     Page* paintPage = nullptr;
     Tab* paintTab = nullptr;  // the tab whose page is being painted, and its paint generation
@@ -586,7 +587,7 @@ public:
         devScroll = 0;
         focus = nullptr;
         popup = -1;
-        hoverText = hoverClick = false;
+        hoverText = false;
     }
 
     // ------------------------------------------------------------------ geometry
@@ -3364,6 +3365,35 @@ public:
         }
         return a < b;
     }
+    // The cursor at a point of the page (CSS UI 4, 6.1): the element's cursor keyword, the fallback of any url()
+    // images (which are not loaded); auto is text in a text field and over text outside other controls, else default
+    std::string cursorAt(Page& p, float dx, float dy, bool inTextField, bool inControl) {
+        Node* n = nodeAt(p, dx, dy);
+        while (n && (n->type != Node::T::Element || !n->style)) n = n->parent;
+        std::string kw = n ? *style_keyword(*n->style, "cursor") : "auto";
+        if (size_t comma = kw.rfind(','); comma != std::string::npos) kw = std::string(trim(std::string_view(kw).substr(comma + 1)));
+        if (kw != "auto") return kw;
+        if (inTextField) return "text";
+        for (const Node* a = n; a && !inControl; a = a->parent) inControl = a->is("button");  // (a button's label is no text to select)
+        if (inControl) return "default";
+        for (const DItem& d : p.lo.items)
+            if (d.k == DItem::K::Text && dx >= d.x && dx < d.x + d.w && dy >= d.y && dy < d.y + d.h) return "text";
+        return "default";
+    }
+    // Windows' cursor for a cursor keyword, null for none
+    static LPCWSTR systemCursor(const std::string& kw) {
+        static const std::pair<const char*, LPCWSTR> kCursors[] = {
+            {"none", nullptr}, {"pointer", IDC_HAND}, {"text", IDC_IBEAM}, {"vertical-text", IDC_IBEAM}, {"wait", IDC_WAIT},
+            {"progress", IDC_APPSTARTING}, {"help", IDC_HELP}, {"crosshair", IDC_CROSS}, {"cell", IDC_CROSS}, {"move", IDC_SIZEALL},
+            {"all-scroll", IDC_SIZEALL}, {"not-allowed", IDC_NO}, {"no-drop", IDC_NO}, {"e-resize", IDC_SIZEWE}, {"w-resize", IDC_SIZEWE},
+            {"ew-resize", IDC_SIZEWE}, {"col-resize", IDC_SIZEWE}, {"n-resize", IDC_SIZENS}, {"s-resize", IDC_SIZENS},
+            {"ns-resize", IDC_SIZENS}, {"row-resize", IDC_SIZENS}, {"ne-resize", IDC_SIZENESW}, {"sw-resize", IDC_SIZENESW},
+            {"nesw-resize", IDC_SIZENESW}, {"nw-resize", IDC_SIZENWSE}, {"se-resize", IDC_SIZENWSE}, {"nwse-resize", IDC_SIZENWSE},
+            {"grab", IDC_HAND}, {"grabbing", IDC_HAND}};  // (Windows has no grabbing hand: the pointing one stands in)
+        for (auto& [name, id] : kCursors)
+            if (kw == name) return id;
+        return IDC_ARROW;  // default, and the ones Windows has no cursor for (context-menu, alias, copy, zoom-in, zoom-out)
+    }
     // The text position at a point of the page: in the text there, or on the nearest line (CSSOM View's caret position)
     bool textAt(Page& p, float dx, float dy, const Node*& node, uint32_t& off) {
         const DItem* best = nullptr;
@@ -4662,13 +4692,14 @@ public:
             devHover = nullptr;
         }
         float dx, dy;
-        hoverText = hoverClick = false;
+        hoverText = false;
+        bool inControl = false;
         if (toDoc(x, y, dx, dy)) {
             int wi = widgetAt(dx, dy);
+            inControl = wi >= 0;
             if (wi >= 0) {
                 WidgetKind k = widget_kind(t->page->lo.widgets[wi].node);
                 hoverText = k == WidgetKind::Text || k == WidgetKind::Password || k == WidgetKind::TextArea;
-                hoverClick = !hoverText;
                 l = nullptr;
             }
         }
@@ -4680,6 +4711,8 @@ public:
             }
         }
         if (Page* p = t ? t->page.get() : nullptr; p && p->doc && p->script && toDoc(x, y, dx, dy)) pointerMoved(*t, *p, x, y, dx, dy);
+        hoverCursor = "default";
+        if (Page* p = t ? t->page.get() : nullptr; p && p->doc && toDoc(x, y, dx, dy)) hoverCursor = cursorAt(*p, dx, dy, hoverText, inControl);
         if (l != hoverLink || dh != devHover) {
             hoverLink = l;
             hoverHref = hrefOf(l);
@@ -5205,9 +5238,8 @@ public:
                     LPCWSTR c = IDC_ARROW;
                     bool inContent = contentRect().hit(x, y) && !(pendSave && infoRect().hit(x, y));
                     if (addrRect().hit(x, y)) c = IDC_IBEAM;
-                    else if (inContent && hoverText) c = IDC_IBEAM;
-                    else if (inContent && (hoverLink || hoverClick)) c = IDC_HAND;
-                    SetCursor(LoadCursor(nullptr, c));
+                    else if (inContent) c = systemCursor(hoverCursor);
+                    SetCursor(c ? LoadCursor(nullptr, c) : nullptr);
                     return TRUE;
                 }
                 break;
@@ -5333,10 +5365,11 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
             swscanf_s(arg.c_str(), L"%f,%f", &x, &y);
             if (op == L"down") app.onMouseDown(x, y, false, false);
             else app.onMouseUp(x, y);
-        } else if (op == L"move") {
+        } else if (op == L"move" || op == L"cursor") {  // cursor:x,y moves there and logs the cursor shown
             float x = 0, y = 0;
             swscanf_s(arg.c_str(), L"%f,%f", &x, &y);
             app.onMouseMove(x, y);
+            if (op == L"cursor") app.conAdd(0, L"CURSOR " + widen(app.hoverCursor));
         } else if (op == L"type") {
             for (wchar_t ch : arg) app.onChar(ch);
         } else if (op == L"key") {

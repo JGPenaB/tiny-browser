@@ -22,7 +22,8 @@ opened as pages; needs the generated test clip), `selection.html` (Selection API
 change on blur, `:user-invalid`), `selector-parsing.html` (invalid selectors, attribute case flags),
 `textselection.html` (the text control selection APIs), `hscroll.html` (scrolling across, element scroll methods,
 the client metrics), `validation.html` (what each property's grammar takes, in style sheets, `CSS.supports()` and
-script setters), `order.html` (flex and grid items by `order`), `pointer.html` and `details.html`.
+script setters), `order.html` (flex and grid items by `order`), `cursor.html` (the `cursor` property), `pointer.html` and
+`details.html`.
 
 Served by the test server (`python tests/server.py`, then `http://localhost:8765/pages/...`): `net.html`,
 `modules.html`, `late.html`, `history.html`, `svgimg.html`, `masks.html`, `navigation.html` (the Navigation API),
@@ -59,8 +60,12 @@ Some want scripted input with `--do`:
 | `focus.html` | `wait:200;click:60,144;type:ab;click:700,600;wait:100` |
 | `textselection.html` | `wait:300` |
 | `hscroll.html` | `wait:300;hwheel:100,250,120;hwheel:100,160,120;wait:400` |
+| `cursor.html` | `wait:200;cursor:70,147;cursor:190,147;cursor:290,147;cursor:430,147;cursor:70,207;cursor:150,207;cursor:270,207;cursor:400,207;cursor:520,207` |
 | `frames-input.html` | `wait:1500;click:150,234;type:abc;click:140,274;wheel:200,350,-120;wait:500` |
 | `video.html` | `wait:14000` |
+
+The `cursor` op moves the pointer and logs the cursor shown there; `cursor.html` must log `CURSOR` move, crosshair,
+wait, none, default, text, pointer, text and default, in that order.
 
 `--do` coordinates are in the window, so a page point is about 112 px lower with the default rows. In `layout.html`
 the wheel must log `WHEEL 100 of 100`, the first click `CLICK wheel 6`, the second click, which lands on a row that

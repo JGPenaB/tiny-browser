@@ -1822,7 +1822,7 @@ bool supports_declaration(std::string_view decl) {
         "text-shadow", "container", "container-type", "container-name", "grid-gap", "grid-row-gap", "grid-column-gap",
         "letter-spacing", "word-spacing", "text-indent", "text-overflow", "overflow-wrap", "word-wrap", "word-break",
         "object-fit", "object-position", "outline", "outline-color", "outline-offset", "outline-style", "outline-width",
-        "list-style-position", "order"};
+        "list-style-position", "order", "cursor"};
     bool isKnown = false;
     for (const char* k : known) isKnown = isKnown || prop == k;
     if (!isKnown) return false;

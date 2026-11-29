@@ -278,6 +278,8 @@ and the new pages pass in a reference browser too.
   `letter-spacing` takes a percentage of the font size.
 - **order** (Flexbox 5.4): flex items are laid out, and grid items auto-placed, in order-modified document order. It
   was kept for `getComputedStyle` but not used.
+- **cursor** (CSS UI 4, 6.1): the pointer takes the element's cursor (Windows' own shapes; a `url()` image's
+  fallback keyword), and `auto` is the text cursor over text and in text fields, the arrow elsewhere and on buttons.
 
 ## Known gaps
 

@@ -1,0 +1,45 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Cursor test</title>
+<style>
+body{font:14px sans-serif;margin:0}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.at{position:absolute;width:100px;height:30px;background:#eef}
+#move{left:20px;top:20px;cursor:move}
+#image{left:140px;top:20px;cursor:url(nothing.png) 4 4, crosshair}
+#wait{left:260px;top:20px;cursor:wait}#wait span{background:#fee}
+#none{left:380px;top:20px;cursor:none}
+#plain{left:20px;top:80px}
+#words{position:absolute;left:140px;top:80px;margin:0}
+#link{position:absolute;left:260px;top:80px}
+#field{position:absolute;left:380px;top:80px;width:90px}
+#button{position:absolute;left:500px;top:80px}
+#results{position:absolute;left:20px;top:140px}
+</style></head>
+<body>
+<div class="at" id="move"></div><div class="at" id="image"></div><div class="at" id="wait"><span id="inner">inner</span></div><div class="at" id="none"></div>
+<div class="at" id="plain"></div><p id="words">Some words</p><a id="link" href="#x">a link</a><input id="field"><button id="button">Press</button>
+<div id="results"></div>
+<script>
+// cursor (CSS UI 4, 6.1): its values, inherited. With the runner's input the cursor shown over each box is logged as
+// CURSOR lines (see docs/TESTING.md): move, crosshair (the image is a fallback's), wait, none, default, text, pointer,
+// text and default.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function cursor(id) { return getComputedStyle(document.getElementById(id)).cursor; }
+// (a button's is left out: the reference browser's own style sheet makes it default, where HTML's leaves it auto)
+t('computed: inherited, links a pointer', function () { return [cursor('move'), cursor('wait'), cursor('inner'), cursor('plain'), cursor('link')].join(); },
+  'move,wait,wait,auto,pointer');
+t('what it takes', function () {
+  return ['pointer', 'url(x.png), auto', 'url(x.png) 1 2, pointer', 'url(x.png)', 'hand', 'bogus', 'zoom-in', 'not-allowed'].map(function (v) { return CSS.supports('cursor', v) ? 1 : 0; }).join('');
+}, '11100011');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>
