@@ -159,6 +159,17 @@
   var heightOf = function (id) { return px($(id).getBoundingClientRect().height); };
   var topOf = function (id) { return px($(id).getBoundingClientRect().top); };
 
+  // ---- tables: border-spacing (CSS 2 17.6.1) and a table taller than its rows (17.5.3)
+  (function () {
+    var holder = document.createElement('div');
+    holder.innerHTML = '<div id="tblA" style="display:table;height:80px"><div style="display:table-cell;vertical-align:middle"><span id="tblMid" style="display:inline-block;height:20px;width:10px"></span></div></div>' +
+      '<table id="tblB" style="border-spacing:5px 3px"><tr><td id="tblC" style="padding:0">x</td></tr></table><table id="tblD" cellspacing="0"><tr><td id="tblE" style="padding:0">x</td></tr></table>';
+    document.body.appendChild(holder);
+    var a = $('tblA').getBoundingClientRect(), m = $('tblMid').getBoundingClientRect(), b = $('tblB').getBoundingClientRect(), c = $('tblC').getBoundingClientRect();
+    eq('a display: table has no border-spacing; its row takes its height, and middle centres the cell', [Math.abs(m.top - a.top + m.height / 2 - 40) < 3, px($('tblA').firstChild.getBoundingClientRect().height)].join(), 'true,80');
+    eq('border-spacing across and down, and cellspacing as its hint', [px(c.left - b.left), px(c.top - b.top), px($('tblE').getBoundingClientRect().left - $('tblD').getBoundingClientRect().left)].join(), '5,3,0');
+    holder.remove();
+  })();
   // ---- max-height and min-height
   eq('max-height holds a box with visible overflow', heightOf('capped'), 60);
   eq('what follows starts at the capped edge', px(topOf('afterCapped') - topOf('capped')), 160);

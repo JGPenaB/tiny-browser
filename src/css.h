@@ -223,6 +223,7 @@ struct Style {
     // CSS Text 3 (inherited): letter-spacing and word-spacing in px (normal is 0), text-indent, overflow-wrap
     // (1 break-word or anywhere: a word too long for its line may break anywhere), word-break (1 break-all)
     float letterSpacing = 0, wordSpacing = 0;
+    float borderSpacing[2] = {0, 0};  // a table's border-spacing (CSS 2 17.6.1), across and down; inherited
     Len textIndent{Len::Px, 0};
     uint8_t overflowWrap = 0;   // 0 normal, 1 break-word, 2 anywhere
     uint8_t wordBreak = 0;      // 0 normal, 1 break-all, 2 keep-all, 3 break-word

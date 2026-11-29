@@ -2822,7 +2822,7 @@ bool inherited_prop(std::string_view p) {
     return p == "color" || p == "fill" || p == "stroke" || istarts(p, "fill-") || istarts(p, "stroke-") || istarts(p, "font") || p == "line-height" || p == "text-align" || p == "white-space" ||
            istarts(p, "list-style") || p == "text-transform" || p == "visibility" || istarts(p, "text-decoration") ||
            p == "letter-spacing" || p == "word-spacing" || p == "text-indent" || p == "overflow-wrap" || p == "word-wrap" ||
-           p == "word-break";
+           p == "word-break" || p == "border-spacing";
 }
 
 void copy_prop(Style& d, const Style& s, std::string_view p) {
@@ -2860,6 +2860,7 @@ void copy_prop(Style& d, const Style& s, std::string_view p) {
     } else if (istarts(p, "list-style")) d.listStyle = s.listStyle;
     else if (p == "text-transform") d.textTransform = s.textTransform;
     else if (p == "letter-spacing") d.letterSpacing = s.letterSpacing;
+    else if (p == "border-spacing") std::copy(s.borderSpacing, s.borderSpacing + 2, d.borderSpacing);
     else if (p == "word-spacing") d.wordSpacing = s.wordSpacing;
     else if (p == "text-indent") d.textIndent = s.textIndent;
     else if (p == "overflow-wrap" || p == "word-wrap") d.overflowWrap = s.overflowWrap;
@@ -2968,6 +2969,7 @@ void inherit(Style& s, const Style& p) {
     s.textTransform = p.textTransform;
     s.letterSpacing = p.letterSpacing;
     s.wordSpacing = p.wordSpacing;
+    std::copy(p.borderSpacing, p.borderSpacing + 2, s.borderSpacing);
     s.textIndent = p.textIndent;
     s.overflowWrap = p.overflowWrap;
     s.wordBreak = p.wordBreak;
@@ -3982,6 +3984,23 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
             if (ls >= 0) s.listStyle = (uint8_t)ls;
             if (prop == "list-style" && (t == "inside" || t == "outside")) set_keyword(s, *kept_keyword("list-style-position"), &t);
         }
+    } else if (prop == "border-spacing") {  // one length for both directions, or across then down; no negatives
+        std::vector<std::string> parts;
+        for (size_t i = 0; i < lv.size();) {
+            while (i < lv.size() && isws(lv[i])) ++i;
+            size_t st = i;
+            while (i < lv.size() && !isws(lv[i])) ++i;
+            if (i > st) parts.push_back(lv.substr(st, i - st));
+        }
+        if (parts.empty() || parts.size() > 2) return;
+        float v[2];
+        for (size_t k = 0; k < parts.size(); ++k) {
+            Len len;
+            if (!parse_len(parts[k], fs, len, false) || len.u != Len::Px || len.v < 0) return;
+            v[k] = len.v;
+        }
+        s.borderSpacing[0] = v[0];
+        s.borderSpacing[1] = parts.size() == 2 ? v[1] : v[0];
     } else if (prop == "letter-spacing" || prop == "word-spacing") {
         Len len;
         float px = 0;
@@ -4476,6 +4495,11 @@ void hints(const Node* e, std::vector<Decl>& out) {
         }
     }
     if (auto a = e->attr("bgcolor")) add("background-color", *a);
+    if (n == "table")
+        if (auto a = e->attr("cellspacing")) {
+            int v = atoi(a->c_str());
+            if (v >= 0 && !a->empty() && isdigit_((*a)[0])) add("border-spacing", std::to_string(v) + "px");
+        }
     if (n == "font") {
         if (auto a = e->attr("color")) add("color", *a);
         if (auto a = e->attr("face")) add("font-family", *a);
@@ -5210,9 +5234,9 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     }
     // No compositor yet: fully transparent elements are simply not painted (unless an animation would reveal them).
     resolveAnimations(e, *s);
-    if (s->opacity0 && !s->animated && !s->animOpacity) s->hidden = true;
-    // an element whose opacity runs is painted with it (anim.h); an animated one that starts at 0 is shown as it will end
-    s->alpha = parent.alpha * (s->opacity0 || s->animOpacity ? 1.f : s->opacity);
+    if (s->opacity0 && !s->animOpacity) s->hidden = true;  // (an animation of something else leaves it unseen)
+    // an element whose opacity runs is painted with it (anim.h)
+    s->alpha = parent.alpha * (s->animOpacity ? 1.f : s->opacity);
     // display: contents (CSS Display 3, Appendix B): replaced elements and form controls, which have no children to
     // show in their place, compute to none; the root element is blockified
     if (s->display == Display::Contents) {

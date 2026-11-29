@@ -975,14 +975,16 @@ void intrinsic(Ctx& c, Box& b);
 
 struct Cols {
     int n = 0;
-    float spacing = 2;
+    float spacing = 0, spacingY = 0;  // border-spacing across and down; none when borders collapse (CSS 2 17.6)
     std::vector<float> mn, mx, fixed, pct;
 };
 
 Cols tableCols(Ctx& c, Box& t) {
     Cols cs;
-    if (t.node)
-        if (auto sp = t.node->attr("cellspacing")) cs.spacing = (float)std::max(0, atoi(sp->c_str()));
+    if (t.st && *style_keyword(*t.st, "border-collapse") != "collapse") {
+        cs.spacing = t.st->borderSpacing[0];
+        cs.spacingY = t.st->borderSpacing[1];
+    }
     for (auto& r : t.kids) {
         int n = 0;
         for (auto& cell : r->kids) n += cell->span;
@@ -1442,7 +1444,7 @@ void intrinsic(Ctx& c, Box& b) {
         }
         case BK::Table: {
             Cols cs = tableCols(c, b);
-            float sp = cs.spacing * (cs.n + 1);
+            float sp = cs.n ? cs.spacing * (cs.n + 1) : 0;
             // The max-content width (CSS Tables 3, 3.9): wide enough that each percentage column gets its percentage
             // of it while the other columns get their max-content widths
             float pctSum = 0, rest = 0, widest = 0;
@@ -2002,10 +2004,12 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
     return y - y0;
 }
 
-float layoutTable(Ctx& c, Box& t, float ix, float iy, float availW) {
+// A table's rows and cells (CSS 2 17.5). A table taller than its rows (minHeight) gives them the rest, in proportion
+// to their heights.
+float layoutTable(Ctx& c, Box& t, float ix, float iy, float availW, float minHeight) {
     Cols cs = tableCols(c, t);
     int n = cs.n;
-    float sp = cs.spacing;
+    float sp = cs.spacing, spY = cs.spacingY;
     if (n == 0) return 0;
     float avail = availW - sp * (n + 1);
     std::vector<float> w(n, 0);
@@ -2040,9 +2044,22 @@ float layoutTable(Ctx& c, Box& t, float ix, float iy, float availW) {
         for (int a : autos) w[a] = cs.mn[a];
     }
 
-    float y = iy + sp;
+    struct CI {
+        Box* cell;
+        Mark m0, m1;
+    };
+    struct RowDone {
+        Box* row;
+        Mark m0, m1;
+        size_t paint;
+        float y, h;
+        std::vector<CI> cells;
+    };
+    std::vector<RowDone> done;
+    float y = iy + spY;
     for (auto& rp : t.kids) {
         Box& r = *rp;
+        Mark rowStart = mark(c);
         size_t rowPaint = SIZE_MAX;
         if (r.st && !r.st->bg.transparent() && !r.st->hidden) {
             DItem d;
@@ -2052,10 +2069,6 @@ float layoutTable(Ctx& c, Box& t, float ix, float iy, float availW) {
         }
         float x = ix + sp, rowH = 0;
         int col = 0;
-        struct CI {
-            Box* cell;
-            Mark m0, m1;
-        };
         std::vector<CI> infos;
         for (auto& cp : r.kids) {
             Box& cell = *cp;
@@ -2089,7 +2102,31 @@ float layoutTable(Ctx& c, Box& t, float ix, float iy, float availW) {
             d.h = rowH;
         }
         if (r.node) setBox(c, r.node, ix, y, availW, rowH);
-        y += rowH + sp;
+        done.push_back({&r, rowStart, mark(c), rowPaint, y, rowH, std::move(infos)});
+        y += rowH + spY;
+    }
+    float extra = minHeight - (y - iy), total = 0;
+    for (auto& d : done) total += d.h;
+    if (extra > 0.5f && !done.empty()) {  // the rows grow, the ones below move down, and their cells align again
+        float moved = 0;
+        for (auto& d : done) {
+            float grow = total > 0 ? extra * d.h / total : extra / done.size();
+            shift(c, d.m0, d.m1, 0, moved);
+            float h = d.h + grow;
+            for (auto& ci : d.cells) {
+                Box& cell = *ci.cell;
+                uint8_t va = cell.st ? cell.st->vAlign : 2;
+                float dy = va == 3 ? grow : va == 2 ? grow / 2 : 0;
+                if (dy > 0) shift(c, ci.m0, ci.m1, 0, dy, cell.paintIdx, cell.node);
+                cell.y += moved;
+                setHeight(c, cell, h);
+                if (cell.node) cell.node->by += moved;
+            }
+            if (d.paint != SIZE_MAX) c.out.items[d.paint].h = h;
+            if (d.row->node) setBox(c, d.row->node, ix, d.y + moved, availW, h);
+            moved += grow;
+        }
+        y += moved;
     }
     return y - iy;
 }
@@ -2941,7 +2978,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         case BK::Anon: contentH = layoutInline(c, b, ix, iy, contentW); break;  // lineBlockH was set by the parent
         case BK::Table:
             c.lineBlockH = -1;  // (percentage heights in tables: not resolved)
-            contentH = layoutTable(c, b, ix, iy, contentW);
+            contentH = layoutTable(c, b, ix, iy, contentW, defH >= 0 ? bounded(defH) : minH);
             break;
         case BK::Flex:
             c.lineBlockH = defH >= 0 ? bounded(defH) : -1;
