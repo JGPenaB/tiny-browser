@@ -284,6 +284,10 @@ and the new pages pass in a reference browser too.
   selection, and `getSelection().toString()` leaves it out.
 - **Media state pseudo-classes** (Selectors 4, 11; HTML 4.16.3): `:playing`, `:paused`, `:seeking`, `:buffering`,
   `:stalled` and `:muted` (`:volume-locked` never matches); `seeking` is true from a seek's start until `seeked`.
+- **The resize steps and the visual viewport** (CSSOM View 13.1, 7.1): `resize` at the window when the viewport
+  changes size (it was never fired), then at `window.visualViewport`. The root's metrics are the viewport's and the
+  body is measured like any element (it reported the viewport's size); `offsetLeft` of the body is 0. Event handler
+  attributes of interfaces made in script run in their place among the listeners (HTML 8.1.8.1).
 
 ## Known gaps
 
@@ -304,7 +308,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.
 - **APIs not there yet.** Ed25519, X25519 and AES-KW in `crypto.subtle` (not in Windows' CNG), CSS animations as
   `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
-  `createImageBitmap`, `FontFace`, `CSS.registerProperty` and `@property`, `visualViewport`, XPath
+  `createImageBitmap`, `FontFace`, `CSS.registerProperty` and `@property`, XPath
   `document.evaluate`, `ElementInternals`, the Reporting API, `URLPattern`.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child, `@scope`, subgrid, SVG filters
   through `filter: url()` (a reference to a `<filter>` element is passed over), writing modes other than horizontal

@@ -176,6 +176,8 @@ public:
     // The user pressed Esc: the close request (HTML 6.8.2) of the topmost modal dialog or popover. False when there
     // is none to close.
     bool closeRequest();
+    // The resize steps (CSSOM View, 13.1): resize at the window, then at the visual viewport
+    void resizeSteps();
     // A button was activated by the user: its popovertarget and its type's behavior, which a reset button has
     void buttonActivated(Node* button);
     // Runs timers that are due. The shell calls this when a wake() delay has passed.

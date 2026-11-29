@@ -1,0 +1,49 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Viewport test</title>
+<style>.ok{color:#080}.bad{color:#c00;font-weight:bold}#box{height:40px;margin:5px;border:3px solid;padding:2px}</style></head>
+<body>
+<div id="box"></div>
+<div id="results"></div>
+<script>
+// The visual viewport (CSSOM View 7.1), the root's and the body's metrics (7), and the resize steps (13.1). With the
+// runner's input the window is made smaller, which fires resize at the window and then at the visual viewport. A
+// reference browser passes the other checks; it fires resize events only in a window that is shown.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var vv = visualViewport, root = document.documentElement, body = document.body;
+t('one VisualViewport, an EventTarget that scripts cannot make', function () {
+  var made; try { new VisualViewport(); made = 'made'; } catch (e) { made = e.name; }
+  return [vv === window.visualViewport, vv instanceof VisualViewport, vv instanceof EventTarget, Object.prototype.toString.call(vv), made].join();
+}, 'true,true,true,[object VisualViewport],TypeError');
+t('its members', function () { return Object.getOwnPropertyNames(VisualViewport.prototype).sort().join(); },
+  'constructor,height,offsetLeft,offsetTop,onresize,onscroll,onscrollend,pageLeft,pageTop,scale,width');
+t('the layout viewport, unzoomed', function () {
+  return [vv.offsetLeft, vv.offsetTop, vv.scale, vv.width === root.clientWidth, vv.height === root.clientHeight, vv.pageTop === scrollY, vv.pageLeft === scrollX].join();
+}, '0,0,1,true,true,true,true');
+t('event handler attributes', function () { vv.onresize = 5; var a = vv.onresize; var f = function () {}; vv.onresize = f; var b = vv.onresize === f; vv.onresize = null; return [String(a), b].join(); }, 'null,true');
+t('the body is an element like the others (no quirks)', function () {
+  var b = body.getBoundingClientRect();
+  return [body.offsetWidth === Math.round(b.width), body.clientHeight === Math.round(b.height), body.offsetLeft, body.offsetTop, root.clientWidth >= body.offsetWidth + 16].join();
+}, 'true,true,0,0,true');
+t('a block\'s metrics', function () { var x = document.getElementById('box'); return [x.offsetHeight, x.clientHeight, x.scrollHeight, x.clientTop, x.offsetWidth - x.clientWidth].join(); }, '50,44,44,3,6');
+var log = [];
+addEventListener('resize', function (e) { log.push('window:' + e.bubbles + ':' + (innerWidth < 1100)); });
+vv.addEventListener('resize', function (e) { log.push('visual:' + (e.target === vv)); });
+vv.onresize = function () { log.push('handler'); };
+var waited = 0;
+(function check() {
+  if (!log.length && ++waited < 100) { setTimeout(check, 50); return; }
+  t('a smaller window: resize at the window, then at the visual viewport', function () { return log.join(' '); }, 'window:false:true visual:true handler');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+})();
+</script></body></html>

@@ -69,9 +69,10 @@ class EventTarget {
 function invokeListeners(target, e, phase) {
   e.currentTarget = target;
   e.eventPhase = phase;
-  var h = phase === 1 ? null : target['on' + e.type];
-  if (typeof h === 'function') { try { if (h.call(target, e) === false) e.preventDefault(); } catch (err) { listenerThrew.add(e); reportException(err); } }
   var map = listenerLists.get(target), list = map && map.get(e.type);
+  // (a handler that eventHandler() made is among the listeners, in its place; one kept as a plain property comes first)
+  var h = phase === 1 || (list && list.some(function (l) { return l.handler; })) ? null : target['on' + e.type];
+  if (typeof h === 'function') { try { if (h.call(target, e) === false) e.preventDefault(); } catch (err) { listenerThrew.add(e); reportException(err); } }
   if (list)
     for (var l of list.slice()) {
       if (l.removed || immediatelyStopped.has(e) || (phase === 1 && !l.capture) || (phase === 3 && l.capture)) continue;
@@ -87,6 +88,34 @@ function invokeListeners(target, e, phase) {
     }
 }
 function reportException(err) { if (typeof G.reportError === 'function') G.reportError(err); else console.error(err); }
+// An event handler IDL attribute (HTML 8.1.8.1) of an interface made here: its listener joins the target's list when
+// the handler is first set and leaves it when the handler is null, so it runs in that place among the listeners
+var handlerValues = new WeakMap();
+function eventHandler(proto, name) {
+  var type = name.slice(2);
+  Object.defineProperty(proto, name, {
+    get: function () { var v = handlerValues.get(this); return (v && v[name]) || null; },
+    set: function (f) {
+      var v = handlerValues.get(this);
+      if (!v) handlerValues.set(this, v = {});
+      f = (typeof f === 'function' || (typeof f === 'object' && f !== null)) ? f : null;  // (WebIDL: a non-object is null)
+      var had = !!v[name];
+      v[name] = f;
+      var map = listenerLists.get(this);
+      if (!map) listenerLists.set(this, map = new Map());
+      if (!map.has(type)) map.set(type, []);
+      var list = map.get(type);
+      if (f && !had)
+        list.push({ capture: false, once: false, passive: false, removed: false, handler: true,
+                    callback: function (e) { var h = v[name]; if (typeof h === 'function' && h.call(this, e) === false) e.preventDefault(); } });
+      if (!f && had)
+        for (var i = 0; i < list.length; i++) if (list[i].handler) { list[i].removed = true; list.splice(i, 1); break; }
+    },
+    enumerable: true, configurable: true
+  });
+}
+)JS"
+R"JS(
 // Nodes and the window inherit EventTarget's operations (DOM 2.7) like every other target, but the engine keeps
 // their listeners, since it fires their events: the operations hand those targets over to it.
 // Window.prototype, above the window's named properties (WindowProperties, HTML 7.2.2.3), above EventTarget.prototype
@@ -4307,6 +4336,32 @@ G.postMessage = function postMessage(message, targetOrigin, transfer) {
   }, 0);
 };
 
+)JS"
+R"JS(
+// ---- the visual viewport (CSSOM View, 7.1). With no pinch zoom it is the layout viewport, at no offset and scale 1:
+// it gets a resize event after the window's (the resize steps) and never scrolls apart from the page
+var vvKey = {};
+class VisualViewport extends EventTarget {
+  constructor(key) { if (key !== vvKey) throw new TypeError('Illegal constructor'); super(); }
+  get offsetLeft() { return 0; }
+  get offsetTop() { return 0; }
+  get pageLeft() { return G.scrollX; }
+  get pageTop() { return G.scrollY; }
+  get width() { return document.documentElement ? document.documentElement.clientWidth : G.innerWidth; }
+  get height() { return document.documentElement ? document.documentElement.clientHeight : G.innerHeight; }
+  get scale() { return 1; }
+}
+['onresize', 'onscroll', 'onscrollend'].forEach(function (name) { eventHandler(VisualViewport.prototype, name); });
+Object.defineProperty(VisualViewport.prototype, Symbol.toStringTag, { value: 'VisualViewport', configurable: true });
+G.VisualViewport = VisualViewport;
+var theVisualViewport = new VisualViewport(vvKey);
+Object.defineProperty(G, 'visualViewport', {  // ([Replaceable]: an assignment puts a property of the window's own in its place)
+  get: function () { return theVisualViewport; },
+  set: function (v) { Object.defineProperty(G, 'visualViewport', { value: v, writable: true, enumerable: true, configurable: true }); },
+  enumerable: true, configurable: true
+});
+)JS"
+R"JS(
 // ---- BroadcastChannel (HTML 9.5): every other channel of the same name in this document
 var channelsByName = new Map(), channelState = new WeakMap();
 class BroadcastChannel extends EventTarget {

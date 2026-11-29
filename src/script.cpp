@@ -2288,13 +2288,22 @@ JSFN(metric) {  // data: 0 width, 1 height, 2 left, 3 top (offset*), 5 scrollHei
     Node* n = thisElem(ci);
     int w = ci.callee->data.asInt();
     Box b = boxOf(im, n);
-    if (w >= 6 && n != im.doc.html && n != im.doc.body) {
-        // CSSOM View 7: the padding box (no box, or an inline one: 0), the border widths, and the scrolling area: the
-        // padding box and what overflows it
+    // CSSOM View 7: the root (the body in quirks mode) reports the viewport for clientWidth and clientHeight, and its
+    // scrolling area for scrollWidth and scrollHeight; the page scrolls down only
+    if ((w == 5 || w == 6 || w == 7 || w == 8) && n == (im.doc.quirks ? im.doc.body : im.doc.html)) {
+        float vw, vh, sy;
+        im.client.viewport(vw, vh, sy);
+        if (w == 5) return Value::num(std::round(std::max({vh, im.client.pageHeight(), b.h})));
+        return Value::num(std::round(w == 8 ? vh : vw));
+    }
+    if (w >= 5) {
+        // the padding box (no box, or an inline one: 0), the border widths, and the scrolling area: the padding box
+        // and what overflows it
         const Style* s = n->style.get();
         if (!n->hasBox || !s || (s->display == Display::Inline && !replaced_like(n))) return Value::i32(0);
         float padW = std::max(0.f, b.w - s->border[1] - s->border[3]), padH = std::max(0.f, b.h - s->border[0] - s->border[2]);
         switch (w) {
+            case 5: return Value::num(std::round(padH + n->scrollRange));
             case 6: return Value::num(std::round(padW + n->scrollRangeX));
             case 7: return Value::num(std::round(padW));
             case 8: return Value::num(std::round(padH));
@@ -2302,22 +2311,7 @@ JSFN(metric) {  // data: 0 width, 1 height, 2 left, 3 top (offset*), 5 scrollHei
             default: return Value::num(std::round(s->border[0]));
         }
     }
-    if (w == 9 || w == 10) return Value::i32(0);
-    if (w == 6) w = 0;
-    if (w == 7) w = 0;
-    if (w == 8) w = 1;
-    if (w == 5 && n == im.doc.html) {  // the root's scrolling area is the viewport's: the page, or the viewport if taller
-        float vw, vh, sy;
-        im.client.viewport(vw, vh, sy);
-        return Value::num(std::round(std::max({vh, im.client.pageHeight(), b.h})));
-    }
-    if (w == 5) return Value::num(std::round(b.h + n->scrollRange));
-    if ((n->name == "html" || n->name == "body") && w <= 1) {
-        float vw, vh, sy;
-        im.client.viewport(vw, vh, sy);
-        if (w == 0) return Value::num(std::round(vw));
-        if (ci.callee->data2.asInt() == 1) return Value::num(std::round(vh));  // clientHeight of the root is the viewport
-    }
+    if ((w == 2 || w == 3) && n == im.doc.body) return Value::i32(0);  // (offsetLeft and offsetTop of the body)
     return Value::num(std::round(w == 0 ? b.w : w == 1 ? b.h : w == 2 ? b.x : b.y));
 }
 // __scrollTop(element[, offset]) (CSSOM View, scrollTop): how far the element is scrolled down. With an offset it
@@ -5454,13 +5448,13 @@ void ScriptHost::Impl::setup() {
     method(elementProto, "getClientRects", getClientRects, 0);
     struct {
         const char* name;
-        int which, root;
-    } metrics[] = {{"offsetWidth", 0, 0}, {"offsetHeight", 1, 0}, {"offsetLeft", 2, 0}, {"offsetTop", 3, 0}, {"clientWidth", 7, 0},
-                   {"clientHeight", 8, 1}, {"scrollWidth", 6, 0}, {"scrollHeight", 5, 0}, {"clientLeft", 9, 0}, {"clientTop", 10, 0}};
+        int which;
+    } metrics[] = {{"offsetWidth", 0}, {"offsetHeight", 1}, {"offsetLeft", 2}, {"offsetTop", 3}, {"clientWidth", 7},
+                   {"clientHeight", 8}, {"scrollWidth", 6}, {"scrollHeight", 5}, {"clientLeft", 9}, {"clientTop", 10}};
     // CSSOM View: the client and scroll metrics are Element's, the offset ones HTMLElement's
     htmlProto = vm.newObject(elementProto);
     for (auto& m : metrics)
-        getter(std::string(m.name).rfind("offset", 0) == 0 ? htmlProto : elementProto, m.name, metric, nullptr, m.which, m.root);
+        getter(std::string(m.name).rfind("offset", 0) == 0 ? htmlProto : elementProto, m.name, metric, nullptr, m.which);
     getter(htmlProto, "offsetParent", offsetParent);
     method(elementProto, "scrollIntoView", scrollIntoView, 0);
     auto tokenList = [&](JSObject* proto, const char* prop, const char* attr, int supported) {
@@ -6448,6 +6442,21 @@ std::string ScriptHost::origin() const {
     Impl& im = *impl_;
     RealmScope realmScope(im.vm, im.realm, true);
     return utf16to8(im.vm.toStr16(im.vm.get(V(im.vm.global), "origin")));
+}
+void ScriptHost::resizeSteps() {
+    Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
+    if (im.dead) return;
+    dispatch(nullptr, "resize", false, false);
+    Entry entry(im);
+    try {
+        Value vv = im.vm.get(V(im.vm.global), "visualViewport");
+        Value fire = vv.isObject() ? im.vm.get(vv, "dispatchEvent") : Value::undef();
+        Value ev = im.makeEvent("resize", false, false);
+        if (im.vm.isCallable(fire)) im.vm.call(fire, vv, &ev, 1);
+    } catch (JSThrow&) {
+        im.reportError();
+    }
 }
 bool ScriptHost::closeRequest() {
     Impl& im = *impl_;

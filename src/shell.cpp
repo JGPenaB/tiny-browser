@@ -350,6 +350,7 @@ struct Tab {
     uint64_t gen = 0;
     float scroll = 0;
     float scrollSeen = 0;    // the scroll offset the page's scripts have been told about
+    float viewSeenW = 0, viewSeenH = 0;  // the viewport size they have been told about
     std::string refreshUrl;  // pending <meta http-equiv=refresh>
     float refreshDelay = 0;
     uint64_t refreshGen = 0;
@@ -980,6 +981,7 @@ public:
         t.page = std::move(p);
         t.loading = false;
         t.scroll = t.scrollSeen = 0;
+        t.viewSeenW = viewW(t), t.viewSeenH = viewH(t);  // (the size the document is loaded at)
         t.scriptDue = -1;
         t.submitForm = t.submitBy = nullptr;
         if (hwnd) KillTimer(hwnd, kScriptTimerBase + t.id);
@@ -1661,6 +1663,16 @@ public:
         double due = now_ms() + std::max(0.0, delayMs);
         t.scriptDue = t.scriptDue < 0 ? due : std::min(t.scriptDue, due);
         if (hwnd) SetTimer(hwnd, kScriptTimerBase + t.id, (UINT)std::max(1.0, t.scriptDue - now_ms()), nullptr);
+    }
+    // The resize steps (CSSOM View, 13.1): the viewport has another size than the page's scripts last saw, so the
+    // window gets a resize event, then the visual viewport
+    void noticeResize(Tab& t) {
+        if (!t.page || !t.page->script) return;
+        float w = viewW(t), h = viewH(t);
+        if (w == t.viewSeenW && h == t.viewSeenH) return;
+        t.viewSeenW = w, t.viewSeenH = h;
+        t.page->script->resizeSteps();
+        afterScript(t);
     }
     // The page was scrolled since its scripts were last told: the document gets a scroll event, which bubbles to the
     // window (CSSOM View, scrolling events), and fixed boxes are laid out again where the viewport is now. Called
@@ -4121,7 +4133,7 @@ public:
 
     void paint() {
         if (W < 1 || H < 1) return;
-        if (Tab* t = cur()) noticeScroll(*t);
+        if (Tab* t = cur()) noticeResize(*t), noticeScroll(*t);  // (update the rendering: resize, then scroll)
         double t0 = now_ms();
         ID2D1DeviceContext* dc = gpu.begin();
         if (!dc) return;
@@ -5390,6 +5402,10 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
             else if (arg == L"dismiss") app.answerSave(false);
         } else if (op == L"scroll") {
             app.scrollBy((float)_wtof(arg.c_str()));
+        } else if (op == L"size") {  // size:w,h, the window's new size, as when the user resizes it
+            float w = 0, h = 0;
+            swscanf_s(arg.c_str(), L"%f,%f", &w, &h);
+            if (w >= 200 && h >= 200) app.W = w, app.H = h;
         } else if (op == L"hwheel") {  // hwheel:x,y,delta, a horizontal wheel: 120 is one notch to the right
             float x = 0, y = 0;
             int delta = 0;
@@ -5418,6 +5434,7 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
         }
         followRefresh();
         if (Tab* c = app.cur()) {
+            app.noticeResize(*c);
             app.noticeScroll(*c);
             app.pumpScripts(*c, 800);
         }
