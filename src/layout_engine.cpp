@@ -1407,9 +1407,22 @@ void intrinsic(Ctx& c, Box& b) {
         case BK::Table: {
             Cols cs = tableCols(c, b);
             float sp = cs.spacing * (cs.n + 1);
+            // The max-content width (CSS Tables 3, 3.9): wide enough that each percentage column gets its percentage
+            // of it while the other columns get their max-content widths
+            float pctSum = 0, rest = 0, widest = 0;
             for (int i = 0; i < cs.n; ++i) {
                 mn += cs.mn[i];
-                mx += std::max(cs.mx[i], cs.fixed[i]);
+                float colMax = std::max(cs.mx[i], cs.fixed[i]);
+                mx += colMax;
+                if (cs.pct[i] > 0) {
+                    pctSum += cs.pct[i];
+                    widest = std::max(widest, colMax * 100.f / cs.pct[i]);
+                } else
+                    rest += colMax;
+            }
+            if (pctSum > 0) {
+                if (pctSum < 100) widest = std::max(widest, rest * 100.f / (100.f - pctSum));
+                mx = std::max(mx, widest);
             }
             mn += sp;
             mx += sp;
