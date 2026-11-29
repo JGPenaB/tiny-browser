@@ -25,4 +25,29 @@ Node* form_owner(Node* n);
 bool closed_details(const Node* n);
 void finalize_document(Document& d);
 
+// ---- form controls (HTML 4.10): their state lives on the element (Node::control)
+std::vector<Node*> select_options(const Node* select);  // a select's list of options (4.10.7), in tree order
+std::string option_text(const Node* option);            // its text: stripped and collapsed, scripts left out
+std::string option_value(const Node* option);           // its value attribute, else its text
+// The value mode of an input (4.10.5.1): 'v' value, 'd' default, 'o' default/on, 'f' filename
+char input_value_mode(const Node* input);
+std::string input_type(const Node* input);  // its type attribute as a keyword: "text" when it is missing or unknown
+// The value: an input's (sanitized, 4.10.5.1), a textarea's raw value, a select's first selected option's, an option's
+std::wstring control_value(const Node* n);
+// Sets the value as a script or the user does: the dirty value flag is set (a select selects the first option with it)
+void set_control_value(Node* n, const std::wstring& value);
+std::wstring& edited_value(Node* n);  // the value the user is typing into (its dirty value flag set)
+bool control_checked(const Node* input);
+void set_control_checked(Node* input, bool on);  // the dirty checkedness flag is set
+// An option's selectedness. In a select that shows one option and allows one, exactly one option is selected when
+// there is one that can be (the selectedness setting algorithm, 4.10.7).
+bool option_selected(const Node* option);
+void set_option_selected(Node* option, bool on);  // the others of a single select are no longer selected
+int selected_index(const Node* select);  // the first selected option's index, or -1
+void set_selected_index(Node* select, int index);
+// Checking a radio button unchecks the others of its group (4.10.5.1.18): the radio buttons of the same tree, form
+// owner and name
+void uncheck_radio_group(Node* radio);
+void reset_control(Node* n);  // the reset algorithm (4.10.22): what the content attributes say again
+
 }  // namespace tb

@@ -6,6 +6,14 @@ namespace tb {
 struct Style;
 
 // DOM node. Elements, text and comments share one struct to keep the tree compact.
+// A form control's state (HTML 4.10.17, 4.10.18.1): its value and the dirty value flag, its checkedness and the
+// dirty checkedness flag, an option's selectedness and its dirtiness. Until a flag is set, the content attributes
+// stand for what it covers. The value is UTF-16, as the window edits and draws it.
+struct ControlState {
+    std::wstring value;
+    bool dirtyValue = false, checked = false, dirtyChecked = false, selected = false, dirtySelected = false;
+};
+
 struct Node {
     enum class T : uint8_t { Document, Element, Text, Comment };
     T type = T::Element;
@@ -28,6 +36,7 @@ struct Node {
     // "::before" and "::after" holding the generated text. They are not part of the DOM; FlatKids lists them first and last.
     std::unique_ptr<Node> before, after;
     std::unique_ptr<Node> marker;  // an inside list marker, "::marker" (CSS Lists 3, 3.1), listed before ::before
+    std::unique_ptr<ControlState> control;  // an input, textarea or option the user or a script changed (html.cpp)
     uint32_t elemIndex = 0, elemCount = 1;
     // Border box from the last layout (document coordinates), used by devtools.
     float bx = 0, by = 0, bw = 0, bh = 0;

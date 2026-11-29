@@ -38,10 +38,8 @@ public:
         virtual bool svgBBox(const Node* n, float out[4]) { return false; }
         virtual void scrollTo(float y) = 0;
         virtual void elementScrolled() = 0;     // an element's scroll offset changed: lay out again
-        virtual std::wstring formValue(Node* n) = 0;
-        virtual void setFormValue(Node* n, const std::wstring& v) = 0;
-        virtual bool formChecked(Node* n) = 0;
-        virtual void setFormChecked(Node* n, bool on) = 0;
+        // A script changed a control's value, checkedness or selectedness (which live on the node): draw it again
+        virtual void controlChanged(Node* n) = 0;
         virtual void focusNode(Node* n) = 0;
         virtual Node* focusedNode() = 0;
         virtual void imageSourceChanged(Node* img) = 0;  // a script gave an <img> another source: fetch it, then fire load or error

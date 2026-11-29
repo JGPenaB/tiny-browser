@@ -164,7 +164,42 @@ enum CollKind : int32_t {
     CK_SelectedOptions, CK_Labels, CK_WindowNamed, CK_DocumentNamed
 };
 const HostHooks* nodeHooks(const Node* n);  // the named access of documents and forms (below)
+// How an IDL attribute reflects a content attribute (HTML 2.6.1)
+enum ReflKind : int32_t {
+    RK_String, RK_Bool, RK_URL, RK_Long,
+    RK_Unsigned,        // unsigned long; a value past 2147483647 is the default
+    RK_Positive,        // unsigned long limited to only positive numbers (with fallback): 0 is the default, setting 0 throws
+    RK_NonNegative,     // long limited to only non-negative numbers: setting a negative one throws
+    RK_Clamped,         // unsigned long clamped to [lo, hi]
+    RK_Enum,            // limited to only known values: a keyword, the missing value default or the invalid value default
+    RK_NullableEnum,    // the same, null when it is missing (crossOrigin)
+    RK_Double,
+    RK_URLOrDocument,   // a URL, the document's own when it is missing or empty (form.action, formAction)
+    RK_TabIndex,        // a long, 0 for the elements focusable by default and -1 for the rest (HTML 6.6.3)
+};
+struct ReflSpec {
+    std::string attr;
+    int kind = RK_String;
+    double def = 0, lo = 0, hi = 0;
+    std::vector<std::string> keywords;  // RK_Enum: the canonical keywords
+    std::string missing, invalid;       // RK_Enum: the defaults
+};
 }
+namespace {
+// An HTML element name that is neither one HTML defines nor a valid custom element name: an HTMLUnknownElement
+// (HTML 3.2.2). The names with an interface of their own are in tagProtos, before this is asked.
+bool unknownElement(const std::string& name) {
+    static const std::unordered_set<std::string> plain{
+        "abbr", "address", "article", "aside", "b", "bdi", "bdo", "cite", "code", "dd", "dfn", "dt", "em", "figcaption", "figure",
+        "footer", "header", "hgroup", "i", "kbd", "main", "mark", "nav", "noscript", "rp", "rt", "ruby", "s", "samp", "search",
+        "section", "small", "strong", "sub", "summary", "sup", "u", "var", "wbr",
+        // obsolete, but still HTMLElements (HTML 16.2)
+        "acronym", "basefont", "big", "center", "nobr", "noembed", "noframes", "plaintext", "rb", "rtc", "strike", "tt"};
+    if (plain.count(name)) return false;
+    bool custom = !name.empty() && name[0] >= 'a' && name[0] <= 'z' && name.find('-') != std::string::npos;
+    return !custom;
+}
+}  // namespace
 struct ScriptHost::Impl {
     Document& doc;
     std::string url;
@@ -187,7 +222,8 @@ struct ScriptHost::Impl {
     JSObject *nodeProto = nullptr, *elementProto = nullptr, *htmlProto = nullptr, *documentProto = nullptr, *charDataProto = nullptr,
              *textProto = nullptr, *commentProto = nullptr, *eventProto = nullptr, *classListProto = nullptr, *styleProto = nullptr,
              *computedProto = nullptr, *nodeListProto = nullptr, *storageProto = nullptr, *collectionProto = nullptr,
-             *radioListProto = nullptr, *formControlsProto = nullptr;
+             *radioListProto = nullptr, *formControlsProto = nullptr, *unknownProto = nullptr;
+    std::vector<ReflSpec> reflSpecs;  // what each reflecting accessor reflects (its index in data2)
     Value currentScript = Value::null();
     uint64_t taskStart = 0;  // when the outermost Entry began
     // The session history entries that belong to this document (HTML 7.4.1), each with its URL and its classic
@@ -317,7 +353,12 @@ struct ScriptHost::Impl {
         h->hooks = nodeHooks(n);
         if (n->type == Node::T::Element) {
             auto tp = tagProtos.find(n->ns == 1 ? std::string("svg") : n->name);  // SVG elements are SVGElements, MathML ones Elements
-            h->proto = n->ns == 2 ? elementProto : tp != tagProtos.end() ? tp->second : n->isShadowRoot() ? shadowProto : isFragment(n) ? fragmentProto : htmlProto;
+            h->proto = n->ns == 2                ? elementProto
+                       : tp != tagProtos.end()      ? tp->second
+                       : n->isShadowRoot()          ? shadowProto
+                       : isFragment(n)              ? fragmentProto
+                       : n->ns == 0 && unknownElement(n->name) ? unknownProto
+                                                    : htmlProto;
         } else
             h->proto = n->type == Node::T::Document ? documentProto : n->type == Node::T::Comment ? commentProto : textProto;
         wrappers[n] = h;
@@ -883,6 +924,9 @@ struct ScriptHost::Impl {
         n->id = src->id;
         n->attrs = src->attrs;
         n->classes = src->classes;
+        n->ns = src->ns;
+        // the cloning steps of inputs and textareas (HTML 4.10.5, 4.10.11): their value, checkedness and flags
+        if (src->control && (src->is("input") || src->is("textarea"))) n->control = std::make_unique<ControlState>(*src->control);
         Node* raw = adopt(std::move(n));
         if (ceHook.isObject() && maybeCustom(raw)) enqueueReaction({raw, 3});
         if (src->content) raw->content = deep ? take(clone(src->content.get(), true)) : fragment();
@@ -1843,25 +1887,138 @@ JSFN(attributesGet) {
     return V(a);
 }
 // Properties that mirror an attribute. data: attribute name, data2: 0 text, 1 boolean, 2 URL, 3 number.
-JSFN(reflectGet) {
+[[noreturn]] void throwDom(Impl& im, const char* name, const char* message);  // (below)
+// The rules for parsing integers (HTML 2.3.4.1); false when there is no number
+bool htmlInteger(const std::string& s, double& out) {
+    size_t i = 0;
+    while (i < s.size() && isws(s[i])) ++i;
+    double sign = 1;
+    if (i < s.size() && (s[i] == '-' || s[i] == '+')) sign = s[i++] == '-' ? -1 : 1;
+    if (i >= s.size() || s[i] < '0' || s[i] > '9') return false;
+    double v = 0;
+    while (i < s.size() && s[i] >= '0' && s[i] <= '9') v = v * 10 + (s[i++] - '0');
+    out = sign * v;
+    return true;
+}
+// The rules for parsing floating-point number values (HTML 2.3.4.3); false when there is none, or it is not finite
+bool htmlDouble(const std::string& s, double& out) {
+    size_t i = 0;
+    while (i < s.size() && isws(s[i])) ++i;
+    size_t start = i;
+    if (i < s.size() && (s[i] == '-' || s[i] == '+')) ++i;
+    bool digits = false;
+    while (i < s.size() && s[i] >= '0' && s[i] <= '9') ++i, digits = true;
+    if (i + 1 < s.size() && s[i] == '.' && s[i + 1] >= '0' && s[i + 1] <= '9') {
+        ++i;
+        while (i < s.size() && s[i] >= '0' && s[i] <= '9') ++i;
+        digits = true;
+    }
+    if (!digits) return false;
+    size_t end = i;
+    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+        size_t j = i + 1;
+        if (j < s.size() && (s[j] == '-' || s[j] == '+')) ++j;
+        if (j < s.size() && s[j] >= '0' && s[j] <= '9') {
+            while (j < s.size() && s[j] >= '0' && s[j] <= '9') ++j;
+            end = j;
+        }
+    }
+    std::string text = s.substr(start, end - start);
+    if (!text.empty() && text[0] == '+') text.erase(0, 1);
+    out = strtod(text.c_str(), nullptr);
+    if (out == 0) out = 0;  // -0 is 0
+    return std::isfinite(out);
+}
+bool focusableByDefault(const Node* n) {  // tabIndex's default 0 (HTML 6.6.3)
+    if (n->ns == 1) return n->name == "a";
+    static const std::unordered_set<std::string> names{"a", "area", "button", "frame", "iframe", "input", "object", "select", "textarea"};
+    return names.count(n->name) || (n->name == "summary" && details_of_summary(n));
+}
+JSFN(reflectGet) {  // data2: the ReflSpec
     Vm& vm = ci.vm;
+    Impl& im = I(vm);
     Node* n = thisElem(ci);
-    std::string attr = utf16to8(ci.callee->data.asString()->s);
-    const std::string* v = n->attr(attr);
-    switch (ci.callee->data2.asInt()) {
-        case 1: return Value::boolean(v != nullptr);
-        case 2: return v ? val8(vm, resolve_url(I(vm).doc.baseUrl, *v)) : V(vm.a.empty);
-        case 3: return Value::num(v ? atof(v->c_str()) : (attr == "tabindex" ? -1.0 : 0.0));
+    const ReflSpec& r = im.reflSpecs[(size_t)ci.callee->data2.asInt()];
+    const std::string* v = n->attr(r.attr);
+    double num = 0;
+    switch (r.kind) {
+        case RK_Bool: return Value::boolean(v != nullptr);
+        case RK_URL:
+        case RK_URLOrDocument: {
+            if (r.kind == RK_URLOrDocument && (!v || v->empty())) return val8(vm, im.doc.url);
+            if (!v) return V(vm.a.empty);
+            std::string url = resolve_url(im.doc.baseUrl, *v);
+            return val8(vm, url.empty() ? *v : url);
+        }
+        case RK_Long:
+        case RK_TabIndex:
+            if (v && htmlInteger(*v, num) && num >= -2147483648.0 && num <= 2147483647.0) return Value::num(num);
+            return Value::num(r.kind == RK_TabIndex ? (focusableByDefault(n) ? 0 : -1) : r.def);
+        case RK_NonNegative:
+            return Value::num(v && htmlInteger(*v, num) && num >= 0 && num <= 2147483647.0 ? num : r.def);
+        case RK_Unsigned:
+        case RK_Positive:
+            if (v && htmlInteger(*v, num) && num >= (r.kind == RK_Positive ? 1 : 0) && num <= 2147483647.0) return Value::num(num);
+            return Value::num(r.def);
+        case RK_Clamped:
+            if (!v || !htmlInteger(*v, num) || num < 0) return Value::num(r.def);
+            return Value::num(std::min(std::max(num, r.lo), r.hi));
+        case RK_Double: return Value::num(v && htmlDouble(*v, num) ? num : r.def);
+        case RK_Enum:
+        case RK_NullableEnum: {
+            if (!v) return r.kind == RK_NullableEnum ? Value::null() : val8(vm, r.missing);
+            std::string value = lower(*v);
+            for (auto& k : r.keywords)
+                if (k == value) return val8(vm, k);
+            return val8(vm, r.invalid);
+        }
         default: return v ? val8(vm, *v) : V(vm.a.empty);
     }
 }
 JSFN(reflectSet) {
     Vm& vm = ci.vm;
+    Impl& im = I(vm);
     Node* n = thisElem(ci);
-    std::string attr = utf16to8(ci.callee->data.asString()->s);
+    const ReflSpec& r = im.reflSpecs[(size_t)ci.callee->data2.asInt()];
     std::string value;
-    if (ci.callee->data2.asInt() != 1) value = str8(vm, ci.arg(0));
-    I(vm).changeAttribute(n, attr, ci.callee->data2.asInt() != 1 || vm.toBool(ci.arg(0)) ? &value : nullptr);
+    switch (r.kind) {
+        case RK_Bool: {
+            std::string empty;
+            im.changeAttribute(n, r.attr, vm.toBool(ci.arg(0)) ? &empty : nullptr);
+            return Value::undef();
+        }
+        case RK_Long:
+        case RK_TabIndex: value = std::to_string(vm.toInt32(ci.arg(0))); break;
+        case RK_NonNegative: {
+            int32_t i = vm.toInt32(ci.arg(0));
+            if (i < 0) throwDom(im, "IndexSizeError", "The value is negative");
+            value = std::to_string(i);
+            break;
+        }
+        case RK_Unsigned:
+        case RK_Positive:
+        case RK_Clamped: {
+            uint32_t u = vm.toUint32(ci.arg(0));
+            if (r.kind == RK_Positive && u == 0) throwDom(im, "IndexSizeError", "The value is not positive");
+            value = std::to_string(u > 2147483647u ? (uint32_t)r.def : u);
+            break;
+        }
+        case RK_Double: {
+            double d = vm.toNumber(ci.arg(0));
+            if (!std::isfinite(d)) vm.throwError(Err::TypeError, "The value is not a finite number");
+            value = str8(vm, Value::num(d));
+            break;
+        }
+        case RK_NullableEnum:
+            if (ci.arg(0).isNull()) {
+                im.changeAttribute(n, r.attr, nullptr);
+                return Value::undef();
+            }
+            value = str8(vm, ci.arg(0));
+            break;
+        default: value = str8(vm, ci.arg(0));
+    }
+    im.changeAttribute(n, r.attr, &value);
     return Value::undef();
 }
 JSFN(innerHTMLGet) {
@@ -2078,9 +2235,11 @@ JSFN(elementClick) {
         if (Node* form = formOf(n)) {
             if (im.fire(form, im.submitEvent(n))) im.client.submitForm(form, n);
         }
-    } else if (n->name == "input" && n->attr("type") && (lower(*n->attr("type")) == "checkbox" || lower(*n->attr("type")) == "radio") && Impl::connected(n)) {
-        bool radio = lower(*n->attr("type")) == "radio";
-        im.client.setFormChecked(n, radio ? true : !im.client.formChecked(n));
+    } else if (n->is("input") && (input_type(n) == "checkbox" || input_type(n) == "radio") && Impl::connected(n)) {
+        bool radio = input_type(n) == "radio";
+        if (radio) uncheck_radio_group(n);
+        set_control_checked(n, radio ? true : !control_checked(n));
+        im.client.controlChanged(n);
         im.fire(n, im.makeEvent("input", true, false));
         im.fire(n, im.makeEvent("change", true, false));
         im.changed(n);
@@ -2096,122 +2255,106 @@ JSFN(formSubmit) {  // data: 0 submit(), 1 requestSubmit(submitter)
     im.client.submitForm(form, submitter);
     return Value::undef();
 }
-bool isControl(const Node* n) { return n->name == "input" || n->name == "textarea" || n->name == "select"; }
-JSFN(valueGet) {
+// A textarea's API value (HTML 4.10.11): its raw value with every CR LF and CR made an LF
+std::wstring apiValue(const Node* n, std::wstring v) {
+    if (!n->is("textarea")) return v;
+    std::wstring out;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i] == L'\r') {
+            out += L'\n';
+            if (i + 1 < v.size() && v[i + 1] == L'\n') ++i;
+        } else
+            out += v[i];
+    }
+    return out;
+}
+Value wstrv(Vm& vm, const std::wstring& v) { return vm.strv(std::u16string(v.begin(), v.end())); }
+JSFN(valueGet) {  // the value of inputs (by their value mode, HTML 4.10.5.1), textareas, selects, options and buttons
     Vm& vm = ci.vm;
     Node* n = thisElem(ci);
-    if (isControl(n) && isConnected(n)) {
-        std::wstring v = I(vm).client.formValue(n);
-        return vm.strv(std::u16string(v.begin(), v.end()));
-    }
     const std::string* a = n->attr("value");
-    if (!a && n->name == "textarea") return val8(vm, text_content(n));
-    if (!a && n->name == "option") return val8(vm, std::string(trim(text_content(n))));
+    if (n->is("input")) {
+        switch (input_value_mode(n)) {
+            case 'd': return a ? val8(vm, *a) : V(vm.a.empty);
+            case 'o': return val8(vm, a ? *a : std::string("on"));
+            case 'f': return V(vm.a.empty);  // (no file is ever chosen: C:\fakepath\ and its name otherwise)
+            default: return wstrv(vm, control_value(n));
+        }
+    }
+    if (n->is("textarea") || n->is("select") || n->is("option")) return wstrv(vm, apiValue(n, control_value(n)));
     return a ? val8(vm, *a) : V(vm.a.empty);
 }
 JSFN(valueSet) {
     Vm& vm = ci.vm;
+    Impl& im = I(vm);
     Node* n = thisElem(ci);
     const std::u16string& s = vm.toStr16(ci.arg(0));
-    if (isControl(n) && isConnected(n)) I(vm).client.setFormValue(n, std::wstring(s.begin(), s.end()));
-    else {
-        std::string value = utf16to8(s);
-        I(vm).changeAttribute(n, "value", &value);
+    std::wstring value(s.begin(), s.end());
+    char mode = n->is("input") ? input_value_mode(n) : n->is("textarea") || n->is("select") ? 'v' : 'd';
+    if (mode == 'f') {
+        if (!s.empty()) throwDom(im, "InvalidStateError", "An input of type file only takes the empty string");
+        return Value::undef();
     }
-    I(vm).changed(n);
+    if (mode == 'v') {
+        set_control_value(n, apiValue(n, value));
+        im.client.controlChanged(n);
+    } else {
+        std::string text = utf16to8(s);
+        im.changeAttribute(n, "value", &text);
+    }
+    im.changed(n);
     return Value::undef();
 }
-JSFN(checkedGet) {
-    Node* n = thisElem(ci);
-    if (n->name == "input" && isConnected(n)) return Value::boolean(I(ci.vm).client.formChecked(n));
-    return Value::boolean(n->attr("checked") != nullptr);
-}
+JSFN(checkedGet) { return Value::boolean(control_checked(thisElem(ci))); }
 JSFN(checkedSet) {
+    Impl& im = I(ci.vm);
     Node* n = thisElem(ci);
     bool on = ci.vm.toBool(ci.arg(0));
-    if (n->name == "input" && isConnected(n)) I(ci.vm).client.setFormChecked(n, on);
-    else {
-        std::string empty;
-        I(ci.vm).changeAttribute(n, "checked", on ? &empty : nullptr);
-    }
-    I(ci.vm).changed(n);
+    if (on && input_type(n) == "radio") uncheck_radio_group(n);
+    set_control_checked(n, on);
+    im.client.controlChanged(n);
+    im.changed(n);
+    return Value::undef();
+}
+JSFN(selectedGet) { return Value::boolean(option_selected(thisElem(ci))); }  // HTMLOptionElement.selected
+JSFN(selectedSet) {
+    Impl& im = I(ci.vm);
+    Node* n = thisElem(ci);
+    set_option_selected(n, ci.vm.toBool(ci.arg(0)));
+    im.client.controlChanged(n);
+    im.changed(n);
+    return Value::undef();
+}
+JSFN(selectedIndexGet) { return Value::i32(selected_index(thisElem(ci))); }
+JSFN(selectedIndexSet) {
+    Impl& im = I(ci.vm);
+    Node* n = thisElem(ci);
+    set_selected_index(n, ci.vm.toInt32(ci.arg(0)));
+    im.client.controlChanged(n);
+    im.changed(n);
+    return Value::undef();
+}
+JSFN(formReset) {  // HTMLFormElement.reset() (HTML 4.10.22): a reset event, and the reset of each control it owns
+    Impl& im = I(ci.vm);
+    Node* form = thisElem(ci);
+    if (!im.fire(form, im.makeEvent("reset", true, true))) return Value::undef();
+    Node* root = form;
+    while (root->parent) root = root->parent;
+    eachElement(root, [&](Node* e) {
+        if ((e->is("input") || e->is("textarea") || e->is("select")) && formOf(e) == form) {
+            reset_control(e);
+            im.client.controlChanged(e);
+        }
+        return true;
+    });
+    im.changed(form);
     return Value::undef();
 }
 JSFN(formGet) {
-    for (Node* p = thisElem(ci)->parent; p; p = p->parent)
-        if (p->is("form")) return I(ci.vm).wrap(p);
-    return Value::null();
+    Node* form = formOf(thisElem(ci));
+    return form ? I(ci.vm).wrap(form) : Value::null();
 }
 
-// ---- classList
-std::string joinClasses(const Node* n) {
-    std::string s;
-    for (auto& c : n->classes) s += (s.empty() ? "" : " ") + c;
-    return s;
-}
-bool classListHookGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
-    if (!k.isIndex()) return false;
-    Node* n = (Node*)((JSHost*)o)->ptr;
-    if (k.asIndex() >= n->classes.size()) return false;
-    out = vm.strv(utf8to16(n->classes[k.asIndex()]));
-    return true;
-}
-void classListHookKeys(Vm&, JSObject* o, std::vector<PropKey>& out) {
-    Node* n = (Node*)((JSHost*)o)->ptr;
-    for (uint32_t i = 0; i < n->classes.size(); ++i) out.push_back(PropKey::index(i));
-}
-const HostHooks kClassListHooks{classListHookGet, nullptr, nullptr, classListHookKeys};
-JSFN(classListGet) {
-    Vm& vm = ci.vm;
-    Node* n = thisElem(ci);
-    JSHost* h = vm.alloc<JSHost>();
-    h->hostKind = HK_ClassList;
-    h->ptr = n;
-    h->proto = I(vm).classListProto;
-    h->hooks = &kClassListHooks;
-    return V(h);
-}
-JSFN(classListOp) {  // data: 0 add, 1 remove, 2 toggle, 3 contains, 4 replace
-    Vm& vm = ci.vm;
-    Node* n = (Node*)thisHost(ci, HK_ClassList)->ptr;
-    int op = ci.callee->data.asInt();
-    auto has = [&](const std::string& c) { return std::find(n->classes.begin(), n->classes.end(), c) != n->classes.end(); };
-    auto drop = [&](const std::string& c) { n->classes.erase(std::remove(n->classes.begin(), n->classes.end(), c), n->classes.end()); };
-    Value result = Value::undef();
-    if (op == 3) return Value::boolean(has(str8(vm, ci.arg(0))));
-    if (op == 2) {
-        std::string c = str8(vm, ci.arg(0));
-        bool on = ci.argc > 1 ? vm.toBool(ci.args[1]) : !has(c);
-        if (on && !has(c)) n->classes.push_back(c);
-        if (!on) drop(c);
-        result = Value::boolean(on);
-    } else if (op == 4) {
-        std::string from = str8(vm, ci.arg(0)), to = str8(vm, ci.arg(1));
-        bool had = has(from);
-        if (had) {
-            drop(from);
-            if (!has(to)) n->classes.push_back(to);
-        }
-        result = Value::boolean(had);
-    } else {
-        for (int i = 0; i < ci.argc; ++i) {
-            std::string c = str8(vm, ci.args[i]);
-            if (c.empty()) continue;
-            if (op == 0 && !has(c)) n->classes.push_back(c);
-            if (op == 1) drop(c);
-        }
-    }
-    std::string value = joinClasses(n);
-    I(vm).changeAttribute(n, "class", &value);
-    return result;
-}
-JSFN(classListLength) { return Value::num((double)((Node*)thisHost(ci, HK_ClassList)->ptr)->classes.size()); }
-JSFN(classListValue) { return val8(ci.vm, joinClasses((Node*)thisHost(ci, HK_ClassList)->ptr)); }
-JSFN(classListItem) {
-    Node* n = (Node*)thisHost(ci, HK_ClassList)->ptr;
-    double i = ci.vm.toInteger(ci.arg(0));
-    return i >= 0 && i < (double)n->classes.size() ? val8(ci.vm, n->classes[(size_t)i]) : Value::null();
-}
 
 // ---- style and dataset: objects whose properties live in an attribute
 std::string kebab(const std::u16string& name) {
@@ -2982,6 +3125,176 @@ JSFN(locationToString) { return val8(ci.vm, I(ci.vm).url); }
 }  // namespace
 void ScriptHost::Impl::Canvases::securityError(const char* message) { throwDom(im, "SecurityError", message); }
 namespace {
+// What a node's wrapper keeps for its [SameObject] attributes: the collections at their CollKind, the token lists
+// after them
+Value& keptOnWrapper(Impl& im, Node* n, size_t at) {
+    JSHost* w = (JSHost*)im.wrap(n).asObject();
+    if (!w->slotA.isObject()) w->slotA = V(im.vm.newArray());
+    JSArray* kept = (JSArray*)w->slotA.asObject();
+    if (kept->elems.size() <= at) kept->elems.resize(at + 1, Value::undef());
+    return kept->elems[at];
+}
+
+// ---- DOMTokenList (DOM 7.1): the tokens of one attribute as an ordered set: classList, relList, htmlFor, sandbox...
+// The tokens each one supports, for supports() (none: it throws a TypeError)
+enum TokenSet : int32_t { TS_None, TS_LinkRel, TS_HyperlinkRel, TS_Sandbox };
+constexpr size_t kTokenListSlot = 64;  // where the wrapper keeps them, after the collections
+bool tokenSupported(int set, const std::string& token) {
+    static const std::unordered_set<std::string> linkRel{"stylesheet"};  // the link types this browser acts on
+    static const std::unordered_set<std::string> hyperlinkRel{"noopener", "noreferrer", "opener"};
+    static const std::unordered_set<std::string> sandbox{
+        "allow-downloads", "allow-forms", "allow-modals", "allow-orientation-lock", "allow-pointer-lock", "allow-popups",
+        "allow-popups-to-escape-sandbox", "allow-presentation", "allow-same-origin", "allow-scripts", "allow-top-navigation",
+        "allow-top-navigation-by-user-activation", "allow-top-navigation-to-custom-protocols"};
+    const auto& in = set == TS_LinkRel ? linkRel : set == TS_HyperlinkRel ? hyperlinkRel : sandbox;
+    return in.count(lower(token)) > 0;
+}
+// The ordered set parser (DOM 2.3): split on ASCII whitespace, without repeats
+std::vector<std::string> orderedSet(const std::string* value) {
+    std::vector<std::string> out;
+    if (!value) return out;
+    size_t i = 0;
+    while (i < value->size()) {
+        while (i < value->size() && isws((*value)[i])) ++i;
+        size_t st = i;
+        while (i < value->size() && !isws((*value)[i])) ++i;
+        if (i > st) {
+            std::string token = value->substr(st, i - st);
+            if (std::find(out.begin(), out.end(), token) == out.end()) out.push_back(std::move(token));
+        }
+    }
+    return out;
+}
+struct TokenListOf {
+    Node* n;
+    std::string attr;
+    int supported;
+};
+TokenListOf tokenListOf(Vm& vm, JSObject* o) {
+    JSHost* h = (JSHost*)o;
+    return {(Node*)h->ptr, utf16to8(h->slotA.asString()->s), h->slotB.asInt()};
+}
+bool tokenListHookGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
+    if (!k.isIndex()) return false;
+    TokenListOf tl = tokenListOf(vm, o);
+    auto tokens = orderedSet(tl.n->attr(tl.attr));
+    if (k.asIndex() >= tokens.size()) return false;
+    out = val8(vm, tokens[k.asIndex()]);
+    return true;
+}
+void tokenListHookKeys(Vm& vm, JSObject* o, std::vector<PropKey>& out) {
+    TokenListOf tl = tokenListOf(vm, o);
+    size_t n = orderedSet(tl.n->attr(tl.attr)).size();
+    for (uint32_t i = 0; i < n; ++i) out.push_back(PropKey::index(i));
+}
+const HostHooks kTokenListHooks{tokenListHookGet, nullptr, nullptr, tokenListHookKeys};
+JSFN(tokenListGet) {  // data: the attribute; data2: its TokenSet ([SameObject])
+    Vm& vm = ci.vm;
+    Impl& im = I(vm);
+    Node* n = thisElem(ci);
+    std::string attr = utf16to8(ci.callee->data.asString()->s);
+    static const char* order[] = {"class", "rel", "for", "sandbox", "sizes", "blocking"};
+    size_t at = kTokenListSlot;
+    for (size_t i = 0; i < std::size(order); ++i)
+        if (attr == order[i]) at += i;
+    Value& kept = keptOnWrapper(im, n, at);
+    if (kept.isUndef()) {
+        JSHost* h = vm.alloc<JSHost>();
+        h->hostKind = HK_ClassList;
+        h->ptr = n;
+        h->proto = im.classListProto;
+        h->hooks = &kTokenListHooks;
+        h->slotA = ci.callee->data;
+        h->slotB = ci.callee->data2;
+        kept = V(h);
+    }
+    return kept;
+}
+JSFN(tokenListPut) {  // [PutForwards=value]
+    Node* n = thisElem(ci);
+    std::string value = str8(ci.vm, ci.arg(0));
+    I(ci.vm).changeAttribute(n, utf16to8(ci.callee->data.asString()->s), &value);
+    return Value::undef();
+}
+JSFN(tokenListOp) {  // data: 0 add, 1 remove, 2 toggle, 3 contains, 4 replace, 5 supports
+    Vm& vm = ci.vm;
+    Impl& im = I(vm);
+    TokenListOf tl = tokenListOf(vm, thisHost(ci, HK_ClassList));
+    int op = ci.callee->data.asInt();
+    auto tokens = orderedSet(tl.n->attr(tl.attr));
+    auto has = [&](const std::string& c) { return std::find(tokens.begin(), tokens.end(), c) != tokens.end(); };
+    auto drop = [&](const std::string& c) { tokens.erase(std::remove(tokens.begin(), tokens.end(), c), tokens.end()); };
+    auto valid = [&](const std::string& c) {
+        if (c.empty()) throwDom(im, "SyntaxError", "The token is empty");
+        for (char ch : c)
+            if (isws(ch)) throwDom(im, "InvalidCharacterError", "The token has whitespace in it");
+    };
+    if (op == 3) return Value::boolean(has(str8(vm, ci.arg(0))));
+    if (op == 5) {
+        if (tl.supported == TS_None) vm.throwError(Err::TypeError, "This attribute has no supported tokens");
+        return Value::boolean(tokenSupported(tl.supported, str8(vm, ci.arg(0))));
+    }
+    Value result = Value::undef();
+    if (op == 0 || op == 1) {
+        std::vector<std::string> args;
+        for (int i = 0; i < ci.argc; ++i) valid(args.emplace_back(str8(vm, ci.args[i])));
+        for (auto& c : args) {
+            if (op == 0 && !has(c)) tokens.push_back(c);
+            if (op == 1) drop(c);
+        }
+    } else if (op == 2) {
+        std::string c = str8(vm, ci.arg(0));
+        valid(c);
+        if (has(c)) {
+            if (ci.argc > 1 && vm.toBool(ci.args[1])) return Value::boolean(true);
+            drop(c);
+            result = Value::boolean(false);
+        } else {
+            if (ci.argc > 1 && !vm.toBool(ci.args[1])) return Value::boolean(false);
+            tokens.push_back(c);
+            result = Value::boolean(true);
+        }
+    } else {  // replace
+        std::string from = str8(vm, ci.arg(0)), to = str8(vm, ci.arg(1));
+        valid(from);
+        valid(to);
+        if (!has(from)) return Value::boolean(false);
+        // the first of either becomes the new token, and the rest of both go
+        size_t first = 0;
+        while (tokens[first] != from && tokens[first] != to) ++first;
+        tokens[first] = to;
+        for (size_t i = tokens.size(); i-- > first + 1;)
+            if (tokens[i] == from || tokens[i] == to) tokens.erase(tokens.begin() + (long)i);
+        result = Value::boolean(true);
+    }
+    // the update steps: an attribute that is not there and an empty set leave it so
+    if (!tl.n->attr(tl.attr) && tokens.empty()) return result;
+    std::string value;
+    for (auto& c : tokens) value += (value.empty() ? "" : " ") + c;
+    im.changeAttribute(tl.n, tl.attr, &value);
+    return result;
+}
+JSFN(tokenListLength) {
+    TokenListOf tl = tokenListOf(ci.vm, thisHost(ci, HK_ClassList));
+    return Value::num((double)orderedSet(tl.n->attr(tl.attr)).size());
+}
+JSFN(tokenListValue) {  // value and the stringifier: the attribute's value
+    TokenListOf tl = tokenListOf(ci.vm, thisHost(ci, HK_ClassList));
+    const std::string* v = tl.n->attr(tl.attr);
+    return v ? val8(ci.vm, *v) : V(ci.vm.a.empty);
+}
+JSFN(tokenListSetValue) {
+    TokenListOf tl = tokenListOf(ci.vm, thisHost(ci, HK_ClassList));
+    std::string value = str8(ci.vm, ci.arg(0));
+    I(ci.vm).changeAttribute(tl.n, tl.attr, &value);
+    return Value::undef();
+}
+JSFN(tokenListItem) {
+    TokenListOf tl = tokenListOf(ci.vm, thisHost(ci, HK_ClassList));
+    auto tokens = orderedSet(tl.n->attr(tl.attr));
+    double i = ci.vm.toInteger(ci.arg(0));
+    return i >= 0 && i < (double)tokens.size() ? val8(ci.vm, tokens[(size_t)i]) : Value::null();
+}
 JSFN(domExceptionSet) {  // __domException(class): the prelude hands over its DOMException
     I(ci.vm).domException = ci.arg(0);
     return Value::undef();
@@ -3315,7 +3628,7 @@ std::vector<Node*> collect(Impl& im, Node* root, int kind, const std::string& ar
         case CK_SelectedOptions: {
             std::vector<Node*> all = collect(im, root, CK_Options, arg);
             for (Node* o : all)
-                if (im.client.formChecked(o)) out.push_back(o);
+                if (option_selected(o)) out.push_back(o);
             break;
         }
         case CK_DatalistOptions: tree(root, [](Node* e) { return e->is("option"); }); break;
@@ -3437,12 +3750,9 @@ Value makeCollection(Impl& im, Node* root, int kind, const std::string& arg, boo
 }
 // One collection per node and kind, the same object every time ([SameObject]), kept on the node's wrapper
 Value sameCollection(Impl& im, Node* n, int kind, bool html) {
-    JSHost* w = (JSHost*)im.wrap(n).asObject();
-    if (!w->slotA.isObject()) w->slotA = V(im.vm.newArray());
-    JSArray* kept = (JSArray*)w->slotA.asObject();
-    if (kept->elems.size() <= (size_t)kind) kept->elems.resize((size_t)kind + 1, Value::undef());
-    if (kept->elems[kind].isUndef()) kept->elems[kind] = makeCollection(im, n, kind, "", html);
-    return kept->elems[kind];
+    Value& kept = keptOnWrapper(im, n, (size_t)kind);
+    if (kept.isUndef()) kept = makeCollection(im, n, kind, "", html);
+    return kept;
 }
 JSHost* thisCollection(CallInfo& ci) {
     if (ci.thisv.isObject() && ci.thisv.asObject()->cls == Cls::Host && ((JSHost*)ci.thisv.asObject())->hostKind == HK_Collection)
@@ -3463,16 +3773,18 @@ JSFN(radioListValue) {
     std::string want = set ? str8(vm, ci.arg(0)) : std::string();
     for (Value v : ((JSArray*)ci.thisv.asObject())->elems) {
         Node* n = toNode(v);
-        if (!n || !n->is("input") || !n->attr("type") || lower(*n->attr("type")) != "radio") continue;
+        if (!n || !n->is("input") || input_type(n) != "radio") continue;
         const std::string* value = n->attr("value");
         std::string mine = value ? *value : "on";
         if (set) {
             if (mine == want) {
-                im.client.setFormChecked(n, true);
+                uncheck_radio_group(n);
+                set_control_checked(n, true);
+                im.client.controlChanged(n);
                 im.changed(n);
                 break;
             }
-        } else if (im.client.formChecked(n))
+        } else if (control_checked(n))
             return val8(vm, mine);
     }
     return set ? Value::undef() : V(vm.a.empty);
@@ -3712,10 +4024,7 @@ struct WorkerClient : ScriptHost::Client {
     void viewport(float& w, float& h, float& sy) override { w = h = sy = 0; }
     void scrollTo(float) override {}
     void elementScrolled() override {}
-    std::wstring formValue(Node*) override { return L""; }
-    void setFormValue(Node*, const std::wstring&) override {}
-    bool formChecked(Node*) override { return false; }
-    void setFormChecked(Node*, bool) override {}
+    void controlChanged(Node*) override {}
     void focusNode(Node*) override {}
     Node* focusedNode() override { return nullptr; }
     void imageSourceChanged(Node*) override {}
@@ -4252,7 +4561,14 @@ void ScriptHost::Impl::setup() {
         getter(std::string(m.name).rfind("offset", 0) == 0 ? htmlProto : elementProto, m.name, metric, m.which == 4 ? noopFn : nullptr, m.which, m.root);
     getter(htmlProto, "offsetParent", offsetParent);
     method(elementProto, "scrollIntoView", scrollIntoView, 0);
-    getter(elementProto, "classList", classListGet);
+    auto tokenList = [&](JSObject* proto, const char* prop, const char* attr, int supported) {
+        JSNative* g = vm.newNative(tokenListGet, prop, 0);
+        JSNative* s = vm.newNative(ce<tokenListPut>, prop, 1);
+        g->data = s->data = V(vm.atom(attr));
+        g->data2 = Value::i32(supported);
+        vm.defineAccessor(proto, PropKey::of(vm.atom(prop)), V(g), V(s), PF_C | PF_E);
+    };
+    tokenList(elementProto, "classList", "class", TS_None);
     getter(htmlProto, "innerText", textContentGet, ce<textContentSet>);
     method(htmlProto, "click", elementClick, 0);
     // HTMLOrSVGElement and ElementCSSInlineStyle, which SVGElement has too (below)
@@ -4266,30 +4582,49 @@ void ScriptHost::Impl::setup() {
     struct RP {
         const char* prop;
         const char* attr;
-        int kind;  // 0 text, 1 boolean, 2 URL, 3 number
+        int kind;                     // a ReflKind
+        const char* extra = nullptr;  // numbers: the default ("def lo hi" when clamped); RK_Enum: "keywords|missing|invalid"
     };
     auto reflect = [&](JSObject* proto, std::initializer_list<RP> props) {
         for (auto& r : props) {
+            ReflSpec spec;
+            spec.attr = r.attr;
+            spec.kind = r.kind;
+            std::string extra = r.extra ? r.extra : "";
+            if (r.kind == RK_Enum || r.kind == RK_NullableEnum) {
+                size_t bar = extra.find('|'), bar2 = extra.find('|', bar + 1);
+                std::string words = extra.substr(0, bar);
+                for (size_t i = 0; i <= words.size();) {
+                    size_t sp = std::min(words.find(' ', i), words.size());
+                    if (sp > i) spec.keywords.push_back(words.substr(i, sp - i));
+                    i = sp + 1;
+                }
+                spec.missing = extra.substr(bar + 1, bar2 - bar - 1);
+                spec.invalid = extra.substr(bar2 + 1);
+            } else if (!extra.empty())
+                sscanf(extra.c_str(), "%lf %lf %lf", &spec.def, &spec.lo, &spec.hi);
+            reflSpecs.push_back(std::move(spec));
             JSNative* g = vm.newNative(reflectGet, r.prop, 0);
             JSNative* s = vm.newNative(ce<reflectSet>, r.prop, 1);
-            g->data = s->data = V(vm.atom(r.attr));
-            g->data2 = s->data2 = Value::i32(r.kind);
+            g->data2 = s->data2 = Value::i32((int32_t)reflSpecs.size() - 1);
             vm.defineAccessor(proto, PropKey::of(vm.atom(r.prop)), V(g), V(s), PF_C | PF_E);
         }
     };
     reflect(elementProto, {{"id", "id", 0}, {"className", "class", 0}, {"slot", "slot", 0}, {"role", "role", 0}});
-    reflect(htmlProto, {{"title", "title", 0}, {"lang", "lang", 0}, {"dir", "dir", 0}, {"hidden", "hidden", 1}, {"draggable", "draggable", 1},
-                        {"accessKey", "accesskey", 0}, {"inputMode", "inputmode", 0}, {"enterKeyHint", "enterkeyhint", 0}});
-    auto htmlOrSvgReflected = [&](JSObject* proto) { reflect(proto, {{"tabIndex", "tabindex", 3}, {"nonce", "nonce", 0}, {"autofocus", "autofocus", 1}}); };
+    reflect(htmlProto, {{"title", "title", 0}, {"lang", "lang", 0}, {"dir", "dir", RK_Enum, "ltr rtl auto||"}, {"hidden", "hidden", 1},
+                        {"accessKey", "accesskey", 0}, {"inert", "inert", 1},
+                        {"inputMode", "inputmode", RK_Enum, "none text tel url email numeric decimal search||"},
+                        {"enterKeyHint", "enterkeyhint", RK_Enum, "enter done go next previous search send||"}});
+    auto htmlOrSvgReflected = [&](JSObject* proto) { reflect(proto, {{"tabIndex", "tabindex", RK_TabIndex}, {"nonce", "nonce", 0}, {"autofocus", "autofocus", 1}}); };
     htmlOrSvgReflected(htmlProto);
 
     classListProto = vm.newObject();
-    const char* clOps[] = {"add", "remove", "toggle", "contains", "replace"};
-    for (int i = 0; i < 5; ++i) method(classListProto, clOps[i], ce<classListOp>, 1, i);
-    method(classListProto, "item", classListItem, 1);
-    method(classListProto, "toString", classListValue, 0);
-    getter(classListProto, "length", classListLength);
-    getter(classListProto, "value", classListValue);
+    const char* tlOps[] = {"add", "remove", "toggle", "contains", "replace", "supports"};
+    for (int i = 0; i < 6; ++i) method(classListProto, tlOps[i], ce<tokenListOp>, i == 4 ? 2 : 1, i);
+    method(classListProto, "item", tokenListItem, 1);
+    method(classListProto, "toString", tokenListValue, 0);
+    getter(classListProto, "length", tokenListLength);
+    getter(classListProto, "value", tokenListValue, ce<tokenListSetValue>);
     for (const char* n : {"forEach", "keys", "values", "entries"}) vm.def(classListProto, n, vm.get(V(vm.arrayProto), n));
     vm.defineOwn(classListProto, PropKey::of(vm.symIterator), vm.get(V(vm.arrayProto), "values"), PF_W | PF_C);
 
@@ -4455,56 +4790,93 @@ void ScriptHost::Impl::setup() {
         getter(proto, "form", formGet);
         if (checkable) getter(proto, "checked", checkedGet, ce<checkedSet>);
     };
-    iface("HTMLAnchorElement", htmlProto, {"a"}, {{"href", "href", 2}, {"target", "target", 0}, {"rel", "rel", 0}, {"download", "download", 0}, {"hreflang", "hreflang", 0}, {"type", "type", 0}, {"referrerPolicy", "referrerpolicy", 0}, {"name", "name", 0}});
-    iface("HTMLAreaElement", htmlProto, {"area"}, {{"href", "href", 2}, {"target", "target", 0}, {"alt", "alt", 0}});
-    iface("HTMLImageElement", htmlProto, {"img"}, {{"src", "src", 2}, {"alt", "alt", 0}, {"width", "width", 3}, {"height", "height", 3}, {"srcset", "srcset", 0}, {"sizes", "sizes", 0}, {"loading", "loading", 0}, {"decoding", "decoding", 0}, {"crossOrigin", "crossorigin", 0}, {"referrerPolicy", "referrerpolicy", 0}, {"useMap", "usemap", 0}, {"name", "name", 0}});
-    iface("HTMLScriptElement", htmlProto, {"script"}, {{"src", "src", 2}, {"type", "type", 0}, {"async", "async", 1}, {"defer", "defer", 1}, {"charset", "charset", 0}, {"crossOrigin", "crossorigin", 0}, {"integrity", "integrity", 0}, {"noModule", "nomodule", 1}, {"referrerPolicy", "referrerpolicy", 0}, {"htmlFor", "for", 0}, {"event", "event", 0}});
-    iface("HTMLLinkElement", htmlProto, {"link"}, {{"href", "href", 2}, {"rel", "rel", 0}, {"media", "media", 0}, {"type", "type", 0}, {"as", "as", 0}, {"crossOrigin", "crossorigin", 0}, {"integrity", "integrity", 0}, {"sizes", "sizes", 0}, {"disabled", "disabled", 1}, {"hreflang", "hreflang", 0}, {"referrerPolicy", "referrerpolicy", 0}});
-    iface("HTMLMetaElement", htmlProto, {"meta"}, {{"name", "name", 0}, {"content", "content", 0}, {"httpEquiv", "http-equiv", 0}, {"charset", "charset", 0}});
-    iface("HTMLStyleElement", htmlProto, {"style"}, {{"media", "media", 0}, {"type", "type", 0}, {"disabled", "disabled", 1}});
-    iface("HTMLBaseElement", htmlProto, {"base"}, {{"href", "href", 2}, {"target", "target", 0}});
-    control(iface("HTMLInputElement", htmlProto, {"input"}, {{"type", "type", 0}, {"name", "name", 0}, {"placeholder", "placeholder", 0}, {"disabled", "disabled", 1}, {"required", "required", 1}, {"readOnly", "readonly", 1}, {"maxLength", "maxlength", 3}, {"minLength", "minlength", 3}, {"size", "size", 3}, {"multiple", "multiple", 1}, {"min", "min", 0}, {"max", "max", 0}, {"step", "step", 0}, {"pattern", "pattern", 0}, {"accept", "accept", 0}, {"autocomplete", "autocomplete", 0}, {"alt", "alt", 0}, {"src", "src", 2}, {"defaultValue", "value", 0}, {"defaultChecked", "checked", 1}}), true);
-    control(iface("HTMLTextAreaElement", htmlProto, {"textarea"}, {{"name", "name", 0}, {"placeholder", "placeholder", 0}, {"disabled", "disabled", 1}, {"required", "required", 1}, {"readOnly", "readonly", 1}, {"rows", "rows", 3}, {"cols", "cols", 3}, {"maxLength", "maxlength", 3}, {"wrap", "wrap", 0}, {"autocomplete", "autocomplete", 0}}), false);
-    control(iface("HTMLSelectElement", htmlProto, {"select"}, {{"name", "name", 0}, {"disabled", "disabled", 1}, {"required", "required", 1}, {"multiple", "multiple", 1}, {"size", "size", 3}, {"autocomplete", "autocomplete", 0}}), false);
-    control(iface("HTMLOptionElement", htmlProto, {"option"}, {{"selected", "selected", 1}, {"defaultSelected", "selected", 1}, {"disabled", "disabled", 1}, {"label", "label", 0}}), false);
-    control(iface("HTMLButtonElement", htmlProto, {"button"}, {{"type", "type", 0}, {"name", "name", 0}, {"disabled", "disabled", 1}, {"formAction", "formaction", 2}, {"formMethod", "formmethod", 0}}), false);
-    JSObject* formProto = iface("HTMLFormElement", htmlProto, {"form"}, {{"action", "action", 2}, {"method", "method", 0}, {"enctype", "enctype", 0}, {"encoding", "enctype", 0}, {"target", "target", 0}, {"name", "name", 0}, {"noValidate", "novalidate", 1}, {"acceptCharset", "accept-charset", 0}, {"autocomplete", "autocomplete", 0}});
+    const char* referrer = "no-referrer no-referrer-when-downgrade same-origin origin strict-origin origin-when-cross-origin strict-origin-when-cross-origin unsafe-url||";
+    const char* crossOrigin = "anonymous use-credentials||anonymous";
+    const char* fetchPriority = "high low auto|auto|auto";
+    const char* enctype = "application/x-www-form-urlencoded multipart/form-data text/plain|application/x-www-form-urlencoded|application/x-www-form-urlencoded";
+    JSObject* anchor = iface("HTMLAnchorElement", htmlProto, {"a"}, {{"href", "href", RK_URL}, {"target", "target", 0}, {"rel", "rel", 0}, {"download", "download", 0}, {"hreflang", "hreflang", 0}, {"type", "type", 0}, {"ping", "ping", 0}, {"referrerPolicy", "referrerpolicy", RK_Enum, referrer}, {"name", "name", 0}, {"coords", "coords", 0}, {"charset", "charset", 0}, {"rev", "rev", 0}, {"shape", "shape", 0}});
+    JSObject* area = iface("HTMLAreaElement", htmlProto, {"area"}, {{"href", "href", RK_URL}, {"target", "target", 0}, {"alt", "alt", 0}, {"coords", "coords", 0}, {"shape", "shape", 0}, {"download", "download", 0}, {"ping", "ping", 0}, {"rel", "rel", 0}, {"referrerPolicy", "referrerpolicy", RK_Enum, referrer}, {"noHref", "nohref", 1}});
+    iface("HTMLImageElement", htmlProto, {"img"}, {{"src", "src", RK_URL}, {"alt", "alt", 0}, {"srcset", "srcset", 0}, {"sizes", "sizes", 0}, {"loading", "loading", RK_Enum, "lazy eager|eager|eager"}, {"decoding", "decoding", RK_Enum, "sync async auto|auto|auto"}, {"fetchPriority", "fetchpriority", RK_Enum, fetchPriority}, {"crossOrigin", "crossorigin", RK_NullableEnum, crossOrigin}, {"referrerPolicy", "referrerpolicy", RK_Enum, referrer}, {"useMap", "usemap", 0}, {"isMap", "ismap", 1}, {"name", "name", 0}, {"lowsrc", "lowsrc", RK_URL}, {"align", "align", 0}, {"hspace", "hspace", RK_Unsigned}, {"vspace", "vspace", RK_Unsigned}, {"longDesc", "longdesc", RK_URL}, {"border", "border", 0}});
+    JSObject* script = iface("HTMLScriptElement", htmlProto, {"script"}, {{"src", "src", RK_URL}, {"type", "type", 0}, {"async", "async", 1}, {"defer", "defer", 1}, {"charset", "charset", 0}, {"crossOrigin", "crossorigin", RK_NullableEnum, crossOrigin}, {"integrity", "integrity", 0}, {"noModule", "nomodule", 1}, {"referrerPolicy", "referrerpolicy", RK_Enum, referrer}, {"fetchPriority", "fetchpriority", RK_Enum, fetchPriority}, {"htmlFor", "for", 0}, {"event", "event", 0}});
+    JSObject* link = iface("HTMLLinkElement", htmlProto, {"link"}, {{"href", "href", RK_URL}, {"rel", "rel", 0}, {"media", "media", 0}, {"type", "type", 0}, {"as", "as", RK_Enum, "audio audioworklet document embed font frame iframe image json manifest object paintworklet report script serviceworker sharedworker style track video webidentity worker xslt fetch||"}, {"crossOrigin", "crossorigin", RK_NullableEnum, crossOrigin}, {"integrity", "integrity", 0}, {"hreflang", "hreflang", 0}, {"referrerPolicy", "referrerpolicy", RK_Enum, referrer}, {"fetchPriority", "fetchpriority", RK_Enum, fetchPriority}, {"imageSrcset", "imagesrcset", 0}, {"imageSizes", "imagesizes", 0}, {"disabled", "disabled", 1}, {"charset", "charset", 0}, {"rev", "rev", 0}, {"target", "target", 0}});
+    iface("HTMLMetaElement", htmlProto, {"meta"}, {{"name", "name", 0}, {"content", "content", 0}, {"httpEquiv", "http-equiv", 0}, {"media", "media", 0}, {"scheme", "scheme", 0}});
+    JSObject* style = iface("HTMLStyleElement", htmlProto, {"style"}, {{"media", "media", 0}, {"type", "type", 0}, {"disabled", "disabled", 1}});
+    iface("HTMLBaseElement", htmlProto, {"base"}, {{"href", "href", RK_URL}, {"target", "target", 0}});
+    const char* inputTypes = "hidden text search tel url email password date month week time datetime-local number range color checkbox radio file submit image reset button|text|text";
+    control(iface("HTMLInputElement", htmlProto, {"input"}, {{"type", "type", RK_Enum, inputTypes}, {"name", "name", 0}, {"placeholder", "placeholder", 0}, {"disabled", "disabled", 1}, {"required", "required", 1}, {"readOnly", "readonly", 1}, {"maxLength", "maxlength", RK_NonNegative, "-1"}, {"minLength", "minlength", RK_NonNegative, "-1"}, {"size", "size", RK_Positive, "20"}, {"multiple", "multiple", 1}, {"min", "min", 0}, {"max", "max", 0}, {"step", "step", 0}, {"pattern", "pattern", 0}, {"accept", "accept", 0}, {"autocomplete", "autocomplete", 0}, {"alt", "alt", 0}, {"src", "src", RK_URL}, {"defaultValue", "value", 0}, {"defaultChecked", "checked", 1}, {"dirName", "dirname", 0}, {"formAction", "formaction", RK_URLOrDocument}, {"formEnctype", "formenctype", RK_Enum, "application/x-www-form-urlencoded multipart/form-data text/plain||application/x-www-form-urlencoded"}, {"formMethod", "formmethod", RK_Enum, "get post dialog||get"}, {"formNoValidate", "formnovalidate", 1}, {"formTarget", "formtarget", 0}, {"height", "height", RK_Unsigned}, {"width", "width", RK_Unsigned}, {"align", "align", 0}, {"useMap", "usemap", 0}}), true);
+    control(iface("HTMLTextAreaElement", htmlProto, {"textarea"}, {{"name", "name", 0}, {"placeholder", "placeholder", 0}, {"disabled", "disabled", 1}, {"required", "required", 1}, {"readOnly", "readonly", 1}, {"rows", "rows", RK_Positive, "2"}, {"cols", "cols", RK_Positive, "20"}, {"maxLength", "maxlength", RK_NonNegative, "-1"}, {"minLength", "minlength", RK_NonNegative, "-1"}, {"wrap", "wrap", 0}, {"autocomplete", "autocomplete", 0}, {"dirName", "dirname", 0}}), false);
+    control(iface("HTMLSelectElement", htmlProto, {"select"}, {{"name", "name", 0}, {"disabled", "disabled", 1}, {"required", "required", 1}, {"multiple", "multiple", 1}, {"size", "size", RK_Unsigned}, {"autocomplete", "autocomplete", 0}}), false);
+    control(iface("HTMLOptionElement", htmlProto, {"option"}, {{"defaultSelected", "selected", 1}, {"disabled", "disabled", 1}}), false);
+    control(iface("HTMLButtonElement", htmlProto, {"button"}, {{"type", "type", RK_Enum, "submit reset button|submit|submit"}, {"name", "name", 0}, {"disabled", "disabled", 1}, {"formAction", "formaction", RK_URLOrDocument}, {"formEnctype", "formenctype", RK_Enum, "application/x-www-form-urlencoded multipart/form-data text/plain||application/x-www-form-urlencoded"}, {"formMethod", "formmethod", RK_Enum, "get post dialog||get"}, {"formNoValidate", "formnovalidate", 1}, {"formTarget", "formtarget", 0}}), false);
+    JSObject* formProto = iface("HTMLFormElement", htmlProto, {"form"}, {{"action", "action", RK_URLOrDocument}, {"method", "method", RK_Enum, "get post dialog|get|get"}, {"enctype", "enctype", RK_Enum, enctype}, {"encoding", "enctype", RK_Enum, enctype}, {"target", "target", 0}, {"name", "name", 0}, {"noValidate", "novalidate", 1}, {"acceptCharset", "accept-charset", 0}, {"autocomplete", "autocomplete", RK_Enum, "on off|on|on"}, {"rel", "rel", 0}});
     method(formProto, "submit", formSubmit, 0, 0);
     method(formProto, "requestSubmit", formSubmit, 0, 1);
+    method(formProto, "reset", ce<formReset>, 0);
+    getter(tagProtos["option"], "selected", selectedGet, ce<selectedSet>);
+    getter(tagProtos["select"], "selectedIndex", selectedIndexGet, ce<selectedIndexSet>);
     iface("HTMLLabelElement", htmlProto, {"label"}, {{"htmlFor", "for", 0}});
     iface("HTMLFieldSetElement", htmlProto, {"fieldset"}, {{"name", "name", 0}, {"disabled", "disabled", 1}});
-    iface("HTMLIFrameElement", htmlProto, {"iframe", "frame"}, {{"src", "src", 2}, {"name", "name", 0}, {"width", "width", 0}, {"height", "height", 0}, {"allow", "allow", 0}, {"sandbox", "sandbox", 0}, {"srcdoc", "srcdoc", 0}, {"loading", "loading", 0}, {"referrerPolicy", "referrerpolicy", 0}, {"allowFullscreen", "allowfullscreen", 1}, {"frameBorder", "frameborder", 0}, {"scrolling", "scrolling", 0}});
-    iface("HTMLCanvasElement", htmlProto, {"canvas"}, {{"width", "width", 3}, {"height", "height", 3}});
-    JSObject* media = iface("HTMLMediaElement", htmlProto, {}, {{"src", "src", 2}, {"controls", "controls", 1}, {"autoplay", "autoplay", 1}, {"loop", "loop", 1}, {"muted", "muted", 1}, {"defaultMuted", "muted", 1}, {"preload", "preload", 0}, {"crossOrigin", "crossorigin", 0}});
-    iface("HTMLVideoElement", media, {"video"}, {{"poster", "poster", 2}, {"width", "width", 3}, {"height", "height", 3}, {"playsInline", "playsinline", 1}});
+    JSObject* iframe = iface("HTMLIFrameElement", htmlProto, {"iframe"}, {{"src", "src", RK_URL}, {"srcdoc", "srcdoc", 0}, {"name", "name", 0}, {"width", "width", 0}, {"height", "height", 0}, {"allow", "allow", 0}, {"allowFullscreen", "allowfullscreen", 1}, {"loading", "loading", RK_Enum, "lazy eager|eager|eager"}, {"referrerPolicy", "referrerpolicy", RK_Enum, referrer}, {"frameBorder", "frameborder", 0}, {"scrolling", "scrolling", 0}, {"align", "align", 0}, {"longDesc", "longdesc", RK_URL}, {"marginHeight", "marginheight", 0}, {"marginWidth", "marginwidth", 0}});
+    iface("HTMLFrameElement", htmlProto, {"frame"}, {{"name", "name", 0}, {"scrolling", "scrolling", 0}, {"src", "src", RK_URL}, {"frameBorder", "frameborder", 0}, {"longDesc", "longdesc", RK_URL}, {"noResize", "noresize", 1}, {"marginHeight", "marginheight", 0}, {"marginWidth", "marginwidth", 0}});
+    iface("HTMLFrameSetElement", htmlProto, {"frameset"}, {{"cols", "cols", 0}, {"rows", "rows", 0}});
+    iface("HTMLCanvasElement", htmlProto, {"canvas"}, {});
+    JSObject* media = iface("HTMLMediaElement", htmlProto, {}, {{"src", "src", RK_URL}, {"controls", "controls", 1}, {"autoplay", "autoplay", 1}, {"loop", "loop", 1}, {"defaultMuted", "muted", 1}, {"preload", "preload", RK_Enum, "none metadata auto|metadata|auto"}, {"crossOrigin", "crossorigin", RK_NullableEnum, crossOrigin}});
+    iface("HTMLVideoElement", media, {"video"}, {{"poster", "poster", RK_URL}, {"width", "width", RK_Unsigned}, {"height", "height", RK_Unsigned}, {"playsInline", "playsinline", 1}});
     iface("HTMLAudioElement", media, {"audio"}, {});
-    iface("HTMLSourceElement", htmlProto, {"source"}, {{"src", "src", 2}, {"type", "type", 0}, {"srcset", "srcset", 0}, {"sizes", "sizes", 0}, {"media", "media", 0}});
-    iface("HTMLTrackElement", htmlProto, {"track"}, {{"src", "src", 2}, {"kind", "kind", 0}, {"srclang", "srclang", 0}, {"label", "label", 0}, {"default", "default", 1}});
-    iface("HTMLEmbedElement", htmlProto, {"embed"}, {{"src", "src", 2}, {"type", "type", 0}, {"width", "width", 0}, {"height", "height", 0}});
-    iface("HTMLObjectElement", htmlProto, {"object"}, {{"data", "data", 2}, {"type", "type", 0}, {"name", "name", 0}, {"width", "width", 0}, {"height", "height", 0}});
-    iface("HTMLTableCellElement", htmlProto, {"td", "th"}, {{"colSpan", "colspan", 3}, {"rowSpan", "rowspan", 3}, {"headers", "headers", 0}, {"scope", "scope", 0}});
+    iface("HTMLSourceElement", htmlProto, {"source"}, {{"src", "src", RK_URL}, {"type", "type", 0}, {"srcset", "srcset", 0}, {"sizes", "sizes", 0}, {"media", "media", 0}, {"width", "width", RK_Unsigned}, {"height", "height", RK_Unsigned}});
+    iface("HTMLTrackElement", htmlProto, {"track"}, {{"src", "src", RK_URL}, {"kind", "kind", RK_Enum, "subtitles captions descriptions chapters metadata|subtitles|metadata"}, {"srclang", "srclang", 0}, {"label", "label", 0}, {"default", "default", 1}});
+    iface("HTMLEmbedElement", htmlProto, {"embed"}, {{"src", "src", RK_URL}, {"type", "type", 0}, {"width", "width", 0}, {"height", "height", 0}, {"align", "align", 0}, {"name", "name", 0}});
+    iface("HTMLObjectElement", htmlProto, {"object"}, {{"data", "data", RK_URL}, {"type", "type", 0}, {"name", "name", 0}, {"useMap", "usemap", 0}, {"width", "width", 0}, {"height", "height", 0}, {"align", "align", 0}, {"archive", "archive", 0}, {"code", "code", 0}, {"declare", "declare", 1}, {"hspace", "hspace", RK_Unsigned}, {"standby", "standby", 0}, {"vspace", "vspace", RK_Unsigned}, {"codeBase", "codebase", RK_URL}, {"codeType", "codetype", 0}, {"border", "border", 0}});
+    iface("HTMLParamElement", htmlProto, {"param"}, {{"name", "name", 0}, {"value", "value", 0}, {"type", "type", 0}, {"valueType", "valuetype", 0}});
+    iface("HTMLTableCellElement", htmlProto, {"td", "th"}, {{"colSpan", "colspan", RK_Clamped, "1 1 1000"}, {"rowSpan", "rowspan", RK_Clamped, "1 0 65534"}, {"headers", "headers", 0}, {"scope", "scope", RK_Enum, "row col rowgroup colgroup||"}, {"abbr", "abbr", 0}, {"align", "align", 0}, {"axis", "axis", 0}, {"height", "height", 0}, {"width", "width", 0}, {"ch", "char", 0}, {"chOff", "charoff", 0}, {"noWrap", "nowrap", 1}, {"vAlign", "valign", 0}, {"bgColor", "bgcolor", 0}});
+    iface("HTMLTableColElement", htmlProto, {"col", "colgroup"}, {{"span", "span", RK_Clamped, "1 1 1000"}, {"align", "align", 0}, {"ch", "char", 0}, {"chOff", "charoff", 0}, {"vAlign", "valign", 0}, {"width", "width", 0}});
+    iface("HTMLTableCaptionElement", htmlProto, {"caption"}, {{"align", "align", 0}});
     iface("HTMLDetailsElement", htmlProto, {"details"}, {{"open", "open", 1}, {"name", "name", 0}});
     iface("HTMLDialogElement", htmlProto, {"dialog"}, {{"open", "open", 1}});
-    iface("HTMLOListElement", htmlProto, {"ol"}, {{"start", "start", 3}, {"reversed", "reversed", 1}, {"type", "type", 0}});
-    iface("HTMLLIElement", htmlProto, {"li"}, {{"value", "value", 3}});
-    iface("HTMLProgressElement", htmlProto, {"progress", "meter"}, {{"value", "value", 3}, {"max", "max", 3}});
+    iface("HTMLOListElement", htmlProto, {"ol"}, {{"start", "start", RK_Long, "1"}, {"reversed", "reversed", 1}, {"type", "type", 0}, {"compact", "compact", 1}});
+    iface("HTMLUListElement", htmlProto, {"ul"}, {{"compact", "compact", 1}, {"type", "type", 0}});
+    iface("HTMLDListElement", htmlProto, {"dl"}, {{"compact", "compact", 1}});
+    iface("HTMLDirectoryElement", htmlProto, {"dir"}, {{"compact", "compact", 1}});
+    iface("HTMLLIElement", htmlProto, {"li"}, {{"value", "value", RK_Long}, {"type", "type", 0}});
+    iface("HTMLProgressElement", htmlProto, {"progress"}, {});
+    iface("HTMLMeterElement", htmlProto, {"meter"}, {});
+    JSObject* output = iface("HTMLOutputElement", htmlProto, {"output"}, {{"name", "name", 0}});
+    getter(output, "form", formGet);
+    iface("HTMLModElement", htmlProto, {"ins", "del"}, {{"cite", "cite", RK_URL}, {"dateTime", "datetime", 0}});
+    iface("HTMLMapElement", htmlProto, {"map"}, {{"name", "name", 0}});
+    iface("HTMLFontElement", htmlProto, {"font"}, {{"color", "color", 0}, {"face", "face", 0}, {"size", "size", 0}});
+    iface("HTMLMarqueeElement", htmlProto, {"marquee"}, {{"behavior", "behavior", 0}, {"bgColor", "bgcolor", 0}, {"direction", "direction", 0}, {"height", "height", 0}, {"hspace", "hspace", RK_Unsigned}, {"scrollAmount", "scrollamount", RK_Unsigned, "6"}, {"scrollDelay", "scrolldelay", RK_Unsigned, "85"}, {"trueSpeed", "truespeed", 1}, {"vspace", "vspace", RK_Unsigned}, {"width", "width", 0}});
     iface("HTMLSlotElement", htmlProto, {"slot"}, {{"name", "name", 0}});
     iface("HTMLTimeElement", htmlProto, {"time"}, {{"dateTime", "datetime", 0}});
     iface("HTMLDataElement", htmlProto, {"data"}, {{"value", "value", 0}});
-    iface("HTMLQuoteElement", htmlProto, {"blockquote", "q"}, {{"cite", "cite", 2}});
+    iface("HTMLQuoteElement", htmlProto, {"blockquote", "q"}, {{"cite", "cite", RK_URL}});
+    iface("HTMLPreElement", htmlProto, {"pre", "listing", "xmp"}, {{"width", "width", RK_Long}});
+    iface("HTMLLegendElement", htmlProto, {"legend"}, {{"align", "align", 0}});
+    // the attributes that are token lists (DOM 7.1)
+    tokenList(anchor, "relList", "rel", TS_HyperlinkRel);
+    tokenList(area, "relList", "rel", TS_HyperlinkRel);
+    tokenList(formProto, "relList", "rel", TS_HyperlinkRel);
+    tokenList(link, "relList", "rel", TS_LinkRel);
+    tokenList(link, "sizes", "sizes", TS_None);
+    tokenList(link, "blocking", "blocking", TS_None);
+    tokenList(script, "blocking", "blocking", TS_None);
+    tokenList(style, "blocking", "blocking", TS_None);
+    tokenList(output, "htmlFor", "for", TS_None);
+    tokenList(iframe, "sandbox", "sandbox", TS_Sandbox);
     struct {
         const char* name;
         std::vector<const char*> tags;
     } plain[] = {
         {"HTMLDivElement", {"div"}}, {"HTMLSpanElement", {"span"}}, {"HTMLParagraphElement", {"p"}},
-        {"HTMLHeadingElement", {"h1", "h2", "h3", "h4", "h5", "h6"}}, {"HTMLUListElement", {"ul"}}, {"HTMLBodyElement", {"body"}},
+        {"HTMLHeadingElement", {"h1", "h2", "h3", "h4", "h5", "h6"}}, {"HTMLBodyElement", {"body"}},
         {"HTMLHeadElement", {"head"}}, {"HTMLHtmlElement", {"html"}}, {"HTMLBRElement", {"br"}}, {"HTMLHRElement", {"hr"}},
-        {"HTMLPreElement", {"pre"}}, {"HTMLTitleElement", {"title"}}, {"HTMLTemplateElement", {"template"}},
+        {"HTMLTitleElement", {"title"}}, {"HTMLTemplateElement", {"template"}},
         {"HTMLTableElement", {"table"}}, {"HTMLTableRowElement", {"tr"}}, {"HTMLTableSectionElement", {"tbody", "thead", "tfoot"}},
-        {"HTMLPictureElement", {"picture"}}, {"HTMLDataListElement", {"datalist"}}, {"HTMLLegendElement", {"legend"}},
-        {"HTMLOptGroupElement", {"optgroup"}}, {"HTMLMenuElement", {"menu"}}, {"HTMLUnknownElement", {}},
+        {"HTMLPictureElement", {"picture"}}, {"HTMLDataListElement", {"datalist"}},
+        {"HTMLOptGroupElement", {"optgroup"}}, {"HTMLMenuElement", {"menu"}},
     };
     for (auto& pl : plain) iface(pl.name, htmlProto, pl.tags, {});
+    unknownProto = iface("HTMLUnknownElement", htmlProto, {}, {});
     // the live collections of elements (HTML 4.9.1, 4.10): a form's controls, a select's options, a table's rows...
     struct {
         const char* tag;

@@ -296,6 +296,54 @@
     eq('table rows: thead, then tbody, then tfoot', [table.rows.length, Array.from(table.rows, function (r) { return r.cells[0].textContent; }).join(''), table.tBodies.length, table.rows[1].cells.length].join(), '3,hbf,1,2');
     eq('select options, fieldset elements and labels', [form.sel.options.length, document.getElementById('fs').elements.length, document.getElementById('outside').labels[0].id].join(), '2,1,farLabel');
   })();
+  // HTML 2.6.1: how IDL attributes reflect content attributes; 3.2.2: the element interfaces
+  (function () {
+    function el(h) { var d = document.createElement('div'); d.innerHTML = h; return d.firstChild; }
+    var td = document.createElement('td'), ol = document.createElement('ol'), input = el('<input type=CHECKBOX maxlength=x>');
+    td.setAttribute('colspan', '0');
+    eq('numbers: defaults, clamping, parsing', [td.colSpan, td.rowSpan, ol.start, input.maxLength, el('<input>').size, el('<div tabindex=" 3.7">').tabIndex, document.createElement('a').tabIndex, document.createElement('span').tabIndex].join(), '1,1,1,-1,20,3,0,-1');
+    ol.start = 4.9;
+    eq('setting a long', ol.getAttribute('start'), '4');
+    eq('a negative maxLength is an IndexSizeError', ctorError(function () { input.maxLength = -2; }), 'IndexSizeError');
+    eq('enumerated attributes', [input.type, el('<input type=bogus>').type, el('<button>').type, el('<form method=POST>').method, el('<form>').enctype, el('<div dir=RTL>').dir, el('<div dir=x>').dir, document.createElement('img').crossOrigin, el('<img crossorigin=x>').crossOrigin, document.createElement('img').loading].join(),
+       'checkbox,text,submit,post,application/x-www-form-urlencoded,rtl,,,anonymous,eager');
+    eq('form.action is the document URL when it is missing', el('<form>').action, location.href);
+    eq('interfaces', ['caption', 'col', 'ins', 'dl', 'map', 'output', 'meter', 'foo', 'x-foo', 'section', 'frame', 'xmp', 'applet'].map(function (n) { return document.createElement(n).constructor.name.replace(/^HTML|Element$/g, ''); }).join(),
+       'TableCaption,TableCol,Mod,DList,Map,Output,Meter,Unknown,,,Frame,Pre,Unknown');
+    var a = el('<a rel="noopener  x noopener">');
+    a.relList.add('y');
+    eq('DOMTokenList: an ordered set, supports() and its errors', [a.rel, a.relList.length, a.relList.supports('NOOPENER'), ctorError(function () { a.relList.add(''); }), ctorError(function () { a.relList.add('a b'); }), a.relList === a.relList].join(),
+       'noopener x y,3,true,SyntaxError,InvalidCharacterError,true');
+    var cl = el('<p class="a b c">');
+    cl.classList.replace('c', 'a');
+    eq('replace() keeps the first of either', cl.className, 'a b');
+  })();
+  // HTML 4.10.17-18: a control's value, checkedness and selectedness live on the element, attached or not
+  (function () {
+    function el(h) { var d = document.createElement('div'); d.innerHTML = h; return d.firstChild; }
+    var i = el('<input value=start>');
+    i.value = 'typed';
+    eq('setting value leaves the value attribute', [i.value, i.defaultValue, i.getAttribute('value')].join(), 'typed,start,start');
+    i.defaultValue = 'later';
+    eq('and the default no longer shows', i.value, 'typed');
+    eq('cloning copies the value', i.cloneNode().value, 'typed');
+    eq('sanitizing: newlines, numbers, colors', [el('<input value="a\nb">').value, el('<input type=number value=x>').value, el('<input type=color value=#ABCDEF>').value, el('<input type=range>').value].join(), 'ab,,#abcdef,50');
+    var c = el('<input type=checkbox checked>');
+    c.checked = false;
+    eq('checked against defaultChecked', [c.checked, c.defaultChecked].join(), 'false,true');
+    var s = el('<select><option>a<option value=v>b<option>c</select>');
+    eq('a single select selects its first option', [s.selectedIndex, s.options[0].selected, s.value].join(), '0,true,a');
+    s.options[2].selected = true;
+    eq('and only one', [s.selectedIndex, s.options[0].selected, s.value].join(), '2,false,c');
+    s.selectedIndex = 1;
+    eq('selectedIndex selects', [s.value, s.selectedOptions.length, s.options[1].defaultSelected].join(), 'v,1,false');
+    var f = el('<form><input name=r type=radio value=1 checked><input name=r type=radio value=2><input name=t value=d></form>');
+    f.r[1].checked = true;
+    f.t.value = 'x';
+    eq('a radio group, while not in a document', [f.r[0].checked, f.r.value].join(), 'false,2');
+    f.reset();
+    eq('reset() goes back to the attributes', [f.r.value, f.t.value].join(), '1,d');
+  })();
   // HTML 7.2.2: window and top are [LegacyUnforgeable], self is [Replaceable]
   (function () {
     var d = Object.getOwnPropertyDescriptor(window, 'top');

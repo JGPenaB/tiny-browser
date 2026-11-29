@@ -1150,7 +1150,6 @@ var F = HTMLFormElement.prototype;
 prop(HTMLFormElement, 'length', function () { return this.elements.length; });
 
 
-F.reset = function () {};
 [HTMLFormElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLButtonElement].forEach(function (c) {
   c.prototype.checkValidity = c.prototype.reportValidity = function () { return true; };
   c.prototype.setCustomValidity = function () {};
@@ -1163,7 +1162,6 @@ F.reset = function () {};
   prop(c, 'selectionEnd', function () { return this.value.length; }, function () {});
 });
 prop(HTMLSelectElement, 'length', function () { return this.options.length; });
-prop(HTMLSelectElement, 'selectedIndex', function () { var v = this.value, o = this.options; for (var i = 0; i < o.length; i++) if (o[i].value === v) return i; return o.length ? 0 : -1; }, function (i) { var o = this.options[i]; if (o) this.value = o.value; });
 prop(HTMLSelectElement, 'selectedOptions', function () { var i = this.selectedIndex; return i < 0 ? [] : [this.options[i]]; });
 prop(HTMLOptionElement, 'index', function () { var s = this.closest('select'); return s ? Array.prototype.indexOf.call(s.options, this) : 0; });
 // img width and height (HTML 4.8.3): the rendered size of an image being rendered, or else its natural size
@@ -1178,7 +1176,6 @@ prop(HTMLOptionElement, 'index', function () { var s = this.closest('select'); r
   });
 });
 HTMLImageElement.prototype.decode = function () { return Promise.resolve(); };
-prop(HTMLLinkElement, 'relList', function () { var el = this; return { contains: function (t) { return (' ' + el.rel + ' ').indexOf(' ' + t + ' ') >= 0; }, supports: function () { return false; }, add: function (t) { el.rel = (el.rel + ' ' + t).trim(); } }; });
 var E = Element.prototype;
 var attrsDesc = Object.getOwnPropertyDescriptor(E, 'attributes');
 Object.defineProperty(E, 'attributes', { get: function () {

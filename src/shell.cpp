@@ -212,12 +212,6 @@ struct DevLine {
     uint8_t kind;  // 0 element, 1 text, 2 comment
 };
 
-struct FormState {
-    std::wstring value;
-    bool checked = false;
-    int sel = 0;
-};
-
 // Style sheets and pictures a page asks for after it was loaded (a script added them, or they sit in a shadow
 // tree) are fetched on threads of their own. A thread leaves what it got here; the UI thread takes it from here.
 struct LateLoads {
@@ -285,7 +279,6 @@ struct Page {
     size_t rules = 0;
     double tFetch = 0, tParse = 0, tSub = 0, tStyle = 0, tLayout = 0;
     std::vector<DevLine> devLines;
-    std::unordered_map<const Node*, FormState> fs;  // live values of form controls
     int formGen = 0;                                 // counts the times a control was checked or unchecked
     // The user actions the selectors of the page can see (Selectors 4, 10): set for the page in front only.
     std::vector<const Node*> hoverChain, activeChain;
@@ -969,40 +962,11 @@ public:
             if (Page* p = page(); p && p->lo.fixed) p->scrollDirty = true;  // the script may ask where a fixed box is now
             app.invalidate();
         }
-        std::wstring formValue(Node* n) override {
-            Page* p = page();
-            if (!p) return L"";
-            FormState& s = app.stateOf(*p, n);
-            if (n->name != "select") return s.value;
-            auto opts = select_options(n);
-            if (s.sel < 0 || s.sel >= (int)opts.size()) return L"";
-            Node* o = opts[s.sel];
-            return widen(o->attr("value") ? *o->attr("value") : std::string(trim(text_content(o))));
-        }
-        void setFormValue(Node* n, const std::wstring& v) override {
+        void controlChanged(Node* n) override {
             Page* p = page();
             if (!p) return;
-            FormState& s = app.stateOf(*p, n);
-            if (n->name == "select") {
-                auto opts = select_options(n);
-                std::string want = narrow(v);
-                for (int i = 0; i < (int)opts.size(); ++i)
-                    if ((opts[i]->attr("value") ? *opts[i]->attr("value") : std::string(trim(text_content(opts[i])))) == want) s.sel = i;
-                return;
-            }
-            s.value = v;
-            if (&tab == app.cur() && app.focus == n) app.fCaret = app.fAnchor = v.size();
-        }
-        bool formChecked(Node* n) override {
-            Page* p = page();
-            return p && app.stateOf(*p, n).checked;
-        }
-        void setFormChecked(Node* n, bool on) override {
-            if (Page* p = page()) {
-                if (on) app.uncheckRadioGroup(*p, n);
-                app.stateOf(*p, n).checked = on;
-                p->formGen++;
-            }
+            if (&tab == app.cur() && app.focus == n) app.fCaret = app.fAnchor = control_value(n).size();
+            p->formGen++;
         }
         void focusNode(Node* n) override {
             if (&tab != app.cur()) return;
@@ -1873,20 +1837,10 @@ public:
     bool userState(Page& p, bool styling, bool* onlyChains = nullptr) {
         UserState& u = g_userState;
         if (!u.checked) {
-            u.checked = [this](const Node* n) {
-                Page* pg = pageOf(n);
-                if (n->name == "input") return pg ? stateOf(*pg, const_cast<Node*>(n)).checked : n->attr("checked") != nullptr;
-                const Node* sel = n->parent;  // an <option>: selected in its <select>
-                if (sel && sel->name == "optgroup") sel = sel->parent;
-                if (!pg || !sel || sel->name != "select") return n->attr("selected") != nullptr;
-                auto opts = select_options(sel);
-                int i = stateOf(*pg, const_cast<Node*>(sel)).sel;
-                return i >= 0 && i < (int)opts.size() && opts[i] == n;
+            u.checked = [](const Node* n) {
+                return n->name == "input" ? control_checked(n) : option_selected(n);  // an input, or an option
             };
-            u.valueEmpty = [this](const Node* n) {
-                Page* pg = pageOf(n);
-                return pg ? stateOf(*pg, const_cast<Node*>(n)).value.empty() : !(n->attr("value") && !n->attr("value")->empty());
-            };
+            u.valueEmpty = [](const Node* n) { return control_value(n).empty(); };
         }
         bool front = &p == curPage();
         u.hover = front ? p.hoverChain : std::vector<const Node*>{};
@@ -1897,7 +1851,7 @@ public:
         u.focusVisible = front && focus && (focusFromKey || textual);  // the heuristic of Selectors 4, 10.4
         u.target = styling ? fragmentElement(p) : p.styled.target;  // looked for again only when the URL changes
         u.fullscreen = p.doc ? p.doc->fullscreen : nullptr;
-        bool focusEmpty = front && focus && textual && stateOf(p, focus).value.empty();
+        bool focusEmpty = front && focus && textual && control_value(focus).empty();
         if (styling) {
             p.styled = u;
             p.styledFormGen = p.formGen;
@@ -2125,28 +2079,13 @@ public:
     }
 
     // ------------------------------------------------------------------ forms
-    FormState& stateOf(Page& p, Node* n) {
-        auto it = p.fs.find(n);
-        if (it != p.fs.end()) return it->second;
-        FormState s;
-        WidgetKind k = widget_kind(n);
-        if (k == WidgetKind::TextArea) s.value = widen(text_content(n));
-        else if (auto v = n->attr("value")) s.value = widen(*v);
-        s.checked = n->attr("checked") != nullptr;
-        if (k == WidgetKind::Select) {
-            auto opts = select_options(n);
-            for (size_t i = 0; i < opts.size(); ++i)
-                if (opts[i]->attr("selected")) s.sel = (int)i;
-        }
-        return p.fs.emplace(n, std::move(s)).first->second;
-    }
 
     std::wstring* focusText() {
         Page* p = curPage();
         if (!focus || !p) return nullptr;
         WidgetKind k = widget_kind(focus);
         if (k != WidgetKind::Text && k != WidgetKind::Password && k != WidgetKind::TextArea) return nullptr;
-        std::wstring* v = &stateOf(*p, focus).value;
+        std::wstring* v = &edited_value(focus);  // (the dirty value flag is set once the user is in it)
         fCaret = std::min(fCaret, v->size());
         fAnchor = std::min(fAnchor, v->size());
         return v;
@@ -2216,22 +2155,6 @@ public:
         fAnchor = fCaret;
     }
 
-    // Checking a radio button unchecks the others of its group (HTML 4.10.5.1.18): the radio buttons of the same tree,
-    // form owner and name
-    void uncheckRadioGroup(Page& p, Node* radio) {
-        const std::string* name = radio->attr("name");
-        if (!name || name->empty()) return;
-        Node* root = radio;
-        while (root->parent) root = root->parent;
-        Node* form = form_owner(radio);
-        for_each_element(root, [&](Node* e) {
-            if (e != radio && e->is("input") && e->attr("type") && lower(*e->attr("type")) == "radio" && e->attr("name") &&
-                *e->attr("name") == *name && form_owner(e) == form)
-                stateOf(p, e).checked = false;
-            return true;
-        });
-    }
-
     Node* defaultSubmit(Node* form) {
         Node* found = nullptr;
         for_each_form_element(form, [&](Node* e) {
@@ -2269,10 +2192,9 @@ public:
             if (e->attr("disabled")) return true;
             const std::string* name = e->attr("name");
             bool named = name && !name->empty();
-            auto fsIt = p.fs.find(e);
             if (e->name == "input") {
                 std::string type = e->attr("type") ? lower(*e->attr("type")) : "text";
-                std::string value = fsIt != p.fs.end() ? narrow(fsIt->second.value) : (e->attr("value") ? *e->attr("value") : "");
+                std::string value = narrow(control_value(e));
                 if (type == "password") {
                     if (!value.empty() && !sawPass) {
                         sawPass = true;
@@ -2284,8 +2206,7 @@ public:
                 }
                 if (!named) return true;
                 if (type == "checkbox" || type == "radio") {
-                    bool on = fsIt != p.fs.end() ? fsIt->second.checked : e->attr("checked") != nullptr;
-                    if (on) add(*name, e->attr("value") ? *e->attr("value") : "on");
+                    if (control_checked(e)) add(*name, e->attr("value") ? *e->attr("value") : "on");
                 } else if (type == "submit") {
                     if (e == submitter) add(*name, e->attr("value") ? *e->attr("value") : "Submit");
                 } else if (type == "image") {
@@ -2297,7 +2218,7 @@ public:
                     add(*name, value);
                 }
             } else if (e->name == "textarea" && named) {
-                std::string v = fsIt != p.fs.end() ? narrow(fsIt->second.value) : text_content(e), out;
+                std::string v = narrow(control_value(e)), out;
                 for (char ch : v) {
                     if (ch == '\r') continue;
                     if (ch == '\n') out += "\r\n";
@@ -2305,10 +2226,8 @@ public:
                 }
                 add(*name, out);
             } else if (e->name == "select" && named) {
-                auto opts = select_options(e);
-                int sel = fsIt != p.fs.end() ? fsIt->second.sel : stateOf(p, e).sel;
-                if (sel >= 0 && sel < (int)opts.size())
-                    add(*name, opts[sel]->attr("value") ? *opts[sel]->attr("value") : collapse(text_content(opts[sel])));
+                for (Node* o : select_options(e))  // every selected option that is not disabled (HTML 4.10.21.4)
+                    if (option_selected(o) && !o->attr("disabled")) add(*name, option_value(o));
             } else if (e->name == "button" && named && e == submitter) {
                 add(*name, e->attr("value") ? *e->attr("value") : "");
             }
@@ -2402,8 +2321,8 @@ public:
         if (vault.load()) {
             auto creds = vault.forOrigin(u.origin());
             if (!creds.empty()) {
-                stateOf(p, pass).value = widen(creds[0]->pass);
-                if (user && form_of(user) == form_of(pass)) stateOf(p, user).value = widen(creds[0]->user);
+                set_control_value(pass, widen(creds[0]->pass));
+                if (user && form_of(user) == form_of(pass)) set_control_value(user, widen(creds[0]->user));
             }
         }
         vault.lock();
@@ -2420,7 +2339,7 @@ public:
         else if (type == "reset") {
             if (Node* form = form_of(n))
                 for_each_form_element(form, [&](Node* e) {
-                    p.fs.erase(e);
+                    reset_control(e);
                     return true;
                 });
         }
@@ -2445,7 +2364,7 @@ public:
             }
             case WidgetKind::Check:
                 focus = n;
-                stateOf(*p, n).checked = !stateOf(*p, n).checked;
+                set_control_checked(n, !control_checked(n));
                 p->formGen++;
                 if (Tab* t = cur()) {
                     fireEvent(*t, n, "input", true, false);
@@ -2454,8 +2373,8 @@ public:
                 break;
             case WidgetKind::Radio: {
                 focus = n;
-                uncheckRadioGroup(*p, n);
-                stateOf(*p, n).checked = true;
+                uncheck_radio_group(n);
+                set_control_checked(n, true);
                 p->formGen++;
                 if (Tab* t = cur()) {
                     fireEvent(*t, n, "input", true, false);
@@ -2466,7 +2385,7 @@ public:
             case WidgetKind::Select:
                 focus = n;
                 popup = popup == wi ? -1 : wi;
-                popupScroll = std::max(0, stateOf(*p, n).sel - 5);
+                popupScroll = std::max(0, selected_index(n) - 5);
                 break;
             case WidgetKind::Button: pressButton(*p, n); break;
             default: break;
@@ -2485,8 +2404,8 @@ public:
     }
 
     std::wstring shownValue(Page& p, Node* n) {
-        FormState& s = stateOf(p, n);
-        return widget_kind(n) == WidgetKind::Password ? std::wstring(s.value.size(), L'•') : s.value;
+        std::wstring value = control_value(n);
+        return widget_kind(n) == WidgetKind::Password ? std::wstring(value.size(), L'•') : value;
     }
 
     size_t textHit(const WidgetArea& w, float dx, float dy, float scrollX) {
@@ -2518,7 +2437,7 @@ public:
         bool focused = n == focus && pp == curPage();
         D2D1_RECT_F r = D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h);
         if (k == WidgetKind::Check || k == WidgetKind::Radio) {
-            bool on = stateOf(*pp, n).checked;
+            bool on = control_checked(n);
             D2D1_RECT_F b = D2D1::RectF(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f);
             D2D1_ELLIPSE el = D2D1::Ellipse(D2D1::Point2F((r.left + r.right) / 2, (r.top + r.bottom) / 2), it.w / 2 - 0.5f, it.h / 2 - 0.5f);
             brush->SetColor(hexc(on ? 0x1a73e8 : 0xffffff));
@@ -2581,23 +2500,23 @@ public:
             }
             case WidgetKind::Select: {
                 auto opts = select_options(n);
-                int sel = stateOf(*pp, n).sel;
-                std::wstring t = (sel >= 0 && sel < (int)opts.size()) ? widen(collapse(text_content(opts[sel]))) : L"";
+                int sel = selected_index(n);
+                std::wstring t = sel >= 0 ? widen(option_text(opts[(size_t)sel])) : L"";
                 brush->SetColor(colf(st.color));
                 if (auto L = ts.layout(st, t, false, false)) rt->DrawTextLayout(D2D1::Point2F(il, ty), L.Get(), brush.Get(), opt);
                 if (auto A = ts.layout(st, L"▾", false, false)) rt->DrawTextLayout(D2D1::Point2F(ir - 11, ty), A.Get(), brush.Get(), opt);
                 break;
             }
             case WidgetKind::TextArea: {
-                FormState& s = stateOf(*pp, n);
-                auto L = widgetTextLayout(w, s.value, true);
+                std::wstring value = control_value(n);
+                auto L = widgetTextLayout(w, value, true);
                 if (L) {
                     brush->SetColor(colf(st.color));
                     rt->DrawTextLayout(D2D1::Point2F(il, it.y + padT), L.Get(), brush.Get(), opt);
                     if (focused) {
                         float cx = 0, cy = 0;
                         DWRITE_HIT_TEST_METRICS m{};
-                        L->HitTestTextPosition((UINT32)std::min(fCaret, s.value.size()), FALSE, &cx, &cy, &m);
+                        L->HitTestTextPosition((UINT32)std::min(fCaret, value.size()), FALSE, &cx, &cy, &m);
                         rt->FillRectangle(D2D1::RectF(il + cx, it.y + padT + cy, il + cx + 1.2f, it.y + padT + cy + th), brush.Get());
                     }
                 }
@@ -2697,12 +2616,12 @@ public:
                 fill(rt, pr, 0xffffff);
                 brush->SetColor(hexc(0x8a8d91));
                 rt->DrawRectangle(D2D1::RectF(pr.l + .5f, pr.t + .5f, pr.r - .5f, pr.b - .5f), brush.Get(), 1);
-                int sel = stateOf(p, w.node).sel;
+                int sel = selected_index(w.node);
                 for (int row = 0; row < 12 && popupScroll + row < (int)opts.size(); ++row) {
                     int i = popupScroll + row;
                     RectF rr{pr.l + 1, pr.t + 1 + row * kRowH, pr.r - 1, pr.t + 1 + (row + 1) * kRowH};
                     if (i == sel) fill(rt, rr, 0x1a73e8);
-                    text(rt, widen(collapse(text_content(opts[i]))), fUi.Get(), {rr.l + 8, rr.t, rr.r - 4, rr.b}, i == sel ? 0xffffff : 0x202124);
+                    text(rt, widen(option_text(opts[i])), fUi.Get(), {rr.l + 8, rr.t, rr.r - 4, rr.b}, i == sel ? 0xffffff : 0x202124);
                 }
             }
             for (Node* hn : {devSel, devHover}) {
@@ -3530,7 +3449,7 @@ public:
                 int i = popupScroll + (int)((dy - pr.t - 1) / kRowH);
                 if (i >= 0 && i < (int)opts.size()) {
                     Node* chosen = w.node;
-                    stateOf(p, chosen).sel = i;
+                    set_selected_index(chosen, i);
                     fireEvent(*t, chosen, "input", true, false);
                     fireEvent(*t, chosen, "change", true, false);
                 }
@@ -3917,10 +3836,9 @@ public:
         if (!p || !focus) return false;
         WidgetKind k = widget_kind(focus);
         if (k == WidgetKind::Select) {
-            FormState& s = stateOf(*p, focus);
             int n = (int)select_options(focus).size();
             if (vk == VK_DOWN || vk == VK_UP) {
-                s.sel = std::clamp(s.sel + (vk == VK_DOWN ? 1 : -1), 0, std::max(0, n - 1));
+                set_selected_index(focus, std::clamp(selected_index(focus) + (vk == VK_DOWN ? 1 : -1), 0, std::max(0, n - 1)));
                 invalidate();
                 return true;
             }

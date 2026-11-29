@@ -70,16 +70,6 @@ std::wstring widget_label(const Node* n) {
     return widen(collapse_ws(label));
 }
 
-std::vector<Node*> select_options(const Node* n) {
-    std::vector<Node*> r;
-    for (auto& k : n->kids) {
-        if (k->is("option")) r.push_back(k.get());
-        else if (k->is("optgroup"))
-            for (auto& o : k->kids)
-                if (o->is("option")) r.push_back(o.get());
-    }
-    return r;
-}
 
 namespace {
 

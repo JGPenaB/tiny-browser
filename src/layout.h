@@ -104,7 +104,6 @@ struct WidgetArea {
 enum class WidgetKind : uint8_t { None, Text, Password, Button, Check, Radio, Select, TextArea };
 WidgetKind widget_kind(const Node* n);
 std::wstring widget_label(const Node* n);         // caption of button-like controls
-std::vector<Node*> select_options(const Node* n); // <option> elements of a <select>, in order
 
 struct LayoutOut {
     std::vector<DItem> items;
