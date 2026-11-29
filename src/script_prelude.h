@@ -1979,7 +1979,6 @@ Node.prototype.lookupNamespaceURI = function () { return null; };
 Node.prototype.isDefaultNamespace = function () { return true; };
 Document.prototype.getElementsByTagNameNS = function (ns, n) { return this.getElementsByTagName(n); };
 prop(HTMLLabelElement, 'control', function () { var id = this.htmlFor; return id ? document.getElementById(id) : this.querySelector('input, select, textarea, button'); });
-prop(HTMLIFrameElement, 'contentWindow', function () { return null; }); prop(HTMLIFrameElement, 'contentDocument', function () { return null; });
 ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'].forEach(function (part) {
   prop(HTMLAnchorElement, part, function () { try { return new URL(this.href)[part]; } catch (e) { return ''; } }, function (v) { try { var u = new URL(this.href); u[part] = v; this.href = u.href; } catch (e) {} });
 });
@@ -5858,6 +5857,77 @@ if (G.__workers) (function () {
   Object.defineProperty(Worker.prototype, Symbol.toStringTag, { value: 'Worker', configurable: true });
   Object.defineProperty(G, 'Worker', { value: Worker, writable: true, configurable: true });
 })();
+)JS"
+R"JS(
+// ---- other windows (HTML 7.2.3, 7.3): the windows of frames and of the parent are in script environments of their
+// own. Each is reached through a proxy that has what HTML lets any origin use (7.2.3.1 CrossOriginProperties):
+// postMessage, location's href and replace, parent, top, frames, length, closed, window and self. Messages are
+// structured clones, serialized between the two (9.3.3).
+var framesNative = G.__frames;
+delete G.__frames;
+var proxies = new Map();
+function proxyFor(id) {
+  if (!id) return null;
+  if (id === framesNative.self()) return G;
+  var p = proxies.get(id);
+  if (!p) { p = new RemoteWindow(proxyKey, id); proxies.set(id, p); }
+  return p;
+}
+function checkTargetOrigin(targetOrigin) {
+  targetOrigin = String(targetOrigin);
+  if (targetOrigin === '/') return location.origin;
+  if (targetOrigin === '*') return '*';
+  try { return new URL(targetOrigin).origin; } catch (e) { throw new DOMException("Invalid target origin '" + targetOrigin + "' in a call to 'postMessage'.", 'SyntaxError'); }
+}
+var proxyKey = {}, remoteIds = new WeakMap();
+class RemoteLocation {
+  constructor(id) { remoteIds.set(this, id); }
+  set href(url) { framesNative.navigate(remoteIds.get(this), new URL(String(url), document.baseURI).href, false); }
+  replace(url) { framesNative.navigate(remoteIds.get(this), new URL(String(url), document.baseURI).href, true); }
+  get href() { throw new DOMException("Blocked a frame from accessing a cross-origin frame's location.", 'SecurityError'); }
+}
+class RemoteWindow {
+  constructor(key, id) {
+    if (key !== proxyKey) throw new TypeError('Illegal constructor');
+    remoteIds.set(this, id);
+    Object.defineProperty(this, 'location', { value: new RemoteLocation(id), enumerable: true });
+  }
+  postMessage(message, targetOrigin, transfer) {
+    if (arguments.length < 1) throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required, but only 0 present.");
+    var list = [];
+    if (targetOrigin && typeof targetOrigin === 'object') { list = transferList(targetOrigin); targetOrigin = targetOrigin.targetOrigin === undefined ? '/' : targetOrigin.targetOrigin; }
+    else if (targetOrigin === undefined) throw new TypeError("Failed to execute 'postMessage' on 'Window': 2 arguments required.");
+    framesNative.post(remoteIds.get(this), wireEncode(message, list), checkTargetOrigin(targetOrigin));
+  }
+  get window() { return this; }
+  get self() { return this; }
+  get frames() { return this; }
+  get closed() { return !framesNative.alive(remoteIds.get(this)); }
+  // what the other window's parent, top and frames are, as this window sees them (asked of the shell by id)
+  get parent() { return proxyFor(framesNative.parentOf(remoteIds.get(this))) || this; }
+  get top() { return proxyFor(framesNative.top()); }
+  get length() { return framesNative.lengthOf(remoteIds.get(this)); }
+  get opener() { return null; }
+  focus() {}
+  blur() {}
+  close() {}
+}
+Object.defineProperty(RemoteWindow.prototype, Symbol.toStringTag, { value: 'Window', configurable: true });
+// this window's own parent, frames and their number; an iframe's window
+Object.defineProperty(G, 'parent', { get: function () { return proxyFor(framesNative.parent()) || G; }, set: function (v) { Object.defineProperty(G, 'parent', { value: v, writable: true, configurable: true, enumerable: true }); }, enumerable: true, configurable: true });
+Object.defineProperty(G, 'length', { get: function () { return framesNative.children().length; }, set: function (v) { Object.defineProperty(G, 'length', { value: v, writable: true, configurable: true, enumerable: true }); }, enumerable: true, configurable: true });
+prop(HTMLIFrameElement, 'contentWindow', function () { return this.isConnected ? proxyFor(framesNative.ofElement(this)) : null; });
+// a window of another origin has no document to give (the windows here are always in environments of their own)
+prop(HTMLIFrameElement, 'contentDocument', function () { return null; });
+HTMLIFrameElement.prototype.getSVGDocument = function () { return null; };
+framesNative.hook({
+  proxy: proxyFor,
+  message: function (data, origin, source) {
+    var value;
+    try { value = wireDecode(data); } catch (e) { G.dispatchEvent(new MessageEvent('messageerror', { origin: origin, source: proxyFor(source) })); return; }
+    G.dispatchEvent(messageEvent({ data: value, origin: origin, source: proxyFor(source) }));
+  }
+});
 )JS"
 R"JS(
 var exported = { IntersectionObserver: IntersectionObserver, IntersectionObserverEntry: IntersectionObserverEntry, ResizeObserver: ResizeObserver,

@@ -1,0 +1,9 @@
+<!doctype html><html><head><title>child</title><style>body{margin:4px;background:#e8f0fe;font:14px sans-serif}</style></head>
+<body><p id="t">Child document</p>
+<script>
+// tells the parent what it sees of the windows around it, and echoes what the parent sends
+parent.postMessage({ kind: 'hello', sameParent: parent === top, notSelf: parent !== window, frames: length, name: location.pathname }, '*');
+addEventListener('message', function (e) {
+  if (e.data && e.data.kind === 'ping') e.source.postMessage({ kind: 'pong', n: e.data.n + 1, fromParent: e.source === parent, origin: e.origin }, e.origin);
+});
+</script></body></html>

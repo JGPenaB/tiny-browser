@@ -706,6 +706,9 @@ bool paint_items(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo,
             case DItem::K::Background:
                 if (it.bg) paint_background(rt, br, it, imgs, gen);
                 break;
+            case DItem::K::Frame:
+                if (wp) wp->paintFrame(rt, it);
+                break;
             case DItem::K::Svg:
                 if (it.img >= 0 && it.img < (int)lo.svgs.size()) svg_paint(rt, br, lo.svgs[it.img], lo.svgShapes, it.x, it.y, it.w, it.h);
                 break;

@@ -896,7 +896,20 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
         b.items.push_back(std::move(it));
         return;
     }
-    if (nm == "iframe" || nm == "object" || nm == "embed" || nm == "audio") {
+    if (nm == "iframe") {
+        // A replaced element (HTML 15.4.13) that shows its nested document; without natural dimensions, its default
+        // object size is 300 by 150 (CSS Images 3, 5.3)
+        replacedEdges(s, it.edge);
+        float eH = it.edge[1] + it.edge[3], eV = it.edge[0] + it.edge[2];
+        float w = replacedSize(s, s->width, eH), h = replacedSize(s, s->height, eV);
+        it.k = Item::Image;
+        it.img = -2;
+        it.w = (w < 0 ? 300 : w) + eH;
+        it.h = (h < 0 ? 150 : h) + eV;
+        b.items.push_back(std::move(it));
+        return;
+    }
+    if (nm == "object" || nm == "embed" || nm == "audio") {
         if (s->width.u == Len::Px && s->height.u == Len::Px) {
             it.k = Item::Image;
             it.w = s->width.v;
@@ -1803,7 +1816,8 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                             push(c, std::move(clip));
                         }
                         DItem d;
-                        d.k = it.svg >= 0 ? DItem::K::Svg : DItem::K::Image;
+                        d.k = it.svg >= 0 ? DItem::K::Svg : it.node && it.node->ns == 0 && it.node->name == "iframe" ? DItem::K::Frame : DItem::K::Image;
+                        d.node = it.node;
                         d.objectFit = it.st->objectFit;
                         d.objectPos[0] = it.st->objectPos[0];
                         d.objectPos[1] = it.st->objectPos[1];

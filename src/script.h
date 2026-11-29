@@ -67,6 +67,20 @@ public:
         virtual void fullscreenChanged(bool on) {}
         // The elements at a viewport point, the one painted on top first (CSSOM View 5, elementsFromPoint)
         virtual std::vector<Node*> elementsAt(float x, float y) { return {}; }
+        // ---- nested browsing contexts (HTML 7.3). Each window is a tab of the shell's, named by its id; a window of
+        // another tab is reached through a proxy that offers what HTML lets any origin use (7.2.3.1), and messages
+        // between them are serialized structured clones (HTML 9.3.3).
+        virtual int windowId() { return 0; }
+        virtual int windowParent() { return 0; }             // 0 for a top-level window
+        virtual int windowTop() { return 0; }
+        virtual std::vector<int> windowFrames() { return {}; }  // the child windows, in the order of their iframes
+        virtual int frameOfElement(Node* iframe) { return 0; }  // an iframe's window, made at once if need be
+        virtual bool windowAlive(int id) { return false; }
+        virtual int windowParentOf(int id) { return 0; }
+        virtual int windowFrameCount(int id) { return 0; }
+        // a message to window `target`, which gets it in a task of its own if its origin is targetOrigin ("*": any)
+        virtual void windowPost(int target, const std::string& data, const std::string& origin, const std::string& targetOrigin) {}
+        virtual void windowNavigate(int target, const std::string& url, bool replace) {}
     };
 
     ScriptHost(Document& doc, const std::string& url, Client& client);
@@ -106,6 +120,9 @@ public:
     int beforeNavigate(const std::string& url, const std::string& type, bool userInitiated);
     // Fires the submit event (a SubmitEvent naming the submitter, HTML 4.10.21.3) at a form. False when cancelled.
     bool submitEvent(Node* form, Node* submitter);
+    // A message from another window (HTML 9.3.3): a message event at this window, from the proxy of window `source`
+    void windowMessage(const std::string& data, const std::string& origin, int source);
+    std::string origin() const;  // this document's origin, serialized
     // The user pressed Esc: the close request (HTML 6.8.2) of the topmost modal dialog or popover. False when there
     // is none to close.
     bool closeRequest();

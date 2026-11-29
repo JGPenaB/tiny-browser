@@ -1,0 +1,48 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Frames test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:240px;height:80px}</style></head>
+<body><h1>Frames</h1>
+<iframe id="a" src="frames/child.html"></iframe>
+<iframe id="b" srcdoc="<p>srcdoc frame</p><script>parent.postMessage('srcdoc says hi', '*')</script>"></iframe>
+<div id="results"></div>
+<script>
+// HTML 4.8.5 iframes, 7.3 nested browsing contexts, 7.2.3 window proxies, 9.3.3 postMessage between windows
+var pass = 0, fail = 0, pending = 0, done = false;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function finish() { if (!done) { done = true; console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed'); } }
+var a = document.getElementById('a'), b = document.getElementById('b');
+var win = a.contentWindow;
+t('an iframe has a window at once, which is not this one', function () { return [typeof win, win !== window, win === a.contentWindow].join(); }, 'object,true,true');
+t('a top-level window is its own parent and top; frames counts the iframes', function () { return [parent === window, top === window, frames === window, window.length, frames[0] === undefined || frames[0] === win].join(); }, 'true,true,true,2,true');
+var got = [], loads = 0;
+a.addEventListener('load', function () { loads++; });
+addEventListener('message', function (e) {
+  if (e.data && e.data.kind === 'hello') {
+    t('the frame sees this window as its parent and top, and itself apart', function () { return [e.data.sameParent, e.data.notSelf, e.data.frames, e.data.name].join(); }, 'true,true,0,/pages/frames/child.html');
+    t('the message comes from the iframe window, with the frame origin', function () { return [e.source === win, e.origin].join(); }, 'true,' + location.origin);
+    win.postMessage({ kind: 'ping', n: 1 }, location.origin);
+  } else if (e.data && e.data.kind === 'pong') {
+    t('a message to the frame, and its answer', function () { return [e.data.n, e.data.fromParent, e.data.origin === location.origin].join(); }, '2,true,true');
+    t('the load event fired at the iframe', function () { return loads; }, 1);
+    win.location.href = 'frames/other.html';
+  } else if (e.data === 'srcdoc says hi') {
+    t('a srcdoc frame runs its scripts too', function () { return e.source === b.contentWindow; }, 'true');
+  } else if (typeof e.data === 'string' && e.data.indexOf('navigated:') === 0) {
+    t('setting location.href navigates the frame, and its window stays', function () { return [e.data, a.contentWindow === win].join(); }, 'navigated:/pages/frames/other.html,true');
+    a.remove();
+    t('a removed iframe has no window, and its proxy says closed', function () { return [a.contentWindow === null, win.closed].join(); }, 'true,true');
+    finish();
+  }
+});
+setTimeout(finish, 5000);
+</script></body></html>

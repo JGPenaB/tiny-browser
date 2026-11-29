@@ -38,8 +38,9 @@ struct DItem {
     // PushFilter..PopFilter: the colours of everything between go through the matrix of a filter (Style::filter).
     // PushMask..PopMask: everything between shows through the alpha of the mask layers (mask), drawn in the border box
     // x y w h.
+    // Frame: the document of an iframe (node), drawn into the content box x y w h by the shell
     enum class K : uint8_t { Box, Text, Image, Rect, Widget, PushClip, PopClip, PushTransform, PopTransform, Svg, Background, PushAnim, PopAnim,
-                             PushFilter, PopFilter, PushMask, PopMask };
+                             PushFilter, PopFilter, PushMask, PopMask, Frame };
     K k = K::Rect;
     int16_t layer = 0;  // paint layer: 0 = normal flow, >0 positioned (z-index + 1), <0 behind
     float x = 0, y = 0, w = 0, h = 0;
@@ -60,6 +61,7 @@ struct DItem {
     uint8_t shadowParts = 0;  // Box: 1 the outer shadows, 2 the inset ones
     uint8_t objectFit = 0;    // Image: Style::objectFit, with objectPos where the picture goes in the box
     Len objectPos[2];
+    const Node* node = nullptr;  // Frame: the iframe element
     int img = -1;  // image index, or widget index for K::Widget; for K::Image -1 is a picture that did not come (a grey
                    // box is shown) and -2 an img that represents nothing (HTML 15.4.2), which shows nothing
 };
@@ -131,6 +133,7 @@ LayoutOut layout_document(const LayoutInput& in);
 
 struct WidgetPainter {
     virtual void paintWidget(ID2D1RenderTarget* rt, const DItem& it) = 0;
+    virtual void paintFrame(ID2D1RenderTarget*, const DItem&) {}  // the nested document of an iframe
 };
 
 // True when animations or transitions are still running: the page wants painting again soon

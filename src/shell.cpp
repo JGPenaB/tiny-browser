@@ -344,6 +344,19 @@ struct Tab {
     Node* submitForm = nullptr;  // form a script asked to submit
     Node* submitBy = nullptr;
     std::string navRequest;  // navigation asked for by script; done once the script has returned
+    // A nested browsing context (HTML 7.3.1): the tab of an iframe's document. It is not among the window's tabs but
+    // belongs to its parent's page, and is laid out in the iframe's content box.
+    Tab* parent = nullptr;
+    Node* frameElement = nullptr;
+    float frameW = 300, frameH = 150;
+    std::string frameSrc, srcdoc;  // what it was asked to load: a URL, or the iframe's srcdoc as about:srcdoc
+    bool frameLoadPending = false;  // to load at the next safe point (never from inside layout)
+    std::unordered_map<const Node*, std::unique_ptr<Tab>> frames;  // the frames of this tab's page, by iframe
+    struct Message {
+        std::string data, origin, targetOrigin;
+        int source = 0;
+    };
+    std::vector<Message> inbox;  // messages from other windows, delivered as tasks (HTML 9.3.3)
 };
 
 struct PendingSave {
@@ -444,6 +457,8 @@ public:
     bool hoverText = false, hoverClick = false;
     std::optional<PendingSave> pendSave;
     Page* paintPage = nullptr;
+    Tab* paintTab = nullptr;  // the tab whose page is being painted, and its paint generation
+    uint64_t paintGen = 0;
 
     bool devOpen = false;
     int devTab = 0;
@@ -515,6 +530,22 @@ public:
     }
 
     Tab* cur() { return (active >= 0 && active < (int)tabs.size()) ? tabs[active].get() : nullptr; }
+    // Every tab under t (t first, then its frames' tabs, as deep as they go)
+    static void eachTab(Tab& t, const std::function<void(Tab&)>& fn) {
+        fn(t);
+        for (auto& [node, f] : t.frames) eachTab(*f, fn);
+    }
+    Tab* findTab(int id) {
+        Tab* found = nullptr;
+        for (auto& t : tabs)
+            eachTab(*t, [&](Tab& x) {
+                if (x.id == id) found = &x;
+            });
+        return found;
+    }
+    // The size of the viewport a tab's page is laid out in: the window's content area, or its iframe's content box
+    float viewW(const Tab& t) const { return t.parent ? t.frameW : viewportW(); }
+    float viewH(const Tab& t) const { return t.parent ? t.frameH : contentRect().h(); }
     Page* curPage() {
         Tab* t = cur();
         return t ? t->page.get() : nullptr;
@@ -813,11 +844,12 @@ public:
 
     void startLoad(Tab& t, const std::string& url, const FetchOpts* req = nullptr, bool fromPage = false) {
         FetchOpts o = req ? *req : FetchOpts{};
-        o.topLevel = true;
-        if (fromPage && t.page) {
-            Url pu = Url::parse(t.page->url);
+        o.topLevel = !t.parent;
+        const Page* from = fromPage && t.page ? t.page.get() : t.parent && t.parent->page ? t.parent->page.get() : nullptr;
+        if (from) {
+            Url pu = Url::parse(from->url);
             if (pu.valid && pu.hierarchical && !pu.host.empty()) {
-                o.referrer = t.page->url;
+                o.referrer = from->url;
                 o.initiatorSite = site_of(pu.host);
             }
         }
@@ -828,7 +860,10 @@ public:
         if (&t == cur()) addrFocus = false;
         std::string html;
         bool preset = istarts(url, "about:");
-        if (preset) html = aboutHtml(url);
+        if (t.parent && preset)  // a frame's about:blank, or its srcdoc (HTML 7.4.2.2)
+            html = url == "about:srcdoc" ? t.srcdoc : "<!DOCTYPE html><html><head></head><body></body></html>";
+        else if (preset)
+            html = aboutHtml(url);
         if (headless) {
             auto r = load_page(url, preset ? &html : nullptr, &o);
             installPage(t, std::move(r));
@@ -865,12 +900,10 @@ public:
     void onLoaded(LoadResult* raw) {
         std::unique_ptr<LoadResult> r(raw);
         CookieJar::get().save();
-        for (auto& t : tabs)
-            if (t->id == r->tabId) {
-                if (t->gen != r->gen) return;  // superseded navigation
-                installPage(*t, std::move(r));
-                return;
-            }
+        if (Tab* t = findTab(r->tabId)) {
+            if (t->gen != r->gen) return;  // superseded navigation
+            installPage(*t, std::move(r));
+        }
     }
 
     void installPage(Tab& t, std::unique_ptr<LoadResult> r) {
@@ -897,6 +930,12 @@ public:
         p->tParse = r->tParse;
         p->tSub = r->tSub;
         if (&t == cur()) resetHover();
+        for (auto& [node, f] : t.frames) eachTab(*f, [&](Tab& x) {
+            if (hwnd) KillTimer(hwnd, kScriptTimerBase + x.id);
+        });
+        t.frames.clear();
+        if (t.parent && t.parent->page && istarts(p->url, "about:"))  // about:blank and srcdoc: the parent's base URL
+            p->doc->baseUrl = t.parent->page->doc->baseUrl;
         t.page = std::move(p);
         t.loading = false;
         t.scroll = t.scrollSeen = 0;
@@ -921,6 +960,82 @@ public:
         scheduleRefresh(t);
         updateTitle();
         invalidate();
+        // the iframe load event steps (HTML 4.8.5): the frame's document is there
+        if (t.parent && t.frameElement && t.parent->page && t.parent->page->script) fireEvent(*t.parent, t.frameElement, "load", false, false);
+    }
+
+    // The frame of an iframe of t's page: made when first asked for (HTML 4.8.5: when it is inserted), and loading
+    // what its srcdoc or src attribute says from the next safe point
+    Tab& frameFor(Tab& t, Node* n) {
+        std::unique_ptr<Tab>& slot = t.frames[n];
+        if (!slot) {
+            slot = std::make_unique<Tab>();
+            slot->id = nextId++;
+            slot->parent = &t;
+            slot->frameElement = n;
+        }
+        Tab& f = *slot;
+        const std::string* srcdoc = n->attr("srcdoc");
+        const std::string* src = n->attr("src");
+        std::string url = srcdoc ? "about:srcdoc" : src && !trim(*src).empty() ? resolve_url(t.page->doc->baseUrl, *src) : "about:blank";
+        if (url.empty()) url = "about:blank";
+        if (url != f.frameSrc || (srcdoc && *srcdoc != f.srcdoc)) {
+            f.frameSrc = url;
+            f.srcdoc = srcdoc ? *srcdoc : "";
+            f.frameLoadPending = true;
+            scheduleScript(f, 0);
+        }
+        return f;
+    }
+    // The windows of t's iframes, in tree order (HTML 7.3.1: the document-tree child navigables)
+    std::vector<int> frameIds(Tab& t) {
+        std::vector<int> out;
+        if (!t.page || !t.page->doc) return out;
+        std::vector<Node*> st{t.page->doc->root.get()};
+        while (!st.empty()) {
+            Node* n = st.back();
+            st.pop_back();
+            for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
+            if (n->type == Node::T::Element && n->ns == 0 && n->name == "iframe") out.push_back(frameFor(t, n).id);
+        }
+        return out;
+    }
+    // The frames of a tab's page follow its iframes (HTML 4.8.5): one for each iframe in the document, rendered or
+    // not, loading its srcdoc, its src or about:blank, at the size of its content box. Loads start at the next safe
+    // point, as this runs inside layout.
+    void syncFrames(Tab& t) {
+        if (!t.page || !t.page->doc) return;
+        int depth = 0;
+        for (Tab* a = t.parent; a; a = a->parent) ++depth;
+        std::unordered_map<const Node*, std::pair<float, float>> sizes;
+        for (auto& it : t.page->lo.items)
+            if (it.k == DItem::K::Frame && it.node) sizes[it.node] = {it.w, it.h};
+        std::unordered_set<const Node*> seen;
+        std::vector<Node*> st{t.page->doc->root.get()};
+        while (!st.empty() && depth < 8) {  // (frames nest at most this deep)
+            Node* n = st.back();
+            st.pop_back();
+            for (auto& k : n->kids) st.push_back(k.get());
+            if (n->shadow) st.push_back(n->shadow.get());
+            if (n->type != Node::T::Element || n->ns != 0 || n->name != "iframe") continue;
+            seen.insert(n);
+            Tab& f = frameFor(t, n);
+            auto size = sizes.find(n);
+            float w = size != sizes.end() ? size->second.first : 300, h = size != sizes.end() ? size->second.second : 150;
+            if (f.page && (std::fabs(w - f.frameW) >= 0.5f || std::fabs(h - f.frameH) >= 0.5f)) f.page->layoutW = -1;
+            f.frameW = w;
+            f.frameH = h;
+        }
+        for (auto it = t.frames.begin(); it != t.frames.end();) {
+            if (seen.count(it->first)) {
+                ++it;
+                continue;
+            }
+            eachTab(*it->second, [&](Tab& x) {
+                if (hwnd) KillTimer(hwnd, kScriptTimerBase + x.id);
+            });
+            it = t.frames.erase(it);
+        }
     }
 
     // ------------------------------------------------------------------ page scripts
@@ -957,6 +1072,47 @@ public:
             };
         }
         void ensureLayout() override { app.ensureLayout(tab); }
+        int windowId() override { return tab.id; }
+        int windowParent() override { return tab.parent ? tab.parent->id : 0; }
+        int windowTop() override {
+            Tab* top = &tab;
+            while (top->parent) top = top->parent;
+            return top->id;
+        }
+        std::vector<int> windowFrames() override { return app.frameIds(tab); }
+        int frameOfElement(Node* n) override {
+            if (!tab.page || !tab.page->doc || !n->is("iframe") || app.pageOf(n) != tab.page.get()) return 0;
+            return app.frameFor(tab, n).id;
+        }
+        bool windowAlive(int id) override {  // a frame whose iframe left its document is discarded (HTML 4.8.5)
+            Tab* t = app.findTab(id);
+            if (!t || !t->parent) return t != nullptr;
+            const Node* root = t->frameElement;
+            while (root && root->parent) root = root->parent;
+            return t->parent->page && t->parent->page->doc && root == t->parent->page->doc->root.get();
+        }
+        int windowParentOf(int id) override {
+            Tab* t = app.findTab(id);
+            return t && t->parent ? t->parent->id : 0;
+        }
+        int windowFrameCount(int id) override {
+            Tab* t = app.findTab(id);
+            return t ? (int)app.frameIds(*t).size() : 0;
+        }
+        void windowPost(int target, const std::string& data, const std::string& origin, const std::string& targetOrigin) override {
+            if (Tab* t = app.findTab(target)) {
+                t->inbox.push_back({data, origin, targetOrigin, tab.id});
+                app.scheduleScript(*t, 0);
+            }
+        }
+        void windowNavigate(int target, const std::string& url, bool replace) override {
+            if (Tab* t = app.findTab(target); t && t != &tab) {
+                t->navRequest = url;
+                t->navReplace = replace;
+                t->navPending = true;
+                app.scheduleScript(*t, 0);
+            }
+        }
         void viewport(float& w, float& h, float& sy) override {
             w = app.viewportW();
             h = app.contentRect().h();
@@ -1221,6 +1377,25 @@ public:
     }
     void runScriptTimers(Tab& t) {
         t.scriptDue = -1;
+        if (t.frameLoadPending) {  // a frame's document to load, asked for by its parent's layout
+            t.frameLoadPending = false;
+            navigate(t, t.frameSrc, true);
+            return;
+        }
+        if (t.navPending) {  // another window's script navigated this one
+            afterScript(t);
+            if (t.frameLoadPending || t.loading) return;
+        }
+        if (!t.inbox.empty()) {  // messages from other windows: to the document that is here now, if its origin is the one asked for
+            std::vector<Tab::Message> got;
+            got.swap(t.inbox);
+            for (auto& m : got) {
+                if (!t.page || !t.page->script) break;
+                if (m.targetOrigin != "*" && m.targetOrigin != t.page->script->origin()) continue;
+                t.page->script->windowMessage(m.data, m.origin, m.source);
+                afterScript(t);
+            }
+        }
         noticeScroll(t);
         if (!t.page) return;
         takeLate(t);
@@ -1229,26 +1404,42 @@ public:
         afterScript(t);
     }
     // Headless mode has no message loop: serve timers here for a bounded time.
-    void pumpScripts(Tab& t, double budgetMs) {
+    void pumpScripts(Tab& root, double budgetMs) {
         double end = now_ms() + budgetMs;
-        while (t.page && now_ms() < end) {
-            bool busy = (t.page->script && t.page->script->busy()) || lateBusy(*t.page);
-            if (t.scriptDue < 0 && !busy) break;
-            double wait = t.scriptDue < 0 ? 5 : t.scriptDue - now_ms();
-            if (busy) wait = std::min(wait, 5.0);
-            if (!t.page->animatedNodes.empty()) wait = std::min(wait, 16.0);  // animation frames, for their events
-            if (now_ms() + std::max(0.0, wait) > end) break;
+        int rootId = root.id;
+        while (now_ms() < end) {
+            Tab* top = findTab(rootId);
+            if (!top) break;
+            std::vector<int> ids;
+            double wait = 1e9;
+            eachTab(*top, [&](Tab& t) {
+                bool busy = t.page && ((t.page->script && t.page->script->busy()) || lateBusy(*t.page));
+                if (t.scriptDue < 0 && !busy) return;
+                double w = t.scriptDue < 0 ? 5 : t.scriptDue - now_ms();
+                if (busy) w = std::min(w, 5.0);
+                if (t.page && !t.page->animatedNodes.empty()) w = std::min(w, 16.0);  // animation frames, for their events
+                wait = std::min(wait, w);
+                ids.push_back(t.id);
+            });
+            if (ids.empty() || now_ms() + std::max(0.0, wait) > end) break;
             if (wait > 0) Sleep((DWORD)wait + 1);
-            animationEvents(t);
-            runScriptTimers(t);
+            for (int id : ids)  // (a script may have taken a frame away)
+                if (Tab* t = findTab(id)) {
+                    animationEvents(*t);
+                    if ((t = findTab(id))) runScriptTimers(*t);
+                }
         }
     }
     // Headless: lays the page out and waits, for a bounded time, for what the layout asked to be fetched.
     void settle(Tab& t, double budgetMs) {
         double end = now_ms() + budgetMs;
         for (;;) {
-            ensureLayout(t);
-            if (!t.page || !lateBusy(*t.page) || now_ms() >= end) break;
+            bool busy = false;
+            eachTab(t, [&](Tab& x) {
+                ensureLayout(x);
+                busy = busy || (x.page && lateBusy(*x.page)) || x.frameLoadPending;
+            });
+            if (!busy || now_ms() >= end) break;
             pumpScripts(t, std::min(300.0, end - now_ms()));
         }
     }
@@ -1751,7 +1942,7 @@ public:
                 if (p.script) p.script->hostTime(GetTickCount64() - start);
             }
         } hostTime{p};
-        float vw = viewportW();
+        float vw = viewW(t);
         bool onlyChains = false;
         if (userState(p, false, &onlyChains)) {
             if (onlyChains) markChains(p);
@@ -1762,14 +1953,14 @@ public:
         if (p.layoutW < 0 || p.doc->restyleAll || (p.hasMedia && widthChanged)) restyle(p, vw);
         else if (p.doc->restyleSome && !restyleChanged(p)) restyle(p, vw);
         p.scrollDirty = false;
-        image_viewport(vw, contentRect().h());  // what srcset and sizes are chosen for
+        image_viewport(vw, viewH(t));  // what srcset and sizes are chosen for
         bindImages(p);
         double t0 = now_ms();
         LayoutInput in;
         in.doc = p.doc.get();
         in.ts = &ts;
         in.vw = vw;
-        in.vh = contentRect().h();
+        in.vh = viewH(t);
         in.scrollY = t.scroll;
         in.images = &p.images;
         in.imgNode = &p.imgNode;
@@ -1788,11 +1979,12 @@ public:
             in.scrollY = t.scroll;
             p.lo = layout_document(in);
         }
+        syncFrames(t);
     }
 
     float maxScroll(Tab& t) {
         if (!t.page) return 0;
-        return std::max(0.f, t.page->lo.height - contentRect().h());
+        return std::max(0.f, t.page->lo.height - viewH(t));
     }
     void clampScroll(Tab& t) { t.scroll = std::clamp(t.scroll, 0.f, maxScroll(t)); }
 
@@ -1836,9 +2028,12 @@ public:
     }
     Page* pageOf(const Node* n) {
         while (n && n->parent) n = n->parent;
+        Page* found = nullptr;
         for (auto& t : tabs)
-            if (t->page && t->page->doc && t->page->doc->root.get() == n) return t->page.get();
-        return nullptr;
+            eachTab(*t, [&](Tab& x) {
+                if (x.page && x.page->doc && x.page->doc->root.get() == n) found = x.page.get();
+            });
+        return found;
     }
     // Puts the user-action state of p into g_userState, for its styles and its scripts' selectors. With `styling`,
     // it is what the styles are about to be computed with; otherwise the answer says whether a state that a rule of
@@ -1931,11 +2126,7 @@ public:
             return;
         }
         if (id >= kScriptTimerBase) {
-            for (auto& t : tabs)
-                if (kScriptTimerBase + t->id == id) {
-                    runScriptTimers(*t);
-                    return;
-                }
+            if (Tab* t = findTab((int)(id - kScriptTimerBase))) runScriptTimers(*t);
             return;
         }
         for (auto& t : tabs)
@@ -2451,6 +2642,40 @@ public:
         return std::min(shown.size(), (size_t)m.textPosition + (trailing ? 1 : 0));
     }
 
+    // An iframe's document, in its content box: its canvas colour, then its own items, scrolled and clipped there
+    void paintFrame(ID2D1RenderTarget* rt, const DItem& it) override {
+        Tab* host = paintTab;
+        if (!host) return;
+        auto found = host->frames.find(it.node);
+        if (found == host->frames.end() || !found->second->page) return;
+        Tab& f = *found->second;
+        if (std::fabs(it.w - f.frameW) >= 0.5f || std::fabs(it.h - f.frameH) >= 0.5f) {
+            f.frameW = it.w;
+            f.frameH = it.h;
+            f.page->layoutW = -1;
+        }
+        ensureLayout(f);
+        if (!f.page) return;
+        Page& fp = *f.page;
+        D2D1_MATRIX_3X2_F was;
+        rt->GetTransform(&was);
+        rt->PushAxisAlignedClip(D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h), D2D1_ANTIALIAS_MODE_ALIASED);
+        const Color& c = fp.lo.canvas;
+        brush->SetColor(D2D1::ColorF(c.r, c.g, c.b, 1));
+        rt->FillRectangle(D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h), brush.Get());
+        rt->SetTransform(D2D1::Matrix3x2F::Translation(it.x, it.y - f.scroll) * was);
+        Page* savedPage = paintPage;
+        Tab* savedTab = paintTab;
+        paintPage = &fp;
+        paintTab = &f;
+        bool running = paint_items(rt, brush.Get(), fp.lo, fp.images, f.scroll, f.scroll + it.h, paintGen, this);
+        if ((running || fp.animEventsPending) && hwnd) SetTimer(hwnd, kAnimTimer, 16, nullptr);
+        paintPage = savedPage;
+        paintTab = savedTab;
+        rt->SetTransform(was);
+        rt->PopAxisAlignedClip();
+    }
+
     void paintWidget(ID2D1RenderTarget* rt, const DItem& it) override {
         Page* pp = paintPage;
         if (!pp || it.img < 0 || it.img >= (int)pp->lo.widgets.size()) return;
@@ -2630,7 +2855,10 @@ public:
             rt->FillRectangle(cr.d(), brush.Get());
             rt->SetTransform(D2D1::Matrix3x2F::Translation(cr.l, cr.t - t->scroll));
             paintPage = &p;
+            paintTab = t;
+            paintGen = gen;
             bool running = paint_items(rt, brush.Get(), p.lo, p.images, t->scroll, t->scroll + cr.h(), gen, this);
+            paintTab = nullptr;
             if ((running || p.animEventsPending) && hwnd) SetTimer(hwnd, kAnimTimer, 16, nullptr);  // the next frame
             paintPage = nullptr;
             if (popup >= 0 && popup < (int)p.lo.widgets.size()) {
@@ -4097,11 +4325,7 @@ public:
             case WM_TIMER: onTimer((UINT_PTR)wp); return 0;
             case WM_APP_LOADED: onLoaded((LoadResult*)lp); return 0;
             case WM_APP_SCRIPT:
-                for (auto& t : tabs)
-                    if (t->id == (int)wp) {
-                        runScriptTimers(*t);
-                        break;
-                    }
+                if (Tab* t = findTab((int)wp)) runScriptTimers(*t);
                 return 0;
             case WM_DESTROY:
                 CookieJar::get().save();

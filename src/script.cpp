@@ -292,6 +292,7 @@ struct ScriptHost::Impl {
     Value detailsHook;  // the prelude's: called with a details element and whether it was open, when that changes
     Value validityHook;  // the prelude's: interactively validates a form's controls (HTML 4.10.20.2), true when all are valid
     Value overlayHooks;  // the prelude's dialogs and popovers: {closeRequest(), activated(button), closeDialog(dialog, result)}
+    Value framesHook;    // the prelude's windows of other tabs: {proxy(id), message(data, origin, source)}
     // Dedicated workers (HTML 10.2) this page made: each a script host of its own, pumped with this one; and what
     // they posted, as message (kind 0) and error (kind 1) events for their Worker objects
     std::map<int, std::unique_ptr<WorkerEnv>> workers;
@@ -3222,6 +3223,41 @@ JSFN(viewportGet) {  // data: 0 innerWidth, 1 innerHeight, 2 scrollY, 3 scrollX
     return Value::num(std::round(which == 0 ? w : which == 1 ? h : which == 2 ? sy : 0));
 }
 JSFN(windowSelfFn) { return V(ci.vm.global); }
+// window.top (HTML 7.3.1): this window, or the proxy of the top-level one when this is a frame's
+JSFN(windowTopFn) {
+    Impl& im = I(ci.vm);
+    int top = im.client.windowTop();
+    if (!top || top == im.client.windowId() || !im.framesHook.isObject()) return V(ci.vm.global);
+    Value fn = ci.vm.get(im.framesHook, "proxy"), arg = Value::i32(top);
+    return ci.vm.isCallable(fn) ? ci.vm.call(fn, Value::undef(), &arg, 1) : V(ci.vm.global);
+}
+// __frames: the windows around this one, for the prelude's window proxies
+JSFN(framesOp) {  // data: 0 self, 1 parent, 2 top, 3 children, 4 ofElement(el), 5 alive(id), 6 post(id, data, targetOrigin),
+                  // 7 navigate(id, url, replace), 8 hook(object), 9 parentOf(id), 10 lengthOf(id)
+    Impl& im = I(ci.vm);
+    Vm& vm = ci.vm;
+    switch (ci.callee->data.asInt()) {
+        case 0: return Value::i32(im.client.windowId());
+        case 1: return Value::i32(im.client.windowParent());
+        case 2: return Value::i32(im.client.windowTop());
+        case 3: {
+            JSArray* a = vm.newArray();
+            for (int id : im.client.windowFrames()) a->elems.push_back(Value::i32(id));
+            return V(a);
+        }
+        case 4: {
+            Node* n = toNode(ci.arg(0));
+            return Value::i32(n ? im.client.frameOfElement(n) : 0);
+        }
+        case 5: return Value::boolean(im.client.windowAlive(vm.toInt32(ci.arg(0))));
+        case 6: im.client.windowPost(vm.toInt32(ci.arg(0)), str8(vm, ci.arg(1)), utf16to8(vm.toStr16(vm.get(V(vm.global), "origin"))), str8(vm, ci.arg(2))); return Value::undef();
+        case 7: im.client.windowNavigate(vm.toInt32(ci.arg(0)), str8(vm, ci.arg(1)), vm.toBool(ci.arg(2))); return Value::undef();
+        case 9: return Value::i32(im.client.windowParentOf(vm.toInt32(ci.arg(0))));
+        case 10: return Value::i32(im.client.windowFrameCount(vm.toInt32(ci.arg(0))));
+        case 8: im.framesHook = ci.arg(0); return Value::undef();
+        default: return Value::undef();
+    }
+}
 // onclick and the other event handler IDL attributes (HTML 8.1.8.1); the callee's name says which
 const void* handlerKey(CallInfo& ci) {
     Impl& im = I(ci.vm);
@@ -4682,6 +4718,7 @@ void ScriptHost::Impl::setup() {
         g.mark(detailsHook);
         g.mark(validityHook);
         g.mark(overlayHooks);
+        g.mark(framesHook);
         g.mark(fullscreenGoneFn);
         g.mark(workerHooks);
         g.mark(workerHook);
@@ -5217,7 +5254,18 @@ void ScriptHost::Impl::setup() {
     // window and top are [LegacyUnforgeable] readonly attributes (HTML 7.2.2): getters that cannot be replaced,
     // so `var top = ...` in a page script leaves them as they are. self, parent and frames are [Replaceable].
     // [LegacyUnforgeable], so not configurable, except in a worker's host, which takes them away after its prelude
-    for (const char* n : {"window", "top"}) vm.defineAccessor(G, PropKey::of(vm.atom(n)), V(vm.newNative(windowSelfFn, n, 0)), Value::undef(), PF_E | (workerParent ? PF_C : 0));
+    vm.defineAccessor(G, PropKey::of(vm.atom("window")), V(vm.newNative(windowSelfFn, "window", 0)), Value::undef(), PF_E | (workerParent ? PF_C : 0));
+    vm.defineAccessor(G, PropKey::of(vm.atom("top")), V(vm.newNative(windowTopFn, "top", 0)), Value::undef(), PF_E | (workerParent ? PF_C : 0));
+    {
+        JSObject* f = vm.newObject();
+        const char* ops[] = {"self", "parent", "top", "children", "ofElement", "alive", "post", "navigate", "hook", "parentOf", "lengthOf"};
+        for (int i = 0; i < 11; ++i) {
+            JSNative* fn = vm.newNative(framesOp, ops[i], 1);
+            fn->data = Value::i32(i);
+            vm.def(f, ops[i], V(fn), PF_ALL);
+        }
+        vm.def(G, "__frames", V(f), PF_ALL);
+    }
     for (const char* n : {"self", "parent", "frames"}) vm.def(G, n, V(G), PF_W | PF_C | PF_E);
     {
         // event handler IDL attributes: GlobalEventHandlers on elements, the document and the window,
@@ -5661,6 +5709,22 @@ void ScriptHost::animationEvent(Node* target, const std::string& type, const std
     }
 }
 
+void ScriptHost::windowMessage(const std::string& data, const std::string& origin, int source) {
+    Impl& im = *impl_;
+    if (im.dead || !im.framesHook.isObject()) return;
+    Entry entry(im);
+    try {
+        Value hook = im.vm.get(im.framesHook, "message");
+        Value args[3] = {im.vm.strv(utf8to16(data)), im.vm.strv(utf8to16(origin)), Value::i32(source)};
+        if (im.vm.isCallable(hook)) im.vm.call(hook, Value::undef(), args, 3);
+    } catch (JSThrow&) {
+        im.reportError();
+    }
+}
+std::string ScriptHost::origin() const {
+    Impl& im = *impl_;
+    return utf16to8(im.vm.toStr16(im.vm.get(V(im.vm.global), "origin")));
+}
 bool ScriptHost::closeRequest() {
     Impl& im = *impl_;
     if (im.dead || !im.overlayHooks.isObject()) return false;
