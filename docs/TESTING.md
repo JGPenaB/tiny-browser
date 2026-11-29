@@ -21,7 +21,8 @@ Opened as `file:` URLs: `dom.html`, `components.html`, `layout.html`, `svg.html`
 opened as pages; needs the generated test clip), `selection.html` (Selection API, and selecting with the mouse), `focus.html` (focus events, focusable elements,
 change on blur, `:user-invalid`), `selector-parsing.html` (invalid selectors, attribute case flags),
 `textselection.html` (the text control selection APIs), `hscroll.html` (scrolling across, element scroll methods,
-the client metrics), `validation.html` (what each property's grammar takes, in style sheets, `CSS.supports()` and
+the client metrics), `mediastates.html` (`:playing`, `:paused` and the other media states; needs the clip of
+`video.html`), `validation.html` (what each property's grammar takes, in style sheets, `CSS.supports()` and
 script setters), `order.html` (flex and grid items by `order`), `cursor.html` (the `cursor` property), `pointer.html` and
 `details.html`.
 
@@ -59,6 +60,7 @@ Some want scripted input with `--do`:
 | `selection.html` | `wait:200;down:20,142;move:110,142;up:110,142;wait:100;click:40,172;click:40,172;wait:100` |
 | `focus.html` | `wait:200;click:60,144;type:ab;click:700,600;wait:100` |
 | `textselection.html` | `wait:300` |
+| `mediastates.html` | `wait:4000` |
 | `hscroll.html` | `wait:300;hwheel:100,250,120;hwheel:100,160,120;wait:400` |
 | `cursor.html` | `wait:200;cursor:70,147;cursor:190,147;cursor:290,147;cursor:430,147;cursor:70,207;cursor:150,207;cursor:270,207;cursor:400,207;cursor:520,207` |
 | `frames-input.html` | `wait:1500;click:150,234;type:abc;click:140,274;wheel:200,350,-120;wait:500` |

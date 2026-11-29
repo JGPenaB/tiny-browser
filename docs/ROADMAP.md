@@ -282,6 +282,8 @@ and the new pages pass in a reference browser too.
   fallback keyword), and `auto` is the text cursor over text and in text fields, the arrow elsewhere and on buttons.
 - **user-select: none** (CSS UI 4, 6.2): such text is not highlighted, not copied, a press on it starts no
   selection, and `getSelection().toString()` leaves it out.
+- **Media state pseudo-classes** (Selectors 4, 11; HTML 4.16.3): `:playing`, `:paused`, `:seeking`, `:buffering`,
+  `:stalled` and `:muted` (`:volume-locked` never matches); `seeking` is true from a seek's start until `seeked`.
 
 ## Known gaps
 
@@ -292,7 +294,6 @@ What the audit found still missing or approximate, roughly by how often pages me
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
 - **Pseudo-elements.** `::file-selector-button` is not styled, `::first-letter` is not found inside a child
   element, and other highlight pseudo-elements (`::target-text`, `::spelling-error`, `::highlight()`) are not there.
-- **Pseudo-classes.** `:playing`, `:paused` and the other media states are unknown.
 - **DOM.** Ranges are not live (a change to the tree does not move them), nor is the selection's (a change before it
   can shift it); selection keyboard extension (Shift+arrows) and `Selection.modify()` are not there;
   `document.doctype` and `Attr` nodes are approximations; namespaced attribute methods ignore the namespace.

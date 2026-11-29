@@ -1546,6 +1546,13 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 p.k = Pseudo::Open;
             } else if (name == "user-valid" || name == "user-invalid") {  // Selectors 4, 13.3.4
                 p.k = name == "user-valid" ? Pseudo::UserValid : Pseudo::UserInvalid;
+            } else if (in(name, {"playing", "paused", "seeking", "buffering", "stalled", "muted"})) {  // Selectors 4, 11.1-2
+                static const Pseudo::K kinds[] = {Pseudo::Playing, Pseudo::Paused, Pseudo::Seeking, Pseudo::Buffering, Pseudo::Stalled, Pseudo::Muted};
+                static const char* const names[] = {"playing", "paused", "seeking", "buffering", "stalled", "muted"};
+                for (int k = 0; k < 6; ++k)
+                    if (name == names[k]) p.k = kinds[k];
+            } else if (name == "volume-locked") {
+                p.k = Pseudo::Never;  // (the user agent never locks the volume here)
             } else if (in(name, {"visited", "autofill", "picture-in-picture"})) {
                 p.k = Pseudo::Never;  // states that never hold here (a link is never reported as visited: Selectors 4, 8.1)
             } else {
@@ -2971,6 +2978,18 @@ bool match_compound(const Compound& c, const Node* e) {
                     invalid = control_validity(e) != 0;
                 }
                 if (invalid != (p.k == Pseudo::Invalid)) return false;
+                break;
+            }
+            case Pseudo::Playing:
+            case Pseudo::Paused:
+            case Pseudo::Seeking:
+            case Pseudo::Buffering:
+            case Pseudo::Stalled:
+            case Pseudo::Muted: {  // a media element's states (HTML 4.16.3); before its scripts report, as it starts
+                if (!e->is("audio") && !e->is("video")) return false;
+                uint8_t ms = e->mediaState ? e->mediaState : MS_Paused | (e->attr("muted") ? MS_Muted : 0);
+                static const uint8_t bits[] = {MS_Playing, MS_Paused, MS_Seeking, MS_Buffering, MS_Stalled, MS_Muted};
+                if (!(ms & bits[(int)p.k - (int)Pseudo::Playing])) return false;
                 break;
             }
             case Pseudo::UserValid:

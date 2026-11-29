@@ -1,0 +1,49 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Media state pseudo-classes test</title>
+<style>
+body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+video{width:160px;height:120px;background:#333;outline:0 solid}
+video:playing{outline-width:3px}video:paused{outline-width:1px}video:muted{outline-color:rgb(0, 0, 255)}
+</style></head>
+<body>
+<video id="v" src="media/clip.mp4"></video><video id="quiet" muted></video><div id="plain"></div>
+<div id="results"></div>
+<script>
+// The resource state pseudo-classes (Selectors 4, 11; HTML 4.16.3): :playing, :paused, :seeking, :buffering,
+// :stalled, :muted, :volume-locked. Needs the clip of video.html. The reference browser does not know these yet (it
+// throws for them), so the expectations are the standard's.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function $(id) { return document.getElementById(id); }
+function states(el) { return [':playing', ':paused', ':seeking', ':buffering', ':stalled', ':muted', ':volume-locked'].filter(function (s) { return el.matches(s); }).join(''); }
+var v = $('v');
+t('known selectors', function () { return [CSS.supports('selector(:playing)'), CSS.supports('selector(:volume-locked)'), CSS.supports('selector(:paused:muted)')].join(); }, 'true,true,true');
+t('at first: paused, muted as the attribute says; other elements match none', function () { return [states(v), states($('quiet')), states($('plain'))].join('|'); }, ':paused|:paused:muted|');
+t('the style follows', function () { var s = getComputedStyle($('quiet')); return [s.outlineWidth, s.outlineColor].join(); }, '1px,rgb(0, 0, 255)');
+var seen = {};
+v.addEventListener('seeking', function () { seen.seeking = states(v); });
+v.addEventListener('volumechange', function () { seen.muted = v.matches(':muted'); });
+v.muted = true;
+v.play().then(function () {
+  t('playing', function () { return [states(v), getComputedStyle(v).outlineWidth].join(); }, ':playing:muted,3px');
+  v.currentTime = 0.5;
+  v.addEventListener('seeked', function () {
+    t('seeking, then not', function () { return [seen.seeking, states(v)].join('|'); }, ':playing:seeking:muted|:playing:muted');
+    v.pause();
+    v.addEventListener('pause', function () {
+      t('paused again; muted from the volumechange on', function () { return [states(v), seen.muted, getComputedStyle(v).outlineWidth].join('|'); }, ':paused:muted|true|1px');
+      console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+    });
+  }, { once: true });
+}, function (e) { t('play()', function () { return e.name; }, 'resolved'); console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed'); });
+</script></body></html>

@@ -682,7 +682,11 @@ var NS = function (el) { return mediaState(el); };
 mediaProp('src', function () { var v = this.getAttribute('src'); return v === null ? '' : new URL(v, document.baseURI).href; }, function (v) { this.setAttribute('src', String(v)); loadMedia(this); });
 mediaProp('srcObject', function () { var st = mediaOf.get(this); return st ? st.srcObject : null; }, function (v) { playerFor(this).srcObject = v === undefined ? null : v; loadMedia(this); });
 mediaProp('currentSrc', function () { var st = mediaOf.get(this); return st ? st.currentSrc : ''; });
-mediaProp('currentTime', function () { var s = NS(this); return s ? s[0] : 0; }, function (v) { var st = playerFor(this); v = Number(v); if (!isFinite(v)) throw new TypeError("Failed to set the 'currentTime' property on 'HTMLMediaElement': The provided double value is non-finite."); if (st.id >= 0 && st.loaded) mediaNative.seek(st.id, v); });
+mediaProp('currentTime', function () { var s = NS(this); return s ? s[0] : 0; }, function (v) {
+  var st = playerFor(this); v = Number(v);
+  if (!isFinite(v)) throw new TypeError("Failed to set the 'currentTime' property on 'HTMLMediaElement': The provided double value is non-finite.");
+  if (st.id >= 0 && st.loaded) { st.seeking = true; mediaNative.seek(st.id, v); }  // (seeking from the start of the seek: HTML 4.8.11.9 step 4)
+});
 mediaProp('duration', function () { var st = mediaOf.get(this), s = NS(this); if (st && st.source) return this.readyState > 0 ? st.source._duration : NaN; return s ? s[1] : NaN; });
 mediaProp('paused', function () { var s = NS(this), st = mediaOf.get(this); return s ? (s[2] && !st.stalled) || (s[3] && !!st.endPaused) : true; });
 mediaProp('ended', function () { var s = NS(this); return s ? s[3] : false; });
@@ -691,7 +695,8 @@ mediaProp('readyState', function () {
   return st && st.source ? st.rs || 0 : s ? s[4] : 0;  // a MediaSource's follows what is buffered (mseMonitor)
 });
 mediaProp('networkState', function () { var s = NS(this); return s ? s[5] : (this.currentSrc ? 1 : 0); });
-mediaProp('seeking', function () { var s = NS(this); return s ? s[6] : false; });
+// true from a seek's start until seeked is fired (HTML 4.8.11.9), which the player may be done with before its seeking event
+mediaProp('seeking', function () { var st = mediaOf.get(this), s = NS(this); return st && st.seeking !== undefined ? st.seeking : s ? s[6] : false; });
 mediaProp('volume', function () { var s = NS(this); return s ? s[7] : (playerFor(this).volume === undefined ? 1 : playerFor(this).volume); }, function (v) {
   v = Number(v);
   if (!(v >= 0 && v <= 1)) throw new DOMException("Failed to set the 'volume' property on 'HTMLMediaElement': The volume provided (" + v + ') is outside the range [0, 1].', 'IndexSizeError');
@@ -777,11 +782,25 @@ mediaNative.hooks(function (kind, id, type) {
       el.dispatchEvent(new Event('pause'));
     }
     if (type === 'play') st.endPaused = false;
+    if (type === 'seeking') st.seeking = true;
+    if (type === 'seeked') st.seeking = false;
     el.dispatchEvent(new Event(type));
     if (type === 'play' && st.source) {  // HTML play(): waiting, or notify about playing
       if ((st.rs || 0) >= 3) mediaPlaying(el); else mseFire(el, 'waiting');
     }
   } catch (e) { reportError(e); }
+});
+// The states selectors see (HTML 4.16.3: :playing, :paused, :seeking, :buffering, :stalled, :muted), told to the style
+// engine after each media event, which every change of them comes with
+var setMediaPseudo = G.__mediaPseudo; delete G.__mediaPseudo;
+['loadstart', 'emptied', 'play', 'pause', 'playing', 'waiting', 'seeking', 'seeked', 'volumechange', 'ended', 'stalled', 'canplay',
+ 'loadeddata', 'abort', 'error'].forEach(function (type) {
+  G.addEventListener(type, function (e) {
+    var el = e.target;
+    if (!(el instanceof HTMLMediaElement)) return;
+    var st = mediaOf.get(el), paused = el.paused, buffering = !paused && el.networkState === 2 && el.readyState <= 2;
+    setMediaPseudo(el, 128 | (paused ? 2 : 1) | (el.seeking ? 4 : 0) | (buffering ? 8 : 0) | (buffering && st && st.stalled ? 16 : 0) | (el.muted ? 32 : 0));
+  }, true);
 });
 // notify about playing (HTML 4.8.11.8): playing, and the play() promises resolve
 function mediaPlaying(el) { mseTask(function () { el.dispatchEvent(new Event('playing')); settlePlays(mediaOf.get(el)); }); }

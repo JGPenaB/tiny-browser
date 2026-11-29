@@ -23,6 +23,9 @@ struct ControlState {
 // Node::overlay: in the top layer; a modal dialog (:modal); a popover that is showing (:popover-open)
 enum : uint8_t { TL_InTopLayer = 1, TL_Modal = 2, TL_PopoverOpen = 4 };
 
+// The states of a media element that selectors see (HTML 4.16.3): Node::mediaState
+enum MediaStateBit : uint8_t { MS_Playing = 1, MS_Paused = 2, MS_Seeking = 4, MS_Buffering = 8, MS_Stalled = 16, MS_Muted = 32, MS_Reported = 128 };
+
 struct Node {
     enum class T : uint8_t { Document, Element, Text, Comment };
     T type = T::Element;
@@ -62,6 +65,8 @@ struct Node {
     std::unique_ptr<Node> firstLetter, firstLetterRest;
     // a form control's user validity (HTML 4.10.20.1): the user has interacted with it, or tried to submit its form
     bool userValidity = false;
+    // a media element's states that selectors see (MS_ bits), as its scripts last reported them; 0 until then
+    uint8_t mediaState = 0;
     const Node* firstLetterOf = nullptr;
     // Its style on the first formatted line of its block (CSS Pseudo 4, 2.1), when ::first-line styles that line: a
     // block container's is the line's own; an inline box's is its own style on that line

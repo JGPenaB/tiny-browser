@@ -2501,6 +2501,15 @@ JSFN(checkedSet) {
     im.changed(n);
     return Value::undef();
 }
+JSFN(mediaPseudoFn) {  // __mediaPseudo(element, MS_ bits): a media element's states now; restyled when they change
+    Node* n = toNode(ci.arg(0));
+    uint8_t bits = (uint8_t)ci.vm.toInt32(ci.arg(1));
+    if (n && n->type == Node::T::Element && n->mediaState != bits) {
+        n->mediaState = bits;
+        I(ci.vm).changed(n);
+    }
+    return Value::undef();
+}
 JSFN(validityFn) {  // __validity(element[, message]): its V_ bits; with a message, sets its custom validity first
     Impl& im = I(ci.vm);
     Node* n = toNode(ci.arg(0));
@@ -5819,6 +5828,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__validityHook", validityHookSet, 1);
     vm.defFn(G, "__overlayHooks", overlayHooksSet, 1);
     vm.defFn(G, "__validity", validityFn, 2);
+    vm.defFn(G, "__mediaPseudo", mediaPseudoFn, 2);
     vm.defFn(G, "__topLayer", topLayerFn, 2);
     vm.defFn(G, "__animStyle", animStyleFn, 2);
     {
