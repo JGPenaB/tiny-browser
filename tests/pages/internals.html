@@ -78,5 +78,32 @@ t('a setValidity anchor must be inside the element', function () {
   return [err(function () { c1.i.setValidity({ badInput: true }, 'm', document.body); }), err(function () { c1.i.setValidity({ badInput: true }, 'm', inner); }), (c1.i.setValidity({}), 'reset')].join();
 }, 'NotFoundError,ok,reset');
 t('ARIA through the internals', function () { c1.i.role = 'checkbox'; c1.i.ariaChecked = 'true'; return [c1.i.role, c1.i.ariaChecked, c1.i.ariaLabel, c1.getAttribute('role')].join(); }, 'checkbox,true,,');
+// the form-associated callbacks (4.13.7), as reactions in their order: connectedCallback and disconnectedCallback are
+// enqueued before the insertion and removing steps, which reset the form owner (DOM 4.2.3, 4.2.4)
+var log = [];
+class XLog extends HTMLElement {
+  static formAssociated = true;
+  connectedCallback() { log.push('connected'); }
+  disconnectedCallback() { log.push('disconnected'); }
+  formAssociatedCallback(form) { log.push('form:' + (form ? form.id : null)); }
+  formDisabledCallback(disabled) { log.push('disabled:' + disabled); }
+  formResetCallback() { log.push('reset'); }
+}
+document.body.insertAdjacentHTML('beforeend', '<form id="g"><fieldset disabled><x-log id="up"></x-log></fieldset></form>');
+customElements.define('x-log', XLog);
+t('an upgrade in a form and a disabled fieldset', function () { return log.splice(0).join(' '); }, 'connected form:g disabled:true');
+t('inserted into a form, disabled, reset, moved out', function () {
+  var x = document.createElement('x-log');
+  f.appendChild(x);
+  x.setAttribute('disabled', '');
+  x.removeAttribute('disabled');
+  $('fs').appendChild(x);
+  $('fs').disabled = true;
+  $('fs').disabled = false;
+  f.reset();
+  document.body.appendChild(x);
+  x.remove();
+  return log.splice(0).join(' ');
+}, 'connected form:f disabled:true disabled:false disconnected form:null connected form:f disabled:true disabled:false reset disconnected form:null connected disconnected');
 console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
 </script></body></html>

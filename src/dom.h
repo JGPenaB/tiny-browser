@@ -22,12 +22,16 @@ struct ControlState {
     uint8_t selDirection = 0;
 };
 
+struct Node;
 // What the engine sees of a custom element's ElementInternals (HTML 4.13.7): whether it is form-associated, the
 // validity flags (V_ bits) its setValidity() gave, and its custom states (:state())
 struct CustomInternals {
     bool formAssociated = false;
     uint16_t validity = 0;
     std::vector<std::string> states;
+    // what its callbacks were last told: its form owner (only compared, never followed) and its disabled state
+    const Node* form = nullptr;
+    bool disabled = false;
 };
 
 // Node::overlay: in the top layer; a modal dialog (:modal); a popover that is showing (:popover-open)

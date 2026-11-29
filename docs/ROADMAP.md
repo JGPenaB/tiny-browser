@@ -305,9 +305,10 @@ and the new pages pass in a reference browser too.
   the window its `formtarget`, `target` or base target names (it went to the form's own window).
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
-  the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`.
-  Not yet: the form-associated callbacks (`formAssociatedCallback`, `formResetCallback`, `formDisabledCallback`,
-  `formStateRestoreCallback`).
+  the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,
+  and the callbacks `formAssociatedCallback`, `formResetCallback` and `formDisabledCallback` in the DOM's order.
+  Not yet: `formStateRestoreCallback` (no state is restored), and the owner a form attribute's target coming or
+  going gives.
 
 ## Known gaps
 

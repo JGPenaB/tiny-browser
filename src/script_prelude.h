@@ -5028,6 +5028,11 @@ function upgradeElement(el, def) {
   ceState(el, 1);
   for (var i = 0; i < names.length; i++) react(2, el, names[i], null, values[i]);
   if (connected) react(0, el);
+  if (def.formAssociated) {  // (step 11: its form owner, then its disabled state, as an upgrade finds them)
+    var owner = formOwnerOf(el);
+    if (owner) react(7, el, '', null, null, owner);
+    if (el.matches(':disabled')) react(6, el, '', null, 'true');
+  }
 }
 // The [HTMLConstructor] steps (3.2.3), which every custom element's constructor reaches through super()
 function htmlConstructor(newTarget) {
@@ -5050,8 +5055,9 @@ function htmlConstructor(newTarget) {
   return el;
 }
 // One reaction (4.13.6). kind: 0 connected, 1 disconnected, 2 attribute changed, 3 an element that may be waiting
-// for its definition, 4 the HTMLElement constructor (el is then new.target)
-function react(kind, el, name, oldValue, newValue) {
+// for its definition, 4 the HTMLElement constructor (el is then new.target); for a form-associated element 5 its form
+// was reset, 6 its disabled state changed (newValue), 7 its form owner changed (form)
+function react(kind, el, name, oldValue, newValue, form) {
   if (kind === 4) return htmlConstructor(el);
   try {
     if (kind === 3) {
@@ -5063,6 +5069,9 @@ function react(kind, el, name, oldValue, newValue) {
     if (!def || ceState(el) !== 1) return;
     if (kind === 0) { if (def.connected) reflectApply(def.connected, el, []); }
     else if (kind === 1) { if (def.disconnected) reflectApply(def.disconnected, el, []); }
+    else if (kind === 5) { if (def.formResetCallback) reflectApply(def.formResetCallback, el, []); }
+    else if (kind === 6) { if (def.formDisabledCallback) reflectApply(def.formDisabledCallback, el, [newValue === 'true']); }
+    else if (kind === 7) { if (def.formAssociatedCallback) reflectApply(def.formAssociatedCallback, el, [form || null]); }
     else if (def.attributeChanged && def.observed.has(name)) reflectApply(def.attributeChanged, el, [name, oldValue, newValue, null]);
   } catch (e) { reportError(e); }
 }
@@ -5771,8 +5780,9 @@ R"JS(
 R"JS(
 // ---- ElementInternals (HTML 4.13.7): a custom element's own handle on what the platform gives built-in elements:
 // its shadow root, its custom states (:state()), ARIA, and for a form-associated one its value in forms and its
-// validity. The engine sees what bears on styling and forms (__internals). Not here yet: formAssociatedCallback,
-// formResetCallback, formDisabledCallback and formStateRestoreCallback.
+// validity. The engine sees what bears on styling and forms (__internals), and queues the form-associated callbacks.
+// Not here: formStateRestoreCallback (no state is restored), and the form owner following a form attribute's target
+// that comes or goes, or the disabled state a fieldset's legend change makes.
 var internalsNative = G.__internals; delete G.__internals;
 var internalsKey = {}, internalsOf = new WeakMap(), internalsState = new WeakMap(), shadowOfElement = new WeakMap();
 function faceDefinition(el) { var def = definitionOf.get(el); return def && def.formAssociated ? def : null; }
@@ -5937,6 +5947,12 @@ CustomElementRegistry.prototype = {
           if (String(feature) === 'internals') def.noInternals = true;
         }
       def.formAssociated = !!ctor.formAssociated;
+      if (def.formAssociated) {
+        def.formAssociatedCallback = callbackOf(proto, 'formAssociatedCallback');
+        def.formResetCallback = callbackOf(proto, 'formResetCallback');
+        def.formDisabledCallback = callbackOf(proto, 'formDisabledCallback');
+        def.formStateRestoreCallback = callbackOf(proto, 'formStateRestoreCallback');
+      }
     } finally { defining = false; }
     if (def.attributeChanged) ceObserved(name, Array.from(def.observed));
     definitions.set(name, def);

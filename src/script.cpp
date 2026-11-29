@@ -258,10 +258,34 @@ struct ScriptHost::Impl {
     // to the prelude once the operation that caused them is over ([CEReactions], 4.13.6).
     struct Reaction {
         Node* node;
-        int kind;  // 0 connected, 1 disconnected, 2 attribute changed, 3 an element that may be waiting for its definition
+        // 0 connected, 1 disconnected, 2 attribute changed, 3 an element that may be waiting for its definition; for a
+        // form-associated one 5 its form was reset, 6 its disabled state changed (newValue "true" or "false"), 7 its
+        // form owner changed (other: the form, or null)
+        int kind;
         std::string name, oldValue, newValue;
         bool hadOld = false, hasNew = false;
+        Node* other = nullptr;
     };
+    // A form-associated custom element's form owner and disabled state, against what its callbacks were last told
+    // (HTML 4.13.7: formAssociatedCallback when the owner changes, formDisabledCallback when the disabled state does)
+    void noteFormState(Node* n) {
+        if (!form_associated_custom(n) || n->ceState != 1) return;
+        Node* owner = form_owner(n);
+        if (owner != n->custom->form) {
+            n->custom->form = owner;
+            Reaction r{n, 7};
+            r.other = owner;
+            enqueueReaction(std::move(r));
+        }
+        bool disabled = actually_disabled(n);
+        if (disabled != n->custom->disabled) {
+            n->custom->disabled = disabled;
+            Reaction r{n, 6};
+            r.hasNew = true;
+            r.newValue = disabled ? "true" : "false";
+            enqueueReaction(std::move(r));
+        }
+    }
     // The custom element reactions stack (4.13.6): each element's own reaction queue; the element queue of each
     // [CEReactions] operation under way, innermost last, which only that operation's reactions go into; and the
     // backup element queue, for what happens outside such an operation, which a microtask works through
@@ -523,8 +547,13 @@ struct ScriptHost::Impl {
                 for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
                 continue;
             }
-            if (n->ceState == 1) enqueueReaction({n, entering ? 0 : 1});
-            else if (entering && n->ceState == 0 && maybeCustom(n)) enqueueReaction({n, 3});
+            if (n->ceState == 1) {
+                // (DOM 4.2.3 and 4.2.4: connectedCallback or disconnectedCallback is enqueued before the insertion or
+                // removing steps, which reset the form owner)
+                enqueueReaction({n, entering ? 0 : 1});
+                noteFormState(n);
+            } else if (entering && n->ceState == 0 && maybeCustom(n))
+                enqueueReaction({n, 3});
             for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
             if (n->shadow) st.push_back(n->shadow.get());  // a shadow tree enters and leaves with its host
         }
@@ -593,6 +622,7 @@ struct ScriptHost::Impl {
         args.push_back(val8(r.name));
         args.push_back(r.hadOld ? val8(r.oldValue) : Value::null());
         args.push_back(r.hasNew ? val8(r.newValue) : Value::null());
+        args.push_back(r.other ? wrap(r.other) : Value::null());
         try {
             vm.call(ceHook, Value::undef(), args.data(), (int)args.size());
         } catch (JSThrow&) {
@@ -619,6 +649,18 @@ struct ScriptHost::Impl {
         if (n->ceState == 1) {
             auto observed = observedAttributes.find(n->name);
             if (observed != observedAttributes.end() && observed->second.count(name)) enqueueReaction(std::move(r));
+        }
+        // a form-associated custom element's disabled state and form owner follow its disabled and form attributes,
+        // and a fieldset's disabled attribute
+        if (name == "disabled" || name == "form") noteFormState(n);
+        if (name == "disabled" && n->is("fieldset") && ceHook.isObject()) {
+            std::vector<Node*> st{n};
+            while (!st.empty()) {
+                Node* e = st.back();
+                st.pop_back();
+                if (e != n) noteFormState(e);
+                for (auto& k : e->kids) st.push_back(k.get());
+            }
         }
     }
 
@@ -2573,6 +2615,8 @@ JSFN(formReset) {  // HTMLFormElement.reset() (HTML 4.10.22): a reset event, and
         if ((e->is("input") || e->is("textarea") || e->is("select")) && formOf(e) == form) {
             reset_control(e);
             im.client.controlChanged(e);
+        } else if (form_associated_custom(e) && e->ceState == 1 && formOf(e) == form) {
+            im.enqueueReaction({e, 5});  // (its formResetCallback)
         }
         return true;
     });
@@ -5050,7 +5094,11 @@ JSFN(internalsFn) {
     if (!n || n->type != Node::T::Element) return Value::undef();
     if (!n->custom) n->custom = std::make_unique<CustomInternals>();
     switch (vm.toInt32(ci.arg(1))) {
-        case 0: n->custom->formAssociated = vm.toBool(ci.arg(2)); break;
+        case 0:  // (its form owner and disabled state from here on are what its callbacks hear about)
+            n->custom->formAssociated = vm.toBool(ci.arg(2));
+            n->custom->form = form_owner(n);
+            n->custom->disabled = actually_disabled(n);
+            break;
         case 1: n->custom->validity = (uint16_t)vm.toInt32(ci.arg(2)); break;
         default: {
             n->custom->states.clear();
