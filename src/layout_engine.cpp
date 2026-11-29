@@ -350,10 +350,10 @@ void flow(Ctx& c, Box& box, Node* e, Box* cb);
 Box* addAbs(Ctx& c, Node* n, Box* cb) {
     auto a = buildBox(c, n, cb);
     a->fixed = n->style->position == 3;
-    // A transformed ancestor holds fixed boxes too (CSS Transforms 1, section 2): they are then placed like
-    // absolutely positioned ones, inside it.
+    // A transformed or filtered ancestor other than the root holds fixed boxes too (CSS Transforms 1, section 2;
+    // Filter Effects 1, 5): they are then placed like absolutely positioned ones, inside it.
     for (Box* k = cb; a->fixed && k; k = k->cb)
-        if (k->st && k->st->transform) {
+        if (k->st && (k->st->transform || (k->st->filter && k != c.root))) {
             a->fixed = false;
             cb = k;
         }
@@ -458,8 +458,9 @@ std::unique_ptr<Box> buildBox(Ctx& c, Node* e, Box* cb) {
     auto b = mk(k, e);
     b->cb = cb;
     if (!c.root) c.root = b.get();
-    // a positioned or transformed box holds its absolutely positioned descendants
-    Box* inner = (e->style->position != 0 || e->style->transform || c.root == b.get()) ? b.get() : cb;
+    // a positioned, transformed or filtered box holds its absolutely positioned descendants (CSS Transforms 1, 2;
+    // Filter Effects 1, 5)
+    Box* inner = (e->style->position != 0 || e->style->transform || e->style->filter || c.root == b.get()) ? b.get() : cb;
     if (repl) {
         // A block-level or flex-item replaced element: wrap the element itself in an anonymous line box.
         b->replaced = true;
@@ -2924,6 +2925,37 @@ float fragmentColumns(Ctx& c, Box& b, const Mark& from, size_t clipIdx, float ix
     return colH;
 }
 
+// Whether a filter's url() refers to an SVG <filter> element of the document: the first element with the id of its
+// fragment. A reference into another document is not followed.
+bool filterElement(Ctx& c, const std::string& ref) {
+    if (ref.size() < 2 || ref[0] != '#') return false;
+    std::string id = ref.substr(1);
+    std::vector<Node*> st{c.in.doc->root.get()};
+    while (!st.empty()) {
+        Node* n = st.back();
+        st.pop_back();
+        if (n->type == Node::T::Element && n->id == id) return n->ns == 1 && n->name == "filter";
+        for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
+    }
+    return false;
+}
+
+// The functions of an element's filter that are painted, drop-shadow()'s currentcolor made the element's colour.
+// None when a url() refers to no <filter> element (Filter Effects 1, 5: the whole filter chain is then ignored); one
+// that does refers to an SVG filter, which this engine does not apply, so it is passed over.
+std::shared_ptr<const FilterOps> appliedFilter(Ctx& c, const Style& s) {
+    auto list = std::make_shared<FilterOps>();
+    for (const FilterOp& op : *s.filter) {
+        if (op.kind == FilterOp::Kind::Url) {
+            if (!filterElement(c, op.name)) return nullptr;
+            continue;
+        }
+        list->push_back(op);
+        if (op.kind == FilterOp::Kind::Drop) list->back().c = faded(op.c.a < 0 ? s.color : op.c, s);
+    }
+    return list->empty() ? nullptr : list;
+}
+
 void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
     edges(b, cw);
     const Style* s = b.st;
@@ -2946,12 +2978,12 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         int rank = topLayerRank(b.node);  // over all the page's z-indexes
         if (rank >= 0) c.layer = rank;
     }
-    bool filtered = own && s->filter && &b != c.root;
-    if (filtered) {  // a filter makes a stacking context (Filter Effects 1, 4)
-        if (s->position == 0 && !transformed && !animated) c.layer = std::max(c.layer, 1);
+    bool filtered = own && s->filter;
+    if (filtered) {  // a filter makes a stacking context (Filter Effects 1, 5)
+        if (s->position == 0 && !transformed && !animated && &b != c.root) c.layer = std::max(c.layer, 1);
         DItem d;
         d.k = DItem::K::PushFilter;
-        d.filter = s->filter;
+        d.filter = appliedFilter(c, *s);
         push(c, std::move(d));
     }
     size_t animIdx = SIZE_MAX;
@@ -3563,12 +3595,21 @@ LayoutOut layout_document(const LayoutInput& in) {
     if (top == html) top = nullptr;  // the root element itself (as YouTube asks for) is laid out over its canvas as always
     if (top) html = top;
     const Style* hs = html->style.get();
+    bool propagated = true;
     if (top)
         out.canvas = {0, 0, 0, 1};
     else if (!hs->bg.transparent())
         out.canvas = hs->bg;
     else if (in.doc->body && in.doc->body->style && !in.doc->body->style->bg.transparent())
         out.canvas = in.doc->body->style->bg;
+    else
+        propagated = false;
+    // The root's filter works on the background it gives the canvas too, as other engines paint it: the colour
+    // functions one after another (blur() and drop-shadow() leave a plain field as it is)
+    if (!top && propagated && hs->filter)
+        if (auto applied = appliedFilter(c, *hs))
+            for (const FilterOp& op : *applied)
+                if (op.kind == FilterOp::Kind::Color) out.canvas = color_filtered(op.m, out.canvas);
     if (out.canvas.a < 1) {
         float a = out.canvas.a;
         out.canvas = {out.canvas.r * a + (1 - a), out.canvas.g * a + (1 - a), out.canvas.b * a + (1 - a), 1};

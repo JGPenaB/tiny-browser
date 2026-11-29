@@ -204,6 +204,20 @@ enum LineProp : uint16_t {
     LP_Color = 1, LP_Family = 2, LP_Size = 4, LP_Weight = 8, LP_Italic = 16, LP_LineHeight = 32, LP_LetterSpacing = 64,
     LP_WordSpacing = 128, LP_Transform = 256, LP_Shadow = 512,
 };
+// One function of a filter (Filter Effects 1, 5 and 12), with its arguments as computed
+struct FilterOp {
+    enum class Kind : uint8_t { Color, Blur, Drop, Url };
+    Kind kind = Kind::Color;
+    std::string name;         // Color: the function (grayscale, hue-rotate, ...); Url: the reference (a style sheet's absolute)
+    float amount = 1;         // Color: its amount, a number (hue-rotate: degrees)
+    // Color: the function as a 4 by 5 matrix, row by row (R' = m0 R + m1 G + m2 B + m3 A + m4 and so on), for
+    // non-premultiplied sRGB
+    std::array<float, 20> m{};
+    float dx = 0, dy = 0;     // Drop: the offset
+    float blur = 0;           // Blur: the standard deviation; Drop: the blur radius (twice the deviation)
+    Color c{0, 0, 0, -1};     // Drop: the colour (alpha < 0: currentcolor)
+};
+using FilterOps = std::vector<FilterOp>;
 struct Style {
     Display display = Display::Inline;
     // which of the LineProp properties the element's own rules set (not to inherit or unset): what it keeps on a
@@ -317,9 +331,7 @@ struct Style {
     // Grid container and grid item
     std::shared_ptr<const GridTemplate> grid;  // null: no templates, auto tracks, rows filled first
     std::shared_ptr<const ClipShape> clipPath;  // null: none
-    // filter (Filter Effects 1, 12): its colour functions as one 4 by 5 matrix, row by row (R' = m0 R + m1 G + m2 B
-    // + m3 A + m4 and so on), applied to non-premultiplied sRGB; null for none. blur() and drop-shadow() are left out.
-    std::shared_ptr<const std::array<float, 20>> filter;
+    std::shared_ptr<const FilterOps> filter;  // filter (Filter Effects 1, 5): its functions in order; null for none
     std::shared_ptr<const Shadows> boxShadow, textShadow;  // null: none; text-shadow is inherited
     // outline (CSS UI 4, 4): style 0 none, 1 drawn (solid, dashed and the rest are drawn solid), 2 auto
     uint8_t outlineStyle = 0;
@@ -471,6 +483,8 @@ extern const Node* g_queryScope;
 Sheet parse_sheet(std::string_view css, const std::string& base = {});
 std::vector<Decl> parse_decls(std::string_view body);
 bool parse_color(std::string_view v, Color& out);
+// A colour through a colour function's matrix (FilterOp::m), clamped
+Color color_filtered(const std::array<float, 20>& m, const Color& c);
 // The CSS `font` shorthand (CSS Fonts 4, 3.7) applied to a copy of `parent`, whose font size relative sizes are of.
 // False when the value is not a valid shorthand (it needs a size and a family), as for a canvas's font.
 bool parse_font(std::string_view value, const Style& parent, Style& out);

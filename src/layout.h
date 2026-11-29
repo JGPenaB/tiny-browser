@@ -44,7 +44,7 @@ struct DItem {
     // Background paints one layer of a background image (bg) in the clip box x y w h.
     // PushAnim..PopAnim: an element whose opacity or transform animations and transitions run (anim), worked out
     // when painting; x y w h is its border box.
-    // PushFilter..PopFilter: the colours of everything between go through the matrix of a filter (Style::filter).
+    // PushFilter..PopFilter: everything between goes through the functions of a filter (filter), one after another.
     // PushMask..PopMask: everything between shows through the alpha of the mask layers (mask), drawn in the border box
     // x y w h.
     // Frame: the document of an iframe (node), drawn into the content box x y w h by the shell
@@ -65,7 +65,7 @@ struct DItem {
     // its borders bw); Text: the text-shadow. Their colours are resolved.
     std::shared_ptr<const Shadows> shadows;
     std::shared_ptr<const struct AnimPaint> anim;
-    std::shared_ptr<const std::array<float, 20>> filter;
+    std::shared_ptr<const FilterOps> filter;  // PushFilter: the functions, drop-shadow colours resolved (null: none apply)
     std::shared_ptr<const struct MaskPaint> mask;
     uint8_t shadowParts = 0;  // Box: 1 the outer shadows, 2 the inset ones
     uint8_t objectFit = 0;    // Image: Style::objectFit, with objectPos where the picture goes in the box

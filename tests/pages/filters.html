@@ -22,5 +22,15 @@
 <div class="cell"><div class="b" style="filter: saturate(0.2)">dull <img src="tile.png"></div>saturate: nearly grey</div>
 <div class="cell"><div class="b" style="filter: opacity(0.3)">faint <img src="tile.png"></div>opacity: faint</div>
 <div class="cell"><div class="b" style="filter: grayscale(1) invert(1)">both <img src="tile.png"></div>grey, then inverted</div>
+<div class="cell"><div class="b" style="filter: brightness(2) brightness(0.5)">clamped <img src="tile.png"></div>each step clamped: darker, duller</div>
+<div class="cell"><div style="filter: invert(1)"><div class="b" style="filter: brightness(0.5)">nested <img src="tile.png"></div></div>the inner filter first: light cyan, magenta, yellow</div>
+<!-- Filter Effects 1, 12: blur() and drop-shadow(), in order with the others -->
+<div class="cell"><div class="b" style="filter: blur(3px)">blurred <img src="tile.png"></div>blur: soft all over, edges too</div>
+<div class="cell"><div class="b" style="filter: drop-shadow(#000 6px 6px 3px)">shadow <img src="tile.png"></div>drop-shadow: a soft black shadow down right</div>
+<div class="cell"><div class="b" style="filter: drop-shadow(red 6px 6px) grayscale(1)">grey shadow <img src="tile.png"></div>the shadow first: it is grey too</div>
+<div class="cell"><div class="b" style="filter: grayscale(1) drop-shadow(red 6px 6px)">red shadow <img src="tile.png"></div>grey first: the shadow stays red</div>
+<div class="cell"><div style="filter: grayscale(1)"><div class="b" style="filter: drop-shadow(red 6px 6px)">outer grey <img src="tile.png"></div></div>inside a grey filter: grey with a grey shadow</div>
+<div class="cell"><div class="b" style="box-shadow: 0 0 0 8px #9cf; filter: blur(2px)">ringed <img src="tile.png"></div>a blue ring all round, blurred too</div>
+<div class="cell"><div class="b" style="filter: url(#nothing) grayscale(1)">unfiltered <img src="tile.png"></div>url() to no filter element: no filter at all (Chrome greys it)</div>
 </body>
 </html>

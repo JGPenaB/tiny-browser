@@ -1,0 +1,103 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Filter syntax test</title>
+<style>
+body{font:14px sans-serif;margin:0}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#sheet{filter:blur(2px);filter:blur(-1px)}
+#rel{filter:url(#nothing) url(x.svg#f)}
+#holder{margin:40px 0 0 30px;width:200px;height:50px;filter:grayscale(1)}
+#abs{position:absolute;right:0;bottom:0;width:10px;height:10px;background:red}
+#fixed{position:fixed;left:5px;top:5px;width:10px;height:10px;background:blue}
+#shadowed{position:absolute;left:300px;top:10px;width:40px;height:30px;background:red;filter:drop-shadow(red 6px 6px 4px) grayscale(1)}
+#results{margin:20px}
+</style></head>
+<body>
+<div id="holder"><div id="abs"></div><div id="fixed"></div><span id="child">child</span></div>
+<div id="sheet"></div><div id="rel"></div><div id="shadowed"></div>
+<svg width="0" height="0"><filter id="f"><feGaussianBlur stdDeviation="2"/></filter></svg>
+<div id="results"></div>
+<script>
+// Filter Effects 1: the filter property (5), its functions (12) and their computed values (6.2), and what a filter
+// other than none does to the layout. Values as a reference browser gives them, where it follows the standard.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function $(id) { return document.getElementById(id); }
+function supported(list) { return list.map(function (v) { return CSS.supports('filter', v) ? 1 : 0; }).join(''); }
+var probe = document.createElement('div');
+probe.style.color = 'rgb(0, 128, 0)';
+probe.style.fontSize = '10px';
+document.body.appendChild(probe);
+function computed(v) { probe.style.filter = v; return getComputedStyle(probe).filter; }
+
+t('valid lists', function () {
+  return supported(['none', 'blur()', 'blur(0)', 'blur(1.5px)', 'blur(1em)', 'BLUR(2PX)', 'blur( 2px )', 'blur(calc(-1px))', 'blur(+1px)',
+    'drop-shadow(1px 2px)', 'drop-shadow(red 1px 2px)', 'drop-shadow(1px 2px 3px red)', 'drop-shadow(0 0)', 'drop-shadow(1px 2px currentcolor)',
+    'grayscale()', 'grayscale(50%)', 'grayscale(+50%)', 'sepia(2)', 'opacity(150%)', 'brightness(0)', 'saturate(.5)', 'contrast(200%)', 'invert(1)',
+    'hue-rotate(90deg)', 'hue-rotate(0)', 'hue-rotate(-0.25turn)', 'blur(2px)blur(3px)', 'grayscale(.5)sepia(.5)', 'url(#f)', 'url("a b") blur(1px)']);
+}, '111111111111111111111111111111');
+t('invalid lists', function () {
+  return supported(['', 'blur(-1px)', 'blur(10%)', 'blur(2px 3px)', 'blur(1px,)', 'blur(0x10px)', 'blur(1.px)', 'drop-shadow()', 'drop-shadow(1px)',
+    'drop-shadow(1px red 2px)', 'drop-shadow(1px 2px 3px 4px)', 'drop-shadow(1px 2px -3px)', 'drop-shadow(red blue 1px 2px)', 'drop-shadow(1px 2px 3px red 4px)',
+    'drop-shadow(1% 2px)', 'grayscale(-1)', 'brightness(-1)', 'grayscale(50 %)', 'grayscale(1px)', 'hue-rotate(90)', 'hue-rotate(90%)',
+    'blur(2px),blur(3px)', 'none blur(1px)', 'blur(1px) none', 'blur', 'shimmer(1)', 'grayscale(1) 2']);
+}, '000000000000000000000000000');
+// (CSS Syntax 3, 5.4.9: the end of the input closes a function left open)
+t('a function left open at the end', function () { return [CSS.supports('filter', 'blur(1px'), CSS.supports('filter', 'sepia(0.5) blur(1px')].join(); }, 'true,true');
+t('computed: lengths absolute, amounts as numbers, the ones left out given', function () {
+  return [computed('blur()'), computed('blur(1em)'), computed('blur(1in)'), computed('blur(calc(-1px))'), computed('grayscale(50%) blur(2px)'),
+    computed('grayscale()'), computed('sepia(2)'), computed('opacity(150%)'), computed('contrast(200%)'), computed('brightness(250%)')].join(' | ');
+}, 'blur(0px) | blur(10px) | blur(96px) | blur(0px) | grayscale(0.5) blur(2px) | grayscale(1) | sepia(1) | opacity(1) | contrast(2) | brightness(2.5)');
+t('computed: hue-rotate in degrees', function () {
+  return [computed('hue-rotate(0)'), computed('hue-rotate(0.25turn)'), computed('hue-rotate(100grad)'), computed('hue-rotate(-90deg)'), computed('hue-rotate()')].join(' | ');
+}, 'hue-rotate(0deg) | hue-rotate(90deg) | hue-rotate(90deg) | hue-rotate(-90deg) | hue-rotate(0deg)');
+t('computed: drop-shadow with its colour first and all three lengths', function () {
+  return [computed('drop-shadow(1px 2px)'), computed('drop-shadow(1px 2px 3px red)'), computed('drop-shadow(currentcolor 1em 0 2px)'),
+    computed('drop-shadow(rgba(0,0,255,.5) -1px -2px 1.5px)'), computed('drop-shadow(1px 2px transparent)')].join(' | ');
+}, 'drop-shadow(rgb(0, 128, 0) 1px 2px 0px) | drop-shadow(rgb(255, 0, 0) 1px 2px 3px) | drop-shadow(rgb(0, 128, 0) 10px 0px 2px) | ' +
+   'drop-shadow(rgba(0, 0, 255, 0.5) -1px -2px 1.5px) | drop-shadow(rgba(0, 0, 0, 0) 1px 2px 0px)');
+t('computed: url() references, kept in order', function () {
+  return [computed('url(#f)'), computed('blur(1px) url(#a) sepia(1)'), computed('none')].join(' | ');
+}, 'url("#f") | blur(1px) url("#a") sepia(1) | none');
+t('an invalid declaration changes nothing', function () {
+  probe.setAttribute('style', 'filter: blur(3px); filter: blur(-1px)');
+  return [getComputedStyle(probe).filter, getComputedStyle($('sheet')).filter].join(' | ');
+}, 'blur(3px) | blur(2px)');
+t('a style sheet\'s url() is made absolute; a fragment alone is not', function () { return getComputedStyle($('rel')).filter; },
+  'url("#nothing") url("' + new URL('x.svg#f', document.baseURI).href + '")');
+t('-webkit-filter is filter', function () {
+  probe.style.filter = '';
+  probe.style.setProperty('-webkit-filter', 'invert(1)');
+  return [getComputedStyle(probe).filter, CSS.supports('-webkit-filter', 'blur(1px)'), CSS.supports('-webkit-filter', 'blur(-1px)')].join(' | ');
+}, 'invert(1) | true | false');
+t('not inherited', function () { return getComputedStyle($('child')).filter; }, 'none');
+// 5: a containing block for absolutely and fixed positioned descendants
+t('a filtered element holds its positioned descendants', function () {
+  var h = $('holder').getBoundingClientRect(), a = $('abs').getBoundingClientRect(), f = $('fixed').getBoundingClientRect();
+  return [a.right - h.right, a.bottom - h.bottom, f.left - h.left, f.top - h.top].join();
+}, '0,0,5,5');
+t('the root holds them as ever', function () {
+  document.documentElement.style.filter = 'blur(0)';
+  var f = document.createElement('div');
+  f.style.cssText = 'position:fixed;left:7px;top:9px;width:1px;height:1px';
+  document.body.appendChild(f);
+  var r = f.getBoundingClientRect();
+  f.remove();
+  document.documentElement.style.filter = '';
+  return [r.left, r.top].join();
+}, '7,9');
+// (a number as CSS writes one, CSS Syntax 3, 4.3.12: what the lengths above are read with)
+t('numbers as CSS writes them', function () {
+  return ['1e1px', '.5px', '+.5e-1px', '1E2px', '0x10px', '1.px', '1.5.5px', '1e+px', 'infpx', '--1px'].map(function (v) { return CSS.supports('width', v) ? 1 : 0; }).join('');
+}, '1111000000');
+probe.remove();
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

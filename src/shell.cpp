@@ -1907,9 +1907,11 @@ public:
         }
         return e.sheet.get();
     }
+    // A style sheet of the document's own (a <style> element's, or one a script made), its URLs relative to the
+    // document (CSS Values 4, 4.5.1)
     Sheet* sheetFromText(Page& p, const std::string& css) {
         auto& sheet = p.sheetCache["t:" + css];
-        if (!sheet) sheet = std::make_unique<Sheet>(parse_sheet(css));
+        if (!sheet) sheet = std::make_unique<Sheet>(parse_sheet(css, p.doc ? p.doc->baseUrl : std::string()));
         return sheet.get();
     }
 
@@ -2168,7 +2170,7 @@ public:
                 if (n->name == "style") {
                     std::string text = text_content(n);
                     const std::string* edited = p.script ? p.script->sheetEdit(n, text) : nullptr;
-                    if (edited) sheet = editedSheet(p, n, *edited, "");
+                    if (edited) sheet = editedSheet(p, n, *edited, p.doc->baseUrl);
                     else {
                         auto& known = p.styleElementSheets[n];
                         if (!known.second || known.first != text) known = {text, sheetFromText(p, text)};

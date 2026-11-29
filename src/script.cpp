@@ -2995,7 +2995,19 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
         return out;
     }
     if (name == "content") return s.content.empty() ? "normal" : s.content;
-    if (name == "filter") return s.filter ? styleValue(n, name) : "none";
+    if (name == "filter" || name == "-webkit-filter") {  // Filter Effects 1, 5: as specified, lengths and colours computed
+        if (!s.filter) return "none";
+        std::string out;
+        for (const FilterOp& op : *s.filter) {
+            if (!out.empty()) out += " ";
+            if (op.kind == FilterOp::Kind::Color) out += op.name + "(" + number(op.amount, op.name == "hue-rotate" ? "deg" : "") + ")";
+            else if (op.kind == FilterOp::Kind::Blur) out += "blur(" + number(op.blur, "px") + ")";
+            else if (op.kind == FilterOp::Kind::Drop)
+                out += "drop-shadow(" + rgb(op.c) + " " + number(op.dx, "px") + " " + number(op.dy, "px") + " " + number(op.blur, "px") + ")";
+            else out += "url(\"" + op.name + "\")";
+        }
+        return out;
+    }
     if (name == "clip-path") return s.clipPath ? styleValue(n, name) : "none";
     if (name == "outline-style") return oneOf(s.outlineStyle, {"none", "solid", "auto"});
     if (name == "outline-width") return number(s.outlineStyle ? s.outlineWidth : 0, "px");

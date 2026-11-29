@@ -9,14 +9,46 @@
 
 namespace tb {
 
-// The filter in force while painting (Style::filter), or null: every colour drawn goes through it
-static const std::array<float, 20>* g_colorFilter = nullptr;
+// The filters of colour functions alone (and blur(0), which changes nothing) in force while painting, outermost
+// first. Every colour drawn goes through them, the innermost filter first and each function in turn, clamped after
+// each (Filter Effects 1, 12).
+static std::vector<const FilterOps*> g_colorFilters;
+static bool colours_only(const FilterOps& ops) {
+    return std::all_of(ops.begin(), ops.end(), [](const FilterOp& op) { return op.kind == FilterOp::Kind::Color || (op.kind == FilterOp::Kind::Blur && op.blur <= 0); });
+}
 static Color filtered(const Color& c) {
-    if (!g_colorFilter) return c;
-    const auto& m = *g_colorFilter;
-    float v[4] = {c.r, c.g, c.b, c.a}, o[4];
-    for (int i = 0; i < 4; ++i) o[i] = std::clamp(m[i * 5] * v[0] + m[i * 5 + 1] * v[1] + m[i * 5 + 2] * v[2] + m[i * 5 + 3] * v[3] + m[i * 5 + 4], 0.f, 1.f);
-    return {o[0], o[1], o[2], o[3]};
+    Color o = c;
+    for (auto f = g_colorFilters.rbegin(); f != g_colorFilters.rend(); ++f)
+        for (const FilterOp& op : **f)
+            if (op.kind == FilterOp::Kind::Color) o = color_filtered(op.m, o);
+    return o;
+}
+
+using ImagePtr = Microsoft::WRL::ComPtr<ID2D1Image>;
+// Puts an effect after a picture: the picture becomes the effect's output
+static void then(ID2D1Effect* fx, ImagePtr& picture) {
+    fx->SetInput(0, picture.Get());
+    picture.Reset();
+    fx->GetOutput(&picture);
+}
+// A colour function on a picture: Direct2D's colour matrix, which takes a row vector (the matrix transposed) on
+// non-premultiplied colour, clamped as the function's result is
+static void then_colour(ID2D1DeviceContext* dc, const std::array<float, 20>& m, ImagePtr& picture) {
+    Microsoft::WRL::ComPtr<ID2D1Effect> fx;
+    if (FAILED(dc->CreateEffect(CLSID_D2D1ColorMatrix, &fx))) return;
+    D2D1_MATRIX_5X4_F cm;
+    float* out = &cm._11;
+    for (int row = 0; row < 5; ++row)
+        for (int col = 0; col < 4; ++col) out[row * 4 + col] = m[col * 5 + row];
+    fx->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, cm);
+    fx->SetValue(D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT, TRUE);
+    then(fx.Get(), picture);
+}
+// The colour filters in force (g_colorFilters) on a picture
+static void then_colour_filters(ID2D1DeviceContext* dc, ImagePtr& picture) {
+    for (auto f = g_colorFilters.rbegin(); f != g_colorFilters.rend(); ++f)
+        for (const FilterOp& op : **f)
+            if (op.kind == FilterOp::Kind::Color) then_colour(dc, op.m, picture);
 }
 static inline D2D1_COLOR_F cf(const Color& c) {
     Color f = filtered(c);
@@ -560,38 +592,118 @@ void paintTextShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DIt
     }
 }
 
+static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo, std::vector<ImageRes>& imgs, size_t from,
+                        size_t to, float y0, float y1, uint64_t gen, WidgetPainter* wp);
+
+// The items of a filter group whose filter has blur() or drop-shadow() (Filter Effects 1, 12): painted into a picture
+// of the region they cover, as far as the effects carry it, which then goes through the functions in order as
+// Direct2D effects, and then through the colour filters around the group. Only the band of the page being painted
+// (top to bottom, unless it is the whole page) is painted, with what the effects carry into it.
+static bool paint_filtered(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo, std::vector<ImageRes>& imgs, size_t from,
+                           size_t to, float top, float bottom, uint64_t gen, WidgetPainter* wp, const FilterOps& ops) {
+    float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
+    for (size_t i = from; i < to; ++i) {
+        const DItem& d = lo.items[i];
+        if (d.k == DItem::K::Text || d.k == DItem::K::Image || d.k == DItem::K::Rect || d.k == DItem::K::Box || d.k == DItem::K::Widget ||
+            d.k == DItem::K::Svg || d.k == DItem::K::Background || d.k == DItem::K::Frame) {
+            float out = 0;  // (and the shadows that fall outside it)
+            if (d.shadows)
+                for (const Shadow& sh : *d.shadows)
+                    if (!sh.inset) out = std::max(out, std::max(std::fabs(sh.dx), std::fabs(sh.dy)) + sh.blur + std::max(sh.spread, 0.f));
+            x0 = std::min(x0, d.x - out), y0 = std::min(y0, d.y - out), x1 = std::max(x1, d.x + d.w + out), y1 = std::max(y1, d.y + d.h + out);
+        }
+    }
+    float reach = 0;  // how far the effects carry what is painted: three deviations of each blur, and the offsets
+    for (const FilterOp& op : ops) {
+        if (op.kind == FilterOp::Kind::Blur) reach += 3 * op.blur;
+        else if (op.kind == FilterOp::Kind::Drop) reach += 3 * op.blur / 2 + std::max(std::fabs(op.dx), std::fabs(op.dy));
+    }
+    x0 = std::floor(x0 - reach), y0 = std::floor(std::max(y0 - reach, top - reach)), x1 = std::ceil(x1 + reach);
+    y1 = std::ceil(std::min(y1 + reach, bottom + reach));
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc;
+    Microsoft::WRL::ComPtr<ID2D1BitmapRenderTarget> brt;
+    // (nothing to paint here; or too large a picture, or no effects: painted without them)
+    if (x0 >= x1 || y0 >= y1 || x1 - x0 > 8192 || y1 - y0 > 8192 || FAILED(rt->QueryInterface(IID_PPV_ARGS(&dc))) ||
+        FAILED(rt->CreateCompatibleRenderTarget(D2D1::SizeF(x1 - x0, y1 - y0), &brt)))
+        return paint_range(rt, br, lo, imgs, from, to, top, bottom, gen, wp);
+    std::vector<const FilterOps*> around;  // (the colour filters around the group apply to its picture, after it)
+    around.swap(g_colorFilters);
+    brt->BeginDraw();
+    brt->Clear(D2D1::ColorF(0, 0, 0, 0));
+    brt->SetTransform(D2D1::Matrix3x2F::Translation(-x0, -y0));
+    bool running = paint_range(brt.Get(), br, lo, imgs, from, to, top - reach, bottom + reach, gen, wp);
+    g_colorFilters.swap(around);
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
+    if (FAILED(brt->EndDraw()) || FAILED(brt->GetBitmap(&bitmap))) return running;
+    ImagePtr picture = bitmap.Get();
+    for (const FilterOp& op : ops) {
+        if (op.kind == FilterOp::Kind::Color) {
+            then_colour(dc.Get(), op.m, picture);
+        } else if (op.kind == FilterOp::Kind::Blur) {
+            Microsoft::WRL::ComPtr<ID2D1Effect> blur;
+            if (FAILED(dc->CreateEffect(CLSID_D2D1GaussianBlur, &blur))) continue;
+            blur->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, op.blur);
+            blur->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_SOFT);
+            then(blur.Get(), picture);
+        } else if (op.kind == FilterOp::Kind::Drop) {
+            // the picture's alpha, blurred by half the radius, in the colour, offset, under the picture
+            Microsoft::WRL::ComPtr<ID2D1Effect> shadow, offset, composite;
+            if (FAILED(dc->CreateEffect(CLSID_D2D1Shadow, &shadow)) || FAILED(dc->CreateEffect(CLSID_D2D12DAffineTransform, &offset)) ||
+                FAILED(dc->CreateEffect(CLSID_D2D1Composite, &composite)))
+                continue;
+            shadow->SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION, op.blur / 2);
+            shadow->SetValue(D2D1_SHADOW_PROP_COLOR, D2D1::Vector4F(op.c.r, op.c.g, op.c.b, op.c.a));
+            ImagePtr under = picture;
+            then(shadow.Get(), under);
+            offset->SetValue(D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX, D2D1::Matrix3x2F::Translation(op.dx, op.dy));
+            then(offset.Get(), under);
+            composite->SetInputCount(2);
+            composite->SetInput(0, under.Get());
+            composite->SetInput(1, picture.Get());
+            picture.Reset();
+            composite->GetOutput(&picture);
+        }
+    }
+    then_colour_filters(dc.Get(), picture);
+    dc->DrawImage(picture.Get(), D2D1::Point2F(x0, y0));
+    return running;
+}
+
 bool paint_items(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo, std::vector<ImageRes>& imgs,
                  float y0, float y1, uint64_t gen, WidgetPainter* wp) {
+    g_colorFilters.clear();
+    return paint_range(rt, br, lo, imgs, 0, lo.items.size(), y0, y1, gen, wp);
+}
+
+static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo, std::vector<ImageRes>& imgs, size_t from,
+                        size_t to, float y0, float y1, uint64_t gen, WidgetPainter* wp) {
     std::vector<bool> clips;  // the open clips, innermost last: a clip-path layer (true) or a rectangle
     std::vector<bool> animLayers;  // the open PushAnims: whether each pushed an opacity layer
     std::vector<bool> masks;       // the open PushMasks: whether each pushed a layer
-    std::vector<std::array<float, 20>> filters;  // the open PushFilters, each composed with the ones around it
-    g_colorFilter = nullptr;
     bool running = false;
     std::vector<D2D1_MATRIX_3X2_F> outer;  // the transforms in force around each open PushTransform
-    for (auto& it : lo.items) {
-        if (it.k == DItem::K::PushFilter && it.filter) {
-            std::array<float, 20> m = *it.filter;
-            if (!filters.empty()) {  // this one after the one around it
-                const auto& outerM = filters.back();
-                std::array<float, 20> r{};
-                for (int i = 0; i < 4; ++i)
-                    for (int j = 0; j < 5; ++j) {
-                        float sum = 0;
-                        for (int k = 0; k < 4; ++k) sum += m[i * 5 + k] * outerM[k * 5 + j];
-                        r[i * 5 + j] = sum + (j == 4 ? m[i * 5 + 4] : 0);
-                    }
-                m = r;
+    for (size_t at = from; at < to; ++at) {
+        auto& it = lo.items[at];
+        if (it.k == DItem::K::PushFilter) {  // the group, to its PopFilter, painted through the filter
+            size_t end = at + 1;
+            for (int depth = 1; end < to; ++end) {
+                if (lo.items[end].k == DItem::K::PushFilter) ++depth;
+                else if (lo.items[end].k == DItem::K::PopFilter && --depth == 0) break;
             }
-            filters.push_back(m);
-            g_colorFilter = &filters.back();
+            // (inside a transform, positions say little about what shows)
+            float top = outer.empty() ? y0 : -FLT_MAX, bottom = outer.empty() ? y1 : FLT_MAX;
+            bool colours = it.filter && colours_only(*it.filter);
+            if (it.filter && !colours) {
+                running = paint_filtered(rt, br, lo, imgs, at + 1, end, top, bottom, gen, wp, *it.filter) || running;
+            } else {
+                if (colours) g_colorFilters.push_back(it.filter.get());
+                running = paint_range(rt, br, lo, imgs, at + 1, end, top, bottom, gen, wp) || running;
+                if (colours) g_colorFilters.pop_back();
+            }
+            at = end;  // (its PopFilter)
             continue;
         }
-        if (it.k == DItem::K::PopFilter) {
-            if (!filters.empty()) filters.pop_back();
-            g_colorFilter = filters.empty() ? nullptr : &filters.back();
-            continue;
-        }
+        if (it.k == DItem::K::PopFilter) continue;  // (one without its PushFilter)
         if (it.k == DItem::K::PushAnim && it.anim) {  // opacity and transform as the animations have them now
             const AnimPaint& a = *it.anim;
             float opacity;
@@ -774,25 +886,16 @@ bool paint_items(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo,
                     ImageRes& im = imgs[it.img];
                     image_bitmap(rt, im, gen);
                     Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc;
-                    if (im.bmp && g_colorFilter && it.objectFit == 0 && SUCCEEDED(rt->QueryInterface(IID_PPV_ARGS(&dc)))) {
-                        // the picture through the filter's colour matrix (D2D's is applied to a row vector: transposed)
-                        Microsoft::WRL::ComPtr<ID2D1Effect> fx;
-                        if (SUCCEEDED(dc->CreateEffect(CLSID_D2D1ColorMatrix, &fx))) {
-                            const auto& m = *g_colorFilter;
-                            D2D1_MATRIX_5X4_F cm;
-                            float* out = &cm._11;
-                            for (int row = 0; row < 5; ++row)
-                                for (int col = 0; col < 4; ++col) out[row * 4 + col] = m[col * 5 + row];
-                            fx->SetInput(0, im.bmp.Get());
-                            fx->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, cm);
-                            D2D1_SIZE_F size = im.bmp->GetSize();
-                            D2D1_MATRIX_3X2_F was;
-                            dc->GetTransform(&was);
-                            dc->SetTransform(D2D1::Matrix3x2F::Scale(it.w / size.width, it.h / size.height) * D2D1::Matrix3x2F::Translation(it.x, it.y) *
-                                             *D2D1::Matrix3x2F::ReinterpretBaseType(&was));
-                            dc->DrawImage(fx.Get(), D2D1_INTERPOLATION_MODE_LINEAR);
-                            dc->SetTransform(was);
-                        }
+                    if (im.bmp && !g_colorFilters.empty() && it.objectFit == 0 && SUCCEEDED(rt->QueryInterface(IID_PPV_ARGS(&dc)))) {
+                        ImagePtr picture = im.bmp.Get();  // through the colour filters
+                        then_colour_filters(dc.Get(), picture);
+                        D2D1_SIZE_F size = im.bmp->GetSize();
+                        D2D1_MATRIX_3X2_F was;
+                        dc->GetTransform(&was);
+                        dc->SetTransform(D2D1::Matrix3x2F::Scale(it.w / size.width, it.h / size.height) * D2D1::Matrix3x2F::Translation(it.x, it.y) *
+                                         *D2D1::Matrix3x2F::ReinterpretBaseType(&was));
+                        dc->DrawImage(picture.Get(), D2D1_INTERPOLATION_MODE_LINEAR);
+                        dc->SetTransform(was);
                     } else if (im.bmp && it.objectFit == 0) rt->DrawBitmap(im.bmp.Get(), r, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                     else if (im.bmp) {  // object-fit and object-position (CSS Images 3, 5.5-5.6), clipped to the box
                         float sx = it.w / im.w, sy = it.h / im.h, k = 1;
@@ -826,8 +929,9 @@ bool paint_items(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo,
     }
     for (; !animLayers.empty(); animLayers.pop_back())
         if (animLayers.back()) rt->PopLayer();
+    for (; !masks.empty(); masks.pop_back())
+        if (masks.back()) rt->PopLayer();
     if (!outer.empty()) rt->SetTransform(outer.front());
-    g_colorFilter = nullptr;
     return running;
 }
 

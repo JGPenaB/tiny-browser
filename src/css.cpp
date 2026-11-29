@@ -89,15 +89,33 @@ std::vector<std::string> tokens(std::string_view s) {
     return out;
 }
 
+// A number as CSS writes one (CSS Syntax 3, 4.3.12): a sign, digits with a fraction after a point, an exponent; what
+// follows is its unit. No hexadecimal, no infinity, no point without digits after it.
 bool parse_num(std::string_view s, float& v, std::string_view& unit) {
-    std::string tmp(s);
-    if (tmp.empty()) return false;
-    char c0 = tmp[0];
-    if (!(isdigit_(c0) || c0 == '.' || c0 == '-' || c0 == '+')) return false;
-    char* end = nullptr;
-    v = std::strtof(tmp.c_str(), &end);
-    if (end == tmp.c_str()) return false;
-    unit = s.substr(end - tmp.c_str());
+    size_t i = 0;
+    auto digits = [&] {
+        size_t from = i;
+        while (i < s.size() && isdigit_(s[i])) ++i;
+        return i > from;
+    };
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+    bool whole = digits(), fraction = false;
+    if (i + 1 < s.size() && s[i] == '.' && isdigit_(s[i + 1])) {
+        ++i;
+        fraction = digits();
+    }
+    if (!whole && !fraction) return false;
+    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {  // an exponent, when digits follow (1em is no exponent)
+        size_t j = i + 1;
+        if (j < s.size() && (s[j] == '+' || s[j] == '-')) ++j;
+        if (j < s.size() && isdigit_(s[j])) {
+            i = j;
+            digits();
+        }
+    }
+    std::string number(s.substr(0, i));
+    v = std::strtof(number.c_str(), nullptr);
+    unit = s.substr(i);
     return std::isfinite(v);
 }
 
@@ -1570,6 +1588,7 @@ int parse_media(std::string_view prelude, Sheet& sh) {
 }
 
 bool parse_display(const std::string& v, Display& d);
+bool parse_filter(std::string_view v, float fs, std::shared_ptr<const FilterOps>& out);
 
 // ---- @supports (CSS Conditional 3, section 2; selector() from Conditional 4)
 // Whether this engine takes a declaration: a property it knows, with a value of the kind the property takes
@@ -1608,7 +1627,8 @@ bool supports_declaration(std::string_view decl) {
         "border-inline", "border-inline-start", "border-inline-end", "border-block", "border-block-start", "border-block-end",
         "min-inline-size", "max-inline-size", "min-block-size", "max-block-size",
         // the Compatibility Standard's -webkit-box mappings, and CSS Overflow 4's legacy line clamp
-        "-webkit-box-orient", "-webkit-box-align", "-webkit-box-pack", "-webkit-box-flex", "-webkit-line-clamp"};
+        "-webkit-box-orient", "-webkit-box-align", "-webkit-box-pack", "-webkit-box-flex", "-webkit-line-clamp",
+        "filter", "-webkit-filter"};
     bool isKnown = false;
     for (const char* k : known) isKnown = isKnown || prop == k;
     if (!isKnown) return false;
@@ -1619,6 +1639,10 @@ bool supports_declaration(std::string_view decl) {
         return parse_display(value, d);
     }
     if (prop == "position") return in(value, {"static", "relative", "absolute", "fixed", "sticky"});
+    if (prop == "filter" || prop == "-webkit-filter") {
+        std::shared_ptr<const FilterOps> list;
+        return parse_filter(value, 16, list);
+    }
     if (prop == "color" || prop == "background-color" || (istarts(prop, "border-") && prop.size() > 6 && prop.compare(prop.size() - 6, 6, "-color") == 0)) {
         Color c;
         return parse_color(value, c);
@@ -3765,78 +3789,143 @@ bool parse_shadows(std::string_view v, float fs, bool box, std::shared_ptr<const
     return true;
 }
 
-// filter (Filter Effects 1, 12.2): the colour functions, each a matrix, multiplied in the order they come.
-// blur() and drop-shadow() are taken (the declaration stays valid) but do nothing here; url() filters neither.
-bool parse_filter(std::string_view v, std::shared_ptr<const std::array<float, 20>>& out) {
-    std::string l = lower(trim(v));
-    if (l == "none") {
+}  // namespace
+
+Color color_filtered(const std::array<float, 20>& m, const Color& c) {
+    float v[4] = {c.r, c.g, c.b, c.a}, o[4];
+    for (int i = 0; i < 4; ++i) o[i] = std::clamp(m[i * 5] * v[0] + m[i * 5 + 1] * v[1] + m[i * 5 + 2] * v[2] + m[i * 5 + 3] * v[3] + m[i * 5 + 4], 0.f, 1.f);
+    return {o[0], o[1], o[2], o[3]};
+}
+
+namespace {
+
+// The matrix of a colour function (Filter Effects 1, 12) with its amount: a number, or for hue-rotate() radians
+std::array<float, 20> color_filter_matrix(const std::string& fn, float a) {
+    std::array<float, 20> f{1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0};
+    auto rgb = [&](std::initializer_list<float> nine) {
+        auto it = nine.begin();
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) f[r * 5 + c] = *it++;
+    };
+    if (fn == "grayscale") {
+        float k = 1 - a;
+        rgb({0.2126f + 0.7874f * k, 0.7152f - 0.7152f * k, 0.0722f - 0.0722f * k, 0.2126f - 0.2126f * k, 0.7152f + 0.2848f * k,
+             0.0722f - 0.0722f * k, 0.2126f - 0.2126f * k, 0.7152f - 0.7152f * k, 0.0722f + 0.9278f * k});
+    } else if (fn == "sepia") {
+        float k = 1 - a;
+        rgb({0.393f + 0.607f * k, 0.769f - 0.769f * k, 0.189f - 0.189f * k, 0.349f - 0.349f * k, 0.686f + 0.314f * k,
+             0.168f - 0.168f * k, 0.272f - 0.272f * k, 0.534f - 0.534f * k, 0.131f + 0.869f * k});
+    } else if (fn == "saturate") {
+        rgb({0.213f + 0.787f * a, 0.715f - 0.715f * a, 0.072f - 0.072f * a, 0.213f - 0.213f * a, 0.715f + 0.285f * a,
+             0.072f - 0.072f * a, 0.213f - 0.213f * a, 0.715f - 0.715f * a, 0.072f + 0.928f * a});
+    } else if (fn == "hue-rotate") {
+        float c = std::cos(a), s = std::sin(a);
+        rgb({0.213f + c * 0.787f - s * 0.213f, 0.715f - c * 0.715f - s * 0.715f, 0.072f - c * 0.072f + s * 0.928f,
+             0.213f - c * 0.213f + s * 0.143f, 0.715f + c * 0.285f + s * 0.140f, 0.072f - c * 0.072f - s * 0.283f,
+             0.213f - c * 0.213f - s * 0.787f, 0.715f - c * 0.715f + s * 0.715f, 0.072f + c * 0.928f + s * 0.072f});
+    } else if (fn == "invert") {
+        for (int r = 0; r < 3; ++r) f[r * 5 + r] = 1 - 2 * a, f[r * 5 + 4] = a;
+    } else if (fn == "brightness") {
+        for (int r = 0; r < 3; ++r) f[r * 5 + r] = a;
+    } else if (fn == "contrast") {
+        for (int r = 0; r < 3; ++r) f[r * 5 + r] = a, f[r * 5 + 4] = 0.5f - 0.5f * a;
+    } else if (fn == "opacity") {
+        f[18] = a;
+    }
+    return f;
+}
+
+// A length argument of blur() or drop-shadow() that may not be negative: a negative one is invalid, while a math
+// function's result is clamped (CSS Values 4, 10.12)
+bool filter_radius(std::string_view arg, float fs, float& out) {
+    Len len;
+    if (!parse_len(arg, fs, len, false) || len.u != Len::Px) return false;
+    if (len.v < 0 && arg.find('(') == std::string_view::npos) return false;
+    out = std::max(len.v, 0.f);
+    return true;
+}
+
+// <filter-value-list> (Filter Effects 1, 5 and 12): the functions, with or without white space between them, each
+// kept with its arguments as computed. False when any of them is malformed, which makes the declaration invalid.
+bool parse_filter(std::string_view v, float fs, std::shared_ptr<const FilterOps>& out) {
+    std::string_view rest = trim(v);
+    if (lower(rest) == "none") {
         out = nullptr;
         return true;
     }
-    std::array<float, 20> m{1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0};
-    bool any = false;
-    for (auto& t : tokens(l)) {
-        size_t open = t.find('(');
-        if (open == std::string::npos || t.back() != ')') return false;
-        std::string fn = t.substr(0, open), arg = std::string(trim(std::string_view(t).substr(open + 1, t.size() - open - 2)));
-        float a = 1;
-        std::string_view u;
-        if (fn == "hue-rotate") {
-            double rad = 0;
-            if (!arg.empty() && !parse_angle(arg, rad)) return false;
-            a = (float)rad;
-        } else if (fn == "blur" || fn == "drop-shadow" || fn == "url") {
-            continue;
-        } else if (!arg.empty()) {
-            if (!parse_num(arg, a, u) || (!u.empty() && u != "%") || a < 0) return false;
-            if (u == "%") a /= 100;
+    FilterOps list;
+    for (size_t i = 0;;) {
+        while (i < rest.size() && isws(rest[i])) ++i;
+        if (i == rest.size()) break;
+        size_t open = rest.find('(', i);
+        if (open == npos || open == i) return false;
+        std::string fn = lower(rest.substr(i, open - i));
+        if (fn.find_first_not_of("abcdefghijklmnopqrstuvwxyz-") != std::string::npos) return false;
+        size_t close = open + 1;  // the closing parenthesis, past nested ones and quoted strings
+        char q = 0;
+        for (int depth = 1; close < rest.size(); ++close) {
+            char ch = rest[close];
+            if (q) q = ch == q ? 0 : q;
+            else if (ch == '"' || ch == '\'') q = ch;
+            else if (ch == '(') ++depth;
+            else if (ch == ')' && --depth == 0) break;
         }
-        std::array<float, 20> f{1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0};
-        auto rgb = [&](std::initializer_list<float> nine) {
-            auto it = nine.begin();
-            for (int r = 0; r < 3; ++r)
-                for (int c = 0; c < 3; ++c) f[r * 5 + c] = *it++;
-        };
-        if (fn == "grayscale") {
-            float k = 1 - std::min(a, 1.f);
-            rgb({0.2126f + 0.7874f * k, 0.7152f - 0.7152f * k, 0.0722f - 0.0722f * k, 0.2126f - 0.2126f * k, 0.7152f + 0.2848f * k,
-                 0.0722f - 0.0722f * k, 0.2126f - 0.2126f * k, 0.7152f - 0.7152f * k, 0.0722f + 0.9278f * k});
-        } else if (fn == "sepia") {
-            float k = 1 - std::min(a, 1.f);
-            rgb({0.393f + 0.607f * k, 0.769f - 0.769f * k, 0.189f - 0.189f * k, 0.349f - 0.349f * k, 0.686f + 0.314f * k,
-                 0.168f - 0.168f * k, 0.272f - 0.272f * k, 0.534f - 0.534f * k, 0.131f + 0.869f * k});
-        } else if (fn == "saturate") {
-            rgb({0.213f + 0.787f * a, 0.715f - 0.715f * a, 0.072f - 0.072f * a, 0.213f - 0.213f * a, 0.715f + 0.285f * a,
-                 0.072f - 0.072f * a, 0.213f - 0.213f * a, 0.715f - 0.715f * a, 0.072f + 0.928f * a});
-        } else if (fn == "hue-rotate") {
-            float c = std::cos(a), s = std::sin(a);
-            rgb({0.213f + c * 0.787f - s * 0.213f, 0.715f - c * 0.715f - s * 0.715f, 0.072f - c * 0.072f + s * 0.928f,
-                 0.213f - c * 0.213f + s * 0.143f, 0.715f + c * 0.285f + s * 0.140f, 0.072f - c * 0.072f - s * 0.283f,
-                 0.213f - c * 0.213f - s * 0.787f, 0.715f - c * 0.715f + s * 0.715f, 0.072f + c * 0.928f + s * 0.072f});
-        } else if (fn == "invert") {
-            float k = std::min(a, 1.f);
-            for (int r = 0; r < 3; ++r) f[r * 5 + r] = 1 - 2 * k, f[r * 5 + 4] = k;
-        } else if (fn == "brightness") {
-            for (int r = 0; r < 3; ++r) f[r * 5 + r] = a;
-        } else if (fn == "contrast") {
-            for (int r = 0; r < 3; ++r) f[r * 5 + r] = a, f[r * 5 + 4] = 0.5f - 0.5f * a;
-        } else if (fn == "opacity") {
-            f[18] = std::min(a, 1.f);
-        } else
-            return false;
-        // f after m: rows of f times the columns of m, the constant column carried along
-        std::array<float, 20> r{};
-        for (int i = 0; i < 4; ++i) {
-            for (int j = 0; j < 5; ++j) {
-                float sum = 0;
-                for (int k = 0; k < 4; ++k) sum += f[i * 5 + k] * m[k * 5 + j];
-                r[i * 5 + j] = sum + (j == 4 ? f[i * 5 + 4] : 0);
+        // (the end of the input closes a function left open: CSS Syntax 3, 5.4.9)
+        std::string_view raw = trim(rest.substr(open + 1, std::min(close, rest.size()) - open - 1));
+        std::string arg = lower(raw);
+        i = std::min(close + 1, rest.size());
+        FilterOp op;
+        if (fn == "url") {  // a reference to an SVG <filter>, as written (a style sheet's are made absolute)
+            if (raw.size() >= 2 && (raw[0] == '"' || raw[0] == '\'') && raw.back() == raw[0]) raw = raw.substr(1, raw.size() - 2);
+            else if (raw.find_first_of(" \t\n\"'()") != std::string_view::npos) return false;
+            op.kind = FilterOp::Kind::Url;
+            op.name = std::string(raw);
+        } else if (fn == "blur") {  // blur(<length>?): a standard deviation, 0 when left out
+            op.kind = FilterOp::Kind::Blur;
+            if (!arg.empty() && !filter_radius(arg, fs, op.blur)) return false;
+        } else if (fn == "drop-shadow") {  // drop-shadow([<color>? && <length>{2,3}])
+            op.kind = FilterOp::Kind::Drop;
+            std::vector<std::string> parts = tokens(arg);
+            auto colour = [&](const std::string& part) {
+                Color c{0, 0, 0, -1};
+                if (part != "currentcolor" && !parse_color(part, c)) return false;
+                op.c = c;
+                return true;
+            };
+            if (!parts.empty() && colour(parts[0])) parts.erase(parts.begin());  // the colour first, or last
+            else if (!parts.empty() && colour(parts.back())) parts.pop_back();
+            Len dx, dy;
+            if (parts.size() < 2 || parts.size() > 3 || !parse_len(parts[0], fs, dx, false) || dx.u != Len::Px ||
+                !parse_len(parts[1], fs, dy, false) || dy.u != Len::Px || (parts.size() == 3 && !filter_radius(parts[2], fs, op.blur)))
+                return false;
+            op.dx = dx.v;
+            op.dy = dy.v;
+        } else {  // a colour function: hue-rotate(<angle>?), the others <number> | <percentage>, not negative
+            static const char* const colourFunctions[] = {"grayscale", "sepia", "saturate", "hue-rotate", "invert", "opacity", "brightness", "contrast"};
+            if (std::find_if(std::begin(colourFunctions), std::end(colourFunctions), [&](const char* k) { return fn == k; }) == std::end(colourFunctions))
+                return false;
+            op.name = fn;
+            float a = fn == "hue-rotate" ? 0.f : 1.f;
+            if (fn == "hue-rotate" && !arg.empty()) {
+                double rad;
+                if (!parse_angle(arg, rad)) return false;
+                a = (float)rad;
+                op.amount = (float)(rad * 180 / 3.14159265358979323846);
+            } else if (!arg.empty()) {
+                std::string_view u;
+                if (!parse_num(arg, a, u) || (!u.empty() && u != "%") || a < 0) return false;
+                if (u == "%") a /= 100;
             }
+            // (amounts past 100% are clamped where they mean nothing more)
+            if (fn == "grayscale" || fn == "sepia" || fn == "invert" || fn == "opacity") a = std::min(a, 1.f);
+            if (fn != "hue-rotate") op.amount = a;
+            else if (arg.empty()) op.amount = 0;
+            op.m = color_filter_matrix(fn, a);
         }
-        m = r;
-        any = true;
+        list.push_back(std::move(op));
     }
-    out = any ? std::make_shared<const std::array<float, 20>>(m) : nullptr;
+    if (list.empty()) return false;
+    out = std::make_shared<const FilterOps>(std::move(list));
     return true;
 }
 
@@ -4024,8 +4113,8 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         Len len;
         if (parse_len(lv, fs, len, false) && len.u == Len::Px) s.outlineOffset = len.v;
     } else if (prop == "filter" || prop == "-webkit-filter") {
-        std::shared_ptr<const std::array<float, 20>> f;
-        if (parse_filter(val, f)) s.filter = std::move(f);
+        std::shared_ptr<const FilterOps> ops;
+        if (parse_filter(val, fs, ops)) s.filter = std::move(ops);
     } else if (prop == "clip-path" || prop == "-webkit-clip-path") {
         std::shared_ptr<const ClipShape> shape;
         if (parse_clip_path(val, fs, shape)) s.clipPath = std::move(shape);

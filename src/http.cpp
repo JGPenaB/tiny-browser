@@ -1383,8 +1383,8 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
             }
         } else if (i < nCss) {
             Job& j = cssJobs[i];
-            if (j.isInline) {
-                sheets[i] = parse_sheet(j.text);
+            if (j.isInline) {  // (its URLs are relative to the document: CSS Values 4, 4.5.1)
+                sheets[i] = parse_sheet(j.text, base);
                 return;
             }
             FetchResult f = fetch(j.text, subStyle);
