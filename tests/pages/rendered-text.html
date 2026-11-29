@@ -1,0 +1,56 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Rendered text and ranges test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><h1>Rendered text and ranges</h1><div id="host"></div><div id="results"></div>
+<script>
+// HTML 3.2.7 innerText and outerText, 6.6-6.8 translate, contentEditable and draggable, CSSOM View checkVisibility,
+// HTML 8.4.1 getHTML, DOM 5 Range and StaticRange, DOM 4.4 compareDocumentPosition
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var host=document.getElementById('host');
+function put(h){host.innerHTML=h;return host.firstChild}
+t('innerText blocks',()=>put('<div><p>one</p><p>two</p>three<br>four<span style="display:none">x</span> <b>  five </b></div>').innerText,'one\n\ntwo\n\nthree\nfour five');
+t('innerText table',()=>put('<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>').innerText,'a\tb\nc\td');
+t('innerText pre',()=>put('<pre>  a\n  b</pre>').innerText,'  a\n  b');
+t('innerText transform',()=>put('<div style="text-transform:uppercase">ab cd</div>').innerText,'AB CD');
+t('innerText hidden',()=>put('<div>a<span style="visibility:hidden">b</span>c</div>').innerText,'ac');
+t('innerText detached',()=>{var d=document.createElement('div');d.innerHTML='<p>a</p><p>b</p>';return d.innerText},'ab');
+t('innerText set',()=>{var d=put('<div></div>');d.innerText='a\nb';return d.innerHTML},'a<br>b');
+t('outerText set',()=>{var d=put('<div><b>x</b></div>');d.firstChild.outerText='y';return d.innerHTML},'y');
+t('translate',()=>{var d=put('<div translate=no><span></span></div>');return d.translate+','+d.firstChild.translate+','+document.body.translate},'false,false,true');
+t('contentEditable',()=>{var d=put('<div contenteditable><span></span></div>');return [d.contentEditable,d.isContentEditable,d.firstChild.contentEditable,d.firstChild.isContentEditable,document.body.isContentEditable].join()},'true,true,inherit,true,false');
+t('contentEditable bad',()=>{document.body.contentEditable='x'},'!SyntaxError');
+t('draggable',()=>[document.createElement('img').draggable,document.createElement('div').draggable].join(),'true,false');
+t('designMode',()=>document.designMode,'off');
+t('document.dir',()=>document.dir,'');
+t('lastModified',()=>/^\d\d\/\d\d\/\d{4} \d\d:\d\d:\d\d$/.test(document.lastModified),'true');
+t('checkVisibility',()=>{var d=put('<div style="display:none"><span>x</span></div>');var s=put('<span style="opacity:0">y</span>');return [document.body.checkVisibility(),s.checkVisibility(),s.checkVisibility({checkOpacity:true})].join()},'true,true,false');
+t('getHTML',()=>put('<p>a<b>c</b></p>').getHTML(),'a<b>c</b>');
+t('Range',()=>{var p=put('<p>hello <b>big</b> world</p>');var r=new Range();r.setStart(p.firstChild,2);r.setEnd(p.lastChild,3);return [r.toString(),r.collapsed,r.commonAncestorContainer===p,r.startOffset].join()},'llo big wo,false,true,2');
+t('Range extract',()=>{var p=put('<p>hello <b>big</b> world</p>');var r=document.createRange();r.setStart(p.firstChild,2);r.setEnd(p.querySelector('b').firstChild,1);var f=r.extractContents();var d=document.createElement('div');d.appendChild(f);return d.innerHTML+'|'+p.innerHTML+'|'+r.startContainer.nodeName+r.startOffset},'llo <b>b</b>|he<b>ig</b> world|P1');
+t('Range clone',()=>{var p=put('<ul><li>a</li><li>b</li><li>c</li></ul>');var r=document.createRange();r.setStart(p,1);r.setEnd(p,3);var d=document.createElement('div');d.appendChild(r.cloneContents());return d.innerHTML},'<li>b</li><li>c</li>');
+t('Range delete',()=>{var p=put('<p>abcdef</p>');var r=document.createRange();r.setStart(p.firstChild,1);r.setEnd(p.firstChild,4);r.deleteContents();return p.textContent+r.collapsed},'aeftrue');
+t('Range insertNode',()=>{var p=put('<p>abcd</p>');var r=document.createRange();r.setStart(p.firstChild,2);r.collapse(true);r.insertNode(document.createElement('i'));return p.innerHTML+'|'+r.endContainer.nodeName+r.endOffset},'ab<i></i>cd|P2');
+t('Range surround',()=>{var p=put('<p>abcd</p>');var r=document.createRange();r.setStart(p.firstChild,1);r.setEnd(p.firstChild,3);r.surroundContents(document.createElement('u'));return p.innerHTML},'a<u>bc</u>d');
+t('Range compare',()=>{var p=put('<p>ab</p>');var a=document.createRange(),b=document.createRange();a.selectNodeContents(p);b.setStart(p.firstChild,1);return [a.compareBoundaryPoints(Range.START_TO_START,b),a.comparePoint(p.firstChild,1),a.isPointInRange(p,0),a.intersectsNode(p.firstChild)].join()},'-1,0,true,true');
+t('Range errors',()=>{var r=new Range();try{r.setStart(document.body,99)}catch(e){var a=e.name}return a},'IndexSizeError');
+t('StaticRange',()=>{var s=new StaticRange({startContainer:document.body,startOffset:0,endContainer:document.body,endOffset:0});return s.collapsed+','+(s instanceof AbstractRange)},'true,true');
+t('Range rect',()=>{var p=put('<p style="margin:0">abc</p>');var r=document.createRange();r.selectNodeContents(p);return r.getBoundingClientRect().height>0},'true');
+t('compareDocumentPosition', function () {
+  var p = put('<p><a></a><b></b></p>'), a = p.firstChild, b = p.lastChild, lone = document.createElement('i');
+  var d = a.compareDocumentPosition(lone);
+  return [a.compareDocumentPosition(b), b.compareDocumentPosition(a), p.compareDocumentPosition(a), a.compareDocumentPosition(p), d & 1, d & 32, (d & 6) !== 0, (d & 6) !== (lone.compareDocumentPosition(a) & 6)].join();
+}, '4,2,20,10,1,32,true,true');
+host.innerHTML = '';
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

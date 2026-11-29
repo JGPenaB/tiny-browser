@@ -453,14 +453,7 @@ Document.prototype.createNodeIterator = function (root, show, filter) { var w = 
 R"JS(
 // ---- smaller pieces pages expect to find
 function zeroRect() { return { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 }; }
-Document.prototype.createRange = function () {
-  return {
-    setStart: function () {}, setEnd: function () {}, setStartBefore: function () {}, setEndAfter: function () {}, selectNode: function () {}, selectNodeContents: function () {},
-    collapse: function () {}, detach: function () {}, cloneRange: function () { return this; }, getBoundingClientRect: zeroRect, getClientRects: function () { return []; },
-    createContextualFragment: function (html) { var t = document.createElement('div'); t.innerHTML = html; var f = document.createDocumentFragment(); while (t.firstChild) f.appendChild(t.firstChild); return f; },
-    commonAncestorContainer: document, collapsed: true, startOffset: 0, endOffset: 0
-  };
-};
+
 G.getSelection = Document.prototype.getSelection = function () {
   return { rangeCount: 0, isCollapsed: true, anchorNode: null, focusNode: null, type: 'None', toString: function () { return ''; }, removeAllRanges: function () {}, addRange: function () {}, collapse: function () {}, getRangeAt: function () { return document.createRange(); } };
 };
@@ -514,7 +507,6 @@ Object.defineProperty(Document.prototype, 'scrollingElement', { get: function ()
 Element.prototype.animate = function () { return { cancel: function () {}, finish: function () {}, play: function () {}, pause: function () {}, finished: Promise.resolve(), addEventListener: function () {}, removeEventListener: function () {} }; };
 Element.prototype.getAnimations = function () { return []; };
 Element.prototype.setPointerCapture = Element.prototype.releasePointerCapture = Element.prototype.scrollTo = Element.prototype.scroll = Element.prototype.scrollBy = function () {};
-Object.defineProperty(HTMLElement.prototype, 'isContentEditable', { get: function () { return false; }, configurable: true });
 )JS"
 R"JS(
 function prop(ctor, name, get, set) { Object.defineProperty(ctor.prototype, name, { get: get, set: set, configurable: true, enumerable: true }); }
@@ -1523,6 +1515,311 @@ function tableOf(tr) { var p = tr.parentNode; if (p && /^(thead|tbody|tfoot)$/.t
 prop(HTMLTableRowElement, 'rowIndex', function () { var t = tableOf(this); return t ? Array.prototype.indexOf.call(t.rows, this) : -1; });
 prop(HTMLTableRowElement, 'sectionRowIndex', function () { var p = this.parentNode; return p && p.rows ? Array.prototype.indexOf.call(p.rows, this) : -1; });
 prop(HTMLTableCellElement, 'cellIndex', function () { var p = this.parentNode; return p && p.localName === 'tr' ? Array.prototype.indexOf.call(p.cells, this) : -1; });
+)JS"
+R"JS(
+// ---- HTMLElement members (HTML 6.6, 6.7, 6.8, 6.11): what they say comes from the attribute, or the parent's
+function inheritedKeyword(el, attr, yes, no, rootDefault) {
+  for (var e = el; e && e.nodeType === 1; e = e.parentElement) {
+    var v = e.getAttribute(attr);
+    if (v !== null) { v = v.toLowerCase(); if (v === yes || v === '') return true; if (v === no) return false; }
+  }
+  return rootDefault;
+}
+prop(HTMLElement, 'translate', function () { return inheritedKeyword(this, 'translate', 'yes', 'no', true); }, function (v) { this.setAttribute('translate', v ? 'yes' : 'no'); });
+prop(HTMLElement, 'spellcheck', function () { return inheritedKeyword(this, 'spellcheck', 'true', 'false', true); }, function (v) { this.setAttribute('spellcheck', v ? 'true' : 'false'); });
+prop(HTMLElement, 'draggable', function () {
+  var v = (this.getAttribute('draggable') || '').toLowerCase();
+  if (v === 'true') return true;
+  if (v === 'false') return false;
+  return this.localName === 'img' || (this.localName === 'a' && this.hasAttribute('href'));
+}, function (v) { this.setAttribute('draggable', v ? 'true' : 'false'); });
+prop(HTMLElement, 'autocapitalize', function () {
+  var v = (this.getAttribute('autocapitalize') || '').toLowerCase();
+  return v === 'off' || v === 'none' ? 'none' : v === 'on' || v === 'sentences' ? 'sentences' : v === 'words' || v === 'characters' ? v : '';
+}, function (v) { this.setAttribute('autocapitalize', v); });
+// contentEditable (6.8.1): its keyword, or "inherit"; isContentEditable: whether it is editable
+function editableState(e) {
+  var v = e.getAttribute('contenteditable');
+  if (v === null) return 'inherit';
+  v = v.toLowerCase();
+  return v === '' || v === 'true' ? 'true' : v === 'false' ? 'false' : v === 'plaintext-only' ? 'plaintext-only' : 'inherit';
+}
+prop(HTMLElement, 'contentEditable', function () { return editableState(this); }, function (v) {
+  v = String(v).toLowerCase();
+  if (v === 'inherit') this.removeAttribute('contenteditable');
+  else if (v === 'true' || v === 'false' || v === 'plaintext-only') this.setAttribute('contenteditable', v);
+  else throw domError('SyntaxError', "The value provided ('" + v + "') is not one of 'true', 'false', 'plaintext-only', or 'inherit'.");
+});
+var designModeOn = false;
+Object.defineProperty(HTMLElement.prototype, 'isContentEditable', { get: function () {
+  if (!this.isConnected) return false;
+  for (var e = this; e && e.nodeType === 1; e = e.parentElement) {
+    var s = editableState(e);
+    if (s !== 'inherit') return s !== 'false';
+  }
+  return designModeOn;
+}, enumerable: true, configurable: true });
+Object.defineProperty(Document.prototype, 'designMode', { get: function () { return designModeOn ? 'on' : 'off'; },
+  set: function (v) { v = String(v).toLowerCase(); if (v === 'on' || v === 'off') designModeOn = v === 'on'; }, enumerable: true, configurable: true });
+Object.defineProperty(Document.prototype, 'dir', { get: function () { var r = this.documentElement; return r && r.localName === 'html' ? r.dir : ''; },
+  set: function (v) { var r = this.documentElement; if (r && r.localName === 'html') r.dir = v; }, enumerable: true, configurable: true });
+// outerText: innerText to read; set, the element is replaced by the text, with a br for each line break
+Object.defineProperty(HTMLElement.prototype, 'outerText', { get: function () { return this.innerText; }, set: function (v) {
+  var p = this.parentNode;
+  if (!p) throw domError('NoModificationAllowedError', 'The element has no parent.');
+  var holder = document.createElement('div');
+  holder.innerText = v;
+  var f = document.createDocumentFragment();
+  if (!holder.firstChild) f.appendChild(document.createTextNode(''));
+  while (holder.firstChild) f.appendChild(holder.firstChild);
+  p.replaceChild(f, this);
+}, enumerable: true, configurable: true });
+// document.lastModified (3.1.3): MM/DD/YYYY hh:mm:ss in local time; without a Last-Modified header, now
+var loadedAt = new Date();
+Object.defineProperty(Document.prototype, 'lastModified', { get: function () {
+  var d = loadedAt;
+  return pad(d.getMonth() + 1, 2) + '/' + pad(d.getDate(), 2) + '/' + pad(d.getFullYear(), 4) + ' ' + pad(d.getHours(), 2) + ':' + pad(d.getMinutes(), 2) + ':' + pad(d.getSeconds(), 2);
+}, enumerable: true, configurable: true });
+// checkVisibility (CSSOM View 6.1): false when it has no box, or with the options, when it or an ancestor hides it
+Element.prototype.checkVisibility = function (options) {
+  options = options || {};
+  if (!this.isConnected) return false;
+  for (var e = this; e && e.nodeType === 1; e = e.parentElement || (e.parentNode && e.parentNode.host)) {
+    var s = getComputedStyle(e);
+    if (s.display === 'none') return false;
+    if (e !== this && s.contentVisibility === 'hidden') return false;
+    if ((options.checkOpacity || options.opacityProperty) && parseFloat(s.opacity) === 0) return false;
+  }
+  var own = getComputedStyle(this);
+  if ((options.checkVisibilityCSS || options.visibilityProperty) && own.visibility !== 'visible') return false;
+  return true;
+};
+// getHTML (HTML 8.4.1): the markup of the children, and of the shadow roots asked for that allow it
+Element.prototype.getHTML = ShadowRoot.prototype.getHTML = function (options) {
+  options = options || {};
+  if (!options.serializableShadowRoots && !(options.shadowRoots && options.shadowRoots.length)) return this.innerHTML;
+  var wanted = options.shadowRoots || [];
+  function markup(node) {
+    var out = '';
+    var host = node.nodeType === 1 && node.shadowRoot;
+    if (node.nodeType === 1 && node.shadowRoot && (options.serializableShadowRoots && node.shadowRoot.serializable || wanted.indexOf(node.shadowRoot) >= 0))
+      out += '<template shadowrootmode="' + node.shadowRoot.mode + '"' + (node.shadowRoot.delegatesFocus ? ' shadowrootdelegatesfocus=""' : '') +
+             (node.shadowRoot.serializable ? ' shadowrootserializable=""' : '') + '>' + markup(node.shadowRoot) + '</template>';
+    for (var k = node.firstChild; k; k = k.nextSibling) {
+      if (k.nodeType !== 1) { var holder = document.createElement('div'); holder.appendChild(k.cloneNode(false)); out += holder.innerHTML; continue; }
+      var shallow = k.cloneNode(false), html = shallow.outerHTML, close = html.lastIndexOf('</');
+      out += close > 0 ? html.slice(0, close) + markup(k) + html.slice(close) : html;
+    }
+    return out;
+  }
+  return markup(this);
+};
+Element.prototype.setHTMLUnsafe = ShadowRoot.prototype.setHTMLUnsafe = function (html) { this.innerHTML = html; };
+Document.parseHTMLUnsafe = function (html) { return new DOMParser().parseFromString(String(html), 'text/html'); };
+)JS"
+R"JS(
+// ---- Range and StaticRange (DOM 5): boundary points in the tree. These ranges are not live: a change to the tree
+// does not move their boundary points.
+function nodeLength(n) { return n.nodeType === 10 ? 0 : n.nodeType === 3 || n.nodeType === 8 || n.nodeType === 4 || n.nodeType === 7 ? n.data.length : n.childNodes.length; }
+function rootOf(n) { while (n.parentNode) n = n.parentNode; return n; }
+function indexOf(n) { var i = 0; while ((n = n.previousSibling)) i++; return i; }
+// the position of a boundary point relative to another (DOM 5.2): -1 before, 0 equal, 1 after
+function comparePoints(nA, oA, nB, oB) {
+  if (nA === nB) return oA === oB ? 0 : oA < oB ? -1 : 1;
+  if (nB.compareDocumentPosition(nA) & Node.DOCUMENT_POSITION_FOLLOWING) return -comparePoints(nB, oB, nA, oA);
+  if (nA.contains(nB)) {
+    var child = nB;
+    while (child.parentNode !== nA) child = child.parentNode;
+    if (indexOf(child) < oA) return 1;
+  }
+  return -1;
+}
+class AbstractRange {
+  constructor(key) { if (key !== rangeKey) throw new TypeError('Illegal constructor'); }
+  get startContainer() { return this._sc; }
+  get startOffset() { return this._so; }
+  get endContainer() { return this._ec; }
+  get endOffset() { return this._eo; }
+  get collapsed() { return this._sc === this._ec && this._so === this._eo; }
+}
+var rangeKey = {};
+class StaticRange extends AbstractRange {
+  constructor(init) {
+    super(rangeKey);
+    if (!init || !(init.startContainer instanceof Node) || !(init.endContainer instanceof Node)) throw new TypeError("Failed to construct 'StaticRange': The init dictionary needs startContainer and endContainer.");
+    if (init.startContainer.nodeType === 10 || init.startContainer.nodeType === 2 || init.endContainer.nodeType === 10 || init.endContainer.nodeType === 2)
+      throw domError('InvalidNodeTypeError', 'A StaticRange cannot hold a doctype or an attribute.');
+    this._sc = init.startContainer; this._so = init.startOffset >>> 0; this._ec = init.endContainer; this._eo = init.endOffset >>> 0;
+  }
+}
+function checkPoint(node, offset) {
+  if (!(node instanceof Node)) throw new TypeError("The node provided is not a Node.");
+  if (node.nodeType === 10) throw domError('InvalidNodeTypeError', 'The node provided is a doctype.');
+  if (offset > nodeLength(node)) throw domError('IndexSizeError', 'The offset ' + offset + ' is larger than the node\'s length (' + nodeLength(node) + ').');
+}
+class Range extends AbstractRange {
+  constructor() { super(rangeKey); this._sc = this._ec = document; this._so = this._eo = 0; }
+  get commonAncestorContainer() { var c = this._sc; while (!c.contains(this._ec)) c = c.parentNode; return c; }
+  setStart(node, offset) {
+    offset = offset >>> 0; checkPoint(node, offset);
+    this._sc = node; this._so = offset;
+    if (rootOf(node) !== rootOf(this._ec) || comparePoints(node, offset, this._ec, this._eo) > 0) { this._ec = node; this._eo = offset; }
+  }
+  setEnd(node, offset) {
+    offset = offset >>> 0; checkPoint(node, offset);
+    this._ec = node; this._eo = offset;
+    if (rootOf(node) !== rootOf(this._sc) || comparePoints(node, offset, this._sc, this._so) < 0) { this._sc = node; this._so = offset; }
+  }
+  setStartBefore(n) { var p = n.parentNode; if (!p) throw domError('InvalidNodeTypeError', 'The node has no parent.'); this.setStart(p, indexOf(n)); }
+  setStartAfter(n) { var p = n.parentNode; if (!p) throw domError('InvalidNodeTypeError', 'The node has no parent.'); this.setStart(p, indexOf(n) + 1); }
+  setEndBefore(n) { var p = n.parentNode; if (!p) throw domError('InvalidNodeTypeError', 'The node has no parent.'); this.setEnd(p, indexOf(n)); }
+  setEndAfter(n) { var p = n.parentNode; if (!p) throw domError('InvalidNodeTypeError', 'The node has no parent.'); this.setEnd(p, indexOf(n) + 1); }
+  collapse(toStart) { if (toStart) { this._ec = this._sc; this._eo = this._so; } else { this._sc = this._ec; this._so = this._eo; } }
+  selectNode(n) {
+    var p = n.parentNode;
+    if (!p) throw domError('InvalidNodeTypeError', 'The node has no parent.');
+    var i = indexOf(n);
+    this._sc = this._ec = p; this._so = i; this._eo = i + 1;
+  }
+  selectNodeContents(n) {
+    if (n.nodeType === 10) throw domError('InvalidNodeTypeError', 'The node provided is a doctype.');
+    this._sc = this._ec = n; this._so = 0; this._eo = nodeLength(n);
+  }
+  compareBoundaryPoints(how, source) {
+    if (how < 0 || how > 3) throw domError('NotSupportedError', 'The comparison method provided is not supported.');
+    if (rootOf(this._sc) !== rootOf(source._sc)) throw domError('WrongDocumentError', 'The two ranges are in different trees.');
+    var mine = how === 0 || how === 3 ? [this._sc, this._so] : [this._ec, this._eo];
+    var theirs = how === 0 || how === 1 ? [source._sc, source._so] : [source._ec, source._eo];
+    return comparePoints(mine[0], mine[1], theirs[0], theirs[1]);
+  }
+  comparePoint(node, offset) {
+    if (rootOf(node) !== rootOf(this._sc)) throw domError('WrongDocumentError', 'The node is in another tree.');
+    offset = offset >>> 0; checkPoint(node, offset);
+    if (comparePoints(node, offset, this._sc, this._so) < 0) return -1;
+    return comparePoints(node, offset, this._ec, this._eo) > 0 ? 1 : 0;
+  }
+  isPointInRange(node, offset) {
+    if (rootOf(node) !== rootOf(this._sc)) return false;
+    offset = offset >>> 0; checkPoint(node, offset);
+    return comparePoints(node, offset, this._sc, this._so) >= 0 && comparePoints(node, offset, this._ec, this._eo) <= 0;
+  }
+  intersectsNode(node) {
+    if (rootOf(node) !== rootOf(this._sc)) return false;
+    var p = node.parentNode;
+    if (!p) return true;
+    var i = indexOf(node);
+    return comparePoints(p, i, this._ec, this._eo) < 0 && comparePoints(p, i + 1, this._sc, this._so) > 0;
+  }
+  cloneRange() { var r = new Range(); r._sc = this._sc; r._so = this._so; r._ec = this._ec; r._eo = this._eo; return r; }
+  detach() {}
+  toString() {
+    var s = this._sc, e = this._ec, out = '';
+    if (s === e && s.nodeType === 3) return s.data.slice(this._so, this._eo);
+    if (s.nodeType === 3) out += s.data.slice(this._so);
+    var walker = document.createTreeWalker(this.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+    for (var t = walker.nextNode(); t; t = walker.nextNode())
+      if (t !== s && t !== e && this.intersectsNode(t) && comparePoints(t, 0, this._sc, this._so) >= 0 && comparePoints(t, t.data.length, this._ec, this._eo) <= 0) out += t.data;
+    if (e.nodeType === 3 && e !== s) out += e.data.slice(0, this._eo);
+    return out;
+  }
+  // the contents (DOM 5.5): the nodes and parts of text between the boundary points, cloned or moved
+  _contents(mode) {  // mode: 0 clone, 1 extract, 2 delete
+    var frag = document.createDocumentFragment(), sc = this._sc, so = this._so, ec = this._ec, eo = this._eo;
+    if (this.collapsed) return frag;
+    if (sc === ec && (sc.nodeType === 3 || sc.nodeType === 8)) {
+      var c = sc.cloneNode(false); c.data = sc.data.slice(so, eo); frag.appendChild(c);
+      if (mode) { sc.replaceData(so, eo - so, ''); this._eo = so; }  // (where a live range would move to)
+      return mode === 2 ? null : frag;
+    }
+    var common = this.commonAncestorContainer;
+    var firstPartial = null, lastPartial = null;
+    if (!sc.contains(ec)) { firstPartial = sc; while (firstPartial.parentNode !== common) firstPartial = firstPartial.parentNode; }
+    if (!ec.contains(sc)) { lastPartial = ec; while (lastPartial.parentNode !== common) lastPartial = lastPartial.parentNode; }
+    var contained = [];
+    for (var k = common.firstChild; k; k = k.nextSibling) {
+      if (k === firstPartial || k === lastPartial) continue;
+      var i = indexOf(k);
+      if (comparePoints(common, i, sc, so) >= 0 && comparePoints(common, i + 1, ec, eo) <= 0) contained.push(k);
+    }
+    var newNode, newOffset;
+    if (mode && sc.contains(ec)) { newNode = sc; newOffset = so; }
+    else if (mode) { var ref = sc; while (ref.parentNode && !ref.parentNode.contains(ec)) ref = ref.parentNode; newNode = ref.parentNode; newOffset = indexOf(ref) + 1; }
+    function partial(child, start) {
+      if (child.nodeType === 3 || child.nodeType === 8) {
+        var c = child.cloneNode(false);
+        c.data = start ? child.data.slice(so) : child.data.slice(0, eo);
+        frag.appendChild(c);
+        if (mode) start ? child.replaceData(so, child.data.length - so, '') : child.replaceData(0, eo, '');
+        return;
+      }
+      var clone = child.cloneNode(false);
+      frag.appendChild(clone);
+      var sub = new Range();
+      if (start) { sub.setStart(sc, so); sub.setEnd(child, nodeLength(child)); }
+      else { sub.setStart(child, 0); sub.setEnd(ec, eo); }
+      clone.appendChild(sub._contents(mode ? 1 : 0));
+    }
+    if (firstPartial) partial(firstPartial === sc ? sc : firstPartial, true);
+    contained.forEach(function (n) { frag.appendChild(mode ? n : n.cloneNode(true)); });
+    if (lastPartial) partial(lastPartial === ec ? ec : lastPartial, false);
+    if (mode) { this._sc = this._ec = newNode; this._so = this._eo = newOffset; }
+    return mode === 2 ? null : frag;
+  }
+  cloneContents() { return this._contents(0); }
+  extractContents() { return this._contents(1); }
+  deleteContents() { this._contents(2); }
+  insertNode(node) {
+    var sc = this._sc, so = this._so;
+    if (sc.nodeType === 8 || sc.nodeType === 7 || (sc.nodeType === 3 && !sc.parentNode) || sc === node) throw domError('HierarchyRequestError', 'The node cannot be inserted there.');
+    var ref = sc.nodeType === 3 ? sc : sc.childNodes[so] || null, parent = ref ? ref.parentNode : sc;
+    if (sc.nodeType === 3) { ref = sc.splitText(so); parent = ref.parentNode; }
+    if (node === ref) ref = ref.nextSibling;
+    if (node.parentNode) node.remove();
+    var newOffset = (ref ? indexOf(ref) : nodeLength(parent)) + (node.nodeType === 11 ? node.childNodes.length : 1);
+    parent.insertBefore(node, ref);
+    if (this.collapsed) { this._ec = parent; this._eo = newOffset; }
+  }
+  surroundContents(newParent) {
+    if (newParent.nodeType === 9 || newParent.nodeType === 10 || newParent.nodeType === 11) throw domError('InvalidNodeTypeError', 'The node cannot surround the contents.');
+    var f = this.extractContents();
+    while (newParent.firstChild) newParent.firstChild.remove();
+    this.insertNode(newParent);
+    newParent.appendChild(f);
+    this.selectNode(newParent);
+  }
+  createContextualFragment(html) {
+    var ctx = this._sc.nodeType === 1 ? this._sc : this._sc.parentElement;
+    var t = document.createElement(ctx && ctx.localName !== 'html' ? ctx.localName : 'body');
+    t.innerHTML = html;
+    var f = document.createDocumentFragment();
+    while (t.firstChild) f.appendChild(t.firstChild);
+    return f;
+  }
+  // the boxes of what it holds (CSSOM View 10): the elements fully inside it, and the elements around its text
+  getClientRects() {
+    var rects = [], seen = new Set(), self = this;
+    var walker = document.createTreeWalker(this.commonAncestorContainer, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    for (var n = walker.currentNode; n; n = walker.nextNode()) {
+      if (!this.intersectsNode(n) && n !== this._sc) continue;
+      var el = n.nodeType === 3 ? n.parentElement : n;
+      if (!el || seen.has(el) || (n.nodeType === 1 && el.contains(self._sc) && el !== self._sc)) continue;
+      seen.add(el);
+      Array.prototype.forEach.call(el.getClientRects(), function (r) { rects.push(r); });
+    }
+    return rects;
+  }
+  getBoundingClientRect() {
+    var rs = this.getClientRects(), l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+    for (var x of rs) { l = Math.min(l, x.left); t = Math.min(t, x.top); r = Math.max(r, x.right); b = Math.max(b, x.bottom); }
+    return rs.length ? new DOMRect(l, t, r - l, b - t) : new DOMRect(0, 0, 0, 0);
+  }
+}
+Range.START_TO_START = 0; Range.START_TO_END = 1; Range.END_TO_END = 2; Range.END_TO_START = 3;
+['START_TO_START', 'START_TO_END', 'END_TO_END', 'END_TO_START'].forEach(function (k) { Range.prototype[k] = Range[k]; });
+G.AbstractRange = AbstractRange; G.StaticRange = StaticRange; G.Range = Range;
+Document.prototype.createRange = function () { return new Range(); };
+)JS"
+R"JS(
 
 [HTMLInputElement, HTMLTextAreaElement].forEach(function (c) {
   c.prototype.select = c.prototype.setSelectionRange = c.prototype.setRangeText = function () {};
@@ -1613,7 +1910,7 @@ function named(name, instance) {
 }
 named('Navigator', navigator); named('Location', location); named('Screen', screen); named('Performance', performance);
 named('Window').prototype = windowProto;
-['Range', 'Selection', 'NamedNodeMap', 'Attr', 'DocumentType', 'ProcessingInstruction', 'CDATASection', 'XMLDocument', 'MediaQueryList',
+['Selection', 'NamedNodeMap', 'Attr', 'DocumentType', 'ProcessingInstruction', 'CDATASection', 'XMLDocument', 'MediaQueryList',
  'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'DOMRectList', 'DataTransfer', 'FileList', 'Touch',
  'DOMImplementation', 'DOMStringMap', 'NodeIterator', 'Plugin', 'MimeType', 'PluginArray', 'MimeTypeArray'].forEach(function (n) { named(n); });
 // ImageData (HTML 4.12.5.1.15): width by height RGBA pixels in a Uint8ClampedArray

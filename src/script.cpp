@@ -1541,6 +1541,141 @@ JSFN(textContentGet) {
     if (n->type == Node::T::Document) return Value::null();
     return val8(ci.vm, n->type == Node::T::Comment ? n->text : text_content(n));
 }
+// ---- innerText (HTML 3.2.7): the text as it is rendered, by the rendered text collection steps
+struct RenderedItem {
+    std::string text;
+    int breaks = 0;  // a required line break count, when there is no text
+    bool collapsible = false;  // its spaces collapse (white-space normal, nowrap or pre-line)
+};
+bool beingRendered(const Node* n) {
+    for (const Node* a = n; a && a->type == Node::T::Element; a = a->parent) {
+        if (!a->style || a->style->display == Display::None) return false;
+        if (a != n && closed_details(a)) {
+            const Node* c = n;
+            while (c->parent != a) c = c->parent;
+            if (!details_of_summary(c)) return false;
+        }
+    }
+    return true;
+}
+std::string renderedTextOf(const Node* t, const Style& s) {  // white-space processing and text-transform (CSS Text 3)
+    std::string out;
+    bool collapseSpaces = s.whiteSpace != 1 && s.whiteSpace != 3, keepNewlines = !collapseSpaces || s.whiteSpace == 4;
+    for (char ch : t->text) {
+        bool ws = ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f';
+        if (ws && collapseSpaces && !(ch == '\n' && keepNewlines)) {
+            if (out.empty() || out.back() != ' ') out += ' ';
+        } else if (ch == '\n' && collapseSpaces) {  // pre-line: the spaces before a preserved line break go
+            while (!out.empty() && out.back() == ' ') out.pop_back();
+            out += '\n';
+        } else
+            out += ch;
+    }
+    if (s.textTransform) {
+        std::u16string u = utf8to16(out);
+        bool word = false;
+        for (char16_t& c : u) {
+            bool letter = iswalnum(c) != 0;
+            if (s.textTransform == 1 || (s.textTransform == 3 && letter && !word)) c = (char16_t)towupper(c);
+            else if (s.textTransform == 2) c = (char16_t)towlower(c);
+            word = letter;
+        }
+        out = utf16to8(u);
+    }
+    return out;
+}
+bool displayed(const Node* k, Display d) { return k->type == Node::T::Element && k->style && k->style->display == d; }
+// whether a cell is its row's last, or a row its table's last (in its own row group or the ones after it)
+bool lastOfKind(const Node* n, Display kind) {
+    const Node* p = n->parent;
+    if (!p) return true;
+    bool after = false;
+    for (auto& k : p->kids) {
+        if (k.get() == n) after = true;
+        else if (after && displayed(k.get(), kind)) return false;
+    }
+    if (kind != Display::Row || !displayed(p, Display::RowGroup) || !p->parent) return true;
+    after = false;
+    for (auto& g : p->parent->kids) {
+        if (g.get() == p) after = true;
+        else if (after && displayed(g.get(), Display::RowGroup))
+            for (auto& r : g->kids)
+                if (displayed(r.get(), Display::Row)) return false;
+    }
+    return true;
+}
+void collectRendered(const Node* n, std::vector<RenderedItem>& items) {
+    if (n->type == Node::T::Text) {
+        const Node* p = n->parent;
+        if (p && p->type == Node::T::Element && p->style && !p->style->invisible)
+            items.push_back({renderedTextOf(n, *p->style), 0, p->style->whiteSpace != 1 && p->style->whiteSpace != 3});
+        return;
+    }
+    if (n->type != Node::T::Element || !n->style || n->style->display == Display::None) return;
+    Display d = n->style->display;
+    bool block = d == Display::Block || d == Display::ListItem || d == Display::Table || d == Display::Flex || d == Display::Grid;
+    int breaks = n->is("p") ? 2 : block ? 1 : 0;
+    if (breaks) items.push_back({"", breaks});
+    bool closed = closed_details(n);
+    for (auto& k : n->kids)
+        if (!closed || details_of_summary(k.get())) collectRendered(k.get(), items);
+    if (n->is("br")) items.push_back({"\n"});
+    if (d == Display::Cell && !lastOfKind(n, Display::Cell)) items.push_back({"\t"});
+    if (d == Display::Row && !lastOfKind(n, Display::Row)) items.push_back({"\n"});
+    if (breaks) items.push_back({"", breaks});
+}
+JSFN(innerTextGet) {
+    Impl& im = I(ci.vm);
+    Node* n = thisElem(ci);
+    layoutForScript(im);
+    if (!beingRendered(n)) return val8(ci.vm, text_content(n));
+    std::vector<RenderedItem> items;
+    for (auto& k : n->kids) collectRendered(k.get(), items);
+    // a run of required line breaks is as many newlines as the most of them asks for, and none starts or ends the
+    // text; a space that collapses does not start a line, nor follow another
+    std::string out;
+    int pending = 0;
+    bool lastCollapsible = false;
+    auto trimEnd = [&] {
+        while (lastCollapsible && !out.empty() && out.back() == ' ') out.pop_back();
+    };
+    for (auto& it : items) {
+        if (it.breaks) {
+            pending = std::max(pending, it.breaks);
+            continue;
+        }
+        std::string text = it.text;
+        bool lineStart = out.empty() || pending || out.back() == '\n';
+        if (it.collapsible && (lineStart || out.back() == ' ') && !text.empty() && text[0] == ' ') text.erase(0, 1);
+        if (text.empty()) continue;
+        if (pending && !out.empty()) {
+            trimEnd();
+            out.append((size_t)pending, '\n');
+        }
+        pending = 0;
+        out += text;
+        lastCollapsible = it.collapsible;
+    }
+    trimEnd();
+    return val8(ci.vm, out);
+}
+JSFN(innerTextSet) {  // the set the inner text steps: the text, with a br for each line break
+    Impl& im = I(ci.vm);
+    Node* n = thisElem(ci);
+    std::string text = ci.arg(0).isNullish() ? "" : str8(ci.vm, ci.arg(0));
+    im.clearChildren(n);
+    size_t i = 0;
+    while (i <= text.size()) {
+        size_t e = text.find_first_of("\r\n", i);
+        if (e == std::string::npos) e = text.size();
+        if (e > i) im.insert(n, im.newText(text.substr(i, e - i)), nullptr);
+        if (e == text.size()) break;
+        im.insert(n, im.newElement("br"), nullptr);
+        i = e + (text[e] == '\r' && e + 1 < text.size() && text[e + 1] == '\n' ? 2 : 1);
+    }
+    im.changed(n);
+    return Value::undef();
+}
 JSFN(textContentSet) {
     Node* n = thisNode(ci);
     I(ci.vm).setText(n, ci.arg(0).isNullish() ? "" : str8(ci.vm, ci.arg(0)));
@@ -1730,15 +1865,30 @@ JSFN(assignedSlotGet) {  // null for a closed shadow tree, as its slots are not 
     Node* root = slot ? shadow_root_of(slot) : nullptr;
     return I(ci.vm).wrap(root && *root->attr("mode") == "open" ? slot : nullptr);
 }
-JSFN(compareDocumentPosition) {
+JSFN(compareDocumentPosition) {  // DOM 4.4: where the other node is, relative to this one
     Node* a = thisNode(ci);
-    Node* b = toNode(ci.arg(0));
-    if (!b || a == b) return Value::i32(0);
-    for (Node* p = b->parent; p; p = p->parent)
-        if (p == a) return Value::i32(20);  // contained by, following
-    for (Node* p = a->parent; p; p = p->parent)
-        if (p == b) return Value::i32(10);  // contains, preceding
-    return Value::i32(isConnected(a) && isConnected(b) ? 4 : 1);
+    Node* b = argNode(ci, 0, "compareDocumentPosition");
+    if (a == b) return Value::i32(0);
+    // the ancestors of each, from its root down (a shadow root is a root: its host is not its parent in the DOM)
+    auto chain = [](Node* n) {
+        std::vector<Node*> c;
+        for (; n; n = n->isShadowRoot() ? nullptr : n->parent) c.push_back(n);
+        std::reverse(c.begin(), c.end());
+        return c;
+    };
+    std::vector<Node*> ca = chain(a), cb = chain(b);
+    if (ca[0] != cb[0])  // in different trees: disconnected, in an order that stays the same
+        return Value::i32(1 | 32 | ((uintptr_t)ca[0] < (uintptr_t)cb[0] ? 4 : 2));
+    size_t i = 0;
+    while (i < ca.size() && i < cb.size() && ca[i] == cb[i]) ++i;
+    if (i == ca.size()) return Value::i32(16 | 4);  // b is inside a: contained by, following
+    if (i == cb.size()) return Value::i32(8 | 2);   // b holds a: contains, preceding
+    Node* parent = ca[i - 1];
+    for (auto& k : parent->kids) {
+        if (k.get() == ca[i]) return Value::i32(4);  // a's branch comes first: b follows
+        if (k.get() == cb[i]) return Value::i32(2);
+    }
+    return Value::i32(4);
 }
 // append / prepend / before / after / replaceWith / replaceChildren: data holds which one.
 JSFN(insertMany) {
@@ -4588,7 +4738,7 @@ void ScriptHost::Impl::setup() {
         vm.defineAccessor(proto, PropKey::of(vm.atom(prop)), V(g), V(s), PF_C | PF_E);
     };
     tokenList(elementProto, "classList", "class", TS_None);
-    getter(htmlProto, "innerText", textContentGet, ce<textContentSet>);
+    getter(htmlProto, "innerText", innerTextGet, ce<innerTextSet>);
     method(htmlProto, "click", elementClick, 0);
     // HTMLOrSVGElement and ElementCSSInlineStyle, which SVGElement has too (below)
     auto htmlOrSvg = [&](JSObject* proto) {
