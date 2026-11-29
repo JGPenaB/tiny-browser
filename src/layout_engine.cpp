@@ -1124,6 +1124,17 @@ int autoRepeats(const GridTrackList& L, float avail, float gap) {
     return std::clamp((int)std::floor((room + 0.01f) / step), 1, 10000);
 }
 
+// A flex or grid container's items in order-modified document order (Flexbox 5.4): by their order, then as they
+// come; the absolutely positioned children's placeholders are left out
+std::vector<Box*> orderedItems(Box& b) {
+    std::vector<Box*> items;
+    for (auto& k : b.kids)
+        if (k->kind != BK::Marker) items.push_back(k.get());
+    auto orderOf = [](const Box* it) { return it->kind == BK::Anon || !it->st ? 0 : it->st->order; };
+    std::stable_sort(items.begin(), items.end(), [&](const Box* x, const Box* y) { return orderOf(x) < orderOf(y); });
+    return items;
+}
+
 GridPlan placeGrid(Box& b, float W, float H) {
     const Style& s = *b.st;
     static const GridTemplate none;
@@ -1164,9 +1175,8 @@ GridPlan placeGrid(Box& b, float W, float H) {
         bool fixed[2];
     };
     std::vector<Pending> pend;
-    for (auto& k : b.kids) {
-        if (k->kind == BK::Marker) continue;
-        Pending p{k.get(), {0, 0}, {1, 1}, {false, false}};
+    for (Box* k : orderedItems(b)) {  // (auto-placement goes in order-modified document order: CSS Grid 1, 8.5)
+        Pending p{k, {0, 0}, {1, 1}, {false, false}};
         const Style* st = k->kind == BK::Anon ? nullptr : k->st;
         for (int axis = 0; axis < 2; ++axis) {
             if (!st) continue;
@@ -2244,17 +2254,12 @@ bool dependsOnHeight(const Box& b) {
 float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float upper) {
     const Style& s = *b.st;
     bool col = s.flexDir >= 2, rev = s.flexDir == 1 || s.flexDir == 3;
-    std::vector<Box*> items;
-    for (auto& k : b.kids) {
-        if (k->kind == BK::Marker) {
-            if (k->target) {
-                k->target->staticX = ix;
-                k->target->staticY = iy;
-            }
-            continue;
+    for (auto& k : b.kids)
+        if (k->kind == BK::Marker && k->target) {
+            k->target->staticX = ix;
+            k->target->staticY = iy;
         }
-        items.push_back(k.get());
-    }
+    std::vector<Box*> items = orderedItems(b);
     if (rev) std::reverse(items.begin(), items.end());
     size_t n = items.size();
     if (!n) return std::max(0.f, lower);

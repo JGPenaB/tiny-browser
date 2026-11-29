@@ -276,6 +276,8 @@ and the new pages pass in a reference browser too.
   no longer take effect. `CSS.supports()` and `@supports` now know every property this engine applies (container
   queries, `aspect-ratio`, the shadows and outlines were missing). `overflow: overlay` computes to `auto`, and
   `letter-spacing` takes a percentage of the font size.
+- **order** (Flexbox 5.4): flex items are laid out, and grid items auto-placed, in order-modified document order. It
+  was kept for `getComputedStyle` but not used.
 
 ## Known gaps
 

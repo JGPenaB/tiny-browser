@@ -2892,6 +2892,7 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     if (name == "text-decoration-line" || name == "text-decoration")
         return s.underline && s.strike ? "underline line-through" : s.underline ? "underline" : s.strike ? "line-through" : "none";
     if (name == "flex-direction") return oneOf(s.flexDir, {"row", "row-reverse", "column", "column-reverse"});
+    if (name == "order") return std::to_string(s.order);
     if (name == "flex-wrap") return s.flexWrap ? "wrap" : "nowrap";
     if (name == "fill" || name == "stroke") {  // SVG 2, 13.2: currentcolor resolves to the element's color
         const Paint& p = name == "fill" ? s.fill : s.stroke;

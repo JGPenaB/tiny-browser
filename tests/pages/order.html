@@ -1,0 +1,44 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Order test</title>
+<style>
+body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.flex{display:flex;width:300px}.flex>div{width:50px;height:20px;background:#ccd;border:1px solid #888;box-sizing:border-box}
+.grid{display:grid;grid-template-columns:repeat(3,50px);grid-auto-rows:20px}.grid>div{background:#cdc;border:1px solid #888}
+</style></head>
+<body>
+<div class="flex" id="f"><div id="f1" style="order:2">1</div><div id="f2">2</div><div id="f3" style="order:-1">3</div><div id="f4" style="order:2">4</div></div>
+<div class="flex" id="r" style="flex-direction:row-reverse"><div id="r1" style="order:1">1</div><div id="r2">2</div><div id="r3">3</div></div>
+<div class="flex" id="c" style="flex-direction:column;width:60px"><div id="c1" style="order:3">1</div><div id="c2" style="order:1">2</div></div>
+<div class="grid" id="g"><div id="g1" style="order:1">1</div><div id="g2">2</div><div id="g3" style="order:-2">3</div><div id="g4" style="grid-column:1">4</div></div>
+<div id="results"></div>
+<script>
+// order (CSS Flexbox 1, 5.4): flex items laid out in order-modified document order, by order and then as they come;
+// grid items auto-placed in that order (CSS Grid 1, 8.5: the cursor never goes back, so the last item comes after the
+// one with a column of its own). The values a reference browser gives.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function $(id) { return document.getElementById(id); }
+function x(id, from) { return Math.round($(id).getBoundingClientRect().left - $(from).getBoundingClientRect().left); }
+function y(id, from) { return Math.round($(id).getBoundingClientRect().top - $(from).getBoundingClientRect().top); }
+t('a row: the lowest order first, equal ones as they come', function () { return ['f1', 'f2', 'f3', 'f4'].map(function (id) { return x(id, 'f'); }).join(); }, '100,50,0,150');
+t('row-reverse: the order, from the end', function () { return ['r1', 'r2', 'r3'].map(function (id) { return x(id, 'r'); }).join(); }, '150,250,200');
+t('a column', function () { return ['c1', 'c2'].map(function (id) { return y(id, 'c'); }).join(); }, '20,0');
+t('grid auto-placement in that order', function () {
+  return ['g1', 'g2', 'g3', 'g4'].map(function (id) { return x(id, 'g') + '/' + y(id, 'g'); }).join(' ');
+}, '50/20 50/0 0/0 0/20');
+t('computed, and what it takes', function () {
+  return [getComputedStyle($('f3')).order, getComputedStyle($('f2')).order, CSS.supports('order', '-1'), CSS.supports('order', '1.5'), CSS.supports('order', 'auto')].join();
+}, '-1,0,true,false,false');
+t('a script changes it', function () { $('f2').style.order = '9'; return ['f1', 'f2', 'f3', 'f4'].map(function (id) { return x(id, 'f'); }).join(); }, '50,150,0,100');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

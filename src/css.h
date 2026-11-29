@@ -319,6 +319,7 @@ struct Style {
     bool legacyBox = false;  // display: -webkit-box or -webkit-inline-box (a flex container, per the Compatibility Standard)
     uint16_t lineClamp = 0;  // -webkit-line-clamp: the lines a vertical -webkit-box shows (CSS Overflow 4), 0 none
     uint8_t flexDir = 0;   // 0 row, 1 row-reverse, 2 column, 3 column-reverse
+    int order = 0;         // order (Flexbox 5.4): where a flex or grid item goes among its siblings
     bool flexWrap = false;
     uint8_t justify = 0;   // 0 start, 1 center, 2 end, 3 space-between, 4 space-around, 5 space-evenly
     uint8_t alignItems = 0;  // 0 stretch, 1 start, 2 center, 3 end

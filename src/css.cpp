@@ -1822,7 +1822,7 @@ bool supports_declaration(std::string_view decl) {
         "text-shadow", "container", "container-type", "container-name", "grid-gap", "grid-row-gap", "grid-column-gap",
         "letter-spacing", "word-spacing", "text-indent", "text-overflow", "overflow-wrap", "word-wrap", "word-break",
         "object-fit", "object-position", "outline", "outline-color", "outline-offset", "outline-style", "outline-width",
-        "list-style-position"};
+        "list-style-position", "order"};
     bool isKnown = false;
     for (const char* k : known) isKnown = isKnown || prop == k;
     if (!isKnown) return false;
@@ -3222,6 +3222,7 @@ void copy_prop(Style& d, const Style& s, std::string_view p) {
         d.flexShrink = s.flexShrink;
         d.flexBasis = s.flexBasis;
     } else if (p == "flex-direction") d.flexDir = s.flexDir;
+    else if (p == "order") d.order = s.order;
     else if (p == "flex-wrap") d.flexWrap = s.flexWrap;
     else if (p == "justify-content") {
         d.justify = s.justify;
@@ -3317,7 +3318,7 @@ struct KeptKeyword {
 const KeptKeyword kKeptKeywords[] = {
     {"font-family", true, ""}, {"cursor", true, "auto"}, {"direction", true, "ltr"}, {"writing-mode", true, "horizontal-tb"},
     {"list-style-position", true, "outside"}, {"border-collapse", true, "separate"}, {"user-select", false, "auto"},
-    {"table-layout", false, "auto"}, {"isolation", false, "auto"}, {"mix-blend-mode", false, "normal"}, {"order", false, "0"},
+    {"table-layout", false, "auto"}, {"isolation", false, "auto"}, {"mix-blend-mode", false, "normal"},
     {"overflow-x", false, "visible"}, {"overflow-y", false, "visible"},
     {"container-type", false, "normal"}, {"container-name", false, "none"}};
 const KeptKeyword* kept_keyword(std::string_view prop) {
@@ -4828,6 +4829,8 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         s.columnFillAuto = lv == "auto";
     } else if (prop == "column-span") {
         if (lv == "all" || lv == "none") s.columnSpanAll = lv == "all";
+    } else if (prop == "order") {  // (an integer: value_valid checked it)
+        s.order = (int)std::clamp(std::strtol(lv.c_str(), nullptr, 10), -1000000L, 1000000L);
     } else if (prop == "flex-grow" || prop == "flex-shrink" || prop == "-webkit-box-flex") {
         float v;
         std::string_view u;
