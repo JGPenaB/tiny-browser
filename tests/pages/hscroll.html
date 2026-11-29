@@ -1,0 +1,79 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Scrolling across test</title>
+<style>
+body{font:14px sans-serif;margin:0}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.box{position:absolute;left:20px;width:200px;height:50px;overflow-y:hidden;white-space:nowrap;border:5px solid #888;padding:10px}
+#box{top:20px;overflow-x:auto}
+#hidden{top:120px;overflow-x:hidden}
+.wide{display:inline-block;width:600px;height:20px;background:linear-gradient(to right,#c00,#00c)}
+#plain{position:absolute;left:300px;top:20px;width:100px;height:30px;border:2px solid;padding:3px}
+#inlHolder{position:absolute;left:300px;top:80px}
+#results{position:absolute;left:20px;top:220px}
+</style></head>
+<body>
+<div class="box" id="box"><span class="wide" id="wide"></span></div>
+<div class="box" id="hidden"><span class="wide"></span></div>
+<div id="plain">plain</div><div id="inlHolder"><span id="inl">inline</span></div>
+<div id="results"></div>
+<script>
+// CSSOM View 7 (scrollLeft, scrollWidth, the client metrics, scroll(), scrollTo(), scrollBy()) and CSS Overflow 3
+// (the scrollable overflow reaches the inline-end padding). With the runner's input: a horizontal wheel notch over
+// each box (see docs/TESTING.md)
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function err(f) { try { f(); return 'ok'; } catch (x) { return x.name; } }
+var box = document.getElementById('box'), hidden = document.getElementById('hidden'), scrolls = 0;
+box.addEventListener('scroll', function () { scrolls++; });
+// (clientHeight of #box is left out: other browsers take a classic scrollbar's height off it, where this one's
+// scrollbars are drawn over the content and take no room, which CSS Overflow 3 lets a user agent do)
+t('client metrics: the padding box and the borders', function () { return [box.clientWidth, box.clientLeft, box.clientTop, box.offsetWidth, document.getElementById('plain').clientHeight].join(); }, '220,5,5,230,36');
+t('an element that does not overflow, and an inline one', function () {
+  var p = document.getElementById('plain'), i = document.getElementById('inl');
+  return [p.clientWidth, p.scrollWidth, p.clientLeft, i.clientWidth, i.clientHeight, i.clientLeft, i.scrollWidth].join();
+}, '106,106,2,0,0,0,0');
+t('scrollWidth reaches the end padding', function () { return [box.scrollWidth, box.scrollLeft].join(); }, '620,0');
+t('scrollLeft moves what it holds', function () {
+  var before = document.getElementById('wide').getBoundingClientRect().left;
+  box.scrollLeft = 100;
+  return [box.scrollLeft, before - document.getElementById('wide').getBoundingClientRect().left].join();
+}, '100,100');
+t('as far as it goes, and not before the start', function () {
+  box.scrollLeft = 10000; var a = box.scrollLeft;
+  box.scrollLeft = -5; var b = box.scrollLeft;
+  box.scrollLeft = NaN;
+  return [a, b, box.scrollLeft].join();
+}, '400,0,0');
+t('scrollTo, scrollBy and scroll, with options and with numbers', function () {
+  box.scrollTo({ left: 50 }); var a = box.scrollLeft;
+  box.scrollBy(10, 0); var b = box.scrollLeft;
+  box.scrollBy({ left: -5, behavior: 'instant' }); var c = box.scrollLeft;
+  box.scroll(0, 0);
+  return [a, b, c, box.scrollLeft].join();
+}, '50,60,55,0');
+// (WebIDL: a value that is not an object is no ScrollToOptions, and behavior must be one of its enum's values;
+// the reference browser lets both through)
+t('bad arguments', function () {
+  return [err(function () { box.scrollTo('x'); }), err(function () { box.scrollTo({ left: 1, behavior: 'bogus' }); }), err(function () { box.scrollTo(NaN, Infinity); }), box.scrollLeft].join();
+}, 'TypeError,TypeError,ok,0');
+t('overflow-x: hidden still scrolls for scripts', function () { hidden.scrollLeft = 30; var a = hidden.scrollLeft; hidden.scrollLeft = 0; return a; }, '30');
+setTimeout(function () { t('one scroll event, however many times it moved', function () { return scrolls; }, '1'); }, 200);
+var wheeled = false;
+box.addEventListener('scroll', function () {
+  if (wheeled || box.scrollLeft !== 100) return;
+  wheeled = true;
+  setTimeout(function () {
+    t('a horizontal wheel notch scrolls the box under the pointer, not one with overflow-x: hidden', function () { return [box.scrollLeft, hidden.scrollLeft].join(); }, '100,0');
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  }, 250);
+});
+</script></body></html>

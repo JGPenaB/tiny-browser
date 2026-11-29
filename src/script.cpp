@@ -2282,12 +2282,30 @@ JSFN(getClientRects) {  // one rectangle per box; none for an element that is no
     if (n->hasBox) a->elems.push_back(getBoundingClientRect(ci));
     return keep;
 }
-JSFN(metric) {  // data: 0 width, 1 height, 2 left, 3 top, 4 scrollLeft and other zeros, 5 scrollHeight
+JSFN(metric) {  // data: 0 width, 1 height, 2 left, 3 top (offset*), 5 scrollHeight, 6 scrollWidth, 7 clientWidth,
+                // 8 clientHeight, 9 clientLeft, 10 clientTop
     Impl& im = I(ci.vm);
     Node* n = thisElem(ci);
     int w = ci.callee->data.asInt();
-    if (w == 4) return Value::i32(0);
     Box b = boxOf(im, n);
+    if (w >= 6 && n != im.doc.html && n != im.doc.body) {
+        // CSSOM View 7: the padding box (no box, or an inline one: 0), the border widths, and the scrolling area: the
+        // padding box and what overflows it
+        const Style* s = n->style.get();
+        if (!n->hasBox || !s || (s->display == Display::Inline && !replaced_like(n))) return Value::i32(0);
+        float padW = std::max(0.f, b.w - s->border[1] - s->border[3]), padH = std::max(0.f, b.h - s->border[0] - s->border[2]);
+        switch (w) {
+            case 6: return Value::num(std::round(padW + n->scrollRangeX));
+            case 7: return Value::num(std::round(padW));
+            case 8: return Value::num(std::round(padH));
+            case 9: return Value::num(std::round(s->border[3]));
+            default: return Value::num(std::round(s->border[0]));
+        }
+    }
+    if (w == 9 || w == 10) return Value::i32(0);
+    if (w == 6) w = 0;
+    if (w == 7) w = 0;
+    if (w == 8) w = 1;
     if (w == 5 && n == im.doc.html) {  // the root's scrolling area is the viewport's: the page, or the viewport if taller
         float vw, vh, sy;
         im.client.viewport(vw, vh, sy);
@@ -2306,24 +2324,26 @@ JSFN(metric) {  // data: 0 width, 1 height, 2 left, 3 top, 4 scrollLeft and othe
 // scrolls the element there, as far as it can go, and says whether it moved, which is when the caller owes the
 // element a scroll event. The root element stands for the page, and the shell tells the document about that.
 JSFN(cssSupportsFn) { return Value::boolean(css_supports(str8(ci.vm, ci.arg(0)))); }  // __cssSupports(condition)
-JSFN(scrollTopFn) {
+JSFN(scrollTopFn) {  // data: 0 scrollTop, 1 scrollLeft (the page does not scroll across)
     Impl& im = I(ci.vm);
     Node* n = toNode(ci.arg(0));
-    if (!n || n->type != Node::T::Element) ci.vm.throwError(Err::TypeError, "scrollTop: not an Element");
+    bool across = ci.callee->data.asInt() == 1;
+    if (!n || n->type != Node::T::Element) ci.vm.throwError(Err::TypeError, across ? "scrollLeft: not an Element" : "scrollTop: not an Element");
     layoutForScript(im);
     bool page = n == im.doc.html;
     float vw, vh, pageY;
     im.client.viewport(vw, vh, pageY);
-    float was = page ? pageY : n->scrollTop;
+    float& at = across ? n->scrollLeft : n->scrollTop;
+    float was = page ? (across ? 0 : pageY) : at;
     if (ci.argc < 2) return Value::num(was);
     float to = (float)ci.vm.toNumber(ci.arg(1));
     if (page) {
-        im.client.scrollTo(to);
+        if (!across) im.client.scrollTo(to);
         return Value::boolean(false);
     }
-    to = std::clamp(to, 0.f, n->scrollRange);
+    to = std::clamp(to, 0.f, across ? n->scrollRangeX : n->scrollRange);
     if (to == was) return Value::boolean(false);
-    n->scrollTop = to;
+    at = to;
     im.client.elementScrolled();
     return Value::boolean(true);
 }
@@ -5410,13 +5430,12 @@ void ScriptHost::Impl::setup() {
     struct {
         const char* name;
         int which, root;
-    } metrics[] = {{"offsetWidth", 0, 0}, {"offsetHeight", 1, 0}, {"offsetLeft", 2, 0}, {"offsetTop", 3, 0}, {"clientWidth", 0, 0},
-                   {"clientHeight", 1, 1}, {"scrollWidth", 0, 0}, {"scrollHeight", 5, 0}, {"clientLeft", 4, 0}, {"clientTop", 4, 0},
-                   {"scrollLeft", 4, 0}};
+    } metrics[] = {{"offsetWidth", 0, 0}, {"offsetHeight", 1, 0}, {"offsetLeft", 2, 0}, {"offsetTop", 3, 0}, {"clientWidth", 7, 0},
+                   {"clientHeight", 8, 1}, {"scrollWidth", 6, 0}, {"scrollHeight", 5, 0}, {"clientLeft", 9, 0}, {"clientTop", 10, 0}};
     // CSSOM View: the client and scroll metrics are Element's, the offset ones HTMLElement's
     htmlProto = vm.newObject(elementProto);
     for (auto& m : metrics)
-        getter(std::string(m.name).rfind("offset", 0) == 0 ? htmlProto : elementProto, m.name, metric, m.which == 4 ? noopFn : nullptr, m.which, m.root);
+        getter(std::string(m.name).rfind("offset", 0) == 0 ? htmlProto : elementProto, m.name, metric, nullptr, m.which, m.root);
     getter(htmlProto, "offsetParent", offsetParent);
     method(elementProto, "scrollIntoView", scrollIntoView, 0);
     auto tokenList = [&](JSObject* proto, const char* prop, const char* attr, int supported) {
@@ -6095,7 +6114,8 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__ceObserved", ceObservedFn, 2);
     vm.defFn(G, "__upgradeCandidates", upgradeCandidatesFn, 2);
     vm.defFn(G, "__isConstructor", isConstructorFn, 1);
-    vm.defFn(G, "__scrollTop", scrollTopFn, 2);
+    vm.defFn(G, "__scrollTop", scrollTopFn, 2)->data = Value::i32(0);
+    vm.defFn(G, "__scrollLeft", scrollTopFn, 2)->data = Value::i32(1);
     vm.defFn(G, "__cssSupports", cssSupportsFn, 1);
     vm.defFn(G, "__domException", domExceptionSet, 1);
     webgl_install(vm, G, canvases);

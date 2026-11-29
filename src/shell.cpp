@@ -4725,14 +4725,18 @@ public:
         if (t.page.get() == &p) firePointer(t, now, "mousemove", x, y, 0, buttons, ctrl);
     }
 
-    void onWheel(float x, float y, int delta) {
+    void onWheel(float x, float y, int delta, bool across = false) {
         RectF fr;
         if (!routeTab)
             if (Tab* f = frameAt(x, y, fr)) {
                 FrameRoute route(*this, f, fr);
-                onWheel(x, y, delta);
+                onWheel(x, y, delta, across);
                 return;
             }
+        if (across || GetKeyState(VK_SHIFT) < 0) {  // a horizontal wheel, or Shift with the wheel: across
+            scrollInside(x, y, (across ? delta : -delta) / 120.f * 100.f, true);
+            return;
+        }
         if (devOpen && devRect().hit(x, y)) {
             devScroll = std::max(0.f, devScroll + (devTab == 3 ? 1 : -1) * delta / 120.f * kLine * 3);
             invalidate();
@@ -4750,16 +4754,23 @@ public:
     }
     // The wheel over a scroll container (CSS Overflow 3): the innermost one under the pointer that can still move
     // that way is scrolled. False when there is none, and then the page takes the scroll.
-    bool scrollInside(float x, float y, float dy) {
+    // Across, by the box's overflow-x: auto or scroll lets the user scroll it (hidden only scripts).
+    bool scrollInside(float x, float y, float dy, bool across = false) {
         Tab* t = cur();
         float docX, docY;
         if (!toDoc(x, y, docX, docY)) return false;
         ensureLayout(*t);
         for (Node* n = nodeAt(*t->page, docX, docY); n; n = flat_parent(n)) {
-            if (!n->hasBox || !n->style || n->style->overflow != 2) continue;
-            float to = std::clamp(n->scrollTop + dy, 0.f, n->scrollRange);
-            if (to == n->scrollTop) continue;
-            n->scrollTop = to;
+            if (!n->hasBox || !n->style) continue;
+            if (across) {
+                const std::string& ox = *style_keyword(*n->style, "overflow-x");
+                if (ox != "auto" && ox != "scroll") continue;
+            } else if (n->style->overflow != 2)
+                continue;
+            float& at = across ? n->scrollLeft : n->scrollTop;
+            float to = std::clamp(at + dy, 0.f, across ? n->scrollRangeX : n->scrollRange);
+            if (to == at) continue;
+            at = to;
             t->page->scrollDirty = true;
             invalidate();
             fireEvent(*t, n, "scroll", false, false);
@@ -5176,10 +5187,11 @@ public:
                 return TRUE;
             case WM_LBUTTONUP: onMouseUp(mx(), my()); return 0;
             case WM_MOUSEMOVE: onMouseMove(mx(), my()); return 0;
-            case WM_MOUSEWHEEL: {
+            case WM_MOUSEWHEEL:
+            case WM_MOUSEHWHEEL: {
                 POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
                 ScreenToClient(hwnd, &pt);
-                onWheel(pt.x / scale, pt.y / scale, GET_WHEEL_DELTA_WPARAM(wp));
+                onWheel(pt.x / scale, pt.y / scale, GET_WHEEL_DELTA_WPARAM(wp), msg == WM_MOUSEHWHEEL);
                 return 0;
             }
             case WM_SETCURSOR:
@@ -5333,6 +5345,11 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
             else if (arg == L"dismiss") app.answerSave(false);
         } else if (op == L"scroll") {
             app.scrollBy((float)_wtof(arg.c_str()));
+        } else if (op == L"hwheel") {  // hwheel:x,y,delta, a horizontal wheel: 120 is one notch to the right
+            float x = 0, y = 0;
+            int delta = 0;
+            swscanf_s(arg.c_str(), L"%f,%f,%d", &x, &y, &delta);
+            app.onWheel(x, y, delta, true);
         } else if (op == L"wheel") {  // wheel:x,y,delta with delta as the mouse reports it: -120 is one notch down
             float x = 0, y = 0;
             int delta = 0;

@@ -506,7 +506,7 @@ Object.defineProperty(Document.prototype, 'implementation', { get: function () {
 Object.defineProperty(Document.prototype, 'fonts', { get: function () { return { ready: Promise.resolve(), status: 'loaded', check: function () { return true; }, load: function () { return Promise.resolve([]); }, addEventListener: function () {}, removeEventListener: function () {} }; }, configurable: true });
 Object.defineProperty(Document.prototype, 'scrollingElement', { get: function () { return document.documentElement; }, configurable: true });
 Element.prototype.animate = function () { return { cancel: function () {}, finish: function () {}, play: function () {}, pause: function () {}, finished: Promise.resolve(), addEventListener: function () {}, removeEventListener: function () {} }; };
-Element.prototype.setPointerCapture = Element.prototype.releasePointerCapture = Element.prototype.scrollTo = Element.prototype.scroll = Element.prototype.scrollBy = function () {};
+Element.prototype.setPointerCapture = Element.prototype.releasePointerCapture = function () {};
 )JS"
 R"JS(
 function prop(ctor, name, get, set) { Object.defineProperty(ctor.prototype, name, { get: get, set: set, configurable: true, enumerable: true }); }
@@ -5518,21 +5518,48 @@ class ResizeObserver {
 
 // ---- scrollTop (CSSOM View): the scroll event is not fired from inside the setter but in a task of its own, once
 // for however many times the element scrolled until then
-var scrollTopOf = G.__scrollTop;  // scrollTopOf(element[, offset]): reads, or scrolls and says whether it moved
-delete G.__scrollTop;
+var scrollTopOf = G.__scrollTop, scrollLeftOf = G.__scrollLeft;  // (element[, offset]): reads, or scrolls and says whether it moved
+delete G.__scrollTop; delete G.__scrollLeft;
 var scrollEventsOwed = new Set();
+function scrolled(target) {
+  if (scrollEventsOwed.has(target)) return;
+  scrollEventsOwed.add(target);
+  setTimeout(function () { scrollEventsOwed.delete(target); target.dispatchEvent(new Event('scroll')); }, 0);
+}
+function finiteOr0(v) { v = +v; return isFinite(v) ? v : 0; }  // (CSSOM View: normalize non-finite values)
 Object.defineProperty(Element.prototype, 'scrollTop', {
   get: function () { return scrollTopOf(this); },
-  set: function (y) {
-    y = +y;
-    if (!scrollTopOf(this, isFinite(y) ? y : 0)) return;
-    var target = this;
-    if (scrollEventsOwed.has(target)) return;
-    scrollEventsOwed.add(target);
-    setTimeout(function () { scrollEventsOwed.delete(target); target.dispatchEvent(new Event('scroll')); }, 0);
-  },
+  set: function (y) { if (scrollTopOf(this, finiteOr0(y))) scrolled(this); },
   enumerable: true, configurable: true
 });
+Object.defineProperty(Element.prototype, 'scrollLeft', {
+  get: function () { return scrollLeftOf(this); },
+  set: function (x) { if (scrollLeftOf(this, finiteOr0(x))) scrolled(this); },
+  enumerable: true, configurable: true
+});
+// scroll(), scrollTo() and scrollBy() of an element (CSSOM View 7): ScrollToOptions or two numbers; the behavior is
+// always instant here
+function elementScroll(el, args, by, what) {
+  var left, top;
+  if (args.length >= 2) { left = finiteOr0(args[0]); top = finiteOr0(args[1]); }
+  else {
+    var o = args[0];
+    if (o !== undefined && o !== null && typeof o !== 'object' && typeof o !== 'function')
+      throw new TypeError("Failed to execute '" + what + "' on 'Element': The provided value is not of type 'ScrollToOptions'.");
+    if (args.length === 1 && typeof o === 'object' && o !== null && o.behavior !== undefined && ['auto', 'instant', 'smooth'].indexOf(String(o.behavior)) < 0)
+      throw new TypeError("Failed to execute '" + what + "' on 'Element': The provided value '" + o.behavior + "' is not a valid enum value of type ScrollBehavior.");
+    left = o && o.left !== undefined ? finiteOr0(o.left) : undefined;
+    top = o && o.top !== undefined ? finiteOr0(o.top) : undefined;
+  }
+  if (by) { if (left !== undefined) left += el.scrollLeft; if (top !== undefined) top += el.scrollTop; }
+  var moved = false;
+  if (left !== undefined) moved = scrollLeftOf(el, left) || moved;
+  if (top !== undefined) moved = scrollTopOf(el, top) || moved;
+  if (moved) scrolled(el);
+}
+Element.prototype.scroll = function scroll() { elementScroll(this, arguments, false, 'scroll'); };
+Element.prototype.scrollTo = function scrollTo() { elementScroll(this, arguments, false, 'scrollTo'); };
+Element.prototype.scrollBy = function scrollBy() { elementScroll(this, arguments, true, 'scrollBy'); };
 
 )JS"
 R"JS(

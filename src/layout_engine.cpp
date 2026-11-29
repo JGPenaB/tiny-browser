@@ -3512,7 +3512,20 @@ void placeScrolled(Ctx& c) {
         Node* n = b->node;
         n->scrollRange = std::max(0.f, b->naturalH - (b->h - vpbOf(*b)));
         n->scrollTop = std::clamp(n->scrollTop, 0.f, n->scrollRange);
-        shift(c, b->scroll0, b->scroll1, 0, -n->scrollTop, SIZE_MAX, n);
+        // across (CSS Overflow 3, 2.2): how far what it holds reaches past its padding box's right edge, its end padding
+        // after it; what it paints is the measure
+        float portRight = b->x + b->w - b->b[1], reach = portRight - b->p[1];
+        for (size_t i = b->scroll0.d; i < b->scroll1.d && i < c.out.items.size(); ++i) {
+            const DItem& d = c.out.items[i];
+            if (d.k == DItem::K::Text || d.k == DItem::K::Image || d.k == DItem::K::Box || d.k == DItem::K::Rect || d.k == DItem::K::Widget ||
+                d.k == DItem::K::Svg || d.k == DItem::K::Frame)
+                reach = std::max(reach, d.x + d.w);
+        }
+        for (size_t i = b->scroll0.b; i < b->scroll1.b && i < c.boxed.size(); ++i)  // and the boxes of what it holds
+            if (c.boxed[i] != n) reach = std::max(reach, c.boxed[i]->bx + c.boxed[i]->bw);
+        n->scrollRangeX = std::max(0.f, reach + b->p[1] - portRight);
+        n->scrollLeft = std::clamp(n->scrollLeft, 0.f, n->scrollRangeX);
+        shift(c, b->scroll0, b->scroll1, -n->scrollLeft, -n->scrollTop, SIZE_MAX, n);
         if (n->scrollRange <= 0 || b->st->overflow != 2) continue;
         const DItem& port = c.out.items[b->clipIdx];
         DItem& thumb = c.out.items[b->thumbIdx];
@@ -3534,7 +3547,7 @@ LayoutOut layout_document(const LayoutInput& in) {
         Node* n = stack.back();
         stack.pop_back();
         n->hasBox = false;
-        n->scrollRange = 0;
+        n->scrollRange = n->scrollRangeX = 0;
         for (auto& k : n->kids) stack.push_back(k.get());
         if (n->shadow) stack.push_back(n->shadow.get());
     }

@@ -74,6 +74,7 @@ struct Node {
     // A scroll container (CSS Overflow 3): how far its content is scrolled down, and how far it can be. Layout sets
     // the range and holds the offset within it; scripts and the mouse wheel change the offset.
     float scrollTop = 0, scrollRange = 0;
+    float scrollLeft = 0, scrollRangeX = 0;  // the same across: how far it is scrolled right, and can be
     uint8_t ceState = 0;  // custom element state (HTML 4.13.3): 0 not custom, or not yet; 1 custom; 2 its constructor failed
     uint8_t ns = 0;       // the element's namespace: 0 HTML, 1 SVG, 2 MathML (its name stays in lower case)
     // changed since the last restyle (its attributes, children or text, or the user state it matches): the subtree
