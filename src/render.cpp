@@ -24,6 +24,15 @@ static Color filtered(const Color& c) {
     return o;
 }
 
+// The backdrop roots in force (Filter Effects 2, 3.1), innermost last: where the items that can show behind a
+// backdrop-filter start, and the transform those items are painted under there
+struct BackdropRoot {
+    size_t from;
+    D2D1_MATRIX_3X2_F base;
+    bool document = false;  // the document's root, whose canvas is under everything (LayoutOut::canvas)
+};
+static std::vector<BackdropRoot> g_backdropRoots;
+
 using ImagePtr = Microsoft::WRL::ComPtr<ID2D1Image>;
 // Puts an effect after a picture: the picture becomes the effect's output
 static void then(ID2D1Effect* fx, ImagePtr& picture) {
@@ -631,7 +640,9 @@ static bool paint_filtered(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, Layo
     brt->BeginDraw();
     brt->Clear(D2D1::ColorF(0, 0, 0, 0));
     brt->SetTransform(D2D1::Matrix3x2F::Translation(-x0, -y0));
+    g_backdropRoots.push_back({from, D2D1::Matrix3x2F::Translation(-x0, -y0)});  // (a filter is a backdrop root)
     bool running = paint_range(brt.Get(), br, lo, imgs, from, to, top - reach, bottom + reach, gen, wp);
+    g_backdropRoots.pop_back();
     g_colorFilters.swap(around);
     Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
     if (FAILED(brt->EndDraw()) || FAILED(brt->GetBitmap(&bitmap))) return running;
@@ -669,10 +680,84 @@ static bool paint_filtered(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, Layo
     return running;
 }
 
+// backdrop-filter (Filter Effects 2, 3): the items from the backdrop root up to this one, painted again into a
+// picture of the border box, its edges mirrored (what lies outside the box does not bleed in), through the
+// functions, and drawn in the box (rounded by its radius) under the element's own background. Painting again rather
+// than reading the target back works under clips and layers, and keeps what lies behind the root out.
+static bool paint_backdrop(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo, std::vector<ImageRes>& imgs, size_t at,
+                           uint64_t gen, WidgetPainter* wp) {
+    const DItem& it = lo.items[at];
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc;
+    Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+    if (!it.filter || it.w <= 0 || it.h <= 0 || g_backdropRoots.empty() || FAILED(rt->QueryInterface(IID_PPV_ARGS(&dc)))) return false;
+    rt->GetFactory(&factory);
+    const BackdropRoot root = g_backdropRoots.back();
+    // the box in the root's coordinates (the bounds of its corners, for a box a transform turned)
+    D2D1_MATRIX_3X2_F now;
+    rt->GetTransform(&now);
+    D2D1::Matrix3x2F toRoot = *D2D1::Matrix3x2F::ReinterpretBaseType(&now), inverse = *D2D1::Matrix3x2F::ReinterpretBaseType(&root.base);
+    if (!inverse.Invert()) return false;
+    toRoot = toRoot * inverse;
+    float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
+    for (D2D1_POINT_2F corner : {D2D1::Point2F(it.x, it.y), D2D1::Point2F(it.x + it.w, it.y), D2D1::Point2F(it.x, it.y + it.h),
+                                 D2D1::Point2F(it.x + it.w, it.y + it.h)}) {
+        D2D1_POINT_2F q = toRoot.TransformPoint(corner);
+        x0 = std::min(x0, q.x), y0 = std::min(y0, q.y), x1 = std::max(x1, q.x), y1 = std::max(y1, q.y);
+    }
+    x0 = std::floor(x0), y0 = std::floor(y0), x1 = std::ceil(x1), y1 = std::ceil(y1);
+    Microsoft::WRL::ComPtr<ID2D1BitmapRenderTarget> brt;
+    if (x1 - x0 > 8192 || y1 - y0 > 8192 || FAILED(rt->CreateCompatibleRenderTarget(D2D1::SizeF(x1 - x0, y1 - y0), &brt))) return false;
+    std::vector<const FilterOps*> around;  // (what lies behind is painted as it was, its own filters and all)
+    around.swap(g_colorFilters);
+    brt->BeginDraw();
+    brt->Clear(root.document ? D2D1::ColorF(lo.canvas.r, lo.canvas.g, lo.canvas.b, lo.canvas.a) : D2D1::ColorF(0, 0, 0, 0));
+    brt->SetTransform(D2D1::Matrix3x2F::Translation(-x0, -y0));
+    g_backdropRoots.push_back({root.from, D2D1::Matrix3x2F::Translation(-x0, -y0), root.document});
+    bool running = paint_range(brt.Get(), br, lo, imgs, root.from, at, y0, y1, gen, wp);
+    g_backdropRoots.pop_back();
+    g_colorFilters.swap(around);
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> behind;
+    if (FAILED(brt->EndDraw()) || FAILED(brt->GetBitmap(&behind))) return running;
+    ImagePtr picture = behind.Get();
+    Microsoft::WRL::ComPtr<ID2D1Effect> mirror;
+    if (SUCCEEDED(dc->CreateEffect(CLSID_D2D1Border, &mirror))) {
+        mirror->SetValue(D2D1_BORDER_PROP_EDGE_MODE_X, D2D1_BORDER_EDGE_MODE_MIRROR);
+        mirror->SetValue(D2D1_BORDER_PROP_EDGE_MODE_Y, D2D1_BORDER_EDGE_MODE_MIRROR);
+        then(mirror.Get(), picture);
+    }
+    for (const FilterOp& op : *it.filter) {
+        if (op.kind == FilterOp::Kind::Color) {
+            then_colour(dc.Get(), op.m, picture);
+        } else if (op.kind == FilterOp::Kind::Blur && op.blur > 0) {
+            Microsoft::WRL::ComPtr<ID2D1Effect> blur;
+            if (FAILED(dc->CreateEffect(CLSID_D2D1GaussianBlur, &blur))) continue;
+            blur->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, op.blur);
+            then(blur.Get(), picture);
+        }
+        // (a drop-shadow() of the backdrop falls under the backdrop itself, which covers the box: nothing shows)
+    }
+    then_colour_filters(dc.Get(), picture);  // (the colour filters around the element, as for anything it paints)
+    Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> box;
+    float rad = std::min(it.radius, std::min(it.w, it.h) / 2);
+    if (!factory || FAILED(factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h), rad, rad), &box)))
+        return running;
+    rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), box.Get()), nullptr);
+    rt->SetTransform(root.base);
+    dc->DrawImage(picture.Get(), D2D1::Point2F(x0, y0), D2D1::RectF(0, 0, x1 - x0, y1 - y0));
+    rt->SetTransform(now);
+    rt->PopLayer();
+    return running;
+}
+
 bool paint_items(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo, std::vector<ImageRes>& imgs,
                  float y0, float y1, uint64_t gen, WidgetPainter* wp) {
     g_colorFilters.clear();
-    return paint_range(rt, br, lo, imgs, 0, lo.items.size(), y0, y1, gen, wp);
+    D2D1_MATRIX_3X2_F base;
+    rt->GetTransform(&base);
+    g_backdropRoots.assign(1, {0, base, true});
+    bool running = paint_range(rt, br, lo, imgs, 0, lo.items.size(), y0, y1, gen, wp);
+    g_backdropRoots.clear();
+    return running;
 }
 
 static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo, std::vector<ImageRes>& imgs, size_t from,
@@ -696,9 +781,14 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
             if (it.filter && !colours) {
                 running = paint_filtered(rt, br, lo, imgs, at + 1, end, top, bottom, gen, wp, *it.filter) || running;
             } else {
-                if (colours) g_colorFilters.push_back(it.filter.get());
+                if (colours) {  // (a backdrop root too, its items painted where they stand)
+                    g_colorFilters.push_back(it.filter.get());
+                    D2D1_MATRIX_3X2_F here;
+                    rt->GetTransform(&here);
+                    g_backdropRoots.push_back({at + 1, here});
+                }
                 running = paint_range(rt, br, lo, imgs, at + 1, end, top, bottom, gen, wp) || running;
-                if (colours) g_colorFilters.pop_back();
+                if (colours) g_colorFilters.pop_back(), g_backdropRoots.pop_back();
             }
             at = end;  // (its PopFilter)
             continue;
@@ -876,6 +966,9 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
                 break;
             case DItem::K::Frame:
                 if (wp) wp->paintFrame(rt, it);
+                break;
+            case DItem::K::Backdrop:
+                running = paint_backdrop(rt, br, lo, imgs, at, gen, wp) || running;
                 break;
             case DItem::K::Svg:
                 if (it.img >= 0 && it.img < (int)lo.svgs.size()) svg_paint(rt, br, lo.svgs[it.img], lo.svgShapes, it.x, it.y, it.w, it.h);

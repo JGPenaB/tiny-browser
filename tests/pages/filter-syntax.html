@@ -94,6 +94,22 @@ t('the root holds them as ever', function () {
   document.documentElement.style.filter = '';
   return [r.left, r.top].join();
 }, '7,9');
+// Filter Effects 2, 3: backdrop-filter takes the same values, and also makes a containing block
+t('backdrop-filter', function () {
+  probe.setAttribute('style', 'color: rgb(0, 128, 0); font-size: 10px; backdrop-filter: blur(1em) drop-shadow(1px 2px)');
+  return [CSS.supports('backdrop-filter', 'blur(2px)'), CSS.supports('backdrop-filter', 'blur(-2px)'), CSS.supports('backdrop-filter', 'url(#a) blur(1px)'),
+    CSS.supports('-webkit-backdrop-filter', 'blur(2px)'), getComputedStyle(probe).backdropFilter, getComputedStyle($('child')).backdropFilter].join(' | ');
+}, 'true | false | true | false | blur(10px) drop-shadow(rgb(0, 128, 0) 1px 2px 0px) | none');
+t('a backdrop filter holds positioned descendants too', function () {
+  var box = document.createElement('div'), inner = document.createElement('div');
+  box.style.cssText = 'margin:20px;width:100px;height:50px;backdrop-filter:invert(1)';
+  inner.style.cssText = 'position:absolute;right:0;bottom:0;width:5px;height:5px';
+  box.appendChild(inner);
+  document.body.appendChild(box);
+  var a = box.getBoundingClientRect(), b = inner.getBoundingClientRect();
+  box.remove();
+  return [a.right - b.right, a.bottom - b.bottom].join();
+}, '0,0');
 // (a number as CSS writes one, CSS Syntax 3, 4.3.12: what the lengths above are read with)
 t('numbers as CSS writes them', function () {
   return ['1e1px', '.5px', '+.5e-1px', '1E2px', '0x10px', '1.px', '1.5.5px', '1e+px', 'infpx', '--1px'].map(function (v) { return CSS.supports('width', v) ? 1 : 0; }).join('');

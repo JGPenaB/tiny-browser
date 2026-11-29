@@ -31,8 +31,8 @@ messages between windows), `frames-same.html` (same-origin frames reached as the
 `sandbox.html` (sandboxed frames, link targets), `windows.html` (window.open and javascript: URLs; the reference
 browser's pane does not block popups, so its first check differs there), `webcrypto.html` (crypto.subtle with the standard test vectors, and
 public keys, signatures and ciphertexts a reference browser made), `compression.html` and `filter-syntax.html` (the
-`filter` grammar, its computed values, and the containing block a filter makes; `filters.html` beside it shows the
-functions painted and is checked by eye).
+`filter` and `backdrop-filter` grammar, their computed values, and the containing block they make; `filters.html`
+beside it shows them painted and is checked by eye).
 
 Some want scripted input with `--do`:
 

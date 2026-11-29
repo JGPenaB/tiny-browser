@@ -31,6 +31,8 @@
 <div class="cell"><div class="b" style="filter: grayscale(1) drop-shadow(red 6px 6px)">red shadow <img src="tile.png"></div>grey first: the shadow stays red</div>
 <div class="cell"><div style="filter: grayscale(1)"><div class="b" style="filter: drop-shadow(red 6px 6px)">outer grey <img src="tile.png"></div></div>inside a grey filter: grey with a grey shadow</div>
 <div class="cell"><div class="b" style="box-shadow: 0 0 0 8px #9cf; filter: blur(2px)">ringed <img src="tile.png"></div>a blue ring all round, blurred too</div>
+<!-- Filter Effects 2, 3: backdrop-filter -->
+<div class="cell"><div class="b" style="position: relative">behind <img src="tile.png"><div style="position: absolute; inset: 10px 30px; border-radius: 10px; backdrop-filter: blur(3px) grayscale(1)"></div></div>backdrop-filter: a grey frosted pane, rounded, in the middle</div>
 <div class="cell"><div class="b" style="filter: url(#nothing) grayscale(1)">unfiltered <img src="tile.png"></div>url() to no filter element: no filter at all (Chrome greys it)</div>
 </body>
 </html>

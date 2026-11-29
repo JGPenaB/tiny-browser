@@ -353,7 +353,7 @@ Box* addAbs(Ctx& c, Node* n, Box* cb) {
     // A transformed or filtered ancestor other than the root holds fixed boxes too (CSS Transforms 1, section 2;
     // Filter Effects 1, 5): they are then placed like absolutely positioned ones, inside it.
     for (Box* k = cb; a->fixed && k; k = k->cb)
-        if (k->st && (k->st->transform || (k->st->filter && k != c.root))) {
+        if (k->st && (k->st->transform || ((k->st->filter || k->st->backdropFilter) && k != c.root))) {
             a->fixed = false;
             cb = k;
         }
@@ -459,8 +459,10 @@ std::unique_ptr<Box> buildBox(Ctx& c, Node* e, Box* cb) {
     b->cb = cb;
     if (!c.root) c.root = b.get();
     // a positioned, transformed or filtered box holds its absolutely positioned descendants (CSS Transforms 1, 2;
-    // Filter Effects 1, 5)
-    Box* inner = (e->style->position != 0 || e->style->transform || e->style->filter || c.root == b.get()) ? b.get() : cb;
+    // Filter Effects 1, 5 and 2, 3)
+    Box* inner = (e->style->position != 0 || e->style->transform || e->style->filter || e->style->backdropFilter || c.root == b.get())
+                     ? b.get()
+                     : cb;
     if (repl) {
         // A block-level or flex-item replaced element: wrap the element itself in an anonymous line box.
         b->replaced = true;
@@ -2943,9 +2945,9 @@ bool filterElement(Ctx& c, const std::string& ref) {
 // The functions of an element's filter that are painted, drop-shadow()'s currentcolor made the element's colour.
 // None when a url() refers to no <filter> element (Filter Effects 1, 5: the whole filter chain is then ignored); one
 // that does refers to an SVG filter, which this engine does not apply, so it is passed over.
-std::shared_ptr<const FilterOps> appliedFilter(Ctx& c, const Style& s) {
+std::shared_ptr<const FilterOps> appliedFilter(Ctx& c, const FilterOps& ops, const Style& s) {
     auto list = std::make_shared<FilterOps>();
-    for (const FilterOp& op : *s.filter) {
+    for (const FilterOp& op : ops) {
         if (op.kind == FilterOp::Kind::Url) {
             if (!filterElement(c, op.name)) return nullptr;
             continue;
@@ -2978,12 +2980,22 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         int rank = topLayerRank(b.node);  // over all the page's z-indexes
         if (rank >= 0) c.layer = rank;
     }
-    bool filtered = own && s->filter;
-    if (filtered) {  // a filter makes a stacking context (Filter Effects 1, 5)
-        if (s->position == 0 && !transformed && !animated && &b != c.root) c.layer = std::max(c.layer, 1);
+    bool filtered = own && s->filter, backdrop = own && s->backdropFilter && &b != c.root;
+    // a filter or a backdrop filter makes a stacking context (Filter Effects 1, 5 and 2, 3)
+    if ((filtered || backdrop) && s->position == 0 && !transformed && !animated && &b != c.root) c.layer = std::max(c.layer, 1);
+    size_t backdropIdx = SIZE_MAX;  // (placed on the border box once its height is known)
+    if (backdrop)
+        if (auto applied = appliedFilter(c, *s->backdropFilter, *s)) {
+            DItem d;
+            d.k = DItem::K::Backdrop;
+            d.filter = std::move(applied);
+            d.radius = s->radius;
+            backdropIdx = push(c, std::move(d));
+        }
+    if (filtered) {
         DItem d;
         d.k = DItem::K::PushFilter;
-        d.filter = appliedFilter(c, *s);
+        d.filter = appliedFilter(c, *s->filter, *s);
         push(c, std::move(d));
     }
     size_t animIdx = SIZE_MAX;
@@ -3360,6 +3372,13 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         d.h = b.h;
         syncBackground(c, b);
     }
+    if (backdropIdx != SIZE_MAX) {
+        DItem& d = c.out.items[backdropIdx];
+        d.x = b.x;
+        d.y = b.y;
+        d.w = b.w;
+        d.h = b.h;
+    }
     if (own && b.node && !b.replaced) setBox(c, b.node, b.x, b.y, b.w, b.h);
 
     if (b.kind == BK::Block && own && s->display == Display::ListItem && !s->hidden && b.node && b.node->outsideMarker &&
@@ -3607,7 +3626,7 @@ LayoutOut layout_document(const LayoutInput& in) {
     // The root's filter works on the background it gives the canvas too, as other engines paint it: the colour
     // functions one after another (blur() and drop-shadow() leave a plain field as it is)
     if (!top && propagated && hs->filter)
-        if (auto applied = appliedFilter(c, *hs))
+        if (auto applied = appliedFilter(c, *hs->filter, *hs))
             for (const FilterOp& op : *applied)
                 if (op.kind == FilterOp::Kind::Color) out.canvas = color_filtered(op.m, out.canvas);
     if (out.canvas.a < 1) {

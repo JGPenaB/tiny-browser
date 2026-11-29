@@ -1628,7 +1628,7 @@ bool supports_declaration(std::string_view decl) {
         "min-inline-size", "max-inline-size", "min-block-size", "max-block-size",
         // the Compatibility Standard's -webkit-box mappings, and CSS Overflow 4's legacy line clamp
         "-webkit-box-orient", "-webkit-box-align", "-webkit-box-pack", "-webkit-box-flex", "-webkit-line-clamp",
-        "filter", "-webkit-filter"};
+        "filter", "-webkit-filter", "backdrop-filter"};
     bool isKnown = false;
     for (const char* k : known) isKnown = isKnown || prop == k;
     if (!isKnown) return false;
@@ -1639,7 +1639,7 @@ bool supports_declaration(std::string_view decl) {
         return parse_display(value, d);
     }
     if (prop == "position") return in(value, {"static", "relative", "absolute", "fixed", "sticky"});
-    if (prop == "filter" || prop == "-webkit-filter") {
+    if (prop == "filter" || prop == "-webkit-filter" || prop == "backdrop-filter") {
         std::shared_ptr<const FilterOps> list;
         return parse_filter(value, 16, list);
     }
@@ -3060,6 +3060,7 @@ void copy_prop(Style& d, const Style& s, std::string_view p) {
     else if (p == "justify-self") d.justifySelf = s.justifySelf;
     else if (p == "clip-path") d.clipPath = s.clipPath;
     else if (p == "filter") d.filter = s.filter;
+    else if (p == "backdrop-filter") d.backdropFilter = s.backdropFilter;
     else if (istarts(p, "animation")) {
         d.animLists = s.animLists;
         d.animated = s.animated;
@@ -4115,6 +4116,9 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
     } else if (prop == "filter" || prop == "-webkit-filter") {
         std::shared_ptr<const FilterOps> ops;
         if (parse_filter(val, fs, ops)) s.filter = std::move(ops);
+    } else if (prop == "backdrop-filter") {  // (no -webkit- form: the Compatibility Standard has none)
+        std::shared_ptr<const FilterOps> ops;
+        if (parse_filter(val, fs, ops)) s.backdropFilter = std::move(ops);
     } else if (prop == "clip-path" || prop == "-webkit-clip-path") {
         std::shared_ptr<const ClipShape> shape;
         if (parse_clip_path(val, fs, shape)) s.clipPath = std::move(shape);

@@ -45,11 +45,13 @@ struct DItem {
     // PushAnim..PopAnim: an element whose opacity or transform animations and transitions run (anim), worked out
     // when painting; x y w h is its border box.
     // PushFilter..PopFilter: everything between goes through the functions of a filter (filter), one after another.
+    // Backdrop: what was painted behind the border box x y w h (rounded by radius) goes through filter and is drawn
+    // there again (backdrop-filter).
     // PushMask..PopMask: everything between shows through the alpha of the mask layers (mask), drawn in the border box
     // x y w h.
     // Frame: the document of an iframe (node), drawn into the content box x y w h by the shell
     enum class K : uint8_t { Box, Text, Image, Rect, Widget, PushClip, PopClip, PushTransform, PopTransform, Svg, Background, PushAnim, PopAnim,
-                             PushFilter, PopFilter, PushMask, PopMask, Frame };
+                             PushFilter, PopFilter, PushMask, PopMask, Frame, Backdrop };
     K k = K::Rect;
     int16_t layer = 0;  // paint layer: 0 = normal flow, >0 positioned (z-index + 1), <0 behind
     float x = 0, y = 0, w = 0, h = 0;

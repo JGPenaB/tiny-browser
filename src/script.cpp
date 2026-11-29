@@ -2995,10 +2995,12 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
         return out;
     }
     if (name == "content") return s.content.empty() ? "normal" : s.content;
-    if (name == "filter" || name == "-webkit-filter") {  // Filter Effects 1, 5: as specified, lengths and colours computed
-        if (!s.filter) return "none";
+    if (name == "filter" || name == "-webkit-filter" || name == "backdrop-filter") {
+        // Filter Effects 1, 5 and 2, 3: as specified, lengths and colours computed
+        const auto& list = name == "backdrop-filter" ? s.backdropFilter : s.filter;
+        if (!list) return "none";
         std::string out;
-        for (const FilterOp& op : *s.filter) {
+        for (const FilterOp& op : *list) {
             if (!out.empty()) out += " ";
             if (op.kind == FilterOp::Kind::Color) out += op.name + "(" + number(op.amount, op.name == "hue-rotate" ? "deg" : "") + ")";
             else if (op.kind == FilterOp::Kind::Blur) out += "blur(" + number(op.blur, "px") + ")";

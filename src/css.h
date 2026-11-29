@@ -332,6 +332,7 @@ struct Style {
     std::shared_ptr<const GridTemplate> grid;  // null: no templates, auto tracks, rows filled first
     std::shared_ptr<const ClipShape> clipPath;  // null: none
     std::shared_ptr<const FilterOps> filter;  // filter (Filter Effects 1, 5): its functions in order; null for none
+    std::shared_ptr<const FilterOps> backdropFilter;  // backdrop-filter (Filter Effects 2, 3), the same; null for none
     std::shared_ptr<const Shadows> boxShadow, textShadow;  // null: none; text-shadow is inherited
     // outline (CSS UI 4, 4): style 0 none, 1 drawn (solid, dashed and the rest are drawn solid), 2 auto
     uint8_t outlineStyle = 0;

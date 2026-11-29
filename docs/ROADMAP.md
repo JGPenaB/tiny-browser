@@ -264,6 +264,8 @@ and the new pages pass in a reference browser too.
   each step, nested filters inside out, the root's filter (on the canvas's background too), the containing block a
   filter makes, and the grammar checked strictly; `getComputedStyle` gives the computed value. CSS numbers are read
   by the CSS Syntax grammar, and `<style>` sheets resolve their URLs against the document.
+- **backdrop-filter** (Filter Effects 2): what lies behind the box, from its backdrop root (the document or a
+  filtered ancestor), painted again, its edges mirrored, filtered and shown in the box with its rounded corners.
 
 ## Known gaps
 
@@ -287,9 +289,9 @@ What the audit found still missing or approximate, roughly by how often pages me
   `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
   `createImageBitmap`, `FontFace`, `CSS.registerProperty` and `@property`, `visualViewport`, XPath
   `document.evaluate`, `ElementInternals`, the Reporting API, `URLPattern`.
-- **CSS not there yet.** A spanner deeper than a multi-column container's child, `@scope`, subgrid,
-  `backdrop-filter`, SVG filters through `filter: url()` (a reference to a `<filter>` element is passed over),
-  writing modes other than horizontal left to right.
+- **CSS not there yet.** A spanner deeper than a multi-column container's child, `@scope`, subgrid, SVG filters
+  through `filter: url()` (a reference to a `<filter>` element is passed over), writing modes other than horizontal
+  left to right. Opacity and masks are not backdrop roots yet (what lies behind them shows in a backdrop filter).
 - **Rendering.** SVG `<image>` and SVG text, `clip-path: url()`.
 
 ## Milestone 5 - performance, security, graphics
