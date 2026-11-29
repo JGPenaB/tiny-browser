@@ -3,8 +3,8 @@
 <style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
 <body><h1>crypto.subtle</h1><div id="results"></div>
 <script>
-// W3C Web Cryptography API with the test vectors of FIPS 180, RFC 4231, RFC 6070 and RFC 5869, and AES outputs
-// that a reference browser gives for the same keys
+// W3C Web Cryptography API with the test vectors of FIPS 180, RFC 4231, RFC 6070 and RFC 5869, and AES outputs,
+// public keys, signatures and ciphertexts that a reference browser gives or made
 var pass = 0, fail = 0;
 function row(name, got, want) {
   var ok = got === want;
@@ -49,6 +49,56 @@ var enc = new TextEncoder(), s = crypto.subtle;
     row('generateKey', [(await s.exportKey('raw', gk)).byteLength, gk.usages.join()].join(), '32,encrypt');
     var dk = await s.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: new Uint8Array(8), iterations: 10 }, await s.importKey('raw', enc.encode('pw'), 'PBKDF2', false, ['deriveKey']), { name: 'AES-GCM', length: 128 }, false, ['encrypt']);
     row('deriveKey', [dk.algorithm.name, dk.algorithm.length, dk.extractable].join(), 'AES-GCM,128,false');
+    // public-key algorithms, with keys, signatures and ciphertexts that a reference browser made
+    var ecPriv = { kty: 'EC', crv: 'P-256', x: 'tDV3nzVcFgPljqs4zVHFfH5k7Iqa25dioaVJw2ZZZQA', y: '0pjU0M_PNP2CcJR1wMoBTOys9sRSyVFXr91EMzEBQ0k', d: 'Vp8G4wURqKnlKBW-1M66-2bZLhfO6XaOrkj0GrKjQ10' };
+    var ecSig = '68100275e997529755171148837c15e09a451a6fedb426821f2175c0b38d9d28b83d3ae2b6924146e6cb038799e85f8b99b0485d8fae83490218567c76600bfb';
+    var ecSpki = '3059301306072a8648ce3d020106082a8648ce3d03010703420004b435779f355c1603e58eab38cd51c57c7e64ec8a9adb9762a1a549c366596500d298d4d0cfcf34fd82709475c0ca014cecacf6c452c95157afdd443331014349';
+    var ecP8 = '308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420569f06e30511a8a9e52815bed4cebafb66d92e17cee9768eae48f41ab2a3435da14403420004b435779f355c1603e58eab38cd51c57c7e64ec8a9adb9762a1a549c366596500d298d4d0cfcf34fd82709475c0ca014cecacf6c452c95157afdd443331014349';
+    var ecdsa = { name: 'ECDSA', hash: 'SHA-256' }, abc = enc.encode('abc');
+    var ek = await s.importKey('jwk', ecPriv, { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
+    var epub = await s.importKey('spki', bytes(ecSpki), { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']);
+    row('ECDSA P-256: the other browser\'s signature verifies, and a new one, not a changed message',
+        [await s.verify(ecdsa, epub, bytes(ecSig), abc), await s.verify(ecdsa, epub, await s.sign(ecdsa, ek, abc), abc), await s.verify(ecdsa, epub, bytes(ecSig), enc.encode('abd'))].join(), 'true,true,false');
+    row('EC keys as SPKI, PKCS #8, raw and JWK, as the other browser writes them',
+        [hex(await s.exportKey('spki', epub)) === ecSpki, hex(await s.exportKey('pkcs8', ek)) === ecP8, hex(await s.exportKey('raw', epub)) === ecSpki.slice(-130), (await s.exportKey('jwk', ek)).d === ecPriv.d,
+         (await s.importKey('pkcs8', bytes(ecP8), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign'])).type].join(), 'true,true,true,true,private');
+    var gen = await s.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, false, ['sign', 'verify']);
+    row('generateKey: a pair, its usages split between the keys',
+        [gen.publicKey.type, gen.publicKey.usages.join(), gen.publicKey.extractable, gen.privateKey.usages.join(), gen.privateKey.extractable, gen.privateKey.algorithm.namedCurve,
+         (await s.sign({ name: 'ECDSA', hash: 'SHA-384' }, gen.privateKey, abc)).byteLength].join(), 'public,verify,true,sign,false,P-384,96');
+    var dh1 = { kty: 'EC', crv: 'P-384', d: 'wcJ-L-Jk3tVUsy50gcQ6wGpestoibf9jSQcYY3u5MwUf7tOYvbXipyo618-O_HHa', x: 'wPfp3cLd720Txq4ItarU_m4CbzK9-Ql4c7nEFpq4FZuJKh6MxM-gbsLFEjQGL6c-', y: 'GXbWES55adjwkJQDbTARIw2vK4wUjkjof_c8mlCniG41RUTLngKmmKkENYpWN7AH' };
+    var dh2 = { kty: 'EC', crv: 'P-384', x: '21ncAsDX-5XHKTyQOXP2ChUsV2ZkFBT6viVs0qnzerWPfdAfK7iJ83-Dgn4zRlsH', y: '3Oyg8I8jjbOs1HYja3zDWzVNbd8vX0Jnyeg-jA_SRAhw-8DhzPGO5kL6ZHNUsv0C' };
+    var da = await s.importKey('jwk', dh1, { name: 'ECDH', namedCurve: 'P-384' }, false, ['deriveBits']), db = await s.importKey('jwk', dh2, { name: 'ECDH', namedCurve: 'P-384' }, false, []);
+    row('ECDH P-384: the secret the other browser derived', hex(await s.deriveBits({ name: 'ECDH', public: db }, da, 384)),
+        '6951f194f34f0b251ebcae9af7ffcff7e144cba31796e0206ad3ee1bae2d13f9f1067c4b2e7372fccf74687d9f464054');
+    var x1 = await s.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveKey', 'deriveBits']), x2 = await s.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    row('ECDH: the same secret both ways, and a key from it',
+        [hex(await s.deriveBits({ name: 'ECDH', public: x2.publicKey }, x1.privateKey, 256)) === hex(await s.deriveBits({ name: 'ECDH', public: x1.publicKey }, x2.privateKey, 256)),
+         (await s.deriveKey({ name: 'ECDH', public: x2.publicKey }, x1.privateKey, { name: 'AES-GCM', length: 128 }, true, ['encrypt'])).algorithm.length].join(), 'true,128');
+    var rsaPriv = { kty: 'RSA', e: 'AQAB',
+      n: '40CF0z0_lOKfnrDtKTlzjbkqVWVZB_efXdcrO04MALY7cxG_WdNp0SCvlFfTU3jlcec_FE4rB-M5d5B_IkahNEXez-5Ss5QiXa2-EpjL1v7dhYNdzqJL6Qiwsnm2uaS9Mjkts9ImgsdLf-qMdgV5OWucE8pih1O5AnP5i1gCtjU',
+      d: 'T00FRh0R8m0QwWpBIEkdkz-hz7Hxmw-ki7UZr3TBSIBPB40SZpCZVPJggtYQ9whxnMlS4E2Uw4hd1eTVEItwFerFwEqRtEHBLpciXEJoGnZMk3U2qUtJfutV-b7XhmXuLWp-OvIlPKZPHV8xfJD2cZ7sIioUAvJb3T9rsPr5VLM',
+      p: '916j4XiP8VsPqyDkbvMnYSj1CbvEX-2NKlxxHIQAsO7f6gwr4HpYzFGHEpYRfuKfb9H_KMIj9lROh5byOAo0mw', q: '6y40I8y8hIWgP6TZcGdGpscQqM2NBZ2kO8-bK2eIZ5tDFVt9BpYbzX-CGx9FI3Lvx_P0yD5hFpregIEQRuqlbw',
+      dp: 'pm_P9gGHYA4z4aFU8W263j2PeUgT3bNYmtrt5BDQ4jsm_zPHRdcr7fUg25mLFgNm4Pa7JnJRfgjFeadPO_Np5w', dq: 'UXWTgcLsmUpfkyvaVOCwzBuvXYi1C_jqZf0m1gXqbViOB9vEln9v6eH8gsB2Bi1NeIi7hJB2uImz__a0WJv16Q',
+      qi: 'dx4uDEl9CHJz155pZJ7H4wGTIcrUyJEFQ7pqNyV3E6be0aF1dA0ua_VD7Y4YESefE_yJ-sVzD163DbCURrZ87Q' };
+    var rsaSpki = '30819f300d06092a864886f70d010101050003818d0030818902818100e34085d33d3f94e29f9eb0ed2939738db92a55655907f79f5dd72b3b4e0c00b63b7311bf59d369d120af9457d35378e571e73f144e2b07e33977907f2246a13445decfee52b394225dadbe1298cbd6fedd85835dcea24be908b0b279b6b9a4bd32392db3d22682c74b7fea8c760579396b9c13ca628753b90273f98b5802b6350203010001';
+    var rsaP8 = '30820276020100300d06092a864886f70d0101010500048202603082025c02010002818100e34085d33d3f94e29f9eb0ed2939738db92a55655907f79f5dd72b3b4e0c00b63b7311bf59d369d120af9457d35378e571e73f144e2b07e33977907f2246a13445decfee52b394225dadbe1298cbd6fedd85835dcea24be908b0b279b6b9a4bd32392db3d22682c74b7fea8c760579396b9c13ca628753b90273f98b5802b63502030100010281804f4d05461d11f26d10c16a4120491d933fa1cfb1f19b0fa48bb519af74c148804f078d1266909954f26082d610f708719cc952e04d94c3885dd5e4d5108b7015eac5c04a91b441c12e97225c42681a764c937536a94b497eeb55f9bed78665ee2d6a7e3af2253ca64f1d5f317c90f6719eec222a1402f25bdd3f6bb0faf954b3024100f75ea3e1788ff15b0fab20e46ef3276128f509bbc45fed8d2a5c711c8400b0eedfea0c2be07a58cc51871296117ee29f6fd1ff28c223f6544e8796f2380a349b024100eb2e3423ccbc8485a03fa4d9706746a6c710a8cd8d059da43bcf9b2b6788679b43155b7d06961bcd7f821b1f452372efc7f3f4c83e61169ade80811046eaa56f024100a66fcff60187600e33e1a154f16dbade3d8f794813ddb3589adaede410d0e23b26ff33c745d72bedf520db998b160366e0f6bb2672517e08c579a74f3bf369e7024051759381c2ec994a5f932bda54e0b0cc1baf5d88b50bf8ea65fd26d605ea6d588e07dbc4967f6fe9e1fc82c076062d4d7888bb849076b889b3fff6b4589bf5e90240771e2e0c497d087273d79e69649ec7e3019321cad4c8910543ba6a37257713a6ded1a175740d2e6bf543ed8e1811279f13fc89fac5730f5eb70db09446b67ced';
+    var rk = await s.importKey('jwk', rsaPriv, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, true, ['sign']);
+    row('RSASSA-PKCS1-v1_5: the signature the other browser made', hex(await s.sign('RSASSA-PKCS1-v1_5', rk, abc)),
+        '82c58c893c20260acb22faa3bd7630ee409ce3f9b56a4ec8b423360a0b738068d4f51af20d09a66cb3e728733a62d5267656174b7ae797faddeeff168331d4f98ed0822e197c4a35b9e3e529651668beeef7da83bdf91f0ffa6f71d452bba8250f5932b9c5e7f70a19ec7ae5e768fd2f80d208128fac9541a47e3afebae46626');
+    var rpub = await s.importKey('spki', bytes(rsaSpki), { name: 'RSA-PSS', hash: 'SHA-256' }, true, ['verify']);
+    row('RSA keys: PKCS #8 and SPKI as the other browser writes them, and the algorithm\'s members',
+        [hex(await s.exportKey('pkcs8', rk)) === rsaP8, hex(await s.exportKey('spki', rpub)) === rsaSpki, rk.algorithm.modulusLength, hex(rk.algorithm.publicExponent), (await s.exportKey('jwk', rk)).alg,
+         (await s.importKey('pkcs8', bytes(rsaP8), { name: 'RSA-PSS', hash: 'SHA-512' }, false, ['sign'])).algorithm.hash.name].join(), 'true,true,1024,010001,RS256,SHA-512');
+    var pss = '088af064d66d27a6a2eeed3987d0c5caac489a2314d5c1bca09e27b621dc82c5d3740490945019bb343d756186a255d0c9836e52b0e389c972278dfa79c32039720555bbee79822b9999f80e5cedf0be9be74dd75aa64382eb11f569861f77807e40ed787514ed78da1a55cd93ee91d1a9ccb6e3ad9e9e2815fbf204a5e23474';
+    row('RSA-PSS: the other browser\'s signature verifies, not for another message',
+        [await s.verify({ name: 'RSA-PSS', saltLength: 32 }, rpub, bytes(pss), abc), await s.verify({ name: 'RSA-PSS', saltLength: 32 }, rpub, bytes(pss), enc.encode('abd'))].join(), 'true,false');
+    var ok = await s.importKey('jwk', Object.assign({}, rsaPriv, { alg: 'RSA-OAEP-256' }), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['decrypt']);
+    var oaep = '47b7dd3d756acaced4a78d8a8423daacf023124aeb49e1e9bd57d1b66842180e73f9dab6d630091c43831be94ce37533b76d0fc8121824051171be160d740325fe5595f5dab78a61b5b7f7c04b5e444c71ec2b52e604b6a8cc0616347b4994bdfebcd5a3f3853de8cc2106beb1757b025b6cc48d17160726a5ab0ab1a5f2cf92';
+    row('RSA-OAEP: what the other browser encrypted, with a label', new TextDecoder().decode(await s.decrypt({ name: 'RSA-OAEP', label: enc.encode('L') }, ok, bytes(oaep))), 'secret');
+    var rg = await s.generateKey({ name: 'RSA-OAEP', modulusLength: 1024, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-1' }, false, ['encrypt', 'decrypt']);
+    row('RSA-OAEP: a new pair, both ways', new TextDecoder().decode(await s.decrypt('RSA-OAEP', rg.privateKey, await s.encrypt('RSA-OAEP', rg.publicKey, enc.encode('hi')))), 'hi');
+    row('a public key does not sign', await s.sign(ecdsa, epub, abc).catch(function (e) { return e.name; }), 'InvalidAccessError');
     row('errors: unknown algorithm, wrong usage, not extractable',
         [await s.digest('MD5', new Uint8Array(1)).catch(function (e) { return e.name; }), await s.sign('HMAC', ak, new Uint8Array(1)).catch(function (e) { return e.name; }), await s.exportKey('raw', ck).catch(function (e) { return e.name; })].join(),
         'NotSupportedError,InvalidAccessError,InvalidAccessError');

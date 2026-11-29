@@ -3350,12 +3350,225 @@ bool cngAes(const std::string& mode, bool encrypt, const std::vector<uint8_t>& k
     BCryptCloseAlgorithmProvider(h, 0);
     return ok;
 }
+// ---- public-key algorithms: a key goes between script and CNG as its parts, big-endian, which the prelude keeps
+// and turns into the key formats (raw, spki, pkcs8, jwk)
+using Bytes = std::vector<uint8_t>;
+struct CngKey {  // a key, with the provider it was made by
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_KEY_HANDLE key = nullptr;
+    CngKey() = default;
+    CngKey(const CngKey&) = delete;
+    ~CngKey() {
+        if (key) BCryptDestroyKey(key);
+        if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    }
+};
+Bytes padLeft(Bytes b, size_t n) {  // a big-endian number in exactly n bytes (its leading zeros added or taken off)
+    while (b.size() > n && b[0] == 0) b.erase(b.begin());
+    if (b.size() < n) b.insert(b.begin(), n - b.size(), 0);
+    return b;
+}
+size_t curveBytes(const std::string& curve) { return curve == "P-256" ? 32 : curve == "P-384" ? 48 : curve == "P-521" ? 66 : 0; }
+// An EC key on a NIST curve for ECDSA or ECDH, from x and y, and d when it is private (SEC 1 parts)
+bool ecKey(CngKey& k, bool ecdh, const std::string& curve, const Bytes& x, const Bytes& y, const Bytes* d) {
+    size_t n = curveBytes(curve);
+    if (!n) return false;
+    const wchar_t* alg = curve == "P-256" ? (ecdh ? BCRYPT_ECDH_P256_ALGORITHM : BCRYPT_ECDSA_P256_ALGORITHM)
+                         : curve == "P-384" ? (ecdh ? BCRYPT_ECDH_P384_ALGORITHM : BCRYPT_ECDSA_P384_ALGORITHM)
+                                            : (ecdh ? BCRYPT_ECDH_P521_ALGORITHM : BCRYPT_ECDSA_P521_ALGORITHM);
+    ULONG magic = n == 32 ? (ecdh ? (d ? BCRYPT_ECDH_PRIVATE_P256_MAGIC : BCRYPT_ECDH_PUBLIC_P256_MAGIC) : (d ? BCRYPT_ECDSA_PRIVATE_P256_MAGIC : BCRYPT_ECDSA_PUBLIC_P256_MAGIC))
+                  : n == 48 ? (ecdh ? (d ? BCRYPT_ECDH_PRIVATE_P384_MAGIC : BCRYPT_ECDH_PUBLIC_P384_MAGIC) : (d ? BCRYPT_ECDSA_PRIVATE_P384_MAGIC : BCRYPT_ECDSA_PUBLIC_P384_MAGIC))
+                            : (ecdh ? (d ? BCRYPT_ECDH_PRIVATE_P521_MAGIC : BCRYPT_ECDH_PUBLIC_P521_MAGIC) : (d ? BCRYPT_ECDSA_PRIVATE_P521_MAGIC : BCRYPT_ECDSA_PUBLIC_P521_MAGIC));
+    if (x.size() > n || y.size() > n || (d && d->size() > n)) return false;
+    Bytes blob(sizeof(BCRYPT_ECCKEY_BLOB));
+    BCRYPT_ECCKEY_BLOB head{magic, (ULONG)n};
+    memcpy(blob.data(), &head, sizeof head);
+    for (const Bytes* part : {&x, &y, d}) {
+        if (!part) continue;
+        Bytes p = padLeft(*part, n);
+        blob.insert(blob.end(), p.begin(), p.end());
+    }
+    return BCryptOpenAlgorithmProvider(&k.alg, alg, nullptr, 0) >= 0 &&
+           BCryptImportKeyPair(k.alg, nullptr, d ? BCRYPT_ECCPRIVATE_BLOB : BCRYPT_ECCPUBLIC_BLOB, &k.key, blob.data(), (ULONG)blob.size(), 0) >= 0;
+}
+// An RSA key from n and e, or from all of n, e, d, p, q, dp, dq and qi (PKCS #1 parts)
+bool rsaKey(CngKey& k, const std::vector<Bytes>& parts) {
+    bool priv = parts.size() >= 8;
+    if (parts.size() < 2) return false;
+    Bytes n = padLeft(parts[0], 0), e = padLeft(parts[1], 0);
+    if (n.empty() || e.empty()) return false;
+    BCRYPT_RSAKEY_BLOB head{priv ? (ULONG)BCRYPT_RSAFULLPRIVATE_MAGIC : (ULONG)BCRYPT_RSAPUBLIC_MAGIC, (ULONG)n.size() * 8, (ULONG)e.size(), (ULONG)n.size(), 0, 0};
+    Bytes p, q;
+    if (priv) {
+        p = padLeft(parts[3], 0), q = padLeft(parts[4], 0);
+        head.cbPrime1 = (ULONG)p.size();
+        head.cbPrime2 = (ULONG)q.size();
+    }
+    Bytes blob(sizeof head);
+    memcpy(blob.data(), &head, sizeof head);
+    auto add = [&](const Bytes& b) { blob.insert(blob.end(), b.begin(), b.end()); };
+    add(e);
+    add(n);
+    if (priv) {  // the full private blob: p, q, dp, dq, qi, d
+        add(p);
+        add(q);
+        add(padLeft(parts[5], p.size()));
+        add(padLeft(parts[6], q.size()));
+        add(padLeft(parts[7], p.size()));
+        add(padLeft(parts[2], n.size()));
+    }
+    return BCryptOpenAlgorithmProvider(&k.alg, BCRYPT_RSA_ALGORITHM, nullptr, 0) >= 0 &&
+           BCryptImportKeyPair(k.alg, nullptr, priv ? BCRYPT_RSAFULLPRIVATE_BLOB : BCRYPT_RSAPUBLIC_BLOB, &k.key, blob.data(), (ULONG)blob.size(), 0) >= 0;
+}
+// A key's blob as CNG exports it
+Bytes exportBlob(BCRYPT_KEY_HANDLE key, const wchar_t* type) {
+    ULONG n = 0;
+    if (BCryptExportKey(key, nullptr, type, nullptr, 0, &n, 0) < 0) return {};
+    Bytes out(n);
+    if (BCryptExportKey(key, nullptr, type, out.data(), n, &n, 0) < 0) return {};
+    out.resize(n);
+    return out;
+}
+std::vector<Bytes> bytesList(Vm& vm, Value v) {  // an array of buffers
+    std::vector<Bytes> out;
+    if (v.isObject() && v.asObject()->cls == Cls::Array)
+        for (Value e : ((JSArray*)v.asObject())->elems) out.push_back(bytesArg(e));
+    return out;
+}
+Value bufferList(Vm& vm, const std::vector<Bytes>& parts) {
+    JSArray* a = vm.newArray();
+    for (const Bytes& p : parts) a->elems.push_back(bufferValue(vm, p));
+    return V(a);
+}
+// The padding information for an RSA signature (PKCS1 or PSS) with a hash
+struct RsaPadding {
+    BCRYPT_PKCS1_PADDING_INFO pkcs1{};
+    BCRYPT_PSS_PADDING_INFO pss{};
+    ULONG flags = 0;
+    void* info() { return flags == BCRYPT_PAD_PSS ? (void*)&pss : (void*)&pkcs1; }
+    RsaPadding(const std::string& pad, const wchar_t* hash, int saltBytes) {
+        flags = pad == "PSS" ? BCRYPT_PAD_PSS : BCRYPT_PAD_PKCS1;
+        pkcs1.pszAlgId = hash;
+        pss.pszAlgId = hash;
+        pss.cbSalt = (ULONG)std::max(0, saltBytes);
+    }
+};
+
 JSFN(subtleOp) {  // data: 0 digest(hash, data), 1 hmac(hash, key, data), 2 aes(mode, encrypt, key, iv, data, tagBytes, aad),
-                  // 3 pbkdf2(hash, password, salt, iterations, bytes); null when the operation fails
+                  // 3 pbkdf2(hash, password, salt, iterations, bytes), 4 ecGenerate(ecdh, curve) -> [x, y, d],
+                  // 5 ecSign(curve, hash, [x, y, d], data), 6 ecVerify(curve, hash, [x, y], data, signature) -> boolean,
+                  // 7 ecdh(curve, [x, y, d], [peer x, peer y]) -> the shared secret, 8 rsaGenerate(bits) -> [n, e, d, p, q, dp,
+                  // dq, qi], 9 rsaSign(padding, hash, saltBytes, parts, data), 10 rsaVerify(padding, hash, saltBytes, [n, e],
+                  // data, signature) -> boolean, 11 rsaOaep(encrypt, hash, label, parts, data); null when the operation fails
     Vm& vm = ci.vm;
     std::vector<uint8_t> out;
     bool ok = false;
     switch (ci.callee->data.asInt()) {
+        case 4: {
+            std::string curve = str8(vm, ci.arg(1));
+            size_t n = curveBytes(curve);
+            CngKey k;
+            const wchar_t* alg = vm.toBool(ci.arg(0)) ? (n == 32 ? BCRYPT_ECDH_P256_ALGORITHM : n == 48 ? BCRYPT_ECDH_P384_ALGORITHM : BCRYPT_ECDH_P521_ALGORITHM)
+                                                      : (n == 32 ? BCRYPT_ECDSA_P256_ALGORITHM : n == 48 ? BCRYPT_ECDSA_P384_ALGORITHM : BCRYPT_ECDSA_P521_ALGORITHM);
+            ULONG bits = n == 66 ? 521 : (ULONG)n * 8;
+            if (!n || BCryptOpenAlgorithmProvider(&k.alg, alg, nullptr, 0) < 0 || BCryptGenerateKeyPair(k.alg, &k.key, bits, 0) < 0 ||
+                BCryptFinalizeKeyPair(k.key, 0) < 0)
+                return Value::null();
+            Bytes blob = exportBlob(k.key, BCRYPT_ECCPRIVATE_BLOB);
+            if (blob.size() != sizeof(BCRYPT_ECCKEY_BLOB) + 3 * n) return Value::null();
+            const uint8_t* p = blob.data() + sizeof(BCRYPT_ECCKEY_BLOB);
+            return bufferList(vm, {Bytes(p, p + n), Bytes(p + n, p + 2 * n), Bytes(p + 2 * n, p + 3 * n)});
+        }
+        case 5:
+        case 6: {
+            bool sign = ci.callee->data.asInt() == 5;
+            std::string curve = str8(vm, ci.arg(0));
+            std::vector<Bytes> parts = bytesList(vm, ci.arg(2));
+            Bytes digest;
+            CngKey k;
+            if (parts.size() < (sign ? 3u : 2u) || !cngHash(str8(vm, ci.arg(1)), nullptr, bytesArg(ci.arg(3)), digest) ||
+                !ecKey(k, false, curve, parts[0], parts[1], sign ? &parts[2] : nullptr))
+                return sign ? Value::null() : Value::boolean(false);
+            if (!sign) {
+                Bytes sig = bytesArg(ci.arg(4));
+                return Value::boolean(BCryptVerifySignature(k.key, nullptr, digest.data(), (ULONG)digest.size(), sig.data(), (ULONG)sig.size(), 0) >= 0);
+            }
+            ULONG n = 0;
+            ok = BCryptSignHash(k.key, nullptr, digest.data(), (ULONG)digest.size(), nullptr, 0, &n, 0) >= 0;
+            out.assign(n, 0);
+            ok = ok && BCryptSignHash(k.key, nullptr, digest.data(), (ULONG)digest.size(), out.data(), n, &n, 0) >= 0;
+            break;
+        }
+        case 7: {
+            std::string curve = str8(vm, ci.arg(0));
+            std::vector<Bytes> mine = bytesList(vm, ci.arg(1)), peer = bytesList(vm, ci.arg(2));
+            CngKey a, b;
+            BCRYPT_SECRET_HANDLE secret = nullptr;
+            ULONG n = 0;
+            ok = mine.size() >= 3 && peer.size() >= 2 && ecKey(a, true, curve, mine[0], mine[1], &mine[2]) && ecKey(b, true, curve, peer[0], peer[1], nullptr) &&
+                 BCryptSecretAgreement(a.key, b.key, &secret, 0) >= 0 && BCryptDeriveKey(secret, BCRYPT_KDF_RAW_SECRET, nullptr, nullptr, 0, &n, 0) >= 0;
+            out.assign(n, 0);
+            ok = ok && BCryptDeriveKey(secret, BCRYPT_KDF_RAW_SECRET, nullptr, out.data(), n, &n, 0) >= 0;
+            if (secret) BCryptDestroySecret(secret);
+            std::reverse(out.begin(), out.end());  // (CNG gives the raw secret little-endian; ECDH's is the x coordinate, big-endian)
+            break;
+        }
+        case 8: {
+            CngKey k;
+            int bits = vm.toInt32(ci.arg(0));
+            if (BCryptOpenAlgorithmProvider(&k.alg, BCRYPT_RSA_ALGORITHM, nullptr, 0) < 0 || BCryptGenerateKeyPair(k.alg, &k.key, (ULONG)bits, 0) < 0 ||
+                BCryptFinalizeKeyPair(k.key, 0) < 0)
+                return Value::null();
+            Bytes blob = exportBlob(k.key, BCRYPT_RSAFULLPRIVATE_BLOB);
+            if (blob.size() < sizeof(BCRYPT_RSAKEY_BLOB)) return Value::null();
+            BCRYPT_RSAKEY_BLOB head;
+            memcpy(&head, blob.data(), sizeof head);
+            size_t at = sizeof head;
+            auto take = [&](size_t len) {
+                Bytes b(blob.begin() + (ptrdiff_t)std::min(at, blob.size()), blob.begin() + (ptrdiff_t)std::min(at + len, blob.size()));
+                at += len;
+                return b;
+            };
+            Bytes e = take(head.cbPublicExp), n = take(head.cbModulus), p = take(head.cbPrime1), q = take(head.cbPrime2);
+            Bytes dp = take(head.cbPrime1), dq = take(head.cbPrime2), qi = take(head.cbPrime1), d = take(head.cbModulus);
+            return bufferList(vm, {n, e, d, p, q, dp, dq, qi});
+        }
+        case 9:
+        case 10: {
+            bool sign = ci.callee->data.asInt() == 9;
+            std::string hash = str8(vm, ci.arg(1));
+            RsaPadding pad(str8(vm, ci.arg(0)), hashAlg(hash), vm.toInt32(ci.arg(2)));
+            Bytes digest;
+            CngKey k;
+            if (!hashAlg(hash) || !cngHash(hash, nullptr, bytesArg(ci.arg(4)), digest) || !rsaKey(k, bytesList(vm, ci.arg(3))))
+                return sign ? Value::null() : Value::boolean(false);
+            if (!sign) {
+                Bytes sig = bytesArg(ci.arg(5));
+                return Value::boolean(BCryptVerifySignature(k.key, pad.info(), digest.data(), (ULONG)digest.size(), sig.data(), (ULONG)sig.size(), pad.flags) >= 0);
+            }
+            ULONG n = 0;
+            ok = BCryptSignHash(k.key, pad.info(), digest.data(), (ULONG)digest.size(), nullptr, 0, &n, pad.flags) >= 0;
+            out.assign(n, 0);
+            ok = ok && BCryptSignHash(k.key, pad.info(), digest.data(), (ULONG)digest.size(), out.data(), n, &n, pad.flags) >= 0;
+            out.resize(n);
+            break;
+        }
+        case 11: {
+            bool encrypt = vm.toBool(ci.arg(0));
+            const wchar_t* hash = hashAlg(str8(vm, ci.arg(1)));
+            Bytes label = bytesArg(ci.arg(2)), data = bytesArg(ci.arg(4));
+            BCRYPT_OAEP_PADDING_INFO info{hash, label.empty() ? nullptr : label.data(), (ULONG)label.size()};
+            CngKey k;
+            ULONG n = 0;
+            if (!hash || !rsaKey(k, bytesList(vm, ci.arg(3)))) return Value::null();
+            ok = (encrypt ? BCryptEncrypt(k.key, data.data(), (ULONG)data.size(), &info, nullptr, 0, nullptr, 0, &n, BCRYPT_PAD_OAEP)
+                          : BCryptDecrypt(k.key, data.data(), (ULONG)data.size(), &info, nullptr, 0, nullptr, 0, &n, BCRYPT_PAD_OAEP)) >= 0;
+            out.assign(n, 0);
+            ok = ok && (encrypt ? BCryptEncrypt(k.key, data.data(), (ULONG)data.size(), &info, nullptr, 0, out.data(), n, &n, BCRYPT_PAD_OAEP)
+                                : BCryptDecrypt(k.key, data.data(), (ULONG)data.size(), &info, nullptr, 0, out.data(), n, &n, BCRYPT_PAD_OAEP)) >= 0;
+            out.resize(n);
+            break;
+        }
         case 0: ok = cngHash(str8(vm, ci.arg(0)), nullptr, bytesArg(ci.arg(1)), out); break;
         case 1: {
             std::vector<uint8_t> key = bytesArg(ci.arg(1));
@@ -5583,8 +5796,8 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__animStyle", animStyleFn, 2);
     {
         JSObject* s = vm.newObject();
-        const char* ops[] = {"digest", "hmac", "aes", "pbkdf2"};
-        for (int i = 0; i < 4; ++i) {
+        const char* ops[] = {"digest", "hmac", "aes", "pbkdf2", "ecGenerate", "ecSign", "ecVerify", "ecdh", "rsaGenerate", "rsaSign", "rsaVerify", "rsaOaep"};
+        for (int i = 0; i < 12; ++i) {
             JSNative* fn = vm.newNative(subtleOp, ops[i], 2);
             fn->data = Value::i32(i);
             vm.def(s, ops[i], V(fn), PF_ALL);

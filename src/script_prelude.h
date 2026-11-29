@@ -2181,7 +2181,8 @@ G.AnimationTimeline = AnimationTimeline; G.DocumentTimeline = DocumentTimeline; 
 )JS"
 R"JS(
 // ---- crypto.subtle (W3C Web Cryptography API): digests, HMAC, AES-GCM, AES-CBC, AES-CTR, PBKDF2 and HKDF with
-// secret keys; the primitives are Windows' (__subtle). Public-key algorithms are not here yet: NotSupportedError.
+// secret keys, and the public-key algorithms after them; the primitives are Windows' (__subtle). Ed25519, X25519
+// and AES-KW are not here: NotSupportedError.
 var subtleNative = G.__subtle;
 delete G.__subtle;
 var cryptoKeyKey = {}, keyBytes = new WeakMap();
@@ -2270,6 +2271,7 @@ class SubtleCrypto {
   generateKey(algorithm, extractable, usages) {
     return new Promise(function (resolve) {
       var alg = normalizeAlg(algorithm), bytes;
+      if (pkAlgs[alg.name]) return resolve(pkGenerate(alg, extractable, usages));
       if (alg.name === 'HMAC') bytes = new Uint8Array((alg.length || blockBits[needHash(alg)]) / 8);
       else if (/^AES-(GCM|CBC|CTR)$/.test(alg.name)) {
         if ([128, 192, 256].indexOf(alg.length) < 0) throw cryptoError('OperationError', 'AES key length must be 128, 192 or 256 bits');
@@ -2282,6 +2284,7 @@ class SubtleCrypto {
   importKey(format, keyData, algorithm, extractable, usages) {
     return new Promise(function (resolve) {
       var alg = normalizeAlg(algorithm), bytes;
+      if (pkAlgs[alg.name]) return resolve(pkImport(format, keyData, alg, extractable, usages));
       if (alg.name === 'HMAC') needHash(alg);
       if (format === 'raw') bytes = bytesOf(keyData, 'importKey');
       else if (format === 'jwk') {
@@ -2297,6 +2300,7 @@ class SubtleCrypto {
     return new Promise(function (resolve) {
       if (!(key instanceof CryptoKey)) throw new TypeError("parameter 2 is not of type 'CryptoKey'.");
       if (!key._extractable) throw cryptoError('InvalidAccessError', 'key is not extractable');
+      if (key._type !== 'secret') return resolve(pkExport(format, key));
       var bytes = keyBytes.get(key);
       if (format === 'raw') return resolve(bytes.slice().buffer);
       if (format !== 'jwk') throw cryptoError('NotSupportedError', 'The key format ' + format + ' is not supported here');
@@ -2309,6 +2313,7 @@ class SubtleCrypto {
   sign(algorithm, key, data) {
     return new Promise(function (resolve) {
       var alg = normalizeAlg(algorithm), d = bytesOf(data, 'sign');
+      if (pkAlgs[alg.name]) return resolve(pkSign(alg, key, d));
       if (alg.name !== 'HMAC') throw cryptoError('NotSupportedError', 'Algorithm: ' + alg.name + ' is not supported here');
       var k = checkKey(key, alg, 'sign');
       resolve(subtleNative.hmac(key._algorithm.hash.name, k, d));
@@ -2317,6 +2322,7 @@ class SubtleCrypto {
   verify(algorithm, key, signature, data) {
     return new Promise(function (resolve) {
       var alg = normalizeAlg(algorithm), sig = bytesOf(signature, 'verify'), d = bytesOf(data, 'verify');
+      if (pkAlgs[alg.name]) return resolve(pkVerify(alg, key, sig, d));
       if (alg.name !== 'HMAC') throw cryptoError('NotSupportedError', 'Algorithm: ' + alg.name + ' is not supported here');
       var k = checkKey(key, alg, 'verify'), mac = new Uint8Array(subtleNative.hmac(key._algorithm.hash.name, k, d)), same = mac.length === sig.length;
       for (var i = 0; i < mac.length && same; i++) same = mac[i] === sig[i];
@@ -2328,6 +2334,7 @@ class SubtleCrypto {
   deriveBits(algorithm, key, length) {
     return new Promise(function (resolve) {
       var alg = normalizeAlg(algorithm), base = checkKey(key, alg, 'deriveBits');
+      if (alg.name === 'ECDH') return resolve(ecdhBits(alg, key, length));
       if (length === null || length === undefined || length % 8) throw cryptoError('OperationError', 'The length must be a multiple of 8');
       var hash = needHash(alg);
       if (alg.name === 'PBKDF2') {
@@ -2345,7 +2352,7 @@ class SubtleCrypto {
       var bits = target.name === 'HMAC' ? (target.length || blockBits[needHash(target)]) : target.length;
       if (!bits) throw cryptoError('OperationError', 'The derived key type has no length');
       var k2 = Object.create(CryptoKey.prototype);
-      k2._algorithm = key._algorithm; k2._usages = ['deriveBits']; keyBytes.set(k2, keyBytes.get(key));
+      k2._algorithm = key._algorithm; k2._type = key._type; k2._usages = ['deriveBits']; keyBytes.set(k2, keyBytes.get(key));
       resolve(self.deriveBits(alg, k2, bits).then(function (raw) { return self.importKey('raw', raw, target, extractable, usages); }));
     });
   }
@@ -2363,6 +2370,8 @@ function aesOp(algorithm, key, data, encrypt) {
       var iv2 = bytesOf(alg.iv, what);
       if (iv2.length !== 16) throw cryptoError('OperationError', 'The iv must be 16 bytes');
       r = subtleNative.aes('CBC', encrypt, k, iv2, d, 0, new Uint8Array(0));
+    } else if (alg.name === 'RSA-OAEP') {
+      r = rsaOaep(alg, key, d, encrypt);
     } else if (alg.name === 'AES-CTR') {
       var ctr = bytesOf(alg.counter, what);
       if (ctr.length !== 16 || !(alg.length > 0 && alg.length <= 128)) throw cryptoError('OperationError', 'The counter must be 16 bytes and its length 1 to 128 bits');
@@ -2374,6 +2383,245 @@ function aesOp(algorithm, key, data, encrypt) {
 }
 Object.defineProperty(crypto, 'subtle', { value: new SubtleCrypto(cryptoKeyKey), enumerable: true, configurable: true });
 G.SubtleCrypto = SubtleCrypto; G.CryptoKey = CryptoKey;
+)JS"
+R"JS(
+// ---- public-key algorithms (Web Cryptography API 20-24): ECDSA and ECDH on P-256, P-384 and P-521, and
+// RSASSA-PKCS1-v1_5, RSA-PSS and RSA-OAEP, on Windows' primitives. A key is kept as its parts, big-endian
+// ({curve, x, y, d} or {n, e, d, p, q, dp, dq, qi}), which the formats below are made from and read into.
+var pkAlgs = {
+  ECDSA: { pub: ['verify'], priv: ['sign'] },
+  ECDH: { pub: [], priv: ['deriveKey', 'deriveBits'] },
+  'RSASSA-PKCS1-v1_5': { pub: ['verify'], priv: ['sign'] },
+  'RSA-PSS': { pub: ['verify'], priv: ['sign'] },
+  'RSA-OAEP': { pub: ['encrypt', 'wrapKey'], priv: ['decrypt', 'unwrapKey'] }
+};
+var curveSizes = { 'P-256': 32, 'P-384': 48, 'P-521': 66 };
+function dataError(message) { return cryptoError('DataError', message || 'The key data is not valid'); }
+function concatBytes(list) {
+  var n = 0, at = 0;
+  for (var b of list) n += b.length;
+  var out = new Uint8Array(n);
+  for (var b2 of list) { out.set(b2, at); at += b2.length; }
+  return out;
+}
+function stripZeros(b) { var i = 0; while (i < b.length - 1 && b[i] === 0) i++; return b.slice(i); }
+function padTo(b, n) { b = stripZeros(new Uint8Array(b)); if (b.length > n) throw dataError(); return concatBytes([new Uint8Array(n - b.length), b]); }
+function hexOf(b) { return Array.from(b, function (x) { return (x < 16 ? '0' : '') + x.toString(16); }).join(''); }
+function curveOf(alg) {
+  var c = String(alg.namedCurve);
+  if (!curveSizes[c]) throw cryptoError('NotSupportedError', 'Algorithm: namedCurve ' + c + ' is not supported');
+  return c;
+}
+// DER (X.690), as much as SubjectPublicKeyInfo (RFC 5280) and PKCS #8 (RFC 5208) keys of these algorithms need
+function derRead(b, at) {
+  if (at + 2 > b.length) throw dataError();
+  var tag = b[at], len = b[at + 1], pos = at + 2;
+  if (len & 0x80) {
+    var n = len & 0x7f;
+    if (n < 1 || n > 3) throw dataError();
+    for (len = 0; n--; ) len = len * 256 + b[pos++];
+  }
+  if (pos + len > b.length) throw dataError();
+  return { tag: tag, start: pos, end: pos + len, bytes: b.slice(pos, pos + len) };
+}
+function derKids(b, node, tag) {
+  if (tag !== undefined && node.tag !== tag) throw dataError();
+  var out = [];
+  for (var at = node.start; at < node.end; ) { var k = derRead(b, at); out.push(k); at = k.end; }
+  return out;
+}
+function der(tag, content) {
+  var body = Array.isArray(content) ? concatBytes(content) : content, n = body.length, head = [tag];
+  if (n < 128) head.push(n);
+  else { var lb = []; for (; n; n = Math.floor(n / 256)) lb.unshift(n & 255); head.push(0x80 | lb.length); head = head.concat(lb); }
+  return concatBytes([new Uint8Array(head), body]);
+}
+function derInt(b) { b = stripZeros(new Uint8Array(b)); if (!b.length) b = new Uint8Array(1); return der(0x02, b[0] & 0x80 ? concatBytes([new Uint8Array(1), b]) : b); }
+function fromHex(h) { return new Uint8Array(h.match(/../g).map(function (x) { return parseInt(x, 16); })); }
+var oidRsa = '2a864886f70d010101', oidEc = '2a8648ce3d0201', curveOids = { 'P-256': '2a8648ce3d030107', 'P-384': '2b81040022', 'P-521': '2b81040023' };
+function algId(parts) {
+  return parts.curve ? der(0x30, [der(0x06, fromHex(oidEc)), der(0x06, fromHex(curveOids[parts.curve]))]) : der(0x30, [der(0x06, fromHex(oidRsa)), new Uint8Array([5, 0])]);
+}
+function ecPoint(parts) { var n = curveSizes[parts.curve]; return concatBytes([new Uint8Array([4]), padTo(parts.x, n), padTo(parts.y, n)]); }
+function readAlgId(b, node, alg) {  // the algorithm a key says it is for, which must be the one asked for; its curve
+  var ids = derKids(b, node, 0x30), oid = hexOf(ids[0].bytes);
+  if (alg.name.slice(0, 3) === 'RSA') { if (oid !== oidRsa) throw dataError(); return null; }
+  var curve = curveOf(alg);
+  if (oid !== oidEc || !ids[1] || hexOf(ids[1].bytes) !== curveOids[curve]) throw dataError();
+  return curve;
+}
+function pointParts(curve, point) {
+  var n = curveSizes[curve];
+  if (point.length !== 1 + 2 * n || point[0] !== 4) throw dataError('Only uncompressed points are supported');
+  return { curve: curve, x: point.slice(1, 1 + n), y: point.slice(1 + n) };
+}
+var rsaNames = ['n', 'e', 'd', 'p', 'q', 'dp', 'dq', 'qi'];
+function rsaParts(parts) { return rsaNames.map(function (k) { return parts[k]; }).filter(function (v) { return v; }); }
+function modulusBits(n) { n = stripZeros(n); return (n.length - 1) * 8 + (32 - Math.clz32(n[0])); }
+function pkKey(alg, type, parts, extractable, usages) {
+  var k = new CryptoKey(cryptoKeyKey), a = { name: alg.name };
+  if (parts.curve) a.namedCurve = parts.curve;
+  else { a.modulusLength = modulusBits(parts.n); a.publicExponent = stripZeros(parts.e); a.hash = { name: alg.hash.name }; }
+  k._type = type; k._extractable = !!extractable; k._algorithm = a; k._usages = usages;
+  keyBytes.set(k, parts);
+  return k;
+}
+function pkUsages(alg, type, usages) {
+  var allowed = pkAlgs[alg.name][type === 'public' ? 'pub' : 'priv'];
+  usages = Array.from(usages || []).map(String);
+  for (var u of usages) if (allowed.indexOf(u) < 0) throw cryptoError('SyntaxError', 'Cannot create a key using the specified key usages.');
+  if (type === 'private' && !usages.length) throw cryptoError('SyntaxError', 'Usages cannot be empty when creating a key.');
+  return usages;
+}
+function pkGenerate(alg, extractable, usages) {
+  var spec = pkAlgs[alg.name], parts, r;
+  usages = Array.from(usages || []).map(String);
+  for (var u of usages) if (spec.pub.indexOf(u) < 0 && spec.priv.indexOf(u) < 0) throw cryptoError('SyntaxError', 'Cannot create a key using the specified key usages.');
+  if (alg.name.slice(0, 2) === 'EC') {
+    var curve = curveOf(alg);
+    if (!(r = subtleNative.ecGenerate(alg.name === 'ECDH', curve))) throw cryptoError('OperationError', 'The key could not be made');
+    parts = { curve: curve, x: new Uint8Array(r[0]), y: new Uint8Array(r[1]), d: new Uint8Array(r[2]) };
+  } else {
+    needHash(alg);
+    var bits = alg.modulusLength, e = stripZeros(bytesOf(alg.publicExponent, 'generateKey'));
+    if (!(bits >= 512 && bits <= 16384 && bits % 64 === 0)) throw cryptoError('OperationError', 'The modulus length must be a multiple of 64 from 512 to 16384 bits');
+    if (hexOf(e) !== '010001') throw cryptoError('OperationError', 'The public exponent must be 65537');
+    if (!(r = subtleNative.rsaGenerate(bits))) throw cryptoError('OperationError', 'The key could not be made');
+    parts = {};
+    rsaNames.forEach(function (k, i) { parts[k] = new Uint8Array(r[i]); });
+  }
+  var pub = usages.filter(function (u) { return spec.pub.indexOf(u) >= 0; }), priv = usages.filter(function (u) { return spec.priv.indexOf(u) >= 0; });
+  if (!priv.length) throw cryptoError('SyntaxError', 'Usages cannot be empty when creating a key.');
+  var pubParts = parts.curve ? { curve: parts.curve, x: parts.x, y: parts.y } : { n: parts.n, e: parts.e };
+  return { publicKey: pkKey(alg, 'public', pubParts, true, pub), privateKey: pkKey(alg, 'private', parts, extractable, priv) };
+}
+var jwkAlgs = { 'RSASSA-PKCS1-v1_5': 'RS', 'RSA-PSS': 'PS', 'RSA-OAEP': 'RSA-OAEP' };
+function jwkAlg(a) {
+  var bits = a.hash.name.slice(4);
+  if (a.name === 'RSA-OAEP') return bits === '1' ? 'RSA-OAEP' : 'RSA-OAEP-' + bits;
+  return jwkAlgs[a.name] + bits;
+}
+function pkImport(format, data, alg, extractable, usages) {
+  var parts, type, curve = alg.name.slice(0, 2) === 'EC' ? curveOf(alg) : null;
+  if (!curve) needHash(alg);
+  if (format === 'raw') {
+    if (!curve) throw cryptoError('NotSupportedError', 'The key format raw is for EC public keys');
+    parts = pointParts(curve, bytesOf(data, 'importKey')); type = 'public';
+  } else if (format === 'spki') {
+    var b = bytesOf(data, 'importKey'), top = derKids(b, derRead(b, 0), 0x30);
+    if (top.length !== 2 || top[1].tag !== 3) throw dataError();
+    readAlgId(b, top[0], alg);
+    var key = top[1].bytes.slice(1);
+    if (curve) parts = pointParts(curve, key);
+    else { var rk = derKids(key, derRead(key, 0), 0x30); parts = { n: stripZeros(rk[0].bytes), e: stripZeros(rk[1].bytes) }; }
+    type = 'public';
+  } else if (format === 'pkcs8') {
+    var p8 = bytesOf(data, 'importKey'), items = derKids(p8, derRead(p8, 0), 0x30);
+    if (items.length < 3 || items[2].tag !== 4) throw dataError();
+    readAlgId(p8, items[1], alg);
+    var inner = items[2].bytes, fields = derKids(inner, derRead(inner, 0), 0x30);
+    if (curve) {
+      var pubField = fields.filter(function (f) { return f.tag === 0xa1; })[0];
+      if (!pubField) throw cryptoError('DataError', 'An EC private key without its public key is not supported here');
+      var pubBits = derRead(pubField.bytes, 0);
+      parts = pointParts(curve, pubBits.bytes.slice(1));
+      parts.d = padTo(fields[1].bytes, curveSizes[curve]);
+    } else {
+      if (fields.length < 9) throw dataError();
+      parts = {};
+      rsaNames.forEach(function (k, i) { parts[k] = stripZeros(fields[i + 1].bytes); });
+    }
+    type = 'private';
+  } else if (format === 'jwk') {
+    if (!data || typeof data !== 'object') throw new TypeError("Failed to execute 'importKey' on 'SubtleCrypto': The provided value is not of type 'JsonWebKey'.");
+    if (data.kty !== (curve ? 'EC' : 'RSA')) throw dataError("The JWK's kty is not right for " + alg.name);
+    if (data.ext === false && extractable) throw dataError("The JWK's ext is false, and the key is to be extractable");
+    if (curve) {
+      if (data.crv !== curve) throw dataError("The JWK's crv is not the namedCurve");
+      parts = { curve: curve, x: padTo(fromB64url(data.x), curveSizes[curve]), y: padTo(fromB64url(data.y), curveSizes[curve]) };
+      if (data.d !== undefined) parts.d = padTo(fromB64url(data.d), curveSizes[curve]);
+      type = data.d !== undefined ? 'private' : 'public';
+    } else {
+      if (data.alg !== undefined && data.alg !== jwkAlg({ name: alg.name, hash: alg.hash })) throw dataError("The JWK's alg does not match");
+      parts = {};
+      for (var name of rsaNames) if (data[name] !== undefined) parts[name] = stripZeros(fromB64url(data[name]));
+      if (!parts.n || !parts.e) throw dataError();
+      type = parts.d ? 'private' : 'public';
+      if (type === 'private' && rsaNames.some(function (k) { return !parts[k]; })) throw cryptoError('DataError', 'An RSA private key without its CRT parts is not supported here');
+    }
+  } else throw cryptoError('NotSupportedError', 'The key format ' + format + ' is not supported');
+  return pkKey(alg, type, parts, extractable, pkUsages(alg, type, usages));
+}
+function pkExport(format, key) {
+  var parts = keyBytes.get(key), a = key._algorithm, priv = key._type === 'private';
+  if (format === 'raw') {
+    if (!parts.curve || priv) throw cryptoError('InvalidAccessError', 'Only EC public keys can be exported raw');
+    return ecPoint(parts).buffer;
+  }
+  if (format === 'spki') {
+    if (priv) throw cryptoError('InvalidAccessError', 'A private key has no SubjectPublicKeyInfo');
+    var key2 = parts.curve ? ecPoint(parts) : der(0x30, [derInt(parts.n), derInt(parts.e)]);
+    return der(0x30, [algId(parts), der(0x03, concatBytes([new Uint8Array(1), key2]))]).buffer;
+  }
+  if (format === 'pkcs8') {
+    if (!priv) throw cryptoError('InvalidAccessError', 'A public key has no PKCS #8 form');
+    var inner = parts.curve
+      ? der(0x30, [derInt([1]), der(0x04, padTo(parts.d, curveSizes[parts.curve])), der(0xa1, der(0x03, concatBytes([new Uint8Array(1), ecPoint(parts)])))])
+      : der(0x30, [derInt([0])].concat(rsaNames.map(function (k) { return derInt(parts[k]); })));
+    return der(0x30, [derInt([0]), algId(parts), der(0x04, inner)]).buffer;
+  }
+  if (format !== 'jwk') throw cryptoError('NotSupportedError', 'The key format ' + format + ' is not supported');
+  var jwk;
+  if (parts.curve) {
+    var n = curveSizes[parts.curve];
+    jwk = { kty: 'EC', crv: parts.curve, x: b64url(padTo(parts.x, n)), y: b64url(padTo(parts.y, n)) };
+    if (priv) jwk.d = b64url(padTo(parts.d, n));
+  } else {
+    jwk = { kty: 'RSA', alg: jwkAlg(a) };
+    for (var name of rsaNames) if (parts[name] && (priv || name === 'n' || name === 'e')) jwk[name] = b64url(stripZeros(parts[name]));
+  }
+  jwk.key_ops = key._usages.slice();
+  jwk.ext = true;
+  return jwk;
+}
+function pkCheck(key, alg, usage, type) {
+  var parts = checkKey(key, alg, usage);
+  if (key._type !== type) throw cryptoError('InvalidAccessError', 'The requested operation is not valid for the provided key');
+  return parts;
+}
+function pssSalt(alg) { return alg.name === 'RSA-PSS' ? alg.saltLength >>> 0 : 0; }
+function pkSign(alg, key, data) {
+  var parts = pkCheck(key, alg, 'sign', 'private'), r;
+  if (alg.name === 'ECDSA') r = subtleNative.ecSign(parts.curve, needHash(alg), [parts.x, parts.y, parts.d], data);
+  else r = subtleNative.rsaSign(alg.name === 'RSA-PSS' ? 'PSS' : 'PKCS1', key._algorithm.hash.name, pssSalt(alg), rsaParts(parts), data);
+  if (r === null) throw cryptoError('OperationError', 'The operation failed for an operation-specific reason');
+  return r;
+}
+function pkVerify(alg, key, signature, data) {
+  var parts = pkCheck(key, alg, 'verify', 'public');
+  if (alg.name === 'ECDSA') return subtleNative.ecVerify(parts.curve, needHash(alg), [parts.x, parts.y], data, signature);
+  return subtleNative.rsaVerify(alg.name === 'RSA-PSS' ? 'PSS' : 'PKCS1', key._algorithm.hash.name, pssSalt(alg), [parts.n, parts.e], data, signature);
+}
+function rsaOaep(alg, key, data, encrypt) {
+  var parts = pkCheck(key, alg, encrypt ? 'encrypt' : 'decrypt', encrypt ? 'public' : 'private');
+  var label = alg.label === undefined ? new Uint8Array(0) : bytesOf(alg.label, encrypt ? 'encrypt' : 'decrypt');
+  return subtleNative.rsaOaep(encrypt, key._algorithm.hash.name, label, encrypt ? [parts.n, parts.e] : rsaParts(parts), data);
+}
+function ecdhBits(alg, key, length) {
+  var mine = pkCheck(key, alg, 'deriveBits', 'private'), peer = alg.public;
+  if (!(peer instanceof CryptoKey) || peer._type !== 'public' || peer._algorithm.name !== 'ECDH') throw cryptoError('InvalidAccessError', 'The public key is not an ECDH public key');
+  if (peer._algorithm.namedCurve !== key._algorithm.namedCurve) throw cryptoError('InvalidAccessError', 'The keys are on different curves');
+  var theirs = keyBytes.get(peer), secret = subtleNative.ecdh(mine.curve, [mine.x, mine.y, mine.d], [theirs.x, theirs.y]);
+  if (secret === null) throw cryptoError('OperationError', 'The operation failed for an operation-specific reason');
+  if (length === null || length === undefined) return secret;
+  if (length > secret.byteLength * 8) throw cryptoError('OperationError', 'The length is longer than the secret');
+  var out = new Uint8Array(secret.slice(0, Math.ceil(length / 8)));
+  if (length % 8) out[out.length - 1] &= (0xff << (8 - length % 8)) & 0xff;
+  return out.buffer;
+}
+
+)JS"
+R"JS(
 // ---- CompressionStream and DecompressionStream (WHATWG Compression): transform streams of bytes in the deflate,
 // deflate-raw and gzip formats. What comes in is gathered and handed on at the end of the stream (__compression).
 var compressionNative = G.__compression;
