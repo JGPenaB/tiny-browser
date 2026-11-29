@@ -232,16 +232,28 @@ and the new pages pass in a reference browser too.
   their rules applied everywhere.
 - **::first-letter**, drop caps included.
 - `window.name` is the browsing context's name, kept across navigations.
+- **Sandboxed frames**: an iframe's `sandbox` applies to its documents and their frames. Without `allow-same-origin`
+  a document has an opaque origin of its own (`self.origin` "null", no cookies or storage); without `allow-scripts`
+  it is parsed and loaded with scripting off (no scripts, handlers or meta refresh, `<noscript>` shown); forms,
+  dialogs, new windows and navigating other windows need their keywords. Navigations between windows check what
+  the source may navigate, with the user's transient activation.
+- **Link targets**: `_self`, `_parent`, `_top`, `_blank`, a window by name, and `<base target>`.
+- **Ports from frames**: a `MessagePort` (or a buffer) sent from a same-origin frame to its top-level parent arrives.
+- **::first-line**: the first formatted line takes its styles and is laid out with them, also in a first child block.
+- **Public-key crypto.subtle**: ECDSA and ECDH (P-256, P-384, P-521), RSASSA-PKCS1-v1_5, RSA-PSS and RSA-OAEP, with
+  raw, SPKI, PKCS #8 and JWK keys.
+- **Multi-column layout**: `column-count`, `column-width`, `columns`, `column-gap`, `column-rule` and `column-fill`;
+  content is broken between lines and balanced.
 
 ## Known gaps
 
 What the audit found still missing or approximate, roughly by how often pages meet it.
 
-- **Frames.** `sandbox`, `allow` and lazy loading are not applied, and `<object>`/`<embed>` documents are not
-  loaded. A removed same-origin frame's document can no longer be reached from its old window (browsers keep it),
-  and a `MessagePort` sent from a same-origin frame to its top-level parent does not arrive.
-- **Pseudo-elements.** `::first-line`, `::selection` and `::file-selector-button` are not styled, and `::first-letter`
-  is not found inside a child element.
+- **Frames.** `allow` and lazy loading are not applied, and `<object>`/`<embed>` documents are not loaded. A removed
+  same-origin frame's document can no longer be reached from its old window (browsers keep it). `window.open` does
+  not exist yet, and `javascript:` URLs are not run.
+- **Pseudo-elements.** `::selection` and `::file-selector-button` are not styled, and `::first-letter` is not found
+  inside a child element.
 - **Pseudo-classes.** `:user-valid` and `:user-invalid` never match (no record of user interaction yet), and
   `:playing`, `:paused` and the other media states are unknown.
 - **DOM.** Ranges are not live (a change to the tree does not move them); `Selection` and `getSelection()` are
@@ -250,18 +262,18 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Editing.** `contenteditable` and `designMode` are reported but not editable.
 - **Forms.** Text selection APIs (`selectionStart`, `setRangeText`) are stubs; no file picker; date and color
   inputs are plain text fields; `:user-invalid` styling never shows.
-- **APIs not there yet.** Public-key algorithms in `crypto.subtle` (ECDSA, RSA, Ed25519), CSS animations as
+- **APIs not there yet.** Ed25519, X25519 and AES-KW in `crypto.subtle` (not in Windows' CNG), CSS animations as
   `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
   `createImageBitmap`, `FontFace`, `CSS.registerProperty` and `@property`, `visualViewport`, XPath
   `document.evaluate`, `ElementInternals`, the Reporting API, `URLPattern`.
-- **CSS not there yet.** Multi-column layout, container query units (`cqw`...), `@scope`, subgrid, `filter: blur()` and `drop-shadow()`,
+- **CSS not there yet.** `column-span`, container query units (`cqw`...), `@scope`, subgrid, `filter: blur()` and `drop-shadow()`,
   `backdrop-filter`, horizontal scrolling of boxes, writing modes other than horizontal left to right.
 - **Rendering.** SVG `<image>` and SVG text, `clip-path: url()`.
 
 ## Milestone 5 - performance, security, graphics
 
 GPU layer compositor, off-thread layout, HTTP cache, process isolation,
-CSP and sandboxed frames, WebM (VP9, Opus) playback, WebGL 2, 3D page view (page layers as a movable
+CSP, WebM (VP9, Opus) playback, WebGL 2, 3D page view (page layers as a movable
 parallax), save as PDF.
 
 ## Later: engine speed and extras

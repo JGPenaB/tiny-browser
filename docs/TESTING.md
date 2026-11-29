@@ -16,15 +16,16 @@ Opened as `file:` URLs: `dom.html`, `components.html`, `layout.html`, `svg.html`
 `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`,
 `streams.html`, `logical.html`, `video.html`, `fullscreen.html`, `handlers.html`, `parser.html`, `cssom.html`,
 `forms.html` (constraint validation, input values as numbers and dates, select, tables, progress and meter),
-`rendered-text.html` (innerText, Range, compareDocumentPosition), `webanimations.html`, `containers.html`, `pointer.html`
-and `details.html`.
+`rendered-text.html` (innerText, Range, compareDocumentPosition), `webanimations.html`, `containers.html`,
+`firstline.html` (`::first-line`), `multicol.html` (multi-column layout), `pointer.html` and `details.html`.
 
 Served by the test server (`python tests/server.py`, then `http://localhost:8765/pages/...`): `net.html`,
 `modules.html`, `late.html`, `history.html`, `svgimg.html`, `masks.html`, `navigation.html` (the Navigation API),
 `indexeddb.html`, `workers.html`, `toplayer.html` (dialogs, popovers, `::backdrop`), `pseudo.html` (`:valid`,
 `:invalid`, `:in-range`, `:indeterminate`, `:dir()`, `:scope`, `::marker`), `frames.html` (nested browsing contexts and
 messages between windows), `frames-same.html` (same-origin frames reached as themselves), `frames-input.html` (input into a frame), `ports.html` (ports sent to workers and frames),
-`webcrypto.html` (crypto.subtle with the standard test vectors) and `compression.html`.
+`sandbox.html` (sandboxed frames, link targets), `webcrypto.html` (crypto.subtle with the standard test vectors, and
+public keys, signatures and ciphertexts a reference browser made) and `compression.html`.
 
 Some want scripted input with `--do`:
 
@@ -41,7 +42,9 @@ Some want scripted input with `--do`:
 | `frames.html`, `ports.html` | `wait:3000` |
 | `frames-same.html` | `wait:2000` |
 | `webanimations.html` | `wait:1000` |
-| `webcrypto.html`, `compression.html` | `wait:500` |
+| `webcrypto.html` | `wait:1500` |
+| `compression.html` | `wait:500` |
+| `sandbox.html` | `wait:2500` |
 | `frames-input.html` | `wait:1500;click:150,234;type:abc;click:140,274;wheel:200,350,-120;wait:500` |
 | `video.html` | `wait:14000` |
 

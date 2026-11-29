@@ -6,8 +6,8 @@ JavaScript engine. The only dependencies are Windows system APIs:
 | Concern | Implementation |
 |---|---|
 | HTML | The HTML Standard's parser: tokenizer state machine, tree construction with every insertion mode, the adoption agency, foster parenting, foreign content, the fragment algorithm for `innerHTML`, the full named character reference table (`src/html_parser.cpp`); tree helpers in `src/html.cpp` |
-| CSS | Own parser, Selectors 4 with the pseudo-elements `::before`, `::after`, `::marker`, `::placeholder` and `::backdrop`, specificity, cascade layers, inheritance, media queries, custom properties, CSSOM (`src/css.cpp`) |
-| Layout | Own block / inline / table / flexbox layout, inline-block, absolute / relative / fixed positioning, overflow clipping, boxes that scroll, CSS transforms (`src/layout_engine.cpp`) |
+| CSS | Own parser, Selectors 4 with the pseudo-elements `::before`, `::after`, `::marker`, `::placeholder`, `::backdrop`, `::first-letter` and `::first-line`, specificity, cascade layers, inheritance, media queries, custom properties, CSSOM (`src/css.cpp`) |
+| Layout | Own block / inline / table / flexbox / grid / multi-column layout, inline-block, absolute / relative / fixed positioning, overflow clipping, boxes that scroll, CSS transforms (`src/layout_engine.cpp`) |
 | SVG | Inline SVG: paths, basic shapes, groups, `use` and symbols, transforms, fill and stroke, viewBox fitting, drawn as Direct2D geometry; shapes have client rects where they are drawn and `getBBox()` (`src/svg.cpp`, `tests/pages/svg.html`) |
 | Rendering | Display list painted on the GPU with Direct2D 1.1 on a Direct3D 11 flip-model swap chain (`src/gpu.cpp`, `src/render.cpp`) |
 | Canvas | The 2D context with Direct2D on its own Direct3D 11 device (`src/canvas2d.cpp`); WebGL 1 on the GPU's OpenGL driver (opengl32 ships with Windows), GLSL ES shaders given to it as desktop GLSL (`src/webgl.cpp`) |
@@ -16,7 +16,7 @@ JavaScript engine. The only dependencies are Windows system APIs:
 | Networking | WinHTTP transport (HTTPS via SChannel, HTTP/2, gzip/deflate/brotli); our own redirect handling, GET/POST, Referer/Origin policy; plus `file:` and `data:` (`src/http.cpp`) |
 | Cookies | Own cookie jar: third-party cookies blocked, SameSite enforced, persistent cookies DPAPI-encrypted on disk (`src/http.cpp`) |
 | Forms | Text fields, passwords, checkboxes, radios, dropdowns, textareas, buttons, with their state on the element; constraint validation; GET, POST and dialog submission; `<meta refresh>` (`src/html.cpp`, `src/shell.cpp`) |
-| Frames | Each iframe a nested page with its own scripts, laid out and painted in its box, with messages, ports and input between windows (`src/shell.cpp`, `src/script.cpp`) |
+| Frames | Each iframe a nested page with its own scripts, laid out and painted in its box, with messages, ports and input between windows, and sandboxing (`src/shell.cpp`, `src/script.cpp`) |
 | Top layer | Modal dialogs and popovers over the page with their `::backdrop`, Esc and light dismiss (`src/layout_engine.cpp`, `src/script_prelude.h`) |
 | Images | Windows Imaging Component: PNG, JPEG, GIF, BMP, ICO, WebP (`src/http.cpp`); SVG files are parsed, styled with their own style sheets and drawn by the SVG painter at their natural size (`src/shell.cpp`, `tests/pages/svgimg.html`) |
 | Passwords | Save prompt after sign-in, autofill on return; DPAPI-encrypted vault that is only decrypted while in use (`src/storage.cpp`, `src/shell.cpp`) |
