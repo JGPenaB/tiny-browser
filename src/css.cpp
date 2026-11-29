@@ -1217,6 +1217,7 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
     bool any = false;
     while (i < s.size()) {
         char ch = s[i];
+        if (c.pseudoElement && (ch == '#' || ch == '.' || ch == '[' || ch == '*' || ch == '|')) return false;
         if (ch == '*') {
             ++i;
             any = true;
@@ -1235,6 +1236,7 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
         if (ch == '#') {
             ++i;
             c.id = read_ident(s, i);
+            if (c.id.empty()) return false;
             spec += 1 << 20;
             any = true;
             continue;
@@ -1242,35 +1244,51 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
         if (ch == '.') {
             ++i;
             c.classes.push_back(read_ident(s, i));
+            if (c.classes.back().empty()) return false;
             spec += 1 << 10;
             any = true;
             continue;
         }
         if (ch == '[') {
-            size_t e = s.find(']', i);
-            if (e == npos) return false;
-            std::string_view body = trim(s.substr(i + 1, e - i - 1));
-            i = e + 1;
             AttrSel a;
-            size_t k = 0;
-            while (k < body.size() && !in(std::string_view(&body[k], 1), {"=", "~", "|", "^", "$", "*"}) && !isws(body[k])) ++k;
-            a.name = lower(body.substr(0, k));
-            while (k < body.size() && isws(body[k])) ++k;
-            if (k < body.size()) {
-                char op = body[k];
+            ++i;
+            while (i < s.size() && isws(s[i])) ++i;
+            a.name = lower(read_ident(s, i));
+            if (a.name.empty()) return false;
+            while (i < s.size() && isws(s[i])) ++i;
+            if (i < s.size() && s[i] != ']') {
+                char op = s[i];
                 if (op == '=') {
                     a.op = '=';
-                    ++k;
-                } else if (k + 1 < body.size() && body[k + 1] == '=') {
+                    ++i;
+                } else if ((op == '~' || op == '|' || op == '^' || op == '$' || op == '*') && i + 1 < s.size() && s[i + 1] == '=') {
                     a.op = op;
-                    k += 2;
+                    i += 2;
                 } else
                     return false;
-                std::string_view v = trim(body.substr(k));
-                if (v.size() >= 2 && (v.back() == 'i' || v.back() == 's') && isws(v[v.size() - 2])) v = trim(v.substr(0, v.size() - 1));
-                if (!v.empty() && (v[0] == '"' || v[0] == '\'')) v = v.substr(1, v.size() >= 2 ? v.size() - 2 : 0);
-                a.val = std::string(v);
+                while (i < s.size() && isws(s[i])) ++i;
+                if (i < s.size() && (s[i] == '"' || s[i] == '\'')) {
+                    char quote = s[i++];
+                    while (i < s.size() && s[i] != quote) {
+                        if (s[i] == '\n' || s[i] == '\r' || s[i] == '\f') return false;
+                        if (s[i] == '\\') {
+                            ++i;
+                            if (i < s.size() && s[i] == '\r') { ++i; if (i < s.size() && s[i] == '\n') ++i; }
+                            else if (i < s.size() && (s[i] == '\n' || s[i] == '\f')) ++i;
+                            else consume_escape(s, i, a.val);
+                        } else a.val += s[i++];
+                    }
+                    if (i == s.size()) return false;
+                    ++i;
+                } else {
+                    a.val = read_ident(s, i);
+                    if (a.val.empty()) return false;
+                }
+                while (i < s.size() && isws(s[i])) ++i;
+                if (i < s.size() && (lc(s[i]) == 'i' || lc(s[i]) == 's')) a.caseFlag = lc(s[i++]);
+                while (i < s.size() && isws(s[i])) ++i;
             }
+            if (i == s.size() || s[i++] != ']') return false;
             c.attrs.push_back(std::move(a));
             spec += 1 << 10;
             any = true;
@@ -1285,18 +1303,29 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
             }
             std::string name = lower(read_ident(s, i));
             std::string arg;
-            if (i < s.size() && s[i] == '(') {
+            bool functional = i < s.size() && s[i] == '(';
+            if (functional) {
                 int depth = 0;
+                char quote = 0;
                 size_t st = i + 1;
                 for (; i < s.size(); ++i) {
-                    if (s[i] == '(') ++depth;
-                    if (s[i] == ')' && --depth == 0) break;
+                    char ch = s[i];
+                    if (ch == '\\') { ++i; continue; }
+                    if (quote) { if (ch == quote) quote = 0; continue; }
+                    if (ch == '"' || ch == '\'') quote = ch;
+                    else if (ch == '(') ++depth;
+                    else if (ch == ')' && --depth == 0) break;
                 }
+                if (i >= s.size()) return false;
                 arg = std::string(s.substr(st, i - st));
-                if (i < s.size()) ++i;
+                ++i;
             }
+            bool takesArgument = in(name, {"slotted", "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type",
+                                          "not", "is", "where", "matches", "-webkit-any", "has", "lang", "dir"});
+            if (name != "host" && functional != takesArgument) return false;
             any = true;
             if (name == "host" || name == "slotted") {  // CSS Scoping 3.2 and 3.3: the host from inside, and what its slots hold
+                if (elem != (name == "slotted") || (functional && trim(arg).empty())) return false;
                 Pseudo hp;
                 hp.k = name == "host" ? Pseudo::Host : Pseudo::Slotted;
                 std::string_view a = trim(arg);
@@ -1304,7 +1333,7 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                     auto inner = std::make_shared<Compound>();
                     size_t k = 0;
                     uint32_t sp2 = 0;
-                    if (!parse_compound(a, k, *inner, sp2) || k != a.size()) c.never = true;
+                    if (!parse_compound(a, k, *inner, sp2) || k != a.size()) return false;
                     hp.inner = inner;
                 } else if (hp.k == Pseudo::Slotted)
                     c.never = true;
@@ -1332,10 +1361,11 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 spec += 1;
                 continue;
             }
-            if (elem || in(name, {"selection", "file-selector-button"})) {
+            if (elem && (in(name, {"selection", "file-selector-button"}) || istarts(name, "-webkit-"))) {
                 c.never = true;
                 continue;
             }
+            if (elem) return false;
             if (c.pseudoElement) c.never = true;  // a pseudo-class after a pseudo-element is not supported
             spec += 1 << 10;
             Pseudo p;
@@ -1372,10 +1402,8 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                         a = trim(a.substr(1));
                     }
                     Selector one;
-                    bool unknown = false;  // a compound with a part that is not understood never matches
                     bool parsed = parse_selector(a, one);
-                    for (auto& part : one.parts) unknown = unknown || part.never;
-                    if (!parsed || unknown || one.parts.back().pseudoElement) {
+                    if (!parsed || one.parts.back().pseudoElement) {
                         bad = true;
                         continue;
                     }
@@ -1392,7 +1420,8 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 }
                 // :not() and :has() take only arguments that parse (their lists are not forgiving); :is() and :where()
                 // drop the ones that do not, and match nothing when none is left
-                if (list->empty() || (bad && (name == "not" || name == "has"))) {
+                if (bad && (name == "not" || name == "has")) return false;
+                if (list->empty()) {
                     c.never = true;
                     continue;
                 }
@@ -1815,6 +1844,12 @@ struct ContainerScope {
     ~ContainerScope() { t_container = saved; }
 };
 void parse_style_rule(std::string_view selText, std::string_view body, int media, Sheet& sh, int depth, const std::string& layer) {
+    std::vector<Selector> selectors;
+    for (auto part : split_top(selText, ',')) {
+        Selector x;
+        if (!parse_selector(trim(part), x)) return;  // an ordinary selector list is not forgiving
+        selectors.push_back(std::move(x));
+    }
     std::string decls;
     std::vector<std::pair<std::string_view, std::string_view>> nested;
     size_t i = 0, start = 0;
@@ -1847,10 +1882,7 @@ void parse_style_rule(std::string_view selText, std::string_view body, int media
     if (start < body.size()) decls.append(body.substr(start));
     auto d = std::make_shared<std::vector<Decl>>(parse_decls(decls));
     if (!d->empty())
-        for (auto part : split_top(selText, ',')) {
-            Selector x;
-            if (parse_selector(trim(part), x)) sh.rules.push_back({std::move(x), d, media, sheet_layer(sh, layer), t_container});
-        }
+        for (auto& x : selectors) sh.rules.push_back({std::move(x), d, media, sheet_layer(sh, layer), t_container});
     if (depth >= 8) return;
     for (auto& [prelude, inner] : nested) {
         if (prelude.empty()) continue;
@@ -2505,10 +2537,17 @@ bool match_compound(const Compound& c, const Node* e) {
         const std::string* v = e->attr(a.name);
         if (!v) return false;
         std::string_view sv = *v, val = a.val;
+        std::string foldedValue, foldedPattern;
+        if (a.caseFlag == 'i' || (!a.caseFlag && e->ns == 0 && a.name == "type")) {
+            foldedValue = lower(sv);
+            foldedPattern = lower(val);
+            sv = foldedValue;
+            val = foldedPattern;
+        }
         switch (a.op) {
             case 0: break;
             case '=':
-                if (a.name == "type" ? !ieq(sv, val) : sv != val) return false;
+                if (sv != val) return false;
                 break;
             case '~': {
                 bool f = false;

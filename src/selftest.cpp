@@ -200,6 +200,20 @@ int run_selftest(const std::wstring& outPath) {
         double in1 = 0, in2 = 0;
         int f1 = image_frame_at(im, 250, &in1), f2 = image_frame_at(im, 650, &in2);
         t.check(f1 == 1 && in1 == 150 && f2 == 0 && in2 == 150, "animated GIF: the frame shown over time, looping");
+        size_t descriptor = bytes.find(std::string("\x2c\x14\x00\x0a\x00", 5));
+        t.check(descriptor != std::string::npos, "animated GIF: malformed-frame fixture found");
+        if (descriptor != std::string::npos) {
+            for (int field : {1, 3, 5, 7}) {  // left, top, width, height of the second frame
+                std::string malformed = bytes;
+                malformed[descriptor - 5] = '\x09';  // disposal 2: restore the frame rectangle to background
+                malformed[descriptor + field] = '\xff';
+                malformed[descriptor + field + 1] = '\xff';
+                ImageRes bounded;
+                bool decoded = decode_image(malformed, bounded);
+                t.check(decoded && bounded.w == 60 && bounded.h == 40 && bounded.frames.empty() && bounded.px.size() == 60 * 40 * 4,
+                        "animated GIF: invalid frame field " + std::to_string(field) + " falls back to the first frame");
+            }
+        }
     }
 
     t.log += "\n" + std::to_string(t.pass) + " passed, " + std::to_string(t.fail) + " failed\n";

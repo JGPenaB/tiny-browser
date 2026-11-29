@@ -1066,7 +1066,8 @@ bool decode_gif_frames(IWICImagingFactory* f, IWICBitmapDecoder* dec, ImageRes& 
         frame->GetMetadataQueryReader(&q);
         UINT x0 = metadataNumber(q.Get(), L"/imgdesc/Left", 0), y0 = metadataNumber(q.Get(), L"/imgdesc/Top", 0), fw = 0, fh = 0;
         UINT delay = metadataNumber(q.Get(), L"/grctlext/Delay", 0) * 10, disposal = metadataNumber(q.Get(), L"/grctlext/Disposal", 0);
-        frame->GetSize(&fw, &fh);
+        if (FAILED(frame->GetSize(&fw, &fh)) || fw == 0 || fh == 0 || x0 >= W || y0 >= H || fw > W - x0 || fh > H - y0)
+            break;  // reject malformed rectangles before allocating or clearing pixels outside the logical screen
         std::vector<uint8_t> px((size_t)fw * fh * 4);
         if (FAILED(f->CreateFormatConverter(&cv)) ||
             FAILED(cv->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) ||

@@ -354,6 +354,7 @@ struct Style {
 struct AttrSel {
     std::string name, val;
     char op = 0;  // 0 exists, '=', '~', '|', '^', '$', '*'
+    char caseFlag = 0;  // 'i' ignores ASCII case, 's' forces sensitivity
 };
 struct Compound;
 struct Selector;

@@ -1,0 +1,40 @@
+<!doctype html><meta charset="utf-8"><title>Selector parsing regressions</title>
+<style>
+  #list { color: blue }
+  #list, :unknown-pseudo { color: red }
+  #unknown { color: blue }
+  #unknown, ::unknown-pseudo { color: red }
+  #generated::before() { content: 'invalid' }
+  #webkit, ::-webkit-unknown { color: blue }
+</style>
+<div id="list">list</div><div id="unknown">unknown</div>
+<span id="generated">x</span><span id="plain">x</span>
+<div id="webkit">webkit</div><input id="typed" type="TEXT">
+<div id="target" data-value="AbC DeF" data-close="]" data-paren=")"></div>
+<script>
+let pass = 0, fail = 0;
+function check(name, ok) { ok ? pass++ : fail++; console.log((ok ? 'PASS ' : 'FAIL ') + name); }
+const target = document.getElementById('target');
+for (const selector of [':not(.x, :unknown-pseudo)', '::before()', ':hover()', ':is(.x', ':not()', '::before.x',
+                         '::-webkit-unknown()', ':has(.x, :unknown-pseudo)', '[data-value=]', '[data-value="x" q]', '#', '.']) {
+  let error = '';
+  try { target.matches(selector); } catch (e) { error = e.name; }
+  check('invalid selector throws: ' + selector, error === 'SyntaxError');
+}
+for (const selector of ['[data-value="abc def" i]', '[data-value^="ab" I]', '[data-value$="EF" i]',
+                         '[data-value*="c d" i]', '[data-value~="def" i]', ':is([data-paren=")"])', '[data-close="]"]']) {
+  try { check('selector matches: ' + selector, target.matches(selector)); }
+  catch (e) { check('selector matches: ' + selector, false); }
+}
+check('unflagged data attributes stay case-sensitive', !target.matches('[data-value="abc def"]'));
+check('explicit sensitive flag', !target.matches('[data-value="abc def" s]'));
+check('HTML type attributes ignore case by default', document.getElementById('typed').matches('[type="text"]'));
+check('s flag overrides the HTML default', !document.getElementById('typed').matches('[type="text" s]'));
+check('nested empty forgiving list is valid', target.matches(':not(:is())'));
+check('forgiving is() keeps a valid branch', target.matches(':is(#target, :unknown-pseudo)'));
+check('unknown webkit pseudo-element preserves its rule', getComputedStyle(document.getElementById('webkit')).color === 'rgb(0, 0, 255)');
+check('unknown pseudo-class invalidates the whole rule', getComputedStyle(document.getElementById('list')).color === 'rgb(0, 0, 255)');
+check('unknown pseudo-element invalidates the whole rule', getComputedStyle(document.getElementById('unknown')).color === 'rgb(0, 0, 255)');
+check('functional before() does not generate content', document.getElementById('generated').getBoundingClientRect().width === document.getElementById('plain').getBoundingClientRect().width);
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script>
