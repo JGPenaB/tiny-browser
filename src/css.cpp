@@ -1324,13 +1324,14 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 spec += 1;
                 continue;
             }
-            if ((name == "placeholder" || name == "marker") && elem && arg.empty()) {  // CSS Pseudo 4, 4.2 and 4.3
+            if ((name == "placeholder" || name == "marker" || name == "first-letter") && arg.empty() && (elem || name == "first-letter")) {
+                // CSS Pseudo 4, 4.2, 4.3 and 2.2 (::first-letter also with CSS 2's one colon)
                 if (c.pseudoElement) c.never = true;
-                c.pseudoElement = name == "placeholder" ? 4 : 5;
+                c.pseudoElement = name == "placeholder" ? 4 : name == "marker" ? 5 : 6;
                 spec += 1;
                 continue;
             }
-            if (elem || in(name, {"first-line", "first-letter", "selection", "file-selector-button"})) {
+            if (elem || in(name, {"first-line", "selection", "file-selector-button"})) {
                 c.never = true;
                 continue;
             }
@@ -5070,7 +5071,7 @@ void StyleEngine::renumber(Node* e) {
     if (e->before && e->before->style) applyCounters(*e->before->style, false, depth_ + 1);
     ++depth_;
     for (Node* k : FlatKids(e))
-        if (k->type == Node::T::Element && k->style && k != e->before.get() && k != e->after.get() && k != e->marker.get()) renumber(k);
+        if (k->type == Node::T::Element && k->style && k != e->before.get() && k != e->after.get() && k != e->marker.get() && k != e->firstLetter.get()) renumber(k);
     if (e->after && e->after->style) applyCounters(*e->after->style, false, depth_);
     --depth_;
     while (!counters_.empty() && counters_.back().depth > depth_) counters_.pop_back();
@@ -5094,7 +5095,8 @@ void StyleEngine::computeTree(Node* e, const Style& parent) {
         for (auto& k : e->kids) k->style.reset();
     ++depth_;
     for (Node* k : FlatKids(e))
-        if (k->type == Node::T::Element && k != e->before.get() && k != e->after.get() && k != e->marker.get()) computeTree(k, *e->style);
+        if (k->type == Node::T::Element && k != e->before.get() && k != e->after.get() && k != e->marker.get() && k != e->firstLetter.get())
+            computeTree(k, *e->style);
     if (e->after) {  // ::after comes after the children in tree order, so its counters are known only now
         applyCounters(*e->after->style, false, depth_);
         std::string text;
@@ -5353,11 +5355,14 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     e->after.reset();
     e->backdrop.reset();
     e->placeholder.reset();
+    e->firstLetter.reset();
+    e->firstLetterRest.reset();
+    e->firstLetterOf = nullptr;
     bool rendered = e->style->display != Display::None && noneDepth_ == 0;
     bool topLayer = (e->overlay & TL_InTopLayer) && e->style->display != Display::None;  // it has a ::backdrop
     bool listItem = rendered && e->style->display == Display::ListItem && !replaced_like(e);
     bool placeholder = rendered && e->ns == 0 && (e->name == "input" || e->name == "textarea") && e->attr("placeholder");
-    Cascade P[6];
+    Cascade P[7];
     if (!rendered && !topLayer) return;
     cand_.clear();
     if (++stamp_ == 0) {
@@ -5396,6 +5401,49 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         if (generated && !P[kind].empty()) computePseudo(e, kind, P[kind]);
     if (topLayer && !P[3].empty()) computePseudo(e, 3, P[3]);
     if (placeholder) computePseudo(e, 4, P[4]);
+    if (generated && !P[6].empty() && !e->before) {
+        // ::first-letter of a block container whose first content is its own text: the punctuation before the first
+        // letter, and the letter (CSS Pseudo 4, 2.2.1)
+        Display d = e->style->display;
+        bool container = d == Display::Block || d == Display::ListItem || d == Display::InlineBlock || d == Display::Cell ||
+                         d == Display::Flex || d == Display::Grid;
+        const Node* text = nullptr;
+        for (auto& k : e->kids) {
+            if (k->type == Node::T::Text) {
+                if (k->text.find_first_not_of(" \t\n\r\f") == std::string::npos) continue;
+                text = k.get();
+            }
+            break;  // (an element first: its own first letter, which is not looked for here)
+        }
+        if (container && text && d != Display::Flex && d != Display::Grid) {
+            const std::string& s = text->text;
+            size_t i = s.find_first_not_of(" \t\n\r\f"), j = i;
+            auto cp = [&](size_t at) {  // the length of the UTF-8 sequence at `at`
+                unsigned char c = (unsigned char)s[at];
+                return c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+            };
+            while (j < s.size() && strchr("\"'([{<\xab-", s[j]) && s[j]) ++j;  // opening punctuation goes with the letter
+            if (j < s.size()) {
+                j = std::min(s.size(), j + cp(j));
+                while (j < s.size() && strchr(".,;:!?)]}>\"'", s[j]) && s[j]) ++j;  // and what closes it
+                computePseudo(e, 6, P[6]);
+                if (e->firstLetter) {
+                    auto letter = std::make_unique<Node>();
+                    letter->type = Node::T::Text;
+                    letter->text = s.substr(i, j - i);
+                    letter->parent = e->firstLetter.get();
+                    e->firstLetter->kids.push_back(std::move(letter));
+                    if (j < s.size()) {
+                        e->firstLetterRest = std::make_unique<Node>();
+                        e->firstLetterRest->type = Node::T::Text;
+                        e->firstLetterRest->text = s.substr(j);
+                        e->firstLetterRest->parent = e;
+                    }
+                    e->firstLetterOf = text;
+                }
+            }
+        }
+    }
 }
 
 // A list item's ::marker (CSS Lists 3, 3): the counter in its list style, or what its content says; the properties
@@ -5538,14 +5586,15 @@ void StyleEngine::computePseudo(Node* e, uint8_t kind, Cascade& L) {
         else if (s->display == Display::InlineFlex) s->display = Display::Flex;
         else if (s->display == Display::InlineGrid) s->display = Display::Grid;
     }
-    if (kind == 3 || kind == 4) {  // ::backdrop and ::placeholder: boxes of their own, which content does not apply to
+    if (kind == 3 || kind == 4 || kind == 6) {  // ::backdrop, ::placeholder, ::first-letter: content does not apply
         if (s->display == Display::None) return;
+        if (kind == 6) s->display = s->floatSide ? Display::Block : Display::Inline;  // inline, or a float's block
         auto box = std::make_unique<Node>();
         box->type = Node::T::Element;
-        box->name = kind == 3 ? "::backdrop" : "::placeholder";
+        box->name = kind == 3 ? "::backdrop" : kind == 4 ? "::placeholder" : "::first-letter";
         box->parent = e;
         box->style = std::move(s);
-        (kind == 3 ? e->backdrop : e->placeholder) = std::move(box);
+        (kind == 3 ? e->backdrop : kind == 4 ? e->placeholder : e->firstLetter) = std::move(box);
         return;
     }
     std::string content = lower(trim(s->content));

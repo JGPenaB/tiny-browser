@@ -109,7 +109,7 @@ static void flatten_into(const Node* from, std::vector<Node*>& out, int depth) {
 void flattened_slottables(const Node* slot, std::vector<Node*>& out) { flattened_slottables(slot, out, 0); }
 
 FlatKids::FlatKids(const Node* n) {
-    bool generated = n->before || n->after || n->marker;
+    bool generated = n->before || n->after || n->marker || n->firstLetter;
     if (g_shadowRoots == 0 && !generated) {
         plain_ = &n->kids;
         return;
@@ -126,7 +126,14 @@ FlatKids::FlatKids(const Node* n) {
     if (n->before) mixed_.push_back(n->before.get());
     if (hasSlot && (n->shadow || shadow_root_of(from->kids[0].get()))) flatten_into(from, mixed_, 0);
     else
-        for (auto& k : from->kids) mixed_.push_back(k.get());
+        for (auto& k : from->kids) {
+            if (k.get() == n->firstLetterOf && n->firstLetter) {  // the text split at its first letter
+                mixed_.push_back(n->firstLetter.get());
+                if (n->firstLetterRest) mixed_.push_back(n->firstLetterRest.get());
+                continue;
+            }
+            mixed_.push_back(k.get());
+        }
     if (n->after) mixed_.push_back(n->after.get());
     if (mixed_.empty()) plain_ = nullptr;
 }

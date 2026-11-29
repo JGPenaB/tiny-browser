@@ -4,12 +4,14 @@
 body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
 input:invalid{outline-color:rgb(255,0,0)} input:valid{outline-color:rgb(0,128,0)}
 #marked li::marker{color:rgb(255,0,0)}
+#big::first-letter{font-size:60px} #drop::first-letter{float:left;font-size:60px;line-height:1}
 </style></head>
 <body><h1>Pseudo-classes and pseudo-elements</h1>
 <form id="f"><input id="req" required><input id="num" type="number" min="1" max="5" value="9"><input id="cb" type="checkbox">
 <input type="radio" name="g" id="r1"><input type="radio" name="g" id="r2"><fieldset id="fs"><input id="inner" type="email" value="nope"></fieldset></form>
 <div id="ltr"><p id="rtl" dir="rtl"><span id="inrtl">x</span></p><p dir="auto" id="auto">שלום</p></div>
 <ul id="marked"><li>one</li></ul>
+<p id="big" style="margin:0">Big first letter</p><p id="small" style="margin:0">Small first letter</p><p id="drop" style="margin:0;width:200px">A drop cap floats left of the lines</p>
 <details id="det" open><summary>s</summary>d</details>
 <div id="results"></div>
 <script>
@@ -49,6 +51,7 @@ t(':scope is the element queried from, or the root', function () {
 }, '2,true,true,true');
 t(':open', function () { return [$('det').matches(':open'), document.createElement('details').matches(':open')].join(); }, 'true,false');
 t('::marker rules apply to the marker, not the item', function () { return getComputedStyle($('marked').firstChild).color; }, 'rgb(0, 0, 0)');
+t('::first-letter styles the first letter, a float too', function () { var b = document.getElementById('big').getBoundingClientRect().height, s = document.getElementById('small').getBoundingClientRect().height; return [b > s * 2, document.getElementById('drop').getBoundingClientRect().height < 80].join(); }, 'true,true');
 t('unsupported pseudo-classes make a selector invalid', function () { try { document.querySelector(':no-such-state'); return 'parsed'; } catch (e) { return e.name; } }, 'SyntaxError');
 console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
 </script></body></html>

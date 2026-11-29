@@ -53,6 +53,10 @@ struct Node {
     // A list item's outside ::marker (CSS Lists 3, 3.1): its style and text, which layout draws beside the first line
     // (an inside one is `marker`, among its children)
     std::unique_ptr<Node> outsideMarker;
+    // ::first-letter (CSS Pseudo 4, 2.2): the box of the first letter of its first child text, and the rest of that
+    // text, which stand for the text node firstLetterOf in the flat tree
+    std::unique_ptr<Node> firstLetter, firstLetterRest;
+    const Node* firstLetterOf = nullptr;
     uint32_t elemIndex = 0, elemCount = 1;
     // Border box from the last layout (document coordinates), used by devtools.
     float bx = 0, by = 0, bw = 0, bh = 0;
