@@ -5906,7 +5906,20 @@ function proxyFor(id) {
   if (!id) return null;
   if (id === framesNative.self()) return G;
   var p = proxies.get(id);
-  if (!p) { p = new RemoteWindow(proxyKey, id); proxies.set(id, p); }
+  if (!p) {  // its child windows by index and by name, as on any WindowProxy (HTML 7.2.3.3)
+    var target = new RemoteWindow(proxyKey, id);
+    p = new Proxy(target, {
+      get: function (t, key) {
+        if (typeof key === 'string' && !(key in t)) {
+          var index = /^(0|[1-9][0-9]*)$/.test(key) ? +key : key, child = framesNative.childOf(id, index);
+          if (child) return proxyFor(child);
+        }
+        return Reflect.get(t, key, t);
+      }
+    });
+    remoteIds.set(p, id);
+    proxies.set(id, p);
+  }
   return p;
 }
 function checkTargetOrigin(targetOrigin) {
@@ -5936,12 +5949,12 @@ class RemoteWindow {
     else list = transferList(transfer);
     framesNative.post(remoteIds.get(this), wireEncode(message, list), checkTargetOrigin(targetOrigin));
   }
-  get window() { return this; }
-  get self() { return this; }
-  get frames() { return this; }
+  get window() { return proxyFor(remoteIds.get(this)); }
+  get self() { return proxyFor(remoteIds.get(this)); }
+  get frames() { return proxyFor(remoteIds.get(this)); }
   get closed() { return !framesNative.alive(remoteIds.get(this)); }
   // what the other window's parent, top and frames are, as this window sees them (asked of the shell by id)
-  get parent() { return proxyFor(framesNative.parentOf(remoteIds.get(this))) || this; }
+  get parent() { return proxyFor(framesNative.parentOf(remoteIds.get(this)) || remoteIds.get(this)); }
   get top() { return proxyFor(framesNative.top()); }
   get length() { return framesNative.lengthOf(remoteIds.get(this)); }
   get opener() { return null; }
@@ -5953,12 +5966,32 @@ Object.defineProperty(RemoteWindow.prototype, Symbol.toStringTag, { value: 'Wind
 // this window's own parent, frames and their number; an iframe's window
 Object.defineProperty(G, 'parent', { get: function () { return proxyFor(framesNative.parent()) || G; }, set: function (v) { Object.defineProperty(G, 'parent', { value: v, writable: true, configurable: true, enumerable: true }); }, enumerable: true, configurable: true });
 Object.defineProperty(G, 'length', { get: function () { return framesNative.children().length; }, set: function (v) { Object.defineProperty(G, 'length', { value: v, writable: true, configurable: true, enumerable: true }); }, enumerable: true, configurable: true });
-prop(HTMLIFrameElement, 'contentWindow', function () { return this.isConnected ? proxyFor(framesNative.ofElement(this)) : null; });
+// an iframe whose document is about:blank has a window of this origin: a realm with its own built-ins, which pages
+// take pristine ones from (its document is not reachable from here yet); other frames are reached by proxy
+function blankFrame(el) {
+  if (el.hasAttribute('srcdoc')) return false;
+  var src = el.getAttribute('src');
+  return src === null || src.trim() === '' || /^about:blank$/i.test(src.trim());
+}
+prop(HTMLIFrameElement, 'contentWindow', function () {
+  if (!this.isConnected) return null;
+  var id = framesNative.ofElement(this);
+  if (!blankFrame(this)) return proxyFor(id);
+  var w = framesNative.blankWindow(this);
+  if (!w.postMessage) Object.defineProperty(w, 'postMessage', { value: function () { var p = proxyFor(id); return p.postMessage.apply(p, arguments); }, writable: true, configurable: true });
+  return w;
+});
 // a window of another origin has no document to give (the windows here are always in environments of their own)
 prop(HTMLIFrameElement, 'contentDocument', function () { return null; });
 HTMLIFrameElement.prototype.getSVGDocument = function () { return null; };
 framesNative.hook({
   proxy: proxyFor,
+  child: function (key) {  // this window's child window by index or name, or undefined
+    var frames = document.querySelectorAll('iframe');
+    if (typeof key === 'number') return key < frames.length ? frames[key].contentWindow : undefined;
+    for (var f of frames) if (f.getAttribute('name') === key) return f.contentWindow;
+    return undefined;
+  },
   message: function (data, origin, source) {
     var got;
     try { got = wireDecodeFull(data); } catch (e) { G.dispatchEvent(new MessageEvent('messageerror', { origin: origin, source: proxyFor(source) })); return; }

@@ -294,6 +294,9 @@ struct ScriptHost::Impl {
     Value overlayHooks;  // the prelude's dialogs and popovers: {closeRequest(), activated(button), closeDialog(dialog, result)}
     Value framesHook;    // the prelude's windows of other tabs: {proxy(id), message(data, origin, source)}
     Value portsHook;     // the prelude's: (id, side, data) a message for a port entangled across environments
+    // The window of an iframe whose document is about:blank, of this document's origin: a realm of this engine with
+    // its own built-ins (its document is not reachable from here yet)
+    std::unordered_map<const Node*, uint16_t> blankRealms;
     // Dedicated workers (HTML 10.2) this page made: each a script host of its own, pumped with this one; and what
     // they posted, as message (kind 0) and error (kind 1) events for their Worker objects
     std::map<int, std::unique_ptr<WorkerEnv>> workers;
@@ -3314,6 +3317,28 @@ JSFN(framesOp) {  // data: 0 self, 1 parent, 2 top, 3 children, 4 ofElement(el),
         case 7: im.client.windowNavigate(vm.toInt32(ci.arg(0)), str8(vm, ci.arg(1)), vm.toBool(ci.arg(2))); return Value::undef();
         case 9: return Value::i32(im.client.windowParentOf(vm.toInt32(ci.arg(0))));
         case 10: return Value::i32(im.client.windowFrameCount(vm.toInt32(ci.arg(0))));
+        case 12: {  // childOf(id, index or name)
+            int id = vm.toInt32(ci.arg(0));
+            Value key = ci.arg(1);
+            return Value::i32(key.isNumber() ? im.client.windowChild(id, vm.toInt32(key)) : im.client.windowChildNamed(id, str8(vm, key)));
+        }
+        case 11: {  // blankWindow(iframe)
+            Node* n = toNode(ci.arg(0));
+            if (!n || !n->is("iframe")) return Value::null();
+            auto it = im.blankRealms.find(n);
+            if (it != im.blankRealms.end()) return V(vm.fieldsOf(it->second).global);
+            JSObject* opener = vm.global;
+            Value top = vm.get(V(opener), "top");
+            uint16_t id = vm.createRealm();
+            im.blankRealms[n] = id;
+            RealmScope scope(vm, id);
+            JSObject* g = vm.global;
+            for (const char* name : {"window", "self", "frames"}) vm.def(g, name, V(g), PF_W | PF_C | PF_E);
+            vm.def(g, "parent", V(opener), PF_W | PF_C | PF_E);
+            vm.def(g, "top", top, PF_W | PF_C | PF_E);
+            vm.def(g, "length", Value::i32(0), PF_W | PF_C | PF_E);
+            return V(g);
+        }
         case 8: im.framesHook = ci.arg(0); return Value::undef();
         default: return Value::undef();
     }
@@ -4216,8 +4241,22 @@ bool namedFrom(Impl& im, std::unordered_map<std::string, std::vector<Node*>>& in
     return true;
 }
 bool windowNamesGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
-    if (!k.isString() || onProtoChain(vm, o, k)) return false;
-    return namedFrom(I(vm), I(vm).windowNames, CK_WindowNamed, k, out);
+    Impl& im = I(vm);
+    if (k.isSymbol() || (k.isString() && onProtoChain(vm, o, k))) return false;
+    // the windows of the document's iframes come first, by index and by name (HTML 7.2.3.3, 7.2.2.3)
+    if (im.framesHook.isObject()) {
+        Value fn = vm.get(im.framesHook, "child");
+        Value key = k.isIndex() ? Value::num((double)k.asIndex()) : V(k.str());
+        if (vm.isCallable(fn)) {
+            Value w = vm.call(fn, Value::undef(), &key, 1);
+            if (!w.isUndef()) {
+                out = w;
+                return true;
+            }
+        }
+    }
+    if (!k.isString()) return false;
+    return namedFrom(im, im.windowNames, CK_WindowNamed, k, out);
 }
 bool windowNamesHas(Vm& vm, JSObject* o, PropKey k) {
     Value v;
@@ -5319,8 +5358,8 @@ void ScriptHost::Impl::setup() {
     vm.defineAccessor(G, PropKey::of(vm.atom("top")), V(vm.newNative(windowTopFn, "top", 0)), Value::undef(), PF_E | (workerParent ? PF_C : 0));
     {
         JSObject* f = vm.newObject();
-        const char* ops[] = {"self", "parent", "top", "children", "ofElement", "alive", "post", "navigate", "hook", "parentOf", "lengthOf"};
-        for (int i = 0; i < 11; ++i) {
+        const char* ops[] = {"self", "parent", "top", "children", "ofElement", "alive", "post", "navigate", "hook", "parentOf", "lengthOf", "blankWindow", "childOf"};
+        for (int i = 0; i < 13; ++i) {
             JSNative* fn = vm.newNative(framesOp, ops[i], 1);
             fn->data = Value::i32(i);
             vm.def(f, ops[i], V(fn), PF_ALL);

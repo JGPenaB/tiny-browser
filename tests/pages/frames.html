@@ -3,7 +3,8 @@
 <style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:240px;height:80px}</style></head>
 <body><h1>Frames</h1>
 <iframe id="a" src="frames/child.html"></iframe>
-<iframe id="b" srcdoc="<p>srcdoc frame</p><script>parent.postMessage('srcdoc says hi', '*')</script>"></iframe>
+<iframe id="b" name="bee" srcdoc="<p>srcdoc frame</p><script>parent.postMessage('srcdoc says hi', '*')</script>"></iframe>
+<iframe id="blank" style="display:none"></iframe>
 <div id="results"></div>
 <script>
 // HTML 4.8.5 iframes, 7.3 nested browsing contexts, 7.2.3 window proxies, 9.3.3 postMessage between windows
@@ -23,7 +24,11 @@ function finish() { if (!done) { done = true; console.log('SUMMARY ' + pass + ' 
 var a = document.getElementById('a'), b = document.getElementById('b');
 var win = a.contentWindow;
 t('an iframe has a window at once, which is not this one', function () { return [typeof win, win !== window, win === a.contentWindow].join(); }, 'object,true,true');
-t('a top-level window is its own parent and top; frames counts the iframes', function () { return [parent === window, top === window, frames === window, window.length, frames[0] === undefined || frames[0] === win].join(); }, 'true,true,true,2,true');
+t('a top-level window is its own parent and top; frames counts the iframes', function () { return [parent === window, top === window, frames === window, window.length, frames[0] === win].join(); }, 'true,true,true,3,true');
+t('child windows by index and by name, and about:blank with built-ins of its own', function () {
+  var bw = document.getElementById('blank').contentWindow;
+  return [window[0] === win, window.bee === b.contentWindow, frames.length, bw.JSON !== JSON, typeof bw.JSON.parse, bw.parent === window, bw.Array !== Array].join();
+}, 'true,true,3,true,function,true,true');
 var got = [], loads = 0;
 a.addEventListener('load', function () { loads++; });
 addEventListener('message', function (e) {

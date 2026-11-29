@@ -1105,6 +1105,25 @@ public:
             Tab* t = app.findTab(id);
             return t && t->parent ? t->parent->id : 0;
         }
+        int windowChild(int id, int index) override {
+            Tab* t = app.findTab(id);
+            if (!t || index < 0) return 0;
+            auto ids = app.frameIds(*t);
+            return index < (int)ids.size() ? ids[(size_t)index] : 0;
+        }
+        int windowChildNamed(int id, const std::string& name) override {
+            Tab* t = app.findTab(id);
+            if (!t || !t->page || !t->page->doc || name.empty()) return 0;
+            int found = 0;
+            std::vector<Node*> st{t->page->doc->root.get()};
+            while (!st.empty() && !found) {
+                Node* n = st.back();
+                st.pop_back();
+                for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
+                if (n->is("iframe") && n->attr("name") && *n->attr("name") == name) found = app.frameFor(*t, n).id;
+            }
+            return found;
+        }
         int windowFrameCount(int id) override {
             Tab* t = app.findTab(id);
             return t ? (int)app.frameIds(*t).size() : 0;

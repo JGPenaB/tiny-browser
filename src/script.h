@@ -78,6 +78,9 @@ public:
         virtual bool windowAlive(int id) { return false; }
         virtual int windowParentOf(int id) { return 0; }
         virtual int windowFrameCount(int id) { return 0; }
+        // a child window of window `id` by its index, or by its name (the iframe's name attribute); 0 when none
+        virtual int windowChild(int id, int index) { return 0; }
+        virtual int windowChildNamed(int id, const std::string& name) { return 0; }
         // a message to window `target`, which gets it in a task of its own if its origin is targetOrigin ("*": any)
         virtual void windowPost(int target, const std::string& data, const std::string& origin, const std::string& targetOrigin) {}
         virtual void windowNavigate(int target, const std::string& url, bool replace) {}
