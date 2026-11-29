@@ -704,6 +704,32 @@ bool rtl_directionality(const Node* e) {
 }
 bool closed_details(const Node* n) { return n->type == Node::T::Element && n->ns == 0 && n->name == "details" && !n->attr("open"); }
 
+// Parse a sandboxing directive (HTML 7.1.5): its tokens, split on ASCII whitespace and compared ASCII
+// case-insensitively, lift flags; unknown tokens are ignored
+uint32_t parse_sandbox(const std::string& value) {
+    uint32_t flags = SB_Navigation | SB_Popups | SB_TopNavigation | SB_TopNavigationActivated | SB_Origin | SB_Forms | SB_Scripts |
+                     SB_AutomaticFeatures | SB_Modals;
+    bool top = false, topActivated = false;
+    auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'; };
+    size_t i = 0;
+    while (i < value.size()) {
+        while (i < value.size() && space(value[i])) ++i;
+        size_t start = i;
+        while (i < value.size() && !space(value[i])) ++i;
+        std::string token = lower(value.substr(start, i - start));
+        if (token == "allow-same-origin") flags &= ~SB_Origin;
+        else if (token == "allow-scripts") flags &= ~(SB_Scripts | SB_AutomaticFeatures);
+        else if (token == "allow-forms") flags &= ~SB_Forms;
+        else if (token == "allow-modals") flags &= ~SB_Modals;
+        else if (token == "allow-popups") flags &= ~SB_Popups;
+        else if (token == "allow-top-navigation") top = true;
+        else if (token == "allow-top-navigation-by-user-activation") topActivated = true;
+    }
+    if (top) flags &= ~(SB_TopNavigation | SB_TopNavigationActivated);
+    else if (topActivated) flags &= ~SB_TopNavigationActivated;
+    return flags;
+}
+
 // Ids, classes and child positions for every node under root, template contents and shadow trees included
 void prepare_subtree(Node* root) {
     std::vector<Node*> stack{root};

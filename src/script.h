@@ -88,7 +88,15 @@ public:
         virtual int windowChildNamed(int id, const std::string& name) { return 0; }
         // a message to window `target`, which gets it in a task of its own if its origin is targetOrigin ("*": any)
         virtual void windowPost(int target, const std::string& data, const std::string& origin, const std::string& targetOrigin) {}
-        virtual void windowNavigate(int target, const std::string& url, bool replace) {}
+        // Navigates window `target`; false when this window's document is not allowed to (HTML 7.4.2.1: sandboxing)
+        virtual bool windowNavigate(int target, const std::string& url, bool replace) { return false; }
+        virtual bool allowedToNavigate(int target) { return true; }  // the check alone, for a window of this engine
+        // the document's active sandboxing flags (HTML 7.1.5: SB_ bits, html.h), fixed for its life
+        virtual uint32_t sandboxFlags() { return 0; }
+        // the document's origin, serialized (HTML 7.1.1): an about:blank or srcdoc frame has its parent's; empty for
+        // the origin of its URL
+        virtual std::string documentOrigin() { return {}; }
+        virtual void followHyperlink(Node* a) {}  // a script clicked a link: follow it to the window its target chooses
         // The script host of an iframe's window when it shares this page's engine (a frame of the same origin), made
         // at once for an about:blank frame when `create`; of window `id`; the iframe of this frame's window
         virtual ScriptHost* frameHost(Node* iframe, bool create) { return nullptr; }

@@ -82,11 +82,14 @@ struct LoadResult {
     std::vector<NetEntry> net;
     std::vector<ScriptSource> scripts;  // classic scripts in document order, external ones already fetched
     double tFetch = 0, tParse = 0, tSub = 0;
+    uint32_t sandbox = 0;  // the document's sandboxing flags (HTML 7.1.5), set by whoever asked for it
 };
 
 // Decides whether a page may run scripts (per-site setting). Null: scripts are allowed everywhere.
 extern bool (*script_policy)(const std::string& pageUrl);
 
-std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string* presetHtml, const FetchOpts* nav = nullptr);
+// Without `scripting` the document is parsed and loaded as with scripting disabled (HTML 13.2): its noscript content
+// is markup, and its scripts are not fetched.
+std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string* presetHtml, const FetchOpts* nav = nullptr, bool scripting = true);
 
 }  // namespace tb

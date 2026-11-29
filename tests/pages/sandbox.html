@@ -1,0 +1,114 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Sandboxed frames test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:200px;height:50px}</style></head>
+<body><h1>Sandboxed frames</h1>
+<div id="frames"></div>
+<iframe name="named" id="named" src="about:blank"></iframe>
+<div id="results"></div>
+<script>
+// HTML 7.1.5 and 4.8.5: an iframe's sandbox attribute takes abilities from its documents, all of them but the ones
+// its allow- keywords give back; links choose the window they go to by their target (7.3.1.7)
+var pass = 0, fail = 0, done = false;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function finish() { if (!done) { done = true; console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed'); } }
+
+var here = location.href.split('#')[0], childUrl = new URL('frames/child.html', here).href;
+// what a frame's script reports to the top-level window: what it may do, with the sandbox it is in
+var probe = 'function attempt(f) { try { var v = f(); return v === undefined ? "ok" : String(v); } catch (e) { return e.name; } }' +
+  'var r = { kind: "probe", origin: self.origin, cookie: attempt(function () { document.cookie; }), storage: attempt(function () { localStorage.length; }),' +
+  ' session: attempt(function () { sessionStorage.length; }), confirm: attempt(function () { return confirm("x"); }), prompt: attempt(function () { return prompt("x"); }),' +
+  ' alert: attempt(function () { alert("x"); }), top: attempt(function () { top.location.href = "' + here + '#top-navigated"; }) };' +
+  'var f = document.createElement("form"), submitted = false; f.action = "' + childUrl + '"; document.body.appendChild(f);' +
+  'f.addEventListener("submit", function (e) { submitted = true; e.preventDefault(); }); f.requestSubmit(); r.submitEvent = submitted;' +
+  'var a = document.createElement("a"); a.href = "' + here + '#link-navigated"; a.target = "_top"; document.body.appendChild(a); a.click();' +
+  'var b = document.createElement("a"); b.href = "' + childUrl + '"; b.target = "_blank"; document.body.appendChild(b); b.click();' +
+  'var n = document.createElement("iframe"); n.srcdoc = "<script>top.postMessage({ kind: \'nested\', origin: self.origin }, \'*\')<\\/script>"; document.body.appendChild(n);' +
+  'top.postMessage(r, "*");';
+var seen = {}, hashes = [];
+addEventListener('hashchange', function (e) { hashes.push(new URL(e.newURL).hash); });
+addEventListener('message', function (e) {
+  var d = e.data;
+  if (!d || typeof d !== 'object') return;
+  for (var id in frames_) if (e.source === frames_[id].contentWindow) { seen[id + ':' + d.kind] = { data: d, origin: e.origin }; return; }
+  // a nested frame posts as its own window: tell it by the frame it is in
+  for (var id2 in frames_) {
+    var w = frames_[id2].contentWindow;
+    for (var i = 0; i < w.length; i++) if (e.source === w[i]) { seen[id2 + ':' + d.kind] = { data: d, origin: e.origin }; return; }
+  }
+  seen['other:' + d.kind] = { data: d, origin: e.origin };
+});
+var frames_ = {};
+function frame(id, sandbox, srcdoc) {
+  var f = document.createElement('iframe');
+  f.id = id;
+  if (sandbox !== null) f.setAttribute('sandbox', sandbox);
+  f.srcdoc = srcdoc;
+  frames_[id] = f;
+  document.getElementById('frames').appendChild(f);
+  return f;
+}
+// no allow- keyword: no scripts, no handlers, and an opaque origin
+frame('none', '', '<p id="p">text</p><script>top.postMessage({ kind: "ran" }, "*")<\/script>' +
+  '<img src="data:," onerror="top.postMessage({ kind: \'handler\' }, \'*\')">');
+// allow-same-origin alone: its document is reachable, and scripting is still disabled in it: noscript content is
+// markup, and there is no meta refresh
+frame('same', 'allow-same-origin', '<meta http-equiv="refresh" content="0; url=' + childUrl + '"><p id="p">text</p>' +
+  '<noscript><b id="ns">no scripts</b></noscript><script>window.ran = true<\/script>');
+// allow-scripts alone: scripts run, with an opaque origin: no cookies or storage, no modals, forms, popups or top navigation
+frame('scripts', 'allow-scripts', '<body><script>' + probe + '<\/script>');
+// allow-scripts allow-same-origin: its parent's origin, and the same window object model as an unsandboxed frame
+frame('both', 'allow-scripts allow-same-origin', '<body><script>window.fn = function () { return "called"; };' + probe + '<\/script>');
+// an unsandboxed frame whose links go to other windows: its parent, and a frame by name
+frame('links', null, '<a id="p" target="_parent" href="' + here + '#parent-link">p</a><a id="n" target="named" href="' + childUrl + '">n</a>' +
+  '<script>document.getElementById("p").click(); document.getElementById("n").click();<\/script>');
+var named = document.getElementById('named'), namedHello = false;
+addEventListener('message', function (e) { if (e.data && e.data.kind === 'hello' && e.source === named.contentWindow) namedHello = true; });
+
+setTimeout(function () {
+  var none = frames_.none, same = frames_.same, scripts = frames_.scripts, both = frames_.both;
+  t('no keywords: no scripts, handlers or refresh, and its document out of reach', function () {
+    return [none.contentDocument === null, !seen['none:ran'], !seen['none:handler'], none.contentWindow !== null].join();
+  }, 'true,true,true,true');
+  t('allow-same-origin: its document, with scripting disabled', function () {
+    var d = same.contentDocument;
+    return [d !== null, d && d.URL, d && d.getElementById('p').textContent, d && d.getElementById('ns') !== null, same.contentWindow.ran === undefined].join();
+  }, 'true,about:srcdoc,text,true,true');
+  var s = seen['scripts:probe'], sd = s && s.data;
+  t('allow-scripts: an opaque origin', function () {
+    return [!!s, sd && sd.origin, s && s.origin, scripts.contentDocument === null].join();
+  }, 'true,null,null,true');
+  t('allow-scripts: no cookies or storage', function () { return [sd.cookie, sd.storage, sd.session].join(); }, 'SecurityError,SecurityError,SecurityError');
+  t('allow-scripts: no modal dialogs', function () { return [sd.confirm, sd.prompt, sd.alert].join(); }, 'false,null,ok');
+  t('allow-scripts: no forms, no top navigation by script or link', function () {
+    return [sd.submitEvent, sd.top, hashes.indexOf('#top-navigated') < 0, hashes.indexOf('#link-navigated') < 0].join();
+  }, 'false,SecurityError,true,true');
+  t('a frame inside a sandboxed one has the sandbox too', function () {
+    var n = seen['scripts:nested'];
+    return [!!n, n && n.data.origin, n && n.origin].join();
+  }, 'true,null,null');
+  var b = seen['both:probe'], bd = b && b.data;
+  t('allow-scripts allow-same-origin: its parent origin, cookies and storage', function () {
+    return [!!b, bd && bd.origin === origin, b && b.origin === origin, bd && bd.cookie, bd && bd.storage].join();
+  }, 'true,true,true,ok,ok');
+  t('allow-scripts allow-same-origin: reached as itself, still no top navigation or forms', function () {
+    return [both.contentWindow.fn(), both.contentDocument.body !== null, bd && bd.top, bd && bd.submitEvent, bd && bd.confirm].join();
+  }, 'called,true,SecurityError,false,false');
+  t('an unsandboxed frame: _parent and named targets', function () { return [hashes.indexOf('#parent-link') >= 0, namedHello].join(); }, 'true,true');
+  t('the sandbox attribute as a token list', function () {
+    return [scripts.sandbox.value, scripts.sandbox.supports('allow-scripts'), scripts.sandbox.supports('allow-everything')].join();
+  }, 'allow-scripts,true,false');
+  history.replaceState(null, '', here);
+  finish();
+}, 1500);
+setTimeout(finish, 6000);
+</script></body></html>

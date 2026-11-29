@@ -255,6 +255,7 @@ struct LateLoads {
 struct Page {
     std::string url;
     std::unique_ptr<Document> doc;
+    uint32_t sandbox = 0;  // its active sandboxing flags (HTML 7.1.5): SB_ bits, fixed when it was made
     // Parsed style sheets by what they are made from: "t:" + the text of a <style> (or of a sheet a script
     // adopted), "u:" + the URL of a linked sheet. A linked sheet that is still on its way has a null entry.
     std::unordered_map<std::string, std::unique_ptr<Sheet>> sheetCache;
@@ -358,6 +359,7 @@ struct Tab {
         int source = 0;
     };
     std::vector<Message> inbox;  // messages from other windows, delivered as tasks (HTML 9.3.3)
+    double activatedAt = -1e9;   // its window's last activation timestamp (HTML 6.4.1), in now_ms() time
 };
 
 struct PendingSave {
@@ -854,6 +856,8 @@ public:
     }
 
     void startLoad(Tab& t, const std::string& url, const FetchOpts* req = nullptr, bool fromPage = false) {
+        uint32_t sandbox = creationSandbox(t);
+        bool scripting = !(sandbox & SB_Scripts);
         FetchOpts o = req ? *req : FetchOpts{};
         o.topLevel = !t.parent;
         const Page* from = fromPage && t.page ? t.page.get() : t.parent && t.parent->page ? t.parent->page.get() : nullptr;
@@ -876,7 +880,8 @@ public:
         else if (preset)
             html = aboutHtml(url);
         if (headless) {
-            auto r = load_page(url, preset ? &html : nullptr, &o);
+            auto r = load_page(url, preset ? &html : nullptr, &o, scripting);
+            r->sandbox = sandbox;
             installPage(t, std::move(r));
             return;
         }
@@ -885,9 +890,10 @@ public:
         HWND h = hwnd;
         std::thread([=, html = std::move(html)] {
             CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-            auto r = load_page(url, preset ? &html : nullptr, &o);
+            auto r = load_page(url, preset ? &html : nullptr, &o, scripting);
             r->tabId = id;
             r->gen = gen;
+            r->sandbox = sandbox;
             if (PostMessageW(h, WM_APP_LOADED, 0, (LPARAM)r.get())) r.release();
             CoUninitialize();
         }).detach();
@@ -921,6 +927,7 @@ public:
         auto p = std::make_unique<Page>();
         p->url = r->url;
         p->doc = std::move(r->doc);
+        p->sandbox = r->sandbox;
         for (size_t i = 0; i < r->sheets.size(); ++i) {
             p->sheetCache[r->sheetKeys[i]] = std::make_unique<Sheet>(std::move(r->sheets[i]));
             if (i < r->sheetTexts.size() && !r->sheetTexts[i].empty()) p->sheetSource[r->sheetKeys[i].substr(2)] = std::move(r->sheetTexts[i]);
@@ -1075,6 +1082,21 @@ public:
             tab.navPending = true;
             app.scheduleScript(tab, 0);  // (also when another window's script asked, which no afterScript of this tab follows)
         }
+        uint32_t sandboxFlags() override { return tab.page ? tab.page->sandbox : 0; }
+        std::string documentOrigin() override {
+            const Tab* t = &tab;
+            while (t->page && !(t->page->sandbox & SB_Origin) && istarts(t->page->url, "about:") && t->parent) t = t->parent;
+            if (!t->page || (t->page->sandbox & SB_Origin)) return "null";
+            Url u = Url::parse(t->page->url);
+            return u.valid && u.hierarchical && !u.host.empty() ? u.origin() : "null";
+        }
+        void followHyperlink(Node* a) override { app.followHyperlink(tab, a, hasTransientActivation(tab)); }
+        bool allowedToNavigate(int target) override {
+            Tab* t = app.findTab(target);
+            if (!t || allowedBySandboxing(tab, *t, hasTransientActivation(tab))) return true;
+            app.reportBlockedNavigation(tab, *t);
+            return false;
+        }
         void submitForm(Node* form, Node* submitter) override {
             tab.submitForm = form;
             tab.submitBy = submitter;
@@ -1151,13 +1173,18 @@ public:
                 app.scheduleScript(*t, 0);
             }
         }
-        void windowNavigate(int target, const std::string& url, bool replace) override {
-            if (Tab* t = app.findTab(target); t && t != &tab) {
-                t->navRequest = url;
-                t->navReplace = replace;
-                t->navPending = true;
-                app.scheduleScript(*t, 0);
+        bool windowNavigate(int target, const std::string& url, bool replace) override {
+            Tab* t = app.findTab(target);
+            if (!t || t == &tab) return true;
+            if (!allowedBySandboxing(tab, *t, hasTransientActivation(tab))) {
+                app.reportBlockedNavigation(tab, *t);
+                return false;
             }
+            t->navRequest = url;
+            t->navReplace = replace;
+            t->navPending = true;
+            app.scheduleScript(*t, 0);
+            return true;
         }
         void viewport(float& w, float& h, float& sy) override {
             w = app.viewportW();
@@ -1324,8 +1351,10 @@ public:
         }
         return false;
     }
-    // A document's origin (HTML 7.1.1), as a string to compare: an about:blank or srcdoc frame has its parent's
+    // A document's origin (HTML 7.1.1), as a string to compare: an about:blank or srcdoc frame has its parent's, and
+    // a sandboxed document without allow-same-origin a new opaque one, the same as no other document's (7.1.5)
     std::string originOf(const Tab& t) {
+        if (t.page && (t.page->sandbox & SB_Origin)) return "null:" + std::to_string((uintptr_t)t.page.get());
         std::string url = t.page ? t.page->url : t.frameSrc;
         if (istarts(url, "about:") && t.parent) return originOf(*t.parent);
         Url u = Url::parse(url);
@@ -1347,7 +1376,9 @@ public:
         if (!f.page && create && f.frameSrc == "about:blank" && f.frameLoadPending) {
             f.frameLoadPending = false;
             std::string html = "<!DOCTYPE html><html><head></head><body></body></html>";
-            installPage(f, load_page("about:blank", &html, nullptr));
+            auto r = load_page("about:blank", &html, nullptr);
+            r->sandbox = creationSandbox(f);
+            installPage(f, std::move(r));
         }
         if (!f.page || !f.page->doc || !f.parent || !f.parent->page || !f.parent->page->script) return nullptr;
         if (originOf(f) != originOf(*f.parent)) return nullptr;
@@ -1355,8 +1386,103 @@ public:
         return f.page->script.get();
     }
 
+    // The sandboxing flags a frame's next document gets (HTML 7.1.5, determine the creation sandboxing flags): those
+    // of its iframe's sandbox attribute as it is now, and its parent document's
+    uint32_t creationSandbox(const Tab& t) {
+        if (!t.parent || !t.frameElement) return 0;
+        const std::string* attr = t.frameElement->attr("sandbox");
+        return (attr ? parse_sandbox(*attr) : 0) | (t.parent->page ? t.parent->page->sandbox : 0);
+    }
+    // Activation notification (HTML 6.4.1): the user pressed a key or the mouse in t's document, which gives its
+    // window and its ancestors transient activation for a while (implementation-defined: 5 seconds, as in others)
+    void notifyActivation(Tab& t) {
+        for (Tab* x = &t; x; x = x->parent) x->activatedAt = now_ms();
+    }
+    static bool hasTransientActivation(const Tab& t) { return now_ms() - t.activatedAt < 5000; }
+    // Whether window a's document may navigate window b (HTML 7.4.2.1, allowed by sandboxing to navigate): a
+    // sandboxed document only its own window and its descendants, and its top-level window only with
+    // allow-top-navigation (or allow-top-navigation-by-user-activation, when the user activated it)
+    static bool allowedBySandboxing(const Tab& a, const Tab& b, bool activated) {
+        uint32_t flags = a.page ? a.page->sandbox : 0;
+        if (!flags || &a == &b) return true;
+        bool aAboveB = false, bAboveA = false;
+        for (const Tab* x = b.parent; x; x = x->parent) aAboveB |= x == &a;
+        for (const Tab* x = a.parent; x; x = x->parent) bAboveA |= x == &b;
+        if (b.parent) return aAboveB || !(flags & SB_Navigation);
+        if (bAboveA) return !(flags & (activated ? SB_TopNavigationActivated : SB_TopNavigation));
+        return !(flags & SB_Navigation);
+    }
+    void reportBlockedNavigation(const Tab& from, const Tab& to) {
+        conAdd(3, L"Unsafe attempt to initiate navigation for frame with URL '" + widen(to.page ? to.page->url : to.frameSrc) +
+                      L"' from frame with URL '" + widen(from.page ? from.page->url : "") +
+                      (to.parent ? L"'. The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors."
+                                 : L"'. The frame attempting navigation of the top-level window is sandboxed, but the flag of 'allow-top-navigation' or "
+                                   L"'allow-top-navigation-by-user-activation' is not set."));
+    }
+    // The window a link of t's document with this target goes to (HTML 7.3.1.7, the rules for choosing a
+    // navigable): null for a new top-level one. A name is looked for in t's own top-level window first.
+    Tab* chooseNavigable(Tab& t, const std::string& name) {
+        Tab* top = &t;
+        while (top->parent) top = top->parent;
+        if (name.empty() || ieq(name, "_self")) return &t;
+        if (ieq(name, "_parent")) return t.parent ? t.parent : &t;
+        if (ieq(name, "_top")) return top;
+        if (ieq(name, "_blank")) return nullptr;
+        std::function<Tab*(Tab&)> named = [&](Tab& x) -> Tab* {
+            if (x.windowName == name) return &x;
+            for (int id : frameIds(x))
+                if (Tab* f = findTab(id))
+                    if (Tab* hit = named(*f)) return hit;
+            return nullptr;
+        };
+        if (Tab* hit = named(*top)) return hit;
+        for (auto& other : tabs)
+            if (other.get() != top)
+                if (Tab* hit = named(*other)) return hit;
+        return nullptr;
+    }
+    // Follow a hyperlink (HTML 4.6.4): in the window its target (or its document's base target) chooses, when this
+    // document's sandboxing allows that
+    void followHyperlink(Tab& t, Node* a, bool activated) {
+        const std::string* href = a->attr("href");
+        if (!t.page || !t.page->doc || !href) return;
+        std::string url = resolve_url(t.page->doc->baseUrl, *href), target;
+        if (const std::string* v = a->attr("target")) target = *v;
+        else
+            for_each_element(t.page->doc->root.get(), [&](Node* n) {
+                if (!n->is("base") || !n->attr("target")) return true;
+                target = *n->attr("target");
+                return false;
+            });
+        if (target.find_first_of("\t\n") != std::string::npos && target.find('<') != std::string::npos) target = "_blank";
+        Tab* to = chooseNavigable(t, target);
+        if (!to) {
+            if (t.page->sandbox & SB_Popups) {
+                conAdd(3, L"Blocked opening '" + widen(url) + L"' in a new window because the request was made in a sandboxed frame whose 'allow-popups' permission is not set.");
+                return;
+            }
+            Tab& opened = newTab(url, true);
+            if (!ieq(target, "_blank")) opened.windowName = target;
+            return;
+        }
+        if (!allowedBySandboxing(t, *to, activated)) {
+            reportBlockedNavigation(t, *to);
+            return;
+        }
+        navigate(*to, url, true, nullptr, true, activated);
+    }
+
     void startScripts(Tab& t, const std::vector<ScriptSource>& scripts) {
-        if (!t.page || !t.page->doc || (scripts.empty() && !hasHandlerAttributes(t.page->doc->root.get()) && !getenv("TB_INJECT_JS"))) return;
+        if (!t.page || !t.page->doc) return;
+        if (t.page->sandbox & SB_Scripts) {  // scripting is disabled in it (HTML 8.1.3.4); its scripts were not fetched
+            bool any = false;
+            for_each_element(t.page->doc->root.get(), [&](Node* n) { return !(any = n->is("script")); });
+            if (any)
+                conAdd(3, L"Blocked script execution in '" + widen(t.page->url) +
+                              L"' because the document's frame is sandboxed and the 'allow-scripts' permission is not set.");
+            return;
+        }
+        if (scripts.empty() && !hasHandlerAttributes(t.page->doc->root.get()) && !getenv("TB_INJECT_JS")) return;
         Page& p = *t.page;
         makeHost(t);
         if (const char* inject = getenv("TB_INJECT_JS")) {  // debugging aid: a script to run before the page's own
@@ -2190,6 +2316,10 @@ public:
             return true;
         });
         if (content.empty()) return;
+        if (t.page->sandbox & SB_AutomaticFeatures) {  // (HTML 4.2.5.3, the shared declarative refresh steps)
+            conAdd(3, L"Refused to execute the redirect specified via '<meta http-equiv='refresh' content='...'>'. The document is sandboxed, and the 'allow-scripts' keyword is not set.");
+            return;
+        }
         float delay = (float)atof(content.c_str());
         size_t sep = content.find_first_of(";,");
         if (sep == std::string::npos) return;  // plain reload timers are ignored
@@ -2478,6 +2608,12 @@ public:
         Page& p = *t->page;
         Node* form = form_of(from);
         if (!form) return;
+        if (p.sandbox & SB_Forms) {  // (HTML 4.10.21.3, step 4)
+            const std::string* action = form->attr("action");
+            conAdd(3, L"Blocked form submission to '" + widen(action ? resolve_url(p.doc->baseUrl, *action) : p.url) +
+                          L"' because the form's frame is sandboxed and the 'allow-forms' permission is not set.");
+            return;
+        }
         if (notify && p.script) {  // a script may handle the form itself
             bool go = p.script->submitEvent(form, submitter);
             afterScript(*t);
@@ -3849,6 +3985,7 @@ public:
             invalidate();
             return;
         }
+        if (!middle && t) notifyActivation(*t);
         Page& p = *t->page;
         if (popup >= 0 && popup < (int)p.lo.widgets.size()) {
             const WidgetArea& w = p.lo.widgets[popup];
@@ -3970,9 +4107,8 @@ public:
         if (a) {
             std::string href = hrefOf(a);
             if (!href.empty()) {
-                auto target = a->attr("target");
-                if (middle || ctrl || (target && *target == "_blank")) newTab(href, !(middle || ctrl));
-                else navigate(*t, href, true, nullptr, true, true);
+                if (middle || ctrl) newTab(href, false);  // (the user's own choice of a new tab)
+                else followHyperlink(*t, a, true);
             }
         }
         invalidate();
@@ -4339,6 +4475,7 @@ public:
             setPageFullscreen(false);
             return true;
         }
+        if (t && t->page && !alt && !ctrl && !addrFocus && !conFocus && vk != VK_ESCAPE) notifyActivation(*t);
         if (alt) {
             if (vk == VK_LEFT) goBack();
             else if (vk == VK_RIGHT) goFwd();

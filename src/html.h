@@ -4,8 +4,8 @@
 namespace tb {
 
 // Parses an HTML document (UTF-8) into a DOM tree, as the HTML Standard's parser does (13.2): its tokenizer and
-// tree construction, scripting enabled (src/html_parser.cpp).
-std::unique_ptr<Document> parse_html(std::string_view src, const std::string& url);
+// tree construction (src/html_parser.cpp). With scripting disabled, noscript content is markup like any other.
+std::unique_ptr<Document> parse_html(std::string_view src, const std::string& url, bool scripting = true);
 // The HTML fragment parsing algorithm (13.4): the nodes that markup makes as the children of `context`
 std::vector<std::unique_ptr<Node>> parse_fragment(std::string_view src, const Node* context, bool quirks);
 // How the DOM spells an SVG or MathML element's or attribute's name, which the engine keeps in lower case (ns 1 SVG,
@@ -23,6 +23,22 @@ Node* details_of_summary(const Node* n);
 Node* form_owner(Node* n);
 // A details element without the open attribute: only its summary is rendered (HTML 15.5.4)
 bool closed_details(const Node* n);
+
+// The sandboxing flags of a document (HTML 7.1.5) that this browser acts on: each one set takes that ability away.
+// An iframe's sandbox attribute sets all of them but the ones its allow- keywords lift, and a frame's document also
+// has its parent document's.
+enum SandboxFlag : uint32_t {
+    SB_Navigation = 1,               // navigating windows other than itself, its descendants and its top (no keyword lifts it)
+    SB_Popups = 2,                   // opening new top-level windows (allow-popups)
+    SB_TopNavigation = 4,            // navigating its top-level window without user activation (allow-top-navigation)
+    SB_TopNavigationActivated = 8,   // ... and with it (also allow-top-navigation-by-user-activation)
+    SB_Origin = 16,                  // keeping its URL's origin: it gets a new opaque one (allow-same-origin)
+    SB_Forms = 32,                   // submitting forms (allow-forms)
+    SB_Scripts = 64,                 // running scripts (allow-scripts)
+    SB_AutomaticFeatures = 128,      // meta refresh (allow-scripts)
+    SB_Modals = 256,                 // alert, confirm, prompt and print (allow-modals)
+};
+uint32_t parse_sandbox(const std::string& value);  // the flags a sandbox attribute's value sets (HTML 7.1.5)
 void finalize_document(Document& d);
 
 // ---- form controls (HTML 4.10): their state lives on the element (Node::control)

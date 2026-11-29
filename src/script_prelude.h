@@ -11,6 +11,10 @@ var G = globalThis;
 var document = G.document, window = G.window;
 var net = G.__net, netSync = G.__netSync, netAbort = G.__netAbort, parseUrl = G.__url;
 delete G.__net; delete G.__netSync; delete G.__netAbort; delete G.__url;
+// A document sandboxed without allow-same-origin has an opaque origin of its own (HTML 7.1.5): `self.origin` is
+// "null", whatever its URL's origin (location.origin) is
+var opaqueOrigin = ((G.__sandbox | 0) & 16) !== 0, documentOrigin = G.__origin;
+delete G.__sandbox; delete G.__origin;
 delete G.SharedArrayBuffer;  // only for cross-origin isolated pages, which do not exist here yet
 
 class DOMException extends Error {
@@ -1118,7 +1122,7 @@ class SourceBuffer extends EventTarget {
 // blob: URLs (File API 8): for Blobs and MediaSources, served from here
 URL.createObjectURL = function (obj) {
   if (!(obj instanceof Blob) && !(obj instanceof MediaSource)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
-  var u = 'blob:' + (location.origin === 'null' || !location.origin ? 'null' : location.origin) + '/' + crypto.randomUUID();
+  var u = 'blob:' + (G.origin === 'null' || !G.origin ? 'null' : G.origin) + '/' + crypto.randomUUID();
   objectURLs.set(u, obj);
   return u;
 };
@@ -3793,7 +3797,7 @@ G.postMessage = function postMessage(message, targetOrigin, transfer) {
   if (targetOrigin && typeof targetOrigin === 'object') { list = transferList(targetOrigin); targetOrigin = targetOrigin.targetOrigin === undefined ? '/' : targetOrigin.targetOrigin; }
   else { if (targetOrigin === undefined) throw new TypeError("Failed to execute 'postMessage' on 'Window': 2 arguments required."); list = transferList(transfer); }
   targetOrigin = String(targetOrigin);
-  if (targetOrigin === '/') targetOrigin = location.origin;
+  if (targetOrigin === '/') targetOrigin = G.origin;
   else if (targetOrigin !== '*') {
     try { targetOrigin = new URL(targetOrigin).origin; } catch (e) { throw new DOMException("Invalid target origin '" + targetOrigin + "' in a call to 'postMessage'.", 'SyntaxError'); }
   }
@@ -3801,7 +3805,7 @@ G.postMessage = function postMessage(message, targetOrigin, transfer) {
   var caller = framesNative ? proxyFor(framesNative.incumbent()) || G : G, origin = caller.origin;
   var data = structuredCopy(message, list), moved = ports.map(movePort);
   setTimeout(function () {
-    if (targetOrigin !== '*' && targetOrigin !== location.origin) return;
+    if (targetOrigin !== '*' && targetOrigin !== G.origin) return;
     G.dispatchEvent(messageEvent({ data: data, origin: origin, source: caller, ports: moved }));
   }, 0);
 };
@@ -3821,7 +3825,7 @@ class BroadcastChannel extends EventTarget {
   postMessage(message) {
     var st = channelState.get(this);
     if (st.closed) throw new DOMException("Failed to execute 'postMessage' on 'BroadcastChannel': Channel is closed", 'InvalidStateError');
-    var data = structuredCopy(message), origin = location.origin, self = this;
+    var data = structuredCopy(message), origin = G.origin, self = this;
     for (var other of channelsByName.get(st.name) || []) {
       if (other === self) continue;
       (function (dest) {
@@ -4164,7 +4168,7 @@ docProto.startViewTransition = function (arg) {
 docGetter('activeViewTransition', function () { return null; });
 // window: its position on the screen (CSSOM View 4.2) is not known here, so 0; origin (HTML 7.1); frameElement of a top-level window
 ['screenX', 'screenY', 'screenLeft', 'screenTop'].forEach(function (n) { Object.defineProperty(G, n, { get: function () { return 0; }, enumerable: true, configurable: true }); });
-Object.defineProperty(G, 'origin', { get: function () { return location.origin; }, enumerable: true, configurable: true });
+Object.defineProperty(G, 'origin', { get: function () { return documentOrigin; }, enumerable: true, configurable: true });
 Object.defineProperty(G, 'frameElement', { get: function () { return null; }, enumerable: true, configurable: true });
 Object.defineProperty(screen, 'availLeft', { value: 0, enumerable: true, configurable: true });
 Object.defineProperty(screen, 'availTop', { value: 0, enumerable: true, configurable: true });
@@ -4803,7 +4807,7 @@ function sheetOfElement() {
   var source, crossOrigin = false, href = null;
   if (isLink) {
     href = el.href;
-    try { crossOrigin = new URL(href).origin !== location.origin && !el.hasAttribute('crossorigin'); } catch (e) {}
+    try { crossOrigin = new URL(href).origin !== G.origin && !el.hasAttribute('crossorigin'); } catch (e) {}
     source = crossOrigin ? '' : sheetSource(el);
     if (source === null) return null;  // not loaded yet
   } else source = el.textContent;
@@ -6187,7 +6191,7 @@ function openDatabase(req, name, version, done) {
   });
 }
 function idbAllowed(what) {
-  if (location.protocol === 'data:' || location.origin === 'null' && location.protocol !== 'file:')
+  if (location.protocol === 'data:' || opaqueOrigin || location.origin === 'null' && location.protocol !== 'file:')
     throw idbFail(what, 'IDBFactory', 'access to the Indexed Database API is denied in this context.', 'SecurityError');
 }
 class IDBFactory {
@@ -6519,8 +6523,8 @@ if (G.__workers) (function () {
       if (type !== 'classic' && type !== 'module') throw new TypeError("Failed to construct 'Worker': The provided value '" + type + "' is not a valid enum value of type WorkerType.");
       var name = options && options.name !== undefined ? String(options.name) : '', url;
       try { url = new URL(String(scriptURL), document.baseURI); } catch (e) { throw new DOMException("Failed to construct 'Worker': The URL '" + scriptURL + "' is invalid.", 'SyntaxError'); }
-      if (url.protocol !== 'blob:' && url.protocol !== 'data:' && url.origin !== location.origin)
-        throw new DOMException("Failed to construct 'Worker': Script at '" + url.href + "' cannot be accessed from origin '" + location.origin + "'.", 'SecurityError');
+      if (url.protocol !== 'blob:' && url.protocol !== 'data:' && url.origin !== G.origin)
+        throw new DOMException("Failed to construct 'Worker': Script at '" + url.href + "' cannot be accessed from origin '" + G.origin + "'.", 'SecurityError');
       var id = native.create(name), self = this;
       Object.defineProperty(this, '_id', { value: id });
       workerObjects.set(id, this);
@@ -6602,15 +6606,21 @@ function proxyFor(id) {
 }
 function checkTargetOrigin(targetOrigin) {
   targetOrigin = String(targetOrigin);
-  if (targetOrigin === '/') return location.origin;
+  if (targetOrigin === '/') return G.origin;
   if (targetOrigin === '*') return '*';
   try { return new URL(targetOrigin).origin; } catch (e) { throw new DOMException("Invalid target origin '" + targetOrigin + "' in a call to 'postMessage'.", 'SyntaxError'); }
 }
 var proxyKey = {}, remoteIds = new WeakMap();
+function remoteNavigate(id, url, replace) {  // false from the shell: this window's sandboxing does not allow it (HTML 7.4.2.1)
+  var href = new URL(String(url), document.baseURI).href;
+  if (!framesNative.navigate(id, href, replace))
+    throw new DOMException((replace ? "Failed to execute 'replace' on 'Location'" : "Failed to set the 'href' property on 'Location'") +
+      ": The current window does not have permission to navigate the target frame to '" + href + "'.", 'SecurityError');
+}
 class RemoteLocation {
   constructor(id) { remoteIds.set(this, id); }
-  set href(url) { framesNative.navigate(remoteIds.get(this), new URL(String(url), document.baseURI).href, false); }
-  replace(url) { framesNative.navigate(remoteIds.get(this), new URL(String(url), document.baseURI).href, true); }
+  set href(url) { remoteNavigate(remoteIds.get(this), url, false); }
+  replace(url) { remoteNavigate(remoteIds.get(this), url, true); }
   get href() { throw new DOMException("Blocked a frame from accessing a cross-origin frame's location.", 'SecurityError'); }
 }
 class RemoteWindow {

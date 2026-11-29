@@ -952,7 +952,7 @@ static void parallel_for(size_t n, size_t threads, F&& fn) {
 
 bool (*script_policy)(const std::string& pageUrl) = nullptr;
 
-std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string* preset, const FetchOpts* nav) {
+std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string* preset, const FetchOpts* nav, bool scripting) {
     auto R = std::make_unique<LoadResult>();
     R->url = url;
     std::string html;
@@ -989,7 +989,8 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
         }
     }
     double t1 = now_ms();
-    R->doc = parse_html(html, R->url);
+    bool wantScripts = scripting && (!script_policy || script_policy(R->url));
+    R->doc = parse_html(html, R->url, wantScripts);
     R->tParse = now_ms() - t1;
 
     // Collect subresources in document order.
@@ -1006,7 +1007,6 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
         bool noFetch = false;  // a module with a src: the module loader fetches it, with its own checks
     };
     std::vector<ScriptJob> scriptJobs;
-    bool wantScripts = !script_policy || script_policy(R->url);
     std::vector<std::pair<const Node*, std::string>> imgRefs;
     const std::string& base = R->doc->baseUrl;
     std::vector<Node*> stack{R->doc->root.get()};

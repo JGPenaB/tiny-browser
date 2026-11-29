@@ -2518,12 +2518,12 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Document> parse_html(std::string_view src, const std::string& url) {
+std::unique_ptr<Document> parse_html(std::string_view src, const std::string& url, bool scripting) {
     auto d = std::make_unique<Document>();
     d->url = url;
     d->root = std::make_unique<Node>();
     d->root->type = Node::T::Document;
-    TreeBuilder b(src, *d, true);
+    TreeBuilder b(src, *d, scripting);
     b.run();
     d->quirks = b.quirks();
     d->hasDoctype = b.sawDoctype;

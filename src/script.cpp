@@ -206,6 +206,7 @@ struct ScriptHost::Impl {
     Document& doc;
     std::string url;
     Client& client;
+    const uint32_t sandbox = client.sandboxFlags();  // the document's (HTML 7.1.5: SB_ bits)
     // The engine: this page's own, or for a frame of the same origin its parent's, where it is a realm of its own
     // (HTML 8.1.3: one event loop for the windows that can reach each other)
     std::unique_ptr<Vm> ownedVm;
@@ -1029,6 +1030,13 @@ struct ScriptHost::Impl {
     // novalidate or the submitter formnovalidate, its controls are validated, and then the submit event fires.
     // False when they are not all valid or a listener canceled it.
     bool submitSteps(Node* form, Node* submitter) {
+        if (sandbox & SB_Forms) {  // (step 4: before the submit event)
+            const std::string* action = form->attr("action");
+            std::string to = action ? resolve_url(doc.baseUrl, *action) : url;
+            client.consoleMessage(3, L"Blocked form submission to '" + std::wstring(to.begin(), to.end()) +
+                                         L"' because the form's frame is sandboxed and the 'allow-forms' permission is not set.");
+            return false;
+        }
         bool skip = form->attr("novalidate") || (submitter && submitter->attr("formnovalidate"));
         if (!skip && vm.isCallable(validityHook)) {
             Value arg = wrap(form);
@@ -1117,7 +1125,7 @@ struct ScriptHost::Impl {
         if (it != slot.end() && !it->second.fromAttr) return it->second.fn;
         const Node* n = key == this ? (windowForwarded(name) ? doc.body : nullptr) : (const Node*)key;
         const std::string* code = n && n->type == Node::T::Element ? n->attr(name) : nullptr;
-        if (!code) return Value::null();
+        if (!code || (sandbox & SB_Scripts)) return Value::null();  // (with scripting disabled, it is not compiled)
         if (it != slot.end() && it->second.code == *code) return it->second.fn;
         Value f = Value::null();
         try {
@@ -2444,8 +2452,7 @@ JSFN(elementClick) {
     if (!im.fire(n, ev)) return Value::undef();
     for (Node* a = n; a; a = a->parent) {  // a click inside a link follows it; inside a summary, opens or closes its details
         if (a->is("a") && a->attr("href")) {
-            std::string href = *a->attr("href");
-            if (!istarts(href, "javascript:")) im.client.navigate(resolve_url(im.doc.baseUrl, href), false);
+            if (!istarts(*a->attr("href"), "javascript:")) im.client.followHyperlink(a);
             return Value::undef();
         }
         if (Node* details = details_of_summary(a)) {
@@ -3224,12 +3231,24 @@ JSFN(clearTimerFn) {
     im.timers.erase(std::remove_if(im.timers.begin(), im.timers.end(), [id](const Timer& t) { return t.id == id; }), im.timers.end());
     return Value::undef();
 }
+// The simple dialogs (HTML 8.8.1). In a document sandboxed without allow-modals they return at once (confirm false,
+// prompt null), as they do here when they are not shown.
+bool modalsBlocked(CallInfo& ci, const wchar_t* name) {
+    Impl& im = I(ci.vm);
+    if (!(im.sandbox & SB_Modals)) return false;
+    im.client.consoleMessage(3, std::wstring(L"Ignored call to '") + name + L"()'. The document is sandboxed, and the 'allow-modals' keyword is not set.");
+    return true;
+}
 JSFN(alertFn) {
+    if (modalsBlocked(ci, L"alert")) return Value::undef();
     I(ci.vm).client.consoleMessage(1, L"alert: " + std::wstring(ci.vm.toStr16(ci.arg(0)).begin(), ci.vm.toStr16(ci.arg(0)).end()));
     return Value::undef();
 }
-JSFN(confirmFn) { return Value::boolean(true); }
-JSFN(promptFn) { return Value::null(); }
+JSFN(confirmFn) { return Value::boolean(!modalsBlocked(ci, L"confirm")); }
+JSFN(promptFn) {
+    modalsBlocked(ci, L"prompt");
+    return Value::null();
+}
 JSFN(noopFn) { return Value::undef(); }
 JSFN(performanceNow) { return Value::dbl(now_ms() - I(ci.vm).startMs); }
 JSFN(viewportGet) {  // data: 0 innerWidth, 1 innerHeight, 2 scrollY, 3 scrollX
@@ -3481,7 +3500,7 @@ JSFN(framesOp) {  // data: 0 self, 1 parent, 2 top, 3 children, 4 ofElement(el),
         }
         case 5: return Value::boolean(im.client.windowAlive(vm.toInt32(ci.arg(0))));
         case 6: im.client.windowPost(vm.toInt32(ci.arg(0)), str8(vm, ci.arg(1)), utf16to8(vm.toStr16(vm.get(V(vm.global), "origin"))), str8(vm, ci.arg(2))); return Value::undef();
-        case 7: im.client.windowNavigate(vm.toInt32(ci.arg(0)), str8(vm, ci.arg(1)), vm.toBool(ci.arg(2))); return Value::undef();
+        case 7: return Value::boolean(im.client.windowNavigate(vm.toInt32(ci.arg(0)), str8(vm, ci.arg(1)), vm.toBool(ci.arg(2))));
         case 9: return Value::i32(im.client.windowParentOf(vm.toInt32(ci.arg(0))));
         case 10: return Value::i32(im.client.windowFrameCount(vm.toInt32(ci.arg(0))));
         case 13: {  // windowOf(id): the window itself when it is in this engine, else null
@@ -3668,7 +3687,13 @@ JSFN(locationSet) {  // href, hash, search, pathname assignments and assign()/re
             }
         if (Impl* e = (Impl*)vm.fieldsOf(entry).hostData) base = e->doc.baseUrl.empty() ? e->url : e->doc.baseUrl;
     }
-    im.client.navigate(resolve_url(base, v), ci.callee->data2.asInt() == 1);
+    std::string target = resolve_url(base, v);
+    // the window whose script asked (the incumbent's) may be another one of this engine, whose sandboxing may not
+    // allow it to navigate this one (HTML 7.4.2.1)
+    Impl* source = (Impl*)vm.fieldsOf(vm.incumbentRealm()).hostData;
+    if (source && source != &im && !source->client.allowedToNavigate(im.client.windowId()))
+        throwDom(im, "SecurityError", ("Failed to set the 'href' property on 'Location': The current window does not have permission to navigate the target frame to '" + target + "'.").c_str());
+    im.client.navigate(target, ci.callee->data2.asInt() == 1);
     return Value::undef();
 }
 JSFN(locationReload) {
@@ -4838,12 +4863,21 @@ JSFN(deliverMutations) {
 }
 
 // ---- cookies as script sees them (never HttpOnly ones)
+// document.cookie (HTML 3.1.5): a document with an opaque origin has no cookies to read or write
+void cookieAccess(CallInfo& ci, bool write) {
+    Impl& im = I(ci.vm);
+    if (im.sandbox & SB_Origin)
+        throwDom(im, "SecurityError", write ? "Failed to set the 'cookie' property on 'Document': The document is sandboxed and lacks the 'allow-same-origin' flag."
+                                            : "Failed to read the 'cookie' property from 'Document': The document is sandboxed and lacks the 'allow-same-origin' flag.");
+}
 JSFN(docCookieGet) {
+    cookieAccess(ci, false);
     Url u = Url::parse(I(ci.vm).url);
     if (!u.valid || (u.scheme != "http" && u.scheme != "https")) return V(ci.vm.a.empty);
     return val8(ci.vm, CookieJar::get().header(u, false, false, true));
 }
 JSFN(docCookieSet) {
+    cookieAccess(ci, true);
     Url u = Url::parse(I(ci.vm).url);
     if (u.valid && (u.scheme == "http" || u.scheme == "https")) CookieJar::get().store(u, str8(ci.vm, ci.arg(0)), true);
     return Value::undef();
@@ -4862,7 +4896,7 @@ void buildRequest(CallInfo& ci, NetRequest& rq) {
     rq.opts.method = upper(str8(vm, ci.arg(0)));
     rq.url = resolve_url(im.doc.baseUrl, str8(vm, ci.arg(1)));
     Url page = Url::parse(im.url), target = Url::parse(rq.url);
-    rq.origin = page.valid && page.hierarchical ? page.origin() : "null";
+    rq.origin = page.valid && page.hierarchical && !(im.sandbox & SB_Origin) ? page.origin() : "null";
     int flags = vm.toInt32(ci.arg(4));
     rq.credentials = (flags & 1) != 0;
     rq.binary = (flags & 2) != 0;
@@ -5675,6 +5709,13 @@ void ScriptHost::Impl::setup() {
         bool secure = u.scheme == "https" || u.scheme == "wss" || u.scheme == "file" || ((u.scheme == "http" || u.scheme == "ws") && loopback);
         vm.def(G, "isSecureContext", Value::boolean(secure), PF_ALL);
     }
+    vm.def(G, "__sandbox", Value::i32((int32_t)sandbox), PF_ALL);
+    {
+        std::string origin = client.documentOrigin();
+        Url u = Url::parse(url);
+        if (origin.empty()) origin = u.valid && u.hierarchical && !u.host.empty() ? u.origin() : "null";
+        vm.def(G, "__origin", val8(origin), PF_ALL);
+    }
 
     JSObject* perf = vm.newObject();
     vm.def(G, "performance", V(perf), PF_ALL);
@@ -5775,7 +5816,15 @@ void ScriptHost::Impl::setup() {
         h->ptr = s.store;
         h->proto = storageProto;
         h->hooks = &kStorageHooks;
-        vm.def(G, s.name, V(h), PF_ALL);
+        if (sandbox & SB_Origin) {  // an opaque origin has no storage (HTML 12.2.3): reading the attribute throws
+            JSNative* g = vm.newNative([](CallInfo& ci) -> Value {
+                throwDom(I(ci.vm), "SecurityError", ("Failed to read the '" + str8(ci.vm, ci.callee->data) +
+                                                     "' property from 'Window': The document is sandboxed and lacks the 'allow-same-origin' flag.").c_str());
+            }, s.name, 0);
+            g->data = vm.strv(utf8to16(s.name));
+            vm.defineAccessor(G, PropKey::of(vm.atom(s.name)), V(g), Value::undef(), PF_C | PF_E);
+        } else
+            vm.def(G, s.name, V(h), PF_ALL);
     }
 
     // What only nodes with children have (DOM 4.2.6 ParentNode, and the lookups of documents and elements) was
