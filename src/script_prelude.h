@@ -2931,10 +2931,85 @@ addEventListener('pointerdown', function (e) {  // a press outside the auto popo
 )JS"
 R"JS(
 
+// ---- the text control selection APIs (HTML 4.10.20.8): for a textarea, and an input of the types they apply to
+// (4.10.5.1.2: text, search, url, tel and password; select() also email, number and the date and time types).
+// Windows has no "none" direction: it reads as "forward". A change of the selection queues select at the control
+// and schedules a selectionchange there (Selection API 2, 3), both bubbling.
+var textSelection = G.__textSelection;
+delete G.__textSelection;
+var selectionTypes = ['text', 'search', 'url', 'tel', 'password'], selectTypes = selectionTypes.concat(['email', 'number', 'date', 'month', 'week', 'time', 'datetime-local']);
+function selectionApplies(el, what, write) {
+  if (el instanceof HTMLTextAreaElement || selectionTypes.indexOf(el.type) >= 0) return true;
+  if (write) throw new DOMException("Failed to " + (what.slice(-2) === '()' ? "execute '" + what.slice(0, -2) + "' on" : "set the '" + what + "' property on") + " 'HTMLInputElement': The input element's type ('" + el.type + "') does not support selection.", 'InvalidStateError');
+  return false;
+}
+var directions = ['none', 'forward', 'backward'], scheduledSelectionChange = new WeakSet();
+function setSelectionRange(el, start, end, direction) {  // set the selection range
+  var before = textSelection.get(el), len = el.value.length;
+  start = start === null ? 0 : start; end = end === null ? 0 : end;
+  if (end > len) end = len;
+  if (start > end) start = end;
+  var d = direction === 'forward' ? 1 : direction === 'backward' ? 2 : 1;  // (no "none" here: forward)
+  textSelection.set(el, start, end, d);
+  var after = textSelection.get(el);
+  if (after[0] === before[0] && after[1] === before[1] && after[2] === before[2]) return;
+  setTimeout(function () { el.dispatchEvent(new Event('select', { bubbles: true })); }, 0);
+  if (scheduledSelectionChange.has(el)) return;
+  scheduledSelectionChange.add(el);
+  setTimeout(function () { scheduledSelectionChange.delete(el); el.dispatchEvent(new Event('selectionchange', { bubbles: true })); }, 0);
+}
+function offsetArg(v) { return v === null ? 0 : v >>> 0; }  // (WebIDL unsigned long: ToUint32)
 [HTMLInputElement, HTMLTextAreaElement].forEach(function (c) {
-  c.prototype.select = c.prototype.setSelectionRange = c.prototype.setRangeText = function () {};
-  prop(c, 'selectionStart', function () { return this.value.length; }, function () {});
-  prop(c, 'selectionEnd', function () { return this.value.length; }, function () {});
+  prop(c, 'selectionStart', function () { return selectionApplies(this, 'selectionStart') ? textSelection.get(this)[0] : null; }, function (v) {
+    selectionApplies(this, 'selectionStart', true);
+    v = offsetArg(v);
+    var end = textSelection.get(this)[1];
+    setSelectionRange(this, v, end < v ? v : end, this.selectionDirection);
+  });
+  prop(c, 'selectionEnd', function () { return selectionApplies(this, 'selectionEnd') ? textSelection.get(this)[1] : null; }, function (v) {
+    selectionApplies(this, 'selectionEnd', true);
+    setSelectionRange(this, textSelection.get(this)[0], offsetArg(v), this.selectionDirection);
+  });
+  prop(c, 'selectionDirection', function () { return selectionApplies(this, 'selectionDirection') ? directions[textSelection.get(this)[2] || 1] : null; }, function (v) {
+    selectionApplies(this, 'selectionDirection', true);
+    var s = textSelection.get(this);
+    setSelectionRange(this, s[0], s[1], String(v));
+  });
+  c.prototype.setSelectionRange = function setSelectionRange_(start, end, direction) {
+    selectionApplies(this, 'setSelectionRange()', true);
+    setSelectionRange(this, offsetArg(start), offsetArg(end), direction === undefined ? undefined : String(direction));
+  };
+  c.prototype.select = function select() {
+    if (this instanceof HTMLInputElement && selectTypes.indexOf(this.type) < 0) return;
+    if (!selectionApplies(this, 'select()')) return;  // (the other types it applies to have no selectable text here)
+    setSelectionRange(this, 0, Infinity);
+  };
+  c.prototype.setRangeText = function setRangeText(replacement, start, end, selectMode) {
+    selectionApplies(this, 'setRangeText()', true);
+    if (arguments.length < 1) throw new TypeError("Failed to execute 'setRangeText' on '" + (this instanceof HTMLInputElement ? 'HTMLInputElement' : 'HTMLTextAreaElement') + "': 1 argument required, but only 0 present.");
+    replacement = String(replacement);
+    var sel = textSelection.get(this), only = arguments.length === 1;
+    if (!only && arguments.length < 3) throw new TypeError("Failed to execute 'setRangeText' on '" + (this instanceof HTMLInputElement ? 'HTMLInputElement' : 'HTMLTextAreaElement') + "': 3 arguments required, but only 2 present.");
+    if (only) { start = sel[0]; end = sel[1]; } else { start = offsetArg(start); end = offsetArg(end); }
+    if (start > end) throw new DOMException("Failed to execute 'setRangeText' on '" + (this instanceof HTMLInputElement ? 'HTMLInputElement' : 'HTMLTextAreaElement') + "': The provided start value (" + start + ") is larger than the provided end value (" + end + ").", 'IndexSizeError');
+    var mode = selectMode === undefined ? 'preserve' : String(selectMode);
+    if (['select', 'start', 'end', 'preserve'].indexOf(mode) < 0) throw new TypeError("Failed to execute 'setRangeText' on '" + (this instanceof HTMLInputElement ? 'HTMLInputElement' : 'HTMLTextAreaElement') + "': The provided value '" + mode + "' is not a valid enum value of type SelectionMode.");
+    var value = this.value, len = value.length;
+    if (start > len) start = len;
+    if (end > len) end = len;
+    var selStart = sel[0], selEnd = sel[1], newEnd = start + replacement.length;
+    // (setting the value would move the cursor: the selection is set after it)
+    this.value = value.slice(0, start) + replacement + value.slice(end);
+    if (mode === 'select') { selStart = start; selEnd = newEnd; }
+    else if (mode === 'start') selStart = selEnd = start;
+    else if (mode === 'end') selStart = selEnd = newEnd;
+    else {
+      var delta = replacement.length - (end - start);
+      if (selStart > end) selStart += delta; else if (selStart > start) selStart = start;
+      if (selEnd > end) selEnd += delta; else if (selEnd > start) selEnd = newEnd;
+    }
+    setSelectionRange(this, selStart, selEnd);
+  };
 });
 // img width and height (HTML 4.8.3): the rendered size of an image being rendered, or else its natural size
 ['width', 'height'].forEach(function (d) {

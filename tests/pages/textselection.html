@@ -1,0 +1,85 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Text control selection test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body>
+<input id="a" value="hello world"><input id="n" type="number" value="5"><input id="e" type="email" value="x@y.z">
+<textarea id="t">line1
+line2</textarea><input id="f" value="focused">
+<div id="results"></div>
+<script>
+// HTML 4.10.20.8, the text control selection APIs, and 4.10.5.1.2, the types they apply to. Values a reference
+// browser gives for the same calls; on Windows the "none" direction reads as "forward". The select event is the
+// standard's (set the selection range, step 6): the reference browser fires selectionchange there but no select.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function err(f) { try { f(); return 'ok'; } catch (x) { return x.name; } }
+function $(id) { return document.getElementById(id); }
+var a = $('a'), n = $('n'), e = $('e'), ta = $('t'), events = [];
+[a, ta].forEach(function (el) { ['select', 'selectionchange'].forEach(function (type) { el.addEventListener(type, function (ev) { events.push(el.id + ':' + type + ':' + ev.bubbles); }); }); });
+t('at first: the start, forward', function () { return [a.selectionStart, a.selectionEnd, a.selectionDirection, ta.selectionStart].join(); }, '0,0,forward,0');
+t('types they do not apply to: null, and InvalidStateError when set; select() does nothing there', function () {
+  return [n.selectionStart, e.selectionStart, n.selectionDirection, err(function () { n.selectionStart = 1; }), err(function () { n.setSelectionRange(0, 1); }),
+          err(function () { n.setRangeText('x'); }), err(function () { n.select(); })].join();
+}, ',,,InvalidStateError,InvalidStateError,InvalidStateError,ok');
+t('setSelectionRange with a direction', function () { a.setSelectionRange(2, 5, 'backward'); return [a.selectionStart, a.selectionEnd, a.selectionDirection].join(); }, '2,5,backward');
+t('a start after the end collapses at the end', function () { a.setSelectionRange(8, 3); return [a.selectionStart, a.selectionEnd, a.selectionDirection].join(); }, '3,3,forward');
+t('past the end it ends at the end; an unknown direction is none', function () { a.setSelectionRange(1, 100, 'bogus'); return [a.selectionStart, a.selectionEnd, a.selectionDirection].join(); }, '1,11,forward');
+t('negative offsets are unsigned (WebIDL): past the end', function () { a.setSelectionRange(-1, -1); return [a.selectionStart, a.selectionEnd].join(); }, '11,11');
+t('selectionStart past the end moves the end with it', function () { a.selectionStart = 20; return [a.selectionStart, a.selectionEnd].join(); }, '11,11');
+t('selectionEnd before the start collapses there', function () { a.selectionEnd = 2; return [a.selectionStart, a.selectionEnd].join(); }, '2,2');
+t('selectionDirection', function () { a.selectionDirection = 'backward'; return a.selectionDirection; }, 'backward');
+t('a new value puts the cursor at its end; the same value leaves the selection', function () {
+  a.value = 'abc';
+  var x = [a.selectionStart, a.selectionEnd, a.selectionDirection];
+  a.setSelectionRange(1, 2);
+  a.value = 'abc';
+  return x.concat([a.selectionStart, a.selectionEnd]).join();
+}, '3,3,forward,1,2');
+t('setRangeText with the replacement alone keeps the selection round it', function () {
+  a.value = 'hello world'; a.setSelectionRange(0, 5); a.setRangeText('HEY');
+  return [a.value, a.selectionStart, a.selectionEnd].join();
+}, 'HEY world,0,3');
+t('setRangeText select, end and start', function () {
+  a.setRangeText('X', 0, 3, 'select');
+  var r = [a.value, a.selectionStart, a.selectionEnd];
+  a.setRangeText('YY', 1, 1, 'end');
+  r.push(a.value, a.selectionStart, a.selectionEnd);
+  a.setRangeText('Z', 0, 0, 'start');
+  return r.concat([a.value, a.selectionStart, a.selectionEnd]).join();
+}, 'X world,0,1,XYY world,3,3,ZXYY world,0,0');
+t('setRangeText: start after end, an end past the text, a bad mode', function () {
+  return [err(function () { a.setRangeText('q', 5, 2); }), (a.setRangeText('q', 1, 99), a.value), err(function () { a.setRangeText('q', 0, 0, 'everything'); })].join();
+}, 'IndexSizeError,Zq,TypeError');
+t('select()', function () { a.select(); return [a.selectionStart, a.selectionEnd, a.selectionDirection].join(); }, '0,2,forward');
+t('a textarea', function () { ta.setSelectionRange(2, 8); return [ta.selectionStart, ta.selectionEnd, ta.value.length].join(); }, '2,8,11');
+var f = $('f');
+f.setSelectionRange(1, 3);
+f.focus();
+t('a field that gets the focus keeps its selection, and gives it while it has it', function () {
+  var r = [f.selectionStart, f.selectionEnd];
+  f.setSelectionRange(2, 4, 'backward');
+  f.blur();
+  return r.concat([f.selectionStart, f.selectionEnd, f.selectionDirection]).join();
+}, '1,3,2,4,backward');
+setTimeout(function () {  // (after the events the checks above queued)
+  events = [];
+  a.setSelectionRange(0, 1); a.setSelectionRange(0, 2); a.setSelectionRange(0, 2);
+  setTimeout(function () {
+    // (tasks in the order queued: select for the first change, the selectionchange it scheduled, select for the
+    // second; the third call changed nothing)
+    t('a change queues select, and one selectionchange for the task, both bubbling', function () { return events.join(' '); },
+      'a:select:true a:selectionchange:true a:select:true');
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  }, 50);
+}, 50);
+</script></body></html>

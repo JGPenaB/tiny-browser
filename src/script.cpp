@@ -2456,7 +2456,12 @@ JSFN(valueSet) {
         return Value::undef();
     }
     if (mode == 'v') {
+        std::wstring before = n->is("select") ? L"" : control_value(n);
         set_control_value(n, apiValue(n, value));
+        if (!n->is("select") && control_value(n) != before) {  // (4.10.5.4: the cursor goes to the end, nothing selected)
+            uint32_t len = (uint32_t)control_value(n).size();
+            im.client.setTextSelection(n, len, len, 0);
+        }
         im.client.controlChanged(n);
     } else {
         std::string text = utf16to8(s);
@@ -3549,6 +3554,27 @@ JSFN(animStyleFn) {
     if (values == n->animated) return Value::undef();
     n->animated = std::move(values);
     im.changed(n);
+    return Value::undef();
+}
+// __textSelection: get(control) -> [start, end, direction]; set(control, start, end, direction): the prelude has
+// checked and clamped them (HTML 4.10.20.8)
+JSFN(textSelectionOp) {
+    Impl& im = I(ci.vm);
+    Vm& vm = ci.vm;
+    Node* n = toNode(ci.arg(0));
+    if (!n || !(n->is("input") || n->is("textarea"))) return Value::undef();
+    if (ci.callee->data.asInt() == 0) {
+        uint32_t s = 0, e = 0;
+        uint8_t d = 0;
+        im.client.textSelection(n, s, e, d);
+        uint32_t len = (uint32_t)control_value(n).size();  // (a value that changed under it does not leave it past its end)
+        JSArray* out = vm.newArray();
+        out->elems = {Value::i32((int32_t)std::min(s, len)), Value::i32((int32_t)std::min(e, len)), Value::i32(d)};
+        return V(out);
+    }
+    uint32_t len = (uint32_t)control_value(n).size();
+    uint32_t s = (uint32_t)std::clamp(vm.toNumber(ci.arg(1)), 0.0, (double)len), e = (uint32_t)std::clamp(vm.toNumber(ci.arg(2)), 0.0, (double)len);
+    im.client.setTextSelection(n, std::min(s, e), e, (uint8_t)std::clamp(vm.toInt32(ci.arg(3)), 0, 2));
     return Value::undef();
 }
 // __selection: get() -> [anchor node, offset, focus node, offset] or null; set(anchor, offset, focus, offset)
@@ -5769,6 +5795,13 @@ void ScriptHost::Impl::setup() {
             vm.def(s, ops[i], V(fn), PF_ALL);
         }
         vm.def(G, "__selection", V(s), PF_ALL);
+        JSObject* ts = vm.newObject();
+        for (int i = 0; i < 2; ++i) {
+            JSNative* fn = vm.newNative(textSelectionOp, ops[i], 4);
+            fn->data = Value::i32(i);
+            vm.def(ts, ops[i], V(fn), PF_ALL);
+        }
+        vm.def(G, "__textSelection", V(ts), PF_ALL);
     }
     {
         JSObject* s = vm.newObject();

@@ -109,6 +109,19 @@ public:
         // false when there is none. Setting a null anchor takes it away.
         virtual bool selection(Node*& anchor, uint32_t& anchorOffset, Node*& focus, uint32_t& focusOffset) { return false; }
         virtual void setSelection(Node* anchor, uint32_t anchorOffset, Node* focus, uint32_t focusOffset) {}
+        // A text control's selection (HTML 4.10.20.8): the browser's while it has the focus, else the one it keeps;
+        // direction 0 none, 1 forward, 2 backward
+        virtual void textSelection(Node* control, uint32_t& start, uint32_t& end, uint8_t& direction) {
+            start = control->control ? control->control->selStart : 0;
+            end = control->control ? control->control->selEnd : 0;
+            direction = control->control ? control->control->selDirection : 0;
+        }
+        virtual void setTextSelection(Node* control, uint32_t start, uint32_t end, uint8_t direction) {
+            if (!control->control) control->control = std::make_unique<ControlState>();
+            control->control->selStart = start;
+            control->control->selEnd = end;
+            control->control->selDirection = direction;
+        }
         // The script host of an iframe's window when it shares this page's engine (a frame of the same origin), made
         // at once for an about:blank frame when `create`; of window `id`; the iframe of this frame's window
         virtual ScriptHost* frameHost(Node* iframe, bool create) { return nullptr; }

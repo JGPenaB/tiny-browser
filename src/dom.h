@@ -14,6 +14,10 @@ struct ControlState {
     bool dirtyValue = false, checked = false, dirtyChecked = false, selected = false, dirtySelected = false;
     bool indeterminate = false;  // a checkbox's indeterminate IDL attribute (4.10.5.4)
     std::wstring customError;    // the custom validity error message (4.10.20.3)
+    // a text control's selection (4.10.20.8) while it does not have the focus (the browser keeps the focused one's):
+    // UTF-16 offsets into its value, and the direction (0 none, 1 forward, 2 backward)
+    uint32_t selStart = 0, selEnd = 0;
+    uint8_t selDirection = 0;
 };
 
 // Node::overlay: in the top layer; a modal dialog (:modal); a popover that is showing (:popover-open)

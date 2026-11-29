@@ -1126,6 +1126,19 @@ public:
         void setSelection(Node* anchor, uint32_t anchorOffset, Node* focusNode, uint32_t focusOffset) override {
             if (Page* p = page()) app.select(*p, anchor, anchorOffset, focusNode, focusOffset);
         }
+        void textSelection(Node* n, uint32_t& start, uint32_t& end, uint8_t& direction) override {
+            if (n != app.focus) return Client::textSelection(n, start, end, direction);
+            start = (uint32_t)std::min(app.fAnchor, app.fCaret);
+            end = (uint32_t)std::max(app.fAnchor, app.fCaret);
+            direction = start == end ? (n->control ? n->control->selDirection : 0) : app.fCaret < app.fAnchor ? 2 : 1;
+        }
+        void setTextSelection(Node* n, uint32_t start, uint32_t end, uint8_t direction) override {
+            Client::setTextSelection(n, start, end, direction);
+            if (n != app.focus) return;
+            app.fAnchor = direction == 2 ? end : start;  // (the caret is where the selection was extended to)
+            app.fCaret = direction == 2 ? start : end;
+            app.invalidate();
+        }
         bool allowedToNavigate(int target) override {
             Tab* t = app.findTab(target);
             if (!t || allowedBySandboxing(tab, *t, hasTransientActivation(tab))) return true;
@@ -2684,6 +2697,11 @@ public:
     void changeFocus(Node* n) {
         Node* old = focus;
         if (old == n) return;
+        if (old && old->control && focusText()) {  // (a text control keeps its selection while it does not have the focus)
+            old->control->selStart = (uint32_t)std::min(fAnchor, fCaret);
+            old->control->selEnd = (uint32_t)std::max(fAnchor, fCaret);
+            if (fAnchor != fCaret) old->control->selDirection = fCaret < fAnchor ? 2 : 1;
+        }
         focus = n;
         g_userState.focus = n ? ancestry(n) : std::vector<const Node*>{};  // (what scripts' :focus queries see at once)
         WidgetKind nk = n ? widget_kind(n) : WidgetKind::None;
@@ -2723,9 +2741,12 @@ public:
         fScroll = 0;
         popup = -1;
         addrFocus = false;
-        if (std::wstring* v = focusText()) {
-            fCaret = v->size();
-            fAnchor = selectAll ? 0 : fCaret;
+        if (std::wstring* v = focusText()) {  // all of it from the keyboard, else the selection it kept (none yet: the start)
+            uint32_t s = n->control ? std::min<uint32_t>(n->control->selStart, (uint32_t)v->size()) : 0;
+            uint32_t e = n->control ? std::min<uint32_t>(n->control->selEnd, (uint32_t)v->size()) : 0;
+            bool back = n->control && n->control->selDirection == 2;
+            fAnchor = selectAll ? 0 : back ? e : s;
+            fCaret = selectAll ? v->size() : back ? s : e;
         }
         // Keep the control on screen.
         Tab* t = cur();
