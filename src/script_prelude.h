@@ -458,9 +458,6 @@ R"JS(
 // ---- smaller pieces pages expect to find
 function zeroRect() { return { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 }; }
 
-G.getSelection = Document.prototype.getSelection = function () {
-  return { rangeCount: 0, isCollapsed: true, anchorNode: null, focusNode: null, type: 'None', toString: function () { return ''; }, removeAllRanges: function () {}, addRange: function () {}, collapse: function () {}, getRangeAt: function () { return document.createRange(); } };
-};
 // CSSOM View 5: the elements at a viewport point, topmost first; a document sees a shadow tree's elements as their host
 var elementsAt = G.__elementsAt;
 delete G.__elementsAt;
@@ -1764,6 +1761,104 @@ class Range extends AbstractRange {
 Range.START_TO_START = 0; Range.START_TO_END = 1; Range.END_TO_END = 2; Range.END_TO_START = 3;
 ['START_TO_START', 'START_TO_END', 'END_TO_END', 'END_TO_START'].forEach(function (k) { Range.prototype[k] = Range[k]; });
 G.AbstractRange = AbstractRange; G.StaticRange = StaticRange; G.Range = Range;
+)JS"
+R"JS(
+// ---- Selection (Selection API 2): the document's one selection, which the browser keeps (the user's too) and
+// paints; it holds one range, from its anchor to its focus. A change queues a selectionchange at the document.
+var selectionNative = G.__selection;
+delete G.__selection;
+var selectionKey = {}, documentSelection = null, selectionRange = null, selectionRangeKey = '';
+function selectionChange() {
+  if (selectionChange.queued) return;
+  selectionChange.queued = true;
+  setTimeout(function () { selectionChange.queued = false; document.dispatchEvent(new Event('selectionchange')); }, 0);
+}
+function setSelection(an, ao, fn, fo) { selectionNative.set(an, ao, fn, fo); selectionChange(); }
+class Selection {
+  constructor(key) { if (key !== selectionKey) throw new TypeError('Illegal constructor'); }
+  get anchorNode() { var s = selectionNative.get(); return s ? s[0] : null; }
+  get anchorOffset() { var s = selectionNative.get(); return s ? s[1] : 0; }
+  get focusNode() { var s = selectionNative.get(); return s ? s[2] : null; }
+  get focusOffset() { var s = selectionNative.get(); return s ? s[3] : 0; }
+  get isCollapsed() { var s = selectionNative.get(); return !s || (s[0] === s[2] && s[1] === s[3]); }
+  get rangeCount() { return selectionNative.get() ? 1 : 0; }
+  get type() { var s = selectionNative.get(); return !s ? 'None' : s[0] === s[2] && s[1] === s[3] ? 'Caret' : 'Range'; }
+  get direction() {
+    var s = selectionNative.get();
+    return !s || (s[0] === s[2] && s[1] === s[3]) ? 'none' : comparePoints(s[0], s[1], s[2], s[3]) < 0 ? 'forward' : 'backward';
+  }
+  getRangeAt(index) {
+    var s = selectionNative.get();
+    if (!s || index >>> 0 !== 0) throw new DOMException("Failed to execute 'getRangeAt' on 'Selection': " + (index >>> 0) + " is not a valid index.", 'IndexSizeError');
+    var key = s.join('|');
+    if (!selectionRange || key !== selectionRangeKey || selectionRange._sc !== (comparePoints(s[0], s[1], s[2], s[3]) <= 0 ? s[0] : s[2])) {
+      var r = new Range(), forward = comparePoints(s[0], s[1], s[2], s[3]) <= 0;
+      r.setStart(forward ? s[0] : s[2], forward ? s[1] : s[3]);
+      r.setEnd(forward ? s[2] : s[0], forward ? s[3] : s[1]);
+      selectionRange = r;
+      selectionRangeKey = key;
+    }
+    return selectionRange;
+  }
+  addRange(range) {
+    if (!(range instanceof Range)) throw new TypeError("Failed to execute 'addRange' on 'Selection': parameter 1 is not of type 'Range'.");
+    if (this.rangeCount) return;  // (one range only, as in other browsers)
+    setSelection(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
+  }
+  removeRange(range) {
+    if (this.rangeCount && range === this.getRangeAt(0)) this.removeAllRanges();
+    else throw new DOMException("Failed to execute 'removeRange' on 'Selection': The given range isn't in document.", 'NotFoundError');
+  }
+  removeAllRanges() { if (this.rangeCount) setSelection(null, 0, null, 0); }
+  empty() { this.removeAllRanges(); }
+  collapse(node, offset) {
+    if (node === null) return this.removeAllRanges();
+    offset = offset === undefined ? 0 : offset >>> 0;
+    checkPoint(node, offset);
+    setSelection(node, offset, node, offset);
+  }
+  setPosition(node, offset) { this.collapse(node, offset); }
+  collapseToStart() {
+    if (!this.rangeCount) throw new DOMException("Failed to execute 'collapseToStart' on 'Selection': there is no selection.", 'InvalidStateError');
+    var r = this.getRangeAt(0); setSelection(r.startContainer, r.startOffset, r.startContainer, r.startOffset);
+  }
+  collapseToEnd() {
+    if (!this.rangeCount) throw new DOMException("Failed to execute 'collapseToEnd' on 'Selection': there is no selection.", 'InvalidStateError');
+    var r = this.getRangeAt(0); setSelection(r.endContainer, r.endOffset, r.endContainer, r.endOffset);
+  }
+  extend(node, offset) {
+    var s = selectionNative.get();
+    if (!s) throw new DOMException("Failed to execute 'extend' on 'Selection': This Selection object doesn't have any Ranges.", 'InvalidStateError');
+    offset = offset === undefined ? 0 : offset >>> 0;
+    checkPoint(node, offset);
+    setSelection(s[0], s[1], node, offset);
+  }
+  setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset) {
+    anchorOffset = anchorOffset >>> 0; focusOffset = focusOffset >>> 0;
+    checkPoint(anchorNode, anchorOffset); checkPoint(focusNode, focusOffset);
+    setSelection(anchorNode, anchorOffset, focusNode, focusOffset);
+  }
+  selectAllChildren(node) {
+    if (node.nodeType === 10) throw new DOMException("Failed to execute 'selectAllChildren' on 'Selection': The node provided is of type 'DocumentType'.", 'InvalidNodeTypeError');
+    setSelection(node, 0, node, node.childNodes.length);
+  }
+  deleteFromDocument() { if (this.rangeCount) this.getRangeAt(0).deleteContents(); }
+  containsNode(node, allowPartial) {
+    if (!this.rangeCount) return false;
+    var r = this.getRangeAt(0), parent = node.parentNode;
+    if (!parent) return false;
+    var i = indexOf(node), before = comparePoints(r.startContainer, r.startOffset, parent, i), after = comparePoints(parent, i + 1, r.endContainer, r.endOffset);
+    if (allowPartial) return comparePoints(r.startContainer, r.startOffset, parent, i + 1) < 0 && comparePoints(parent, i, r.endContainer, r.endOffset) < 0;
+    return before <= 0 && after <= 0;
+  }
+  modify() {}
+  toString() { return this.rangeCount ? this.getRangeAt(0).toString() : ''; }
+}
+G.Selection = Selection;
+G.getSelection = Document.prototype.getSelection = function getSelection() {
+  if (!documentSelection) documentSelection = new Selection(selectionKey);
+  return documentSelection;
+};
 Document.prototype.createRange = function () { return new Range(); };
 )JS"
 R"JS(
@@ -2960,7 +3055,7 @@ function named(name, instance) {
 }
 named('Navigator', navigator); named('Location', location); named('Screen', screen); named('Performance', performance);
 named('Window').prototype = windowProto;
-['Selection', 'NamedNodeMap', 'Attr', 'DocumentType', 'ProcessingInstruction', 'CDATASection', 'XMLDocument', 'MediaQueryList',
+['NamedNodeMap', 'Attr', 'DocumentType', 'ProcessingInstruction', 'CDATASection', 'XMLDocument', 'MediaQueryList',
  'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'DOMRectList', 'DataTransfer', 'FileList', 'Touch',
  'DOMImplementation', 'DOMStringMap', 'NodeIterator', 'Plugin', 'MimeType', 'PluginArray', 'MimeTypeArray'].forEach(function (n) { named(n); });
 // ImageData (HTML 4.12.5.1.15): width by height RGBA pixels in a Uint8ClampedArray

@@ -3548,6 +3548,23 @@ JSFN(animStyleFn) {
     im.changed(n);
     return Value::undef();
 }
+// __selection: get() -> [anchor node, offset, focus node, offset] or null; set(anchor, offset, focus, offset)
+JSFN(selectionOp) {
+    Impl& im = I(ci.vm);
+    Vm& vm = ci.vm;
+    if (ci.callee->data.asInt() == 0) {
+        Node *a = nullptr, *f = nullptr;
+        uint32_t ao = 0, fo = 0;
+        if (!im.client.selection(a, ao, f, fo)) return Value::null();
+        JSArray* out = vm.newArray();
+        out->elems = {im.wrap(a), Value::i32((int32_t)ao), im.wrap(f), Value::i32((int32_t)fo)};
+        return V(out);
+    }
+    Node* a = toNode(ci.arg(0));
+    Node* f = toNode(ci.arg(2));
+    im.client.setSelection(a, (uint32_t)vm.toInt32(ci.arg(1)), f ? f : a, (uint32_t)vm.toInt32(ci.arg(3)));
+    return Value::undef();
+}
 JSFN(windowNameGet) { return val8(ci.vm, I(ci.vm).client.windowName()); }
 JSFN(windowNameSet) {
     I(ci.vm).client.setWindowName(str8(ci.vm, ci.arg(0)));
@@ -5740,6 +5757,16 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__validity", validityFn, 2);
     vm.defFn(G, "__topLayer", topLayerFn, 2);
     vm.defFn(G, "__animStyle", animStyleFn, 2);
+    {
+        JSObject* s = vm.newObject();
+        const char* ops[] = {"get", "set"};
+        for (int i = 0; i < 2; ++i) {
+            JSNative* fn = vm.newNative(selectionOp, ops[i], 4);
+            fn->data = Value::i32(i);
+            vm.def(s, ops[i], V(fn), PF_ALL);
+        }
+        vm.def(G, "__selection", V(s), PF_ALL);
+    }
     {
         JSObject* s = vm.newObject();
         const char* ops[] = {"digest", "hmac", "aes", "pbkdf2", "ecGenerate", "ecSign", "ecVerify", "ecdh", "rsaGenerate", "rsaSign", "rsaVerify", "rsaOaep"};

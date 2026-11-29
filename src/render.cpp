@@ -729,11 +729,33 @@ bool paint_items(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo,
                 br->SetColor(cf(it.c));
                 rt->FillRectangle(D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h), br);
                 break;
-            case DItem::K::Text:
+            case DItem::K::Text: {
                 if (it.shadows) paintTextShadows(rt, br, it);
+                // what of it is selected: on the Highlight system colour, in HighlightText (CSS Pseudo 4, 3.2)
+                uint32_t a = 0, b = 0;
+                std::vector<DWRITE_HIT_TEST_METRICS> sel;
+                if (wp && it.pieceCount && wp->selectedText(it, a, b) && b > a) {
+                    UINT32 n = 0;
+                    it.tl->HitTestTextRange(a, b - a, 0, 0, nullptr, 0, &n);
+                    sel.resize(n);
+                    if (n && FAILED(it.tl->HitTestTextRange(a, b - a, 0, 0, sel.data(), n, &n))) sel.clear();
+                    COLORREF hl = GetSysColor(COLOR_HIGHLIGHT);
+                    br->SetColor(D2D1::ColorF(GetRValue(hl) / 255.f, GetGValue(hl) / 255.f, GetBValue(hl) / 255.f, 1));
+                    for (auto& m : sel) rt->FillRectangle(D2D1::RectF(it.x + m.left, it.y + m.top, it.x + m.left + m.width, it.y + m.top + m.height), br);
+                }
                 br->SetColor(cf(it.c));
                 rt->DrawTextLayout(D2D1::Point2F(it.x, it.y), it.tl.Get(), br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                if (!sel.empty()) {
+                    COLORREF ht = GetSysColor(COLOR_HIGHLIGHTTEXT);
+                    br->SetColor(D2D1::ColorF(GetRValue(ht) / 255.f, GetGValue(ht) / 255.f, GetBValue(ht) / 255.f, 1));
+                    for (auto& m : sel) {
+                        rt->PushAxisAlignedClip(D2D1::RectF(it.x + m.left, it.y + m.top, it.x + m.left + m.width, it.y + m.top + m.height), D2D1_ANTIALIAS_MODE_ALIASED);
+                        rt->DrawTextLayout(D2D1::Point2F(it.x, it.y), it.tl.Get(), br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                        rt->PopAxisAlignedClip();
+                    }
+                }
                 break;
+            }
             case DItem::K::Widget:
                 if (wp) wp->paintWidget(rt, it);
                 break;

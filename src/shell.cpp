@@ -254,9 +254,21 @@ struct LateLoads {
     std::atomic<int> inFlight{0};
 };
 
+// A boundary point of the selection (DOM 5.1): a node and an offset, the node kept as the child indexes that lead
+// to it from the document (kShadowStep: the shadow root of the node before), so that a change to the tree cannot
+// leave it on a node that is gone
+constexpr uint32_t kShadowStep = 0xFFFFFFFF;
+struct SelPos {
+    std::vector<uint32_t> path;
+    uint32_t off = 0;
+};
+
 struct Page {
     std::string url;
     std::unique_ptr<Document> doc;
+    // its selection (Selection API 2): anchor and focus
+    bool hasSelection = false;
+    SelPos selAnchor, selFocus;
     uint32_t sandbox = 0;  // its active sandboxing flags (HTML 7.1.5): SB_ bits, fixed when it was made
     // Parsed style sheets by what they are made from: "t:" + the text of a <style> (or of a sheet a script
     // adopted), "u:" + the URL of a linked sheet. A linked sheet that is still on its way has a null entry.
@@ -1102,6 +1114,18 @@ public:
         int windowOpener() override { return tab.openerId && app.findTab(tab.openerId) ? tab.openerId : 0; }
         void disownOpener() override { tab.openerId = 0; }
         void closeWindow(int id) override { app.closeWindow(tab, id); }
+        bool selection(Node*& anchor, uint32_t& anchorOffset, Node*& focusNode, uint32_t& focusOffset) override {
+            Page* p = page();
+            if (!p || !p->hasSelection) return false;
+            anchor = app.nodeAtPos(*p->doc, p->selAnchor);
+            focusNode = app.nodeAtPos(*p->doc, p->selFocus);
+            anchorOffset = p->selAnchor.off;
+            focusOffset = p->selFocus.off;
+            return anchor && focusNode;
+        }
+        void setSelection(Node* anchor, uint32_t anchorOffset, Node* focusNode, uint32_t focusOffset) override {
+            if (Page* p = page()) app.select(*p, anchor, anchorOffset, focusNode, focusOffset);
+        }
         bool allowedToNavigate(int target) override {
             Tab* t = app.findTab(target);
             if (!t || allowedBySandboxing(tab, *t, hasTransientActivation(tab))) return true;
@@ -3014,8 +3038,11 @@ public:
         Tab* savedTab = paintTab;
         paintPage = &fp;
         paintTab = &f;
+        SelPaint outerSel = std::move(selPaint);
+        prepareSelection(fp);
         bool running = paint_items(rt, brush.Get(), fp.lo, fp.images, f.scroll, f.scroll + it.h, paintGen, this);
         wantFrame(running || fp.animEventsPending, fp);
+        selPaint = std::move(outerSel);
         paintPage = savedPage;
         paintTab = savedTab;
         rt->SetTransform(was);
@@ -3165,6 +3192,229 @@ public:
         return {w.x, w.y + w.h, w.x + std::max(w.w, 140.f), w.y + w.h + h};
     }
 
+    // ------------------------------------------------------------------ the selection (Selection API 2)
+    static std::optional<SelPos> posOf(const Node* n, uint32_t off) {
+        SelPos p;
+        p.off = off;
+        for (; n && n->type != Node::T::Document; n = n->parent) {
+            const Node* up = n->parent;
+            if (!up) return std::nullopt;
+            uint32_t i = kShadowStep;
+            if (up->shadow.get() != n) {
+                auto it = std::find_if(up->kids.begin(), up->kids.end(), [&](auto& k) { return k.get() == n; });
+                if (it == up->kids.end()) return std::nullopt;
+                i = (uint32_t)(it - up->kids.begin());
+            }
+            p.path.push_back(i);
+        }
+        if (!n) return std::nullopt;
+        std::reverse(p.path.begin(), p.path.end());
+        return p;
+    }
+    static Node* nodeAtPos(const Document& d, const SelPos& p) {
+        Node* n = d.root.get();
+        for (uint32_t i : p.path) {
+            n = i == kShadowStep ? n->shadow.get() : i < n->kids.size() ? n->kids[i].get() : nullptr;
+            if (!n) return nullptr;
+        }
+        return n;
+    }
+    static uint32_t nodeLength(const Node* n) {  // DOM 4.2: a character data node's length in UTF-16, else its children
+        return n->type == Node::T::Text || n->type == Node::T::Comment ? (uint32_t)widen(n->text).size() : (uint32_t)n->kids.size();
+    }
+    // Selects from (anchor, anchorOffset) to (focus, focusOffset); a null anchor selects nothing
+    void select(Page& p, const Node* anchor, uint32_t anchorOffset, const Node* focusNode, uint32_t focusOffset) {
+        auto a = anchor ? posOf(anchor, std::min(anchorOffset, nodeLength(anchor))) : std::nullopt;
+        auto f = focusNode ? posOf(focusNode, std::min(focusOffset, nodeLength(focusNode))) : std::nullopt;
+        p.hasSelection = a && f;
+        if (p.hasSelection) {
+            p.selAnchor = *a;
+            p.selFocus = *f;
+        }
+        invalidate();
+    }
+    // Tree order of boundary points (DOM 5.2), as keys that compare in it: (preorder index of a character data node,
+    // offset), or (preorder index of the child an element's offset is before, -1); shadow trees in their hosts
+    struct SelPaint {
+        std::unordered_map<const Node*, std::pair<uint32_t, uint32_t>> order;  // preorder index, last one in the subtree
+        std::pair<int64_t, int64_t> start, end;
+        bool on = false;
+    } selPaint;
+    std::pair<int64_t, int64_t> keyOf(const Node* n, uint32_t off) {
+        auto it = selPaint.order.find(n);
+        if (it == selPaint.order.end()) return {-1, -1};
+        if (n->type == Node::T::Text || n->type == Node::T::Comment) return {it->second.first, off};
+        if (off < n->kids.size()) {
+            auto k = selPaint.order.find(n->kids[off].get());
+            return k == selPaint.order.end() ? std::pair<int64_t, int64_t>{-1, -1} : std::pair<int64_t, int64_t>{k->second.first, -1};
+        }
+        return {(int64_t)it->second.second + 1, -1};
+    }
+    void prepareSelection(Page& p) {
+        selPaint.on = false;
+        selPaint.order.clear();
+        if (!p.hasSelection || !p.doc) return;
+        Node* a = nodeAtPos(*p.doc, p.selAnchor);
+        Node* f = nodeAtPos(*p.doc, p.selFocus);
+        if (!a || !f) {
+            p.hasSelection = false;
+            return;
+        }
+        uint32_t next = 0;
+        std::vector<std::pair<const Node*, bool>> st{{p.doc->root.get(), false}};
+        while (!st.empty()) {
+            auto [n, done] = st.back();
+            st.pop_back();
+            if (done) {
+                selPaint.order[n].second = next - 1;
+                continue;
+            }
+            selPaint.order[n] = {next++, 0};
+            st.push_back({n, true});
+            for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back({it->get(), false});
+            if (n->shadow) st.push_back({n->shadow.get(), false});
+        }
+        auto ka = keyOf(a, p.selAnchor.off), kf = keyOf(f, p.selFocus.off);
+        selPaint.start = std::min(ka, kf);
+        selPaint.end = std::max(ka, kf);
+        selPaint.on = ka.first >= 0 && kf.first >= 0 && ka != kf;
+    }
+    bool selectedText(const DItem& d, uint32_t& a, uint32_t& b) override {
+        if (!selPaint.on || !paintPage || d.pieceFirst + d.pieceCount > paintPage->lo.textPieces.size()) return false;
+        const TextPiece* pc = paintPage->lo.textPieces.data() + d.pieceFirst;
+        a = UINT32_MAX;
+        b = 0;
+        for (uint32_t k = 0; k + 1 < d.pieceCount; ++k) {
+            auto it = selPaint.order.find(pc[k].node);
+            if (it == selPaint.order.end()) continue;
+            int64_t pre = it->second.first, off = pc[k].off, len = (int64_t)pc[k + 1].at - pc[k].at;
+            std::pair<int64_t, int64_t> from{pre, off}, to{pre, off + len};
+            if (to <= selPaint.start || from >= selPaint.end) continue;
+            int64_t lo = selPaint.start.first == pre ? std::max(off, selPaint.start.second) : off;
+            int64_t hi = selPaint.end.first == pre ? std::min(off + len, selPaint.end.second) : off + len;
+            if (hi <= lo) continue;
+            a = std::min(a, (uint32_t)(pc[k].at + (lo - off)));
+            b = std::max(b, (uint32_t)(pc[k].at + (hi - off)));
+        }
+        return a < b;
+    }
+    // The text position at a point of the page: in the text there, or on the nearest line (CSSOM View's caret position)
+    bool textAt(Page& p, float dx, float dy, const Node*& node, uint32_t& off) {
+        const DItem* best = nullptr;
+        float bestCost = FLT_MAX;
+        for (const DItem& d : p.lo.items) {
+            if (d.k != DItem::K::Text || !d.pieceCount || !d.tl) continue;
+            float top = d.lineHeight > 0 ? d.y + d.lineTop : d.y, bottom = d.lineHeight > 0 ? top + d.lineHeight : d.y + d.h;
+            float vy = dy < top ? top - dy : dy >= bottom ? dy - bottom : 0, vx = dx < d.x ? d.x - dx : dx > d.x + d.w ? dx - d.x - d.w : 0;
+            float cost = vy * 1000 + vx;
+            if (cost <= bestCost) {  // (the last of equals is the one on top)
+                bestCost = cost;
+                best = &d;
+            }
+        }
+        if (!best || best->pieceFirst + best->pieceCount > p.lo.textPieces.size()) return false;
+        BOOL trailing = FALSE, inside = FALSE;
+        DWRITE_HIT_TEST_METRICS m{};
+        if (FAILED(best->tl->HitTestPoint(dx - best->x, std::clamp(dy - best->y, 0.f, best->h - 1), &trailing, &inside, &m))) return false;
+        uint32_t at = m.textPosition + (trailing ? m.length : 0);
+        const TextPiece* pc = p.lo.textPieces.data() + best->pieceFirst;
+        uint32_t k = 0;
+        while (k + 2 < best->pieceCount && pc[k + 1].at <= at) ++k;
+        if (!pc[k].node) return false;
+        node = pc[k].node;
+        off = std::min(pc[k].off + std::min(at, pc[k + 1].at) - pc[k].at, nodeLength(node));
+        return true;
+    }
+    // Selecting with the mouse: a press puts a collapsed selection there (two presses select the word, three the
+    // block), and moving with the button down extends it
+    int selTabId = 0, pressCount = 0;
+    double lastPressAt = -1e9;
+    float lastPressX = 0, lastPressY = 0;
+    void beginSelection(Tab& t, Page& p, float dx, float dy) {
+        double now = now_ms();
+        pressCount = now - lastPressAt < GetDoubleClickTime() && std::fabs(dx - lastPressX) < 4 && std::fabs(dy - lastPressY) < 4 ? pressCount + 1 : 1;
+        lastPressAt = now;
+        lastPressX = dx;
+        lastPressY = dy;
+        const Node* n;
+        uint32_t off;
+        if (!textAt(p, dx, dy, n, off)) {
+            select(p, nullptr, 0, nullptr, 0);
+            selectionChanged(t);
+            return;
+        }
+        if (pressCount == 1) {
+            select(p, n, off, n, off);
+            selTabId = t.id;
+        } else if (pressCount == 2) {  // the word (letters, digits and _) there
+            std::wstring s = widen(n->text);
+            auto inWord = [&](size_t i) { return i < s.size() && (iswalnum(s[i]) || s[i] == L'_'); };
+            size_t a = off, b = off;
+            while (a > 0 && inWord(a - 1)) --a;
+            while (inWord(b)) ++b;
+            if (a == b && b < s.size()) ++b;
+            select(p, n, (uint32_t)a, n, (uint32_t)b);
+        } else {  // the block it is in
+            const Node* blk = n->parent;
+            while (blk && blk->parent && blk->type == Node::T::Element && blk->style && blk->style->display == Display::Inline) blk = blk->parent;
+            if (blk) select(p, blk, 0, blk, (uint32_t)blk->kids.size());
+        }
+        selectionChanged(t);
+    }
+    void extendSelection(Tab& t, Page& p, float dx, float dy) {
+        const Node* n;
+        uint32_t off;
+        if (!p.hasSelection || !textAt(p, dx, dy, n, off)) return;
+        auto f = posOf(n, off);
+        if (!f || (f->path == p.selFocus.path && f->off == p.selFocus.off)) return;
+        p.selFocus = *f;
+        invalidate();
+        selectionChanged(t);
+    }
+    void selectionChanged(Tab& t) {  // selectionchange at the document (Selection API 2, 3)
+        if (!t.page || !t.page->script) return;
+        t.page->script->dispatch(t.page->doc->root.get(), "selectionchange", false, false);
+        afterScript(t);
+    }
+    // The selected text, for the clipboard: the text nodes' data in the selection, white space collapsed outside
+    // preformatted text, a line break at each block and each br
+    std::wstring selectionText(Page& p) {
+        prepareSelection(p);
+        if (!selPaint.on) return {};
+        std::wstring out;
+        std::vector<const Node*> st{p.doc->root.get()};
+        while (!st.empty()) {
+            const Node* n = st.back();
+            st.pop_back();
+            auto it = selPaint.order.find(n);
+            if (it == selPaint.order.end()) continue;
+            int64_t pre = it->second.first;
+            if ((int64_t)it->second.second < selPaint.start.first || pre > selPaint.end.first) continue;  // all of it outside
+            if (n->type == Node::T::Element && n->style && n->style->display == Display::None) continue;
+            if (n->type == Node::T::Element && pre > selPaint.start.first) {
+                bool block = n->name == "br" || (n->style && n->style->display != Display::Inline && n->style->display != Display::InlineBlock);
+                if (block && !out.empty() && out.back() != L'\n') out += L'\n';
+            }
+            if (n->type == Node::T::Text) {
+                std::wstring s = widen(n->text);
+                int64_t lo = pre == selPaint.start.first ? std::max<int64_t>(0, selPaint.start.second) : 0;
+                int64_t hi = pre == selPaint.end.first ? std::min<int64_t>((int64_t)s.size(), selPaint.end.second < 0 ? 0 : selPaint.end.second) : (int64_t)s.size();
+                if (pre == selPaint.end.first && selPaint.end.second < 0) hi = 0;
+                if (hi > lo) {
+                    s = s.substr((size_t)lo, (size_t)(hi - lo));
+                    bool pre_ = n->parent && n->parent->style && (n->parent->style->whiteSpace == 1 || n->parent->style->whiteSpace == 3);
+                    for (wchar_t ch : s) {
+                        bool sp = ch == L' ' || ch == L'\n' || ch == L'\t' || ch == L'\r';
+                        if (pre_ || !sp) out += ch;
+                        else if (!out.empty() && out.back() != L' ' && out.back() != L'\n') out += L' ';
+                    }
+                }
+            }
+            for (auto k = n->kids.rbegin(); k != n->kids.rend(); ++k) st.push_back(k->get());
+        }
+        return out;
+    }
+
     // A media element's controls (HTML 4.8.11.13): a bar along the bottom of its box with play or pause, the time and
     // a track of how far it has played, which a click seeks along
     static RectF mediaBar(const RectF& box) { return {box.l, std::max(box.t, box.b - 36), box.r, box.b}; }
@@ -3254,6 +3504,7 @@ public:
             paintPage = &p;
             paintTab = t;
             paintGen = gen;
+            prepareSelection(p);
             bool running = paint_items(rt, brush.Get(), p.lo, p.images, t->scroll, t->scroll + cr.h(), gen, this);
             paintTab = nullptr;
             wantFrame(running || p.animEventsPending, p);
@@ -4182,20 +4433,24 @@ public:
             }
         }
         if (middle || !p.script) {
+            if (!middle && widgetAt(dx, dy) < 0) beginSelection(*t, p, dx, dy);
             clickAt(*t, p, x, y, dx, dy, middle, ctrl);
             return;
         }
         // the press (UI Events 3.5, Pointer Events 11): pointerdown, then mousedown unless pointerdown was cancelled;
-        // the click comes with the release
+        // the click comes with the release. Selecting starts unless mousedown was cancelled (its default action).
         Node* target = pointerTargetAt(p, x, y, dx, dy);
         press = Press{true, ctrl, true, target};
         press.mouseEvents = firePointer(*t, target, "pointerdown", x, y, 0, 1, ctrl);
-        if (t->page.get() == &p && press.mouseEvents) firePointer(*t, target, "mousedown", x, y, 0, 1, ctrl);
+        bool go = true;
+        if (t->page.get() == &p && press.mouseEvents) go = firePointer(*t, target, "mousedown", x, y, 0, 1, ctrl);
+        if (go && t->page.get() == &p && widgetAt(dx, dy) < 0) beginSelection(*t, p, dx, dy);
         invalidate();
     }
     // The release of a left-button press: pointerup and mouseup, then the click and what it does, when the release is
     // on the element pressed or inside it
     void onMouseUp(float x, float y) {
+        if (!routeTab) selTabId = 0;
         RectF fr;
         if (!routeTab && !dragSb)
             if (Tab* f = frameAt(x, y, fr)) {
@@ -4288,6 +4543,18 @@ public:
 
     void onMouseMove(float x, float y) {
         RectF fr;
+        if (selTabId && !routeTab && (GetKeyState(VK_LBUTTON) < 0 || !hwnd)) {  // extending a selection, in the window it began in
+            Tab* s = findTab(selTabId);
+            if (s && s->parent && frameRect(*s, fr)) {
+                FrameRoute route(*this, s, fr);
+                float dx, dy;
+                if (s->page && toDoc(x, y, dx, dy)) extendSelection(*s, *s->page, dx, dy);
+                return;
+            }
+            float dx, dy;
+            if (s && s == cur() && s->page && toDoc(x, y, dx, dy)) extendSelection(*s, *s->page, dx, dy);
+        } else if (selTabId && !routeTab)
+            selTabId = 0;
         if (!routeTab && !dragSb)
             if (Tab* f = frameAt(x, y, fr)) {
                 FrameRoute route(*this, f, fr);
@@ -4480,7 +4747,17 @@ public:
 
     void onFormChar(wchar_t ch) {
         Page* p = curPage();
-        if (!p || !focus) return;
+        if (!p) return;
+        if (!focus) {  // the page's selection: Ctrl+A selects all of the body, Ctrl+C copies what is selected
+            if (ch == 1 && p->doc && p->doc->body) {
+                select(*p, p->doc->body, 0, p->doc->body, (uint32_t)p->doc->body->kids.size());
+                if (Tab* t = cur()) selectionChanged(*t);
+            } else if (ch == 3) {
+                std::wstring s = selectionText(*p);
+                if (!s.empty()) setClipboard(s);
+            }
+            return;
+        }
         WidgetKind k = widget_kind(focus);
         std::wstring* v = focusText();
         if (!v) {

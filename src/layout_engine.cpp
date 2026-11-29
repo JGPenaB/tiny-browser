@@ -86,6 +86,8 @@ struct Item {
     enum K : uint8_t { Word, Space, Break, Image, Widget, Atomic, Gap } k = Word;
     bool brk = false;  // a line break is allowed before this item
     std::wstring text;
+    const Node* src = nullptr;  // Word, Space: the text node it is from, from UTF-16 offset srcOff
+    uint32_t srcOff = 0;
     const Style* st = nullptr;
     Node* link = nullptr;
     Node* inl = nullptr;   // innermost inline element containing the item
@@ -652,13 +654,16 @@ std::wstring transformText(std::wstring s, uint8_t tt) {
 
 bool atomicLike(Item::K k) { return k == Item::Image || k == Item::Widget || k == Item::Atomic; }
 
-void addText(Box& b, const std::string& utf8, const Style* st, Node* link, Node* inl, Color bg) {
+void addText(Box& b, const std::string& utf8, const Style* st, Node* link, Node* inl, Color bg, const Node* src = nullptr) {
     std::wstring w = widen(utf8);
     if (st->textTransform) w = transformText(std::move(w), st->textTransform);
     uint8_t ws = st->whiteSpace;
+    size_t from = 0;  // where in w the item being pushed starts
     auto pushItem = [&](Item::K k, std::wstring t, bool brk) {
         Item it;
         it.k = k;
+        it.src = src;
+        it.srcOff = (uint32_t)from;
         it.text = std::move(t);
         it.st = st;
         it.link = link;
@@ -669,18 +674,23 @@ void addText(Box& b, const std::string& utf8, const Style* st, Node* link, Node*
     };
     if (ws == 1 || ws == 3) {
         std::wstring cur;
+        size_t curFrom = 0;
         bool brkNext = b.items.empty() || b.items.back().k == Item::Break;
         auto flushw = [&] {
             if (!cur.empty()) {
+                from = curFrom;
                 pushItem(Item::Word, cur, brkNext || ws == 3);
                 brkNext = false;
                 cur.clear();
             }
         };
-        for (wchar_t ch : w) {
+        for (size_t at = 0; at < w.size(); ++at) {
+            wchar_t ch = w[at];
+            if (cur.empty()) curFrom = at;
             if (ch == L'\r') continue;
             if (ch == L'\n') {
                 flushw();
+                from = at;
                 pushItem(Item::Break, L"", true);
                 brkNext = true;
                 continue;
@@ -699,6 +709,7 @@ void addText(Box& b, const std::string& utf8, const Style* st, Node* link, Node*
     size_t i = 0, n = w.size();
     while (i < n) {
         wchar_t ch = w[i];
+        from = i;
         if (isSp(ch)) {
             if (ws == 4 && ch == L'\n') {
                 pushItem(Item::Break, L"", true);
@@ -746,7 +757,7 @@ static float replacedSize(const Style* s, const Len& l, float edges) {
 
 void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color bg) {
     if (n->type == Node::T::Text) {
-        addText(b, n->text, st, link, inl, bg);
+        addText(b, n->text, st, link, inl, bg, n);
         return;
     }
     if (n->type != Node::T::Element || !n->style) return;
@@ -1570,7 +1581,8 @@ void intrinsic(Ctx& c, Box& b) {
 
 void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center = false);
 
-void emitText(Ctx& c, float x, float y, float w, float h, const Style& st, const std::wstring& txt, float lineTop = 0, float lineHeight = 0) {
+void emitText(Ctx& c, float x, float y, float w, float h, const Style& st, const std::wstring& txt, float lineTop = 0, float lineHeight = 0,
+              const std::vector<TextPiece>* pieces = nullptr) {
     DItem d;
     d.k = DItem::K::Text;
     d.lineTop = lineTop - y;
@@ -1586,6 +1598,12 @@ void emitText(Ctx& c, float x, float y, float w, float h, const Style& st, const
     d.h = h;
     d.c = faded(st.color, st);
     d.tl = c.in.ts->layout(st, txt, st.underline, st.strike);
+    if (d.tl && pieces && !pieces->empty()) {  // (and after them one for where the text ends)
+        d.pieceFirst = (uint32_t)c.out.textPieces.size();
+        d.pieceCount = (uint32_t)pieces->size() + 1;
+        c.out.textPieces.insert(c.out.textPieces.end(), pieces->begin(), pieces->end());
+        c.out.textPieces.push_back({(uint32_t)txt.size(), nullptr, 0});
+    }
     if (d.tl) push(c, std::move(d));
 }
 
@@ -1759,6 +1777,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
             dots.k = Item::Word;
             dots.st = line.empty() ? last : dots.st;
             dots.text = L"\u2026";
+            dots.src = nullptr;
             dots.w = ew;
             pieces.push_back(std::move(dots));
             line.push_back({&pieces.back(), line.empty() ? 0.f : line.back().x + line.back().it->w});
@@ -1919,10 +1938,13 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
             std::wstring txt = it.text;
             float wsum = it.w;
             size_t j = i + 1;
+            std::vector<TextPiece> srcs;  // where its characters come from
+            if (it.src) srcs.push_back({0, it.src, it.srcOff});
             while (j < line.size()) {
                 Item& n = *line[j].it;
                 if (n.k != Item::Word && n.k != Item::Space) break;
                 if (n.st != it.st || n.link != it.link || n.inl != it.inl) break;
+                if (n.src) srcs.push_back({(uint32_t)txt.size(), n.src, n.srcOff});
                 txt += n.text;
                 wsum = line[j].x + n.w - line[i].x;
                 ++j;
@@ -1940,7 +1962,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                 d.c = faded(it.bg, *it.st);
                 push(c, std::move(d));
             }
-            if (!it.st->hidden) emitText(c, fx, ty, wsum, a + de, *it.st, txt, y, lineH);
+            if (!it.st->hidden) emitText(c, fx, ty, wsum, a + de, *it.st, txt, y, lineH, &srcs);
             if (it.link) addLink(c, fx, ty, wsum, a + de, it.link);
             for (Node* p = it.inl; p && p != b.node; p = p->parent) unionBox(c, p, fx, ty, wsum, a + de);
             i = j;
@@ -1972,6 +1994,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                 continue;
             }
             Item part = it;
+            part.srcOff = it.srcOff + (uint32_t)(it.text.size() - rest.size());
             part.text = rest.substr(0, n);
             part.w = c.in.ts->width(*it.st, part.text);
             pieces.push_back(std::move(part));

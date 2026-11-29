@@ -105,6 +105,10 @@ public:
         virtual void closeWindow(int id) {}  // window.close() (HTML 7.2.2.1), from this window's script
         // A javascript: URL navigated to (HTML 7.4.6.2): its code ran here; a string it ended with is a new document
         virtual void replaceDocument(const std::string& html) {}
+        // The document's selection (Selection API 2), which the browser keeps and paints: its anchor and focus;
+        // false when there is none. Setting a null anchor takes it away.
+        virtual bool selection(Node*& anchor, uint32_t& anchorOffset, Node*& focus, uint32_t& focusOffset) { return false; }
+        virtual void setSelection(Node* anchor, uint32_t anchorOffset, Node* focus, uint32_t focusOffset) {}
         // The script host of an iframe's window when it shares this page's engine (a frame of the same origin), made
         // at once for an about:blank frame when `create`; of window `id`; the iframe of this frame's window
         virtual ScriptHost* frameHost(Node* iframe, bool create) { return nullptr; }

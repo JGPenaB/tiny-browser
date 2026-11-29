@@ -71,6 +71,8 @@ struct DItem {
     uint8_t objectFit = 0;    // Image: Style::objectFit, with objectPos where the picture goes in the box
     Len objectPos[2];
     const Node* node = nullptr;  // Frame: the iframe element
+    // Text: where its characters come from, LayoutOut::textPieces[pieceFirst, + pieceCount), the last one's `at` its end
+    uint32_t pieceFirst = 0, pieceCount = 0;
     int img = -1;  // image index, or widget index for K::Widget; for K::Image -1 is a picture that did not come (a grey
                    // box is shown) and -2 an img that represents nothing (HTML 15.4.2), which shows nothing
 };
@@ -117,8 +119,16 @@ enum class WidgetKind : uint8_t { None, Text, Password, Button, Check, Radio, Se
 WidgetKind widget_kind(const Node* n);
 std::wstring widget_label(const Node* n);         // caption of button-like controls
 
+// Where the characters of a text item come from (for selection): from character `at` of the item on, the text node
+// `node` from its UTF-16 offset `off`, one for one
+struct TextPiece {
+    uint32_t at;
+    const Node* node;
+    uint32_t off;
+};
 struct LayoutOut {
     std::vector<DItem> items;
+    std::vector<TextPiece> textPieces;
     std::vector<LinkArea> links;
     std::vector<WidgetArea> widgets;
     float height = 0;
@@ -144,6 +154,8 @@ LayoutOut layout_document(const LayoutInput& in);
 struct WidgetPainter {
     virtual void paintWidget(ID2D1RenderTarget* rt, const DItem& it) = 0;
     virtual void paintFrame(ID2D1RenderTarget*, const DItem&) {}  // the nested document of an iframe
+    // The characters [a, b) of a text item that are in the document's selection; false when none are
+    virtual bool selectedText(const DItem&, uint32_t& a, uint32_t& b) { return false; }
 };
 
 // A picture's bitmap on this render target, holding the frame it shows now (render.cpp)
