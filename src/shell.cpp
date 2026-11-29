@@ -3346,6 +3346,16 @@ public:
         selPaint.end = std::max(ka, kf);
         selPaint.on = ka.first >= 0 && kf.first >= 0 && ka != kf;
     }
+    // Whether a node's text cannot be selected (CSS UI 4, 6.2): user-select's used value is none, which auto takes
+    // from the nearest ancestor that says otherwise
+    static bool unselectable(const Node* n) {
+        for (; n; n = n->parent) {
+            if (n->type != Node::T::Element || !n->style) continue;
+            const std::string& kw = *style_keyword(*n->style, "user-select");
+            if (kw != "auto") return kw == "none";
+        }
+        return false;
+    }
     bool selectedText(const DItem& d, uint32_t& a, uint32_t& b) override {
         if (!selPaint.on || !paintPage || d.pieceFirst + d.pieceCount > paintPage->lo.textPieces.size()) return false;
         const TextPiece* pc = paintPage->lo.textPieces.data() + d.pieceFirst;
@@ -3353,7 +3363,7 @@ public:
         b = 0;
         for (uint32_t k = 0; k + 1 < d.pieceCount; ++k) {
             auto it = selPaint.order.find(pc[k].node);
-            if (it == selPaint.order.end()) continue;
+            if (it == selPaint.order.end() || unselectable(pc[k].node)) continue;
             int64_t pre = it->second.first, off = pc[k].off, len = (int64_t)pc[k + 1].at - pc[k].at;
             std::pair<int64_t, int64_t> from{pre, off}, to{pre, off + len};
             if (to <= selPaint.start || from >= selPaint.end) continue;
@@ -3449,7 +3459,7 @@ public:
         lastPressY = dy;
         const Node* n;
         uint32_t off;
-        if (!textAt(p, dx, dy, n, off)) {
+        if (!textAt(p, dx, dy, n, off) || unselectable(n)) {  // (a press on text that cannot be selected starts none)
             select(p, nullptr, 0, nullptr, 0);
             selectionChanged(t);
             return;
@@ -3506,7 +3516,7 @@ public:
                 bool block = n->name == "br" || (n->style && n->style->display != Display::Inline && n->style->display != Display::InlineBlock);
                 if (block && !out.empty() && out.back() != L'\n') out += L'\n';
             }
-            if (n->type == Node::T::Text) {
+            if (n->type == Node::T::Text && !unselectable(n)) {
                 std::wstring s = widen(n->text);
                 int64_t lo = pre == selPaint.start.first ? std::max<int64_t>(0, selPaint.start.second) : 0;
                 int64_t hi = pre == selPaint.end.first ? std::min<int64_t>((int64_t)s.size(), selPaint.end.second < 0 ? 0 : selPaint.end.second) : (int64_t)s.size();

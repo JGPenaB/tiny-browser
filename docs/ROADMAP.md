@@ -280,6 +280,8 @@ and the new pages pass in a reference browser too.
   was kept for `getComputedStyle` but not used.
 - **cursor** (CSS UI 4, 6.1): the pointer takes the element's cursor (Windows' own shapes; a `url()` image's
   fallback keyword), and `auto` is the text cursor over text and in text fields, the arrow elsewhere and on buttons.
+- **user-select: none** (CSS UI 4, 6.2): such text is not highlighted, not copied, a press on it starts no
+  selection, and `getSelection().toString()` leaves it out.
 
 ## Known gaps
 

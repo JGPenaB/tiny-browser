@@ -5,6 +5,7 @@
 <p id="p1">alpha beta gamma delta</p>
 <p id="p2" style="margin-top:10px">wordone</p>
 <p id="p3">one <b>two</b> three</p>
+<p id="p4">before <span id="none" style="user-select:none">SKIPPED <i id="inner">inner</i></span> after</p>
 <div id="results"></div>
 <script>
 // Selection API 2: the document's selection, from scripts and from the user's mouse. With the test runner's input
@@ -36,6 +37,14 @@ t('setBaseAndExtent backwards: the range runs forward, the direction says backwa
 t('extend moves the focus', function () { s.extend(p3, 2); return [s.anchorOffset, s.focusNode === p3, s.toString()].join(); }, '3,true, two');
 t('containsNode', function () { s.selectAllChildren(p3); return [s.containsNode(p3.querySelector('b')), s.containsNode(text, true), s.containsNode(document.getElementById('p1'))].join(); }, 'true,true,false');
 t('getRangeAt out of range', function () { try { s.getRangeAt(1); return 'none'; } catch (e) { return e.name; } }, 'IndexSizeError');
+// (CSS UI 4, 6.2: text whose user-select is none cannot be selected; other engines leave it out of the selection's text.
+// The property is not inherited: an element inside computes auto, whose used value is none there. The reference
+// browser inherits it, and gives none.)
+t('user-select: none is left out of the text', function () {
+  s.selectAllChildren(document.getElementById('p4'));
+  var r = [s.toString(), s.getRangeAt(0).toString(), getComputedStyle(document.getElementById('none')).userSelect, getComputedStyle(document.getElementById('inner')).userSelect];
+  return r.join('|');
+}, 'before  after|before SKIPPED inner after|none|auto');
 t('removeAllRanges', function () { s.removeAllRanges(); return [s.rangeCount, s.type, s.toString()].join(); }, '0,None,');
 setTimeout(function () { t('selectionchange is fired at the document, once a task for many changes', function () { return changes; }, '1'); }, 50);
 var ups = 0;

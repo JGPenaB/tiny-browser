@@ -1852,7 +1852,29 @@ class Selection {
     return before <= 0 && after <= 0;
   }
   modify() {}
-  toString() { return this.rangeCount ? this.getRangeAt(0).toString() : ''; }
+  // the range's text, less what cannot be selected (CSS UI 4, 6.2: user-select's used value none), as other engines
+  // give it
+  toString() {
+    if (!this.rangeCount) return '';
+    var r = this.getRangeAt(0), out = '';
+    var unselectable = function (t) {
+      for (var e = t.parentNode; e && e.nodeType === 1; e = e.parentNode) {
+        var v = getComputedStyle(e).userSelect;
+        if (v !== 'auto') return v === 'none';
+      }
+      return false;
+    };
+    var visit = function (n) {
+      if (n.nodeType === 3) {
+        if (!r.intersectsNode(n) || unselectable(n)) return;
+        out += n.data.slice(n === r.startContainer ? r.startOffset : 0, n === r.endContainer ? r.endOffset : n.data.length);
+        return;
+      }
+      for (var c = n.firstChild; c; c = c.nextSibling) visit(c);
+    };
+    visit(r.commonAncestorContainer);
+    return out;
+  }
 }
 G.Selection = Selection;
 G.getSelection = Document.prototype.getSelection = function getSelection() {
