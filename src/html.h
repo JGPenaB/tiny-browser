@@ -25,7 +25,10 @@ Node* form_owner(Node* n);
 struct FormEntry {
     std::string name, value;
     bool emptyFile = false;
+    const Node* face = nullptr;  // a form-associated custom element, whose submission value its script knows
 };
+// A form-associated custom element (HTML 4.13.7)
+bool form_associated_custom(const Node* e);
 // Constructing the entry list (HTML 4.10.21.4) from the controls whose form owner is `form`, in tree order, with the
 // submit button that submits it (or null); the formdata event is the script host's
 std::vector<FormEntry> form_entries(Node* form, const Node* submitter);

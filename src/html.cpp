@@ -169,6 +169,7 @@ Node* form_owner(Node* n) {
         if (p->is("form")) return p;
     return nullptr;
 }
+bool form_associated_custom(const Node* e) { return e->custom && e->custom->formAssociated; }
 bool submit_button(const Node* e) {
     if (e->is("input")) return input_type(e) == "submit" || input_type(e) == "image";
     if (!e->is("button")) return false;
@@ -185,7 +186,8 @@ std::vector<FormEntry> form_entries(Node* form, const Node* submitter) {
         Node* e = st.back();
         st.pop_back();
         for (auto it = e->kids.rbegin(); it != e->kids.rend(); ++it) st.push_back(it->get());
-        if (e->type != Node::T::Element || !(e->is("input") || e->is("button") || e->is("select") || e->is("textarea") || e->is("object")))
+        if (e->type != Node::T::Element ||
+            !(e->is("input") || e->is("button") || e->is("select") || e->is("textarea") || e->is("object") || form_associated_custom(e)))
             continue;
         if (form_owner(e) != form) continue;
         bool inDatalist = false;
@@ -195,6 +197,12 @@ std::vector<FormEntry> form_entries(Node* form, const Node* submitter) {
         if (inDatalist || actually_disabled(e) || (button && e != submitter) || ((type == "checkbox" || type == "radio") && !control_checked(e)) ||
             e->is("object"))
             continue;
+        if (form_associated_custom(e)) {  // (its submission value, which its script set)
+            FormEntry entry;
+            entry.face = e;
+            out.push_back(entry);
+            continue;
+        }
         const std::string* nameAttr = e->attr("name");
         std::string name = nameAttr ? *nameAttr : "";
         if (type == "image") {  // the coordinates of the click, which is not known here: 0, 0
@@ -630,7 +638,9 @@ bool numeric_type(const std::string& t) {
 }  // namespace
 bool validation_candidate(const Node* e) {
     if (e->ns != 0 || e->type != Node::T::Element) return false;
-    if (e->is("input")) {
+    if (form_associated_custom(e)) {  // (barred when disabled, read-only, or in a datalist: 4.10.20.1)
+        if (e->attr("readonly") || actually_disabled(e)) return false;
+    } else if (e->is("input")) {
         std::string t = input_type(e);
         if (t == "hidden" || t == "reset" || t == "button") return false;
     } else if (e->is("button")) {
@@ -650,6 +660,7 @@ bool has_range_limits(const Node* e) {
     return numeric_type(t) && (t == "range" || e->attr("min") || e->attr("max"));
 }
 uint16_t control_validity(const Node* e) {
+    if (form_associated_custom(e)) return e->custom->validity;
     uint16_t v = 0;
     if (e->control && !e->control->customError.empty()) v |= V_CustomError;
     if (!e->is("input") && !e->is("select") && !e->is("textarea")) return v;

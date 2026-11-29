@@ -36,7 +36,8 @@ messages between windows), `frames-same.html` (same-origin frames reached as the
 `sandbox.html` (sandboxed frames, link targets), `windows.html` (window.open and javascript: URLs; the reference
 browser's pane does not block popups, so its first check differs there), `webcrypto.html` (crypto.subtle with the standard test vectors, and
 public keys, signatures and ciphertexts a reference browser made), `formdata.html` (form entry lists, FormData,
-the formdata event, a submission into a frame), `properties.html` (`@property` and
+the formdata event, a submission into a frame), `internals.html` (ElementInternals, custom states, form-associated
+custom elements), `properties.html` (`@property` and
 `CSS.registerProperty()`), `compression.html` and `filter-syntax.html` (the
 `filter` and `backdrop-filter` grammar, their computed values, and the containing block they make; `filters.html`
 beside it shows them painted and is checked by eye).

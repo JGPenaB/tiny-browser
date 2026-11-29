@@ -313,7 +313,10 @@ function constructEntryList(form, submitter) {
   constructingEntryList.add(form);
   try {
     var data = new FormData();
-    for (var e of formEntries(form, submitter || null)) data._l.push([e[0], e[2] ? new File([], '', { type: 'application/octet-stream' }) : e[1]]);
+    for (var e of formEntries(form, submitter || null)) {
+      if (e[0] === null) faceEntries(e[1], data);  // (a form-associated custom element)
+      else data._l.push([e[0], e[2] ? new File([], '', { type: 'application/octet-stream' }) : e[1]]);
+    }
     form.dispatchEvent(new FormDataEvent('formdata', { bubbles: true, formData: data }));
     return data;
   } finally { constructingEntryList.delete(form); }
@@ -5011,6 +5014,7 @@ function callbackOf(proto, name) {
 function upgradeElement(el, def) {
   if (ceState(el) !== 0) return;
   definitionOf.set(el, def);
+  if (def.formAssociated) internalsNative(el, 0, true);
   ceState(el, 2);  // failed, until the constructor has come back with it
   var names = el.getAttributeNames(), values = [], connected = el.isConnected;
   for (var i = 0; i < names.length; i++) values.push(el.getAttribute(names[i]));
@@ -5036,6 +5040,7 @@ function htmlConstructor(newTarget) {
     setPrototypeOf(el, proto);
     definitionOf.set(el, def);
     ceState(el, 1);
+    if (def.formAssociated) internalsNative(el, 0, true);
     return el;
   }
   el = def.stack[def.stack.length - 1];
@@ -5762,12 +5767,141 @@ Object.defineProperty(Document.prototype, 'fonts', {
 G.FontFace = FontFace; G.FontFaceSet = FontFaceSet; G.FontFaceSetLoadEvent = FontFaceSetLoadEvent;
 )JS"
 R"JS(
+)JS"
+R"JS(
+// ---- ElementInternals (HTML 4.13.7): a custom element's own handle on what the platform gives built-in elements:
+// its shadow root, its custom states (:state()), ARIA, and for a form-associated one its value in forms and its
+// validity. The engine sees what bears on styling and forms (__internals). Not here yet: formAssociatedCallback,
+// formResetCallback, formDisabledCallback and formStateRestoreCallback.
+var internalsNative = G.__internals; delete G.__internals;
+var internalsKey = {}, internalsOf = new WeakMap(), internalsState = new WeakMap(), shadowOfElement = new WeakMap();
+function faceDefinition(el) { var def = definitionOf.get(el); return def && def.formAssociated ? def : null; }
+class CustomStateSet {
+  constructor(key, el) { if (key !== internalsKey) throw new TypeError('Illegal constructor'); this._set = new Set(); this._el = el; }
+  get size() { return this._set.size; }
+  add(v) { this._set.add(String(v)); internalsNative(this._el, 2, Array.from(this._set)); return this; }
+  delete(v) { var had = this._set.delete(String(v)); if (had) internalsNative(this._el, 2, Array.from(this._set)); return had; }
+  clear() { this._set.clear(); internalsNative(this._el, 2, []); }
+  has(v) { return this._set.has(String(v)); }
+  forEach(fn, thisArg) { for (var v of Array.from(this._set)) fn.call(thisArg, v, v, this); }
+  values() { return this._set.values(); }
+  keys() { return this._set.values(); }
+  entries() { return this._set.entries(); }
+}
+CustomStateSet.prototype[Symbol.iterator] = CustomStateSet.prototype.values;
+Object.defineProperty(CustomStateSet.prototype, Symbol.toStringTag, { value: 'CustomStateSet', configurable: true });
+class ElementInternals {
+  constructor(key, el) {
+    if (key !== internalsKey) throw new TypeError('Illegal constructor');
+    internalsState.set(this, { el: el, value: null, state: null, message: '', anchor: null, states: new CustomStateSet(internalsKey, el), aria: {} });
+  }
+  get shadowRoot() { var el = internalsState.get(this).el, root = shadowOfElement.get(el); return root || null; }
+  get states() { return internalsState.get(this).states; }
+  // the form-associated members: NotSupportedError for another custom element
+  setFormValue(value, state) {
+    var st = faceState(this, 'setFormValue');
+    var copy = function (v) {
+      if (v === null || v === undefined) return null;
+      if (v instanceof FormData) { var d = new FormData(); d._l = v._l.map(function (p) { return [p[0], p[1]]; }); return d; }
+      return v instanceof File ? v : String(v);
+    };
+    st.value = copy(value);
+    st.state = arguments.length > 1 ? copy(state) : st.value;
+  }
+  get form() { faceState(this, 'form'); return formOwnerOf(internalsState.get(this).el); }
+  setValidity(flags, message, anchor) {
+    var st = faceState(this, 'setValidity'), f = flags === undefined || flags === null ? {} : flags, bits = 0;
+    validityFlags.forEach(function (k, i) { if (f[k]) bits |= 1 << i; });
+    if (bits && (message === undefined || String(message) === ''))
+      throw new TypeError("Failed to execute 'setValidity' on 'ElementInternals': The second argument should not be empty if one or more flags in the first argument are true.");
+    if (anchor !== undefined && anchor !== null) {
+      if (!(anchor instanceof HTMLElement)) throw new TypeError("Failed to execute 'setValidity' on 'ElementInternals': parameter 3 is not of type 'HTMLElement'.");
+      var inside = false;
+      for (var n = anchor.parentNode || anchor.host; n && !inside; n = n.parentNode || n.host) inside = n === st.el;  // (shadow-including)
+      if (!inside) throw new DOMException("Failed to execute 'setValidity' on 'ElementInternals': The anchor element is not a shadow-including descendant of the element.", 'NotFoundError');
+    }
+    st.message = bits ? String(message) : '';
+    st.anchor = anchor || null;
+    internalsNative(st.el, 1, bits);
+  }
+  get willValidate() { return !barred(faceState(this, 'willValidate').el); }
+  get validity() {
+    var el = faceState(this, 'validity').el, v = validityObjects.get(el);
+    if (!v) validityObjects.set(el, v = new ValidityState(validityKey, el));
+    return v;
+  }
+  get validationMessage() { var st = faceState(this, 'validationMessage'); return barred(st.el) || validityOf(st.el).valid ? '' : st.message; }
+  checkValidity() { return checkOne(faceState(this, 'checkValidity').el); }
+  reportValidity() { return checkOne(faceState(this, 'reportValidity').el); }
+  get labels() { return labelsOf(faceState(this, 'labels').el); }
+}
+function faceState(internals, what) {
+  var st = internalsState.get(internals);
+  if (!st) throw new TypeError('Illegal invocation');
+  if (!faceDefinition(st.el)) throw new DOMException("Failed to execute '" + what + "' on 'ElementInternals': The target element is not a form-associated custom element.", 'NotSupportedError');
+  return st;
+}
+// a form-associated element's form owner (4.10.17.3): the form its form attribute names, else its nearest form
+function formOwnerOf(el) {
+  if (el.hasAttribute('form')) {
+    var named = el.getRootNode().getElementById ? el.getRootNode().getElementById(el.getAttribute('form')) : null;
+    return named instanceof HTMLFormElement ? named : null;
+  }
+  return el.parentElement ? el.parentElement.closest('form') : null;
+}
+// the labels of a labelable element (4.10.4): a label whose for names its id, or that holds it with no for
+function labelsOf(el) {
+  var root = el.getRootNode(), list = [];
+  if (root.querySelectorAll)
+    root.querySelectorAll('label').forEach(function (label) {
+      var target = label.hasAttribute('for') ? (el.id && label.getAttribute('for') === el.id ? el : null) : label.contains(el) ? el : null;
+      if (target === el) list.push(label);
+    });
+  list.item = function (i) { return this[i] || null; };
+  return list;
+}
+// ARIAMixin (WAI-ARIA 1.2, 10.1): the internals' default semantics, kept as strings
+['role', 'ariaAtomic', 'ariaAutoComplete', 'ariaBrailleLabel', 'ariaBrailleRoleDescription', 'ariaBusy', 'ariaChecked', 'ariaColCount',
+ 'ariaColIndex', 'ariaColIndexText', 'ariaColSpan', 'ariaCurrent', 'ariaDescription', 'ariaDisabled', 'ariaExpanded', 'ariaHasPopup',
+ 'ariaHidden', 'ariaInvalid', 'ariaKeyShortcuts', 'ariaLabel', 'ariaLevel', 'ariaLive', 'ariaModal', 'ariaMultiLine', 'ariaMultiSelectable',
+ 'ariaOrientation', 'ariaPlaceholder', 'ariaPosInSet', 'ariaPressed', 'ariaReadOnly', 'ariaRequired', 'ariaRoleDescription', 'ariaRowCount',
+ 'ariaRowIndex', 'ariaRowIndexText', 'ariaRowSpan', 'ariaSelected', 'ariaSetSize', 'ariaSort', 'ariaValueMax', 'ariaValueMin', 'ariaValueNow',
+ 'ariaValueText'].forEach(function (name) {
+  Object.defineProperty(ElementInternals.prototype, name, {
+    get: function () { var a = internalsState.get(this).aria; return name in a ? a[name] : null; },
+    set: function (v) { internalsState.get(this).aria[name] = v === null ? null : String(v); },
+    enumerable: true, configurable: true
+  });
+});
+Object.defineProperty(ElementInternals.prototype, Symbol.toStringTag, { value: 'ElementInternals', configurable: true });
+G.ElementInternals = ElementInternals; G.CustomStateSet = CustomStateSet;
+HTMLElement.prototype.attachInternals = function attachInternals() {
+  var def = definitionOf.get(this), why = null;
+  if (!def) why = 'Unable to attach ElementInternals to non-custom elements.';
+  else if (def.noInternals) why = 'ElementInternals is disabled by disabledFeature static field.';
+  else if (internalsOf.has(this)) why = 'ElementInternals for the specified element was already attached.';
+  else if (ceState(this) !== 1 && !(ceState(this) === 2 && def.stack.length)) why = 'The custom element is not precustomized or custom.';
+  if (why) throw new DOMException("Failed to execute 'attachInternals' on 'HTMLElement': " + why, 'NotSupportedError');
+  var internals = new ElementInternals(internalsKey, this);
+  internalsOf.set(this, internals);
+  return internals;
+};
+// a form-associated custom element's entries in its form's entry list (4.10.21.4): its submission value
+function faceEntries(el, data) {
+  var internals = internalsOf.get(el), value = internals ? internalsState.get(internals).value : null;
+  if (value === null) return;
+  if (value instanceof FormData) { value._l.forEach(function (p) { data._l.push([p[0], p[1]]); }); return; }
+  var name = el.getAttribute('name');
+  if (name) data._l.push([name, value]);
+}
+)JS"
+R"JS(
 // attachShadow: the engine's refusals become DOMExceptions, and a custom element may have opted out of shadow trees
 var nativeAttachShadow = Element.prototype.attachShadow;
 Element.prototype.attachShadow = function attachShadow(init) {
   var def = definitionOf.get(this);
   if (def && def.noShadow) throw new DOMException('This custom element does not take a shadow root', 'NotSupportedError');
-  try { return reflectApply(nativeAttachShadow, this, [init]); } catch (e) {
+  try { var root = reflectApply(nativeAttachShadow, this, [init]); shadowOfElement.set(this, root); return root; } catch (e) {
     var named = e && !(e instanceof TypeError) && /^(\w+Error): (.*)$/.exec(e.message);
     throw named ? new DOMException(named[2], named[1]) : e;
   }
@@ -5797,7 +5931,11 @@ CustomElementRegistry.prototype = {
         if (observed !== undefined) for (var a of observed) def.observed.add(String(a));
       }
       var disabled = ctor.disabledFeatures;
-      if (disabled !== undefined) for (var feature of disabled) if (String(feature) === 'shadow') def.noShadow = true;
+      if (disabled !== undefined)
+        for (var feature of disabled) {
+          if (String(feature) === 'shadow') def.noShadow = true;
+          if (String(feature) === 'internals') def.noInternals = true;
+        }
       def.formAssociated = !!ctor.formAssociated;
     } finally { defining = false; }
     if (def.attributeChanged) ceObserved(name, Array.from(def.observed));

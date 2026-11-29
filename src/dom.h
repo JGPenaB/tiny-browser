@@ -22,6 +22,14 @@ struct ControlState {
     uint8_t selDirection = 0;
 };
 
+// What the engine sees of a custom element's ElementInternals (HTML 4.13.7): whether it is form-associated, the
+// validity flags (V_ bits) its setValidity() gave, and its custom states (:state())
+struct CustomInternals {
+    bool formAssociated = false;
+    uint16_t validity = 0;
+    std::vector<std::string> states;
+};
+
 // Node::overlay: in the top layer; a modal dialog (:modal); a popover that is showing (:popover-open)
 enum : uint8_t { TL_InTopLayer = 1, TL_Modal = 2, TL_PopoverOpen = 4 };
 
@@ -69,6 +77,7 @@ struct Node {
     bool userValidity = false;
     // a media element's states that selectors see (MS_ bits), as its scripts last reported them; 0 until then
     uint8_t mediaState = 0;
+    std::unique_ptr<CustomInternals> custom;  // a custom element's internals, once it has some
     const Node* firstLetterOf = nullptr;
     // Its style on the first formatted line of its block (CSS Pseudo 4, 2.1), when ::first-line styles that line: a
     // block container's is the line's own; an inline box's is its own style on that line

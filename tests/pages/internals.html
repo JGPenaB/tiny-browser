@@ -1,0 +1,82 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>ElementInternals test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+x-check{display:inline-block;width:20px;height:20px;border:1px solid}x-check:state(on){border-width:4px}x-check:disabled{opacity:.5}x-check:invalid{outline:2px solid red}</style></head>
+<body>
+<form id="f"><label for="c1">Box</label><x-check id="c1" name="box"></x-check><label><x-check id="c2" name="other"></x-check> inner</label>
+<fieldset id="fs"><x-check id="c3" name="third"></x-check></fieldset><x-plain id="p"></x-plain></form>
+<div id="results"></div>
+<script>
+// ElementInternals (HTML 4.13.7): attachInternals(), custom states and :state(), form-associated custom elements
+// in forms (their values, validity, labels, :disabled), and the errors. Values a reference browser gives.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function err(f) { try { f(); return 'ok'; } catch (e) { return e.name; } }
+function $(id) { return document.getElementById(id); }
+class XCheck extends HTMLElement {
+  static formAssociated = true;
+  constructor() { super(); this.i = this.attachInternals(); this.root = this.attachShadow({ mode: 'closed' }); }
+}
+class XPlain extends HTMLElement { constructor() { super(); this.i = this.attachInternals(); } }
+class XNone extends HTMLElement { static disabledFeatures = ['internals']; }
+customElements.define('x-check', XCheck);
+customElements.define('x-plain', XPlain);
+customElements.define('x-none', XNone);
+var c1 = $('c1'), c2 = $('c2'), c3 = $('c3'), p = $('p'), f = $('f');
+t('attachInternals: once, on custom elements that allow it', function () {
+  return [c1.i instanceof ElementInternals, err(function () { c1.attachInternals(); }), err(function () { document.createElement('div').attachInternals(); }),
+    err(function () { new XNone().attachInternals(); }), err(function () { new ElementInternals(); }), c1.i.shadowRoot === c1.root].join();
+}, 'true,NotSupportedError,NotSupportedError,NotSupportedError,TypeError,true');
+t('the form-associated members want a form-associated element', function () {
+  return [err(function () { p.i.setFormValue('x'); }), err(function () { return p.i.form; }), err(function () { return p.i.willValidate; }), p.i.states.size].join();
+}, 'NotSupportedError,NotSupportedError,NotSupportedError,0');
+t('custom states and :state()', function () {
+  var before = c1.matches(':state(on)');
+  c1.i.states.add('on');
+  var r = [before, c1.matches(':state(on)'), c1.i.states.has('on'), c1.i.states.size, getComputedStyle(c1).borderTopWidth];
+  c1.i.states.delete('on');
+  return r.concat([c1.matches(':state(on)'), err(function () { document.querySelector(':state()'); })]).join();
+}, 'false,true,true,1,4px,false,SyntaxError');
+t('in the form: elements, labels, form, :disabled', function () {
+  $('fs').disabled = true;
+  var r = [c1.i.form === f, Array.from(f.elements).indexOf(c1) >= 0, c1.i.labels.length, c2.i.labels.length, c3.matches(':disabled'), c1.matches(':disabled'), c3.i.willValidate];
+  $('fs').disabled = false;
+  return r.join();
+}, 'true,true,1,1,true,false,false');
+t('values in the entry list: a string, entries of their own, none', function () {
+  c1.i.setFormValue('yes');
+  var fd = new FormData(); fd.append('a', '1'); fd.append('b', '2');
+  c2.i.setFormValue(fd);
+  c3.i.setFormValue(null);
+  var entries = Array.from(new FormData(f)).map(function (e) { return e[0] + '=' + e[1]; }).join(' ');
+  fd.append('c', '3');  // (the element keeps a copy)
+  return [entries, Array.from(new FormData(f)).length].join(' | ');
+}, 'box=yes a=1 b=2 | 3');
+t('validity', function () {
+  var r = [c1.i.willValidate, c1.i.validity.valid, c1.matches(':invalid'), err(function () { c1.i.setValidity({ valueMissing: true }); })];
+  var fired = 0;
+  c1.addEventListener('invalid', function () { fired++; });
+  c1.i.setValidity({ valueMissing: true, customError: true }, 'Pick one');
+  r.push(c1.i.validity.valueMissing, c1.i.validity.customError, c1.i.validity.valid, c1.i.validationMessage, c1.matches(':invalid'), getComputedStyle(c1).outlineStyle,
+         c1.i.checkValidity(), f.checkValidity(), fired);
+  c1.i.setValidity({});
+  r.push(c1.i.validity.valid, c1.i.validationMessage === '', f.checkValidity());
+  return r.join();
+}, 'true,true,false,TypeError,true,true,false,Pick one,true,solid,false,false,2,true,true,true');
+t('a setValidity anchor must be inside the element', function () {
+  var inner = document.createElement('span'); c1.root.appendChild(inner);
+  return [err(function () { c1.i.setValidity({ badInput: true }, 'm', document.body); }), err(function () { c1.i.setValidity({ badInput: true }, 'm', inner); }), (c1.i.setValidity({}), 'reset')].join();
+}, 'NotFoundError,ok,reset');
+t('ARIA through the internals', function () { c1.i.role = 'checkbox'; c1.i.ariaChecked = 'true'; return [c1.i.role, c1.i.ariaChecked, c1.i.ariaLabel, c1.getAttribute('role')].join(); }, 'checkbox,true,,');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

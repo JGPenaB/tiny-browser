@@ -385,7 +385,7 @@ struct Pseudo {
         NthOfType, NthLastOfType, OnlyOfType, Is, Has, Hover, Active, Focus, FocusWithin, FocusVisible, Checked, Disabled, Enabled,
         Required, Optional, ReadOnly, ReadWrite, PlaceholderShown, Target, Fullscreen, Lang, Never, HasAnchor, Modal, PopoverOpen,
         Open, Valid, Invalid, InRange, OutOfRange, Indeterminate, Dir, Scope, UserValid, UserInvalid,
-        Playing, Paused, Seeking, Buffering, Stalled, Muted
+        Playing, Paused, Seeking, Buffering, Stalled, Muted, State
     };
     K k = FirstChild;
     int a = 0, b = 0;

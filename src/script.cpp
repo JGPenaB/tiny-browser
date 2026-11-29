@@ -4402,6 +4402,7 @@ std::vector<Node*> windowNamed(Impl& im, const std::string& name);
 std::vector<Node*> documentNamed(Impl& im, const std::string& name);
 bool isListedControl(const Node* e) {  // HTML 4.10.2: the listed elements, which a form's elements collection holds
     if (e->ns != 0) return false;
+    if (form_associated_custom(e)) return true;
     if (e->name == "input") return !(e->attr("type") && lower(*e->attr("type")) == "image");
     return e->name == "button" || e->name == "fieldset" || e->name == "object" || e->name == "output" || e->name == "select" ||
            e->name == "textarea";
@@ -5026,17 +5027,39 @@ JSFN(elementsAtFn) {  // __elementsAt(x, y): the elements at a viewport point, t
     for (Node* n : im.client.elementsAt((float)ci.vm.toNumber(ci.arg(0)), (float)ci.vm.toNumber(ci.arg(1)))) a->elems.push_back(im.wrap(n));
     return V(a);
 }
-JSFN(formEntriesFn) {  // __formEntries(form, submitter or null): the controls' entries, [name, value, empty file]
+JSFN(formEntriesFn) {  // __formEntries(form, submitter or null): the controls' entries, [name, value, empty file],
+                      // and [null, element] where a form-associated custom element's submission value goes
     Vm& vm = ci.vm;
+    Impl& im = I(vm);
     Node* form = toNode(ci.arg(0));
     JSArray* out = vm.newArray();
     if (!form || !form->is("form")) return V(out);
     for (const FormEntry& e : form_entries(form, toNode(ci.arg(1)))) {
         JSArray* one = vm.newArray();
-        one->elems = {val8(vm, e.name), val8(vm, e.value), Value::boolean(e.emptyFile)};
+        if (e.face) one->elems = {Value::null(), im.wrap(const_cast<Node*>(e.face))};
+        else one->elems = {val8(vm, e.name), val8(vm, e.value), Value::boolean(e.emptyFile)};
         out->elems.push_back(V(one));
     }
     return V(out);
+}
+// __internals(element, what, value): what the engine is to see of a custom element's internals. what: 0 it is
+// form-associated, 1 its validity flags (V_ bits), 2 its custom states (an array of strings)
+JSFN(internalsFn) {
+    Vm& vm = ci.vm;
+    Node* n = toNode(ci.arg(0));
+    if (!n || n->type != Node::T::Element) return Value::undef();
+    if (!n->custom) n->custom = std::make_unique<CustomInternals>();
+    switch (vm.toInt32(ci.arg(1))) {
+        case 0: n->custom->formAssociated = vm.toBool(ci.arg(2)); break;
+        case 1: n->custom->validity = (uint16_t)vm.toInt32(ci.arg(2)); break;
+        default: {
+            n->custom->states.clear();
+            uint32_t count = ci.arg(2).isObject() ? vm.lengthOf(ci.arg(2)) : 0;
+            for (uint32_t i = 0; i < count; ++i) n->custom->states.push_back(str8(vm, vm.get(ci.arg(2), PropKey::index(i))));
+        }
+    }
+    I(vm).changed(n);
+    return Value::undef();
 }
 JSFN(entryListHookSet) {
     I(ci.vm).entryListHook = ci.arg(0);
@@ -5858,6 +5881,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__validityHook", validityHookSet, 1);
     vm.defFn(G, "__overlayHooks", overlayHooksSet, 1);
     vm.defFn(G, "__formEntries", formEntriesFn, 2);
+    vm.defFn(G, "__internals", internalsFn, 3);
     vm.defFn(G, "__entryListHook", entryListHookSet, 1);
     vm.defFn(G, "__validity", validityFn, 2);
     vm.defFn(G, "__mediaPseudo", mediaPseudoFn, 2);

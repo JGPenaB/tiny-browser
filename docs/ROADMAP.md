@@ -303,6 +303,11 @@ and the new pages pass in a reference browser too.
   datalists, the submitter, image buttons, file inputs, `dirname`, `_charset_`), the `formdata` event with
   `FormDataEvent`, `new FormData(form, submitter)` and its errors; line breaks sent as CR LF; a submission goes to
   the window its `formtarget`, `target` or base target names (it went to the form's own window).
+- **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
+  states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
+  the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`.
+  Not yet: the form-associated callbacks (`formAssociatedCallback`, `formResetCallback`, `formDisabledCallback`,
+  `formStateRestoreCallback`).
 
 ## Known gaps
 
@@ -324,7 +329,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), CSS animations as
   `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
   `createImageBitmap`, XPath
-  `document.evaluate`, `ElementInternals`, the Reporting API, `URLPattern`.
+  `document.evaluate`, the Reporting API, `URLPattern`.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child, `@scope`, subgrid, SVG filters
   through `filter: url()` (a reference to a `<filter>` element is passed over), writing modes other than horizontal
   left to right. Opacity and masks are not backdrop roots yet (what lies behind them shows in a backdrop filter).

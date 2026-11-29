@@ -1372,7 +1372,7 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 ++i;
             }
             bool takesArgument = in(name, {"slotted", "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type",
-                                          "not", "is", "where", "matches", "-webkit-any", "has", "lang", "dir"});
+                                          "not", "is", "where", "matches", "-webkit-any", "has", "lang", "dir", "state"});
             if (name != "host" && functional != takesArgument) return false;
             any = true;
             if (name == "host" || name == "slotted") {  // CSS Scoping 3.2 and 3.3: the host from inside, and what its slots hold
@@ -1527,6 +1527,12 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 if (p.arg.size() >= 2 && (p.arg[0] == '"' || p.arg[0] == '\'')) p.arg = p.arg.substr(1, p.arg.size() - 2);
             } else if (name == "scope") {
                 p.k = Pseudo::Scope;
+            } else if (name == "state" && functional) {  // :state(<ident>): a custom element's custom state (CSS Selectors 4)
+                p.k = Pseudo::State;
+                p.arg = std::string(trim(arg));
+                bool ident = !p.arg.empty() && !isdigit((unsigned char)p.arg[0]) && !(p.arg[0] == '-' && p.arg.size() > 1 && isdigit((unsigned char)p.arg[1]));
+                for (char ch : p.arg) ident = ident && (isalnum((unsigned char)ch) || ch == '-' || ch == '_' || (unsigned char)ch >= 0x80);
+                if (!ident) return false;
             } else if (name == "dir") {  // :dir(ltr) and :dir(rtl) (Selectors 4, 7.1); other values match nothing
                 p.k = Pseudo::Dir;
                 p.arg = lower(trim(arg));
@@ -2933,7 +2939,9 @@ bool match_nth(int a, int b, int n) {
 int g_scopeRole = 0;
 bool match_at(const Selector& s, int idx, const Node* e, int budget = 0);
 // The form-associated elements that can be disabled (HTML 4.10.18.5)
-bool form_control(const Node* e) { return in(e->name, {"button", "input", "select", "textarea", "optgroup", "option", "fieldset"}); }
+bool form_control(const Node* e) {
+    return in(e->name, {"button", "input", "select", "textarea", "optgroup", "option", "fieldset"}) || form_associated_custom(e);
+}
 bool text_input(const Node* e) {
     const std::string* t = e->attr("type");
     std::string type = t ? lower(*t) : "text";
@@ -3220,6 +3228,9 @@ bool match_compound(const Compound& c, const Node* e) {
                 break;
             case Pseudo::Dir:
                 if ((p.arg != "ltr" && p.arg != "rtl") || rtl_directionality(e) != (p.arg == "rtl")) return false;
+                break;
+            case Pseudo::State:
+                if (!e->custom || std::find(e->custom->states.begin(), e->custom->states.end(), p.arg) == e->custom->states.end()) return false;
                 break;
             case Pseudo::Scope:
                 if (g_queryScope ? e != g_queryScope : !(e->parent && e->parent->type == Node::T::Document)) return false;
