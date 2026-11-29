@@ -4459,6 +4459,447 @@ G.postMessage = function postMessage(message, targetOrigin, transfer) {
 
 )JS"
 R"JS(
+// ---- XPath 1.0 (W3C XPath 1.0; DOM Level 3 XPath and the DOM standard's XPathEvaluator): document.evaluate(),
+// XPathExpression and XPathResult. In an HTML document a name test without a prefix matches an HTML element by its
+// name in lower case (HTML 2.1.? "Interactions with XPath and XSLT"); attributes come as Attr-like nodes of this
+// module's own, one for each element and name.
+var xpathAttrs = new WeakMap();
+function xpathAttr(el, name) {
+  var m = xpathAttrs.get(el);
+  if (!m) xpathAttrs.set(el, m = new Map());
+  var a = m.get(name);
+  if (!a) m.set(name, a = { nodeType: 2, name: name, localName: name, nodeName: name, namespaceURI: null, prefix: null, specified: true, ownerElement: el, parentNode: null });
+  a.value = a.nodeValue = a.textContent = el.getAttribute(name) || '';
+  return a;
+}
+function xpathError(message) { return new DOMException("Failed to execute 'evaluate' on 'Document': " + message, 'SyntaxError'); }
+// -- the tokens (3.7): numbers, literals, names, operators, with the rules that tell an operator name from a name
+var XP_AXES = ['ancestor', 'ancestor-or-self', 'attribute', 'child', 'descendant', 'descendant-or-self', 'following', 'following-sibling',
+               'namespace', 'parent', 'preceding', 'preceding-sibling', 'self'];
+function xpathTokens(src) {
+  var out = [], i = 0;
+  var nameStart = /[A-Za-z_]|[^\x00-\xbf]/, nameChar = /[-.\w\xb7]|[^\x00-\xbf]/;
+  while (i < src.length) {
+    var c = src[i];
+    if (/\s/.test(c)) { i++; continue; }
+    var two = src.substr(i, 2);
+    if (two === '//' || two === '::' || two === '..' || two === '!=' || two === '<=' || two === '>=') { out.push({ t: 'op', v: two }); i += 2; continue; }
+    if ('()[]@,|+-=<>/*'.indexOf(c) >= 0 || (c === '.' && !/\d/.test(src[i + 1] || ''))) { out.push({ t: 'op', v: c }); i++; continue; }
+    if (c === '$') { i++; var vs = i; while (i < src.length && nameChar.test(src[i])) i++; out.push({ t: 'var', v: src.slice(vs, i) }); continue; }
+    if (c === '"' || c === "'") {
+      var end = src.indexOf(c, i + 1);
+      if (end < 0) throw xpathError('The string is not closed.');
+      out.push({ t: 'lit', v: src.slice(i + 1, end) }); i = end + 1; continue;
+    }
+    if (/[\d.]/.test(c)) { var ns = i; while (i < src.length && /\d/.test(src[i])) i++; if (src[i] === '.') { i++; while (i < src.length && /\d/.test(src[i])) i++; } out.push({ t: 'num', v: +src.slice(ns, i) }); continue; }
+    if (nameStart.test(c)) {
+      var s = i;
+      while (i < src.length && nameChar.test(src[i])) i++;
+      if (src[i] === ':' && src[i + 1] !== ':') {  // a QName, or prefix:*
+        if (src[i + 1] === '*') { out.push({ t: 'name', v: src.slice(s, i + 2) }); i += 2; continue; }
+        if (nameStart.test(src[i + 1] || '')) { i++; while (i < src.length && nameChar.test(src[i])) i++; }
+      }
+      out.push({ t: 'name', v: src.slice(s, i) });
+      continue;
+    }
+    throw xpathError("'" + c + "' is not allowed here.");
+  }
+  // (3.7: after a token that is not @, ::, (, [, , or an operator, * and the operator names are operators)
+  for (var k = 0; k < out.length; k++) {
+    var prev = out[k - 1], tok = out[k];
+    var afterOperand = prev && !(prev.t === 'op' && ['@', '::', '(', '[', ',', '/', '//', '|', '+', '-', '=', '!=', '<', '<=', '>', '>=', '*'].indexOf(prev.v) >= 0) && !(prev.t === 'name' && prev.op);
+    if (afterOperand && tok.t === 'op' && tok.v === '*') tok.mul = true;
+    if (afterOperand && tok.t === 'name' && ['and', 'or', 'mod', 'div'].indexOf(tok.v) >= 0) { tok.t = 'op'; tok.op = true; }
+  }
+  return out;
+}
+// -- the grammar (3.1-3.5), as a tree of plain objects
+function xpathParse(src) {
+  var toks = xpathTokens(src), at = 0;
+  var peek = function (o) { var t = toks[at + (o || 0)]; return t; };
+  var isOp = function (v, o) { var t = peek(o); return t && t.t === 'op' && t.v === v && (v !== '*' || t.mul); };
+  var take = function (v) { if (!isOp(v)) throw xpathError("'" + v + "' was expected."); at++; };
+  function binary(next, ops) {
+    return function () {
+      var left = next();
+      for (;;) {
+        var t = peek();
+        if (!t || t.t !== 'op' || ops.indexOf(t.v) < 0 || (t.v === '*' && !t.mul)) return left;
+        at++;
+        left = { k: 'bin', op: t.v, a: left, b: next() };
+      }
+    };
+  }
+  function unary() { if (isOp('-')) { at++; return { k: 'neg', a: unary() }; } return union(); }
+  function union() {
+    var left = path();
+    while (isOp('|')) { at++; left = { k: 'union', a: left, b: path() }; }
+    return left;
+  }
+  var mult = binary(unary, ['*', 'div', 'mod']), add = binary(mult, ['+', '-']), rel = binary(add, ['<', '<=', '>', '>=']);
+  var eq = binary(rel, ['=', '!=']), and = binary(eq, ['and']), or = binary(and, ['or']);
+  function primaryStart() {
+    var t = peek();
+    if (!t) return false;
+    if (t.t === 'var' || t.t === 'lit' || t.t === 'num' || (t.t === 'op' && t.v === '(')) return true;
+    var n = peek(1);
+    return t.t === 'name' && n && n.t === 'op' && n.v === '(' && ['node', 'text', 'comment', 'processing-instruction'].indexOf(t.v) < 0;
+  }
+  function path() {
+    if (primaryStart()) {
+      var e = filter();
+      if (isOp('/') || isOp('//')) return { k: 'path', from: e, steps: relSteps([]) };
+      return e;
+    }
+    var steps = [], absolute = false;
+    if (isOp('/')) {
+      at++; absolute = true;
+      var t = peek();
+      if (!t || (t.t === 'op' && !(t.v === '.' || t.v === '..' || t.v === '@' || t.v === '*'))) return { k: 'path', absolute: true, steps: [] };
+    } else if (isOp('//')) {
+      at++; absolute = true;
+      steps.push({ axis: 'descendant-or-self', test: { type: 'node' }, preds: [] });
+    }
+    steps.push(step());
+    return { k: 'path', absolute: absolute, steps: relSteps(steps) };
+  }
+  function relSteps(steps) {
+    for (;;) {
+      if (isOp('/')) { at++; steps.push(step()); }
+      else if (isOp('//')) { at++; steps.push({ axis: 'descendant-or-self', test: { type: 'node' }, preds: [] }, step()); }
+      else return steps;
+    }
+  }
+  function filter() {
+    var t = peek(), e;
+    at++;
+    if (t.t === 'var') throw xpathError('Variables are not supported.');
+    if (t.t === 'lit') e = { k: 'lit', v: t.v };
+    else if (t.t === 'num') e = { k: 'num', v: t.v };
+    else if (t.t === 'op') { e = or(); take(')'); }
+    else {  // a function call
+      take('(');
+      var args = [];
+      if (!isOp(')')) { args.push(or()); while (isOp(',')) { at++; args.push(or()); } }
+      take(')');
+      e = { k: 'call', name: t.v, args: args };
+    }
+    var preds = [];
+    while (isOp('[')) { at++; preds.push(or()); take(']'); }
+    return preds.length ? { k: 'filter', e: e, preds: preds } : e;
+  }
+  function step() {
+    if (isOp('.')) { at++; return { axis: 'self', test: { type: 'node' }, preds: [] }; }
+    if (isOp('..')) { at++; return { axis: 'parent', test: { type: 'node' }, preds: [] }; }
+    var axis = 'child', t = peek();
+    if (isOp('@')) { at++; axis = 'attribute'; }
+    else if (t && t.t === 'name' && isOp('::', 1)) {
+      if (XP_AXES.indexOf(t.v) < 0) throw xpathError("'" + t.v + "' is not an axis.");
+      axis = t.v; at += 2;
+    }
+    t = peek();
+    var test;
+    if (!t) throw xpathError('A step is missing.');
+    if (t.t === 'op' && t.v === '*') { at++; test = { type: 'name', prefix: null, local: '*' }; }
+    else if (t.t === 'name' || (t.t === 'op' && t.op)) {
+      at++;
+      if (isOp('(') && ['node', 'text', 'comment', 'processing-instruction'].indexOf(t.v) >= 0) {
+        at++;
+        var target = null;
+        if (t.v === 'processing-instruction' && peek() && peek().t === 'lit') { target = peek().v; at++; }
+        take(')');
+        test = { type: t.v, target: target };
+      } else {
+        var colon = t.v.indexOf(':');
+        test = { type: 'name', prefix: colon >= 0 ? t.v.slice(0, colon) : null, local: colon >= 0 ? t.v.slice(colon + 1) : t.v };
+      }
+    } else throw xpathError("'" + (t.v === undefined ? '' : t.v) + "' cannot begin a step.");
+    var preds = [];
+    while (isOp('[')) { at++; preds.push(or()); take(']'); }
+    return { axis: axis, test: test, preds: preds };
+  }
+  var tree = or();
+  if (at < toks.length) throw xpathError('The expression has more after its end.');
+  return tree;
+}
+)JS"
+R"JS(
+// -- evaluation (2-4): values are node-sets (arrays in document order), strings, numbers and booleans
+function xpathOrder(a, b) {
+  if (a === b) return 0;
+  var na = a.nodeType === 2 ? a.ownerElement : a, nb = b.nodeType === 2 ? b.ownerElement : b;
+  if (na === nb) return a.nodeType === 2 ? (b.nodeType === 2 ? (a.name < b.name ? -1 : 1) : 1) : -1;  // (an element's attributes after it)
+  var p = na.compareDocumentPosition(nb);
+  return p & Node.DOCUMENT_POSITION_FOLLOWING || p & Node.DOCUMENT_POSITION_CONTAINED_BY ? -1 : 1;
+}
+function xpathUnique(nodes) {
+  var out = [], seen = new Set();
+  for (var n of nodes) if (!seen.has(n)) { seen.add(n); out.push(n); }
+  return out.sort(xpathOrder);
+}
+function xpathStringOf(n) {
+  if (n.nodeType === 2) return n.value;
+  if (n.nodeType === 1 || n.nodeType === 9 || n.nodeType === 11) {  // (its text descendants, in order)
+    var out = '';
+    (function walk(x) { for (var c = x.firstChild; c; c = c.nextSibling) { if (c.nodeType === 3 || c.nodeType === 4) out += c.data; else if (c.nodeType === 1) walk(c); } })(n);
+    return out;
+  }
+  return n.nodeValue || '';
+}
+function xpathString(v) {
+  if (Array.isArray(v)) return v.length ? xpathStringOf(v[0]) : '';
+  if (typeof v === 'number') return v !== v ? 'NaN' : v === Infinity ? 'Infinity' : v === -Infinity ? '-Infinity' : Object.is(v, -0) ? '0' : String(+v.toFixed(15)).indexOf('e') >= 0 ? v.toFixed(20).replace(/\.?0+$/, '') : String(v);
+  return String(v);
+}
+function xpathNumber(v) {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  var s = xpathString(v).trim();
+  return /^-?(\d+(\.\d*)?|\.\d+)$/.test(s) ? +s : NaN;
+}
+function xpathBoolean(v) { return Array.isArray(v) ? v.length > 0 : typeof v === 'number' ? v !== 0 && v === v : typeof v === 'string' ? v.length > 0 : !!v; }
+function xpathHTML(doc) { return !!doc && doc.contentType !== 'application/xhtml+xml' && !(typeof XMLDocument === 'function' && doc instanceof XMLDocument); }
+function xpathTest(test, n, axis, ctx) {
+  if (test.type === 'node') return true;
+  if (test.type === 'text') return n.nodeType === 3 || n.nodeType === 4;
+  if (test.type === 'comment') return n.nodeType === 8;
+  if (test.type === 'processing-instruction') return n.nodeType === 7 && (test.target === null || n.target === test.target);
+  var principal = axis === 'attribute' ? 2 : 1;  // (the axis' principal node type)
+  if (n.nodeType !== principal) return false;
+  var ns = test.prefix === null ? null : ctx.resolve(test.prefix);
+  if (test.local === '*') return test.prefix === null || (n.namespaceURI || null) === ns;
+  if (principal === 2) return test.prefix === null && n.localName === test.local;
+  if (test.prefix === null && xpathHTML(ctx.doc) && n.namespaceURI === 'http://www.w3.org/1999/xhtml') return n.localName === test.local.toLowerCase();
+  return n.localName === test.local && (n.namespaceURI || null) === ns;
+}
+function xpathAxis(axis, n) {
+  var out = [], k;
+  var kids = function (x) { return x.nodeType === 2 ? [] : Array.from(x.childNodes); };
+  var descend = function (x) { for (var c of kids(x)) { out.push(c); descend(c); } };
+  var parentOf = function (x) { return x.nodeType === 2 ? x.ownerElement : x.parentNode; };
+  switch (axis) {
+    case 'self': return [n];
+    case 'child': return kids(n);
+    case 'descendant': descend(n); return out;
+    case 'descendant-or-self': out.push(n); descend(n); return out;
+    case 'parent': return parentOf(n) ? [parentOf(n)] : [];
+    case 'ancestor': case 'ancestor-or-self':
+      if (axis === 'ancestor-or-self') out.push(n);
+      for (k = parentOf(n); k; k = parentOf(k)) out.push(k);
+      return out;  // (reverse document order)
+    case 'following-sibling': if (n.nodeType !== 2) for (k = n.nextSibling; k; k = k.nextSibling) out.push(k); return out;
+    case 'preceding-sibling': if (n.nodeType !== 2) for (k = n.previousSibling; k; k = k.previousSibling) out.push(k); return out;
+    case 'following':  // (an attribute's are its element's descendants, then what follows the element)
+      var from = n;
+      if (n.nodeType === 2) { descend(n.ownerElement); from = n.ownerElement; }
+      for (k = from; k; k = parentOf(k)) for (var s = k.nextSibling; s; s = s.nextSibling) { out.push(s); descend(s); }
+      return out;
+    case 'preceding':
+      var anc = new Set();
+      for (k = parentOf(n); k; k = parentOf(k)) anc.add(k);
+      var all = [], root = n;
+      while (parentOf(root)) root = parentOf(root);
+      (function walk(x) { for (var c of kids(x)) { all.push(c); walk(c); } })(root);
+      var me = n.nodeType === 2 ? n.ownerElement : n;
+      for (var i = 0; i < all.length && all[i] !== me; i++) if (!anc.has(all[i])) out.push(all[i]);
+      return out.reverse();
+    case 'attribute':
+      if (n.nodeType === 1) for (var name of n.getAttributeNames()) if (!/^xmlns(:|$)/.test(name)) out.push(xpathAttr(n, name));
+      return out;
+    case 'namespace': return [];
+  }
+  return [];
+}
+var XP_REVERSE = { ancestor: 1, 'ancestor-or-self': 1, preceding: 1, 'preceding-sibling': 1 };
+function xpathStep(step, nodes, ctx) {
+  var result = [];
+  for (var n of nodes) {
+    var found = xpathAxis(step.axis, n).filter(function (x) { return xpathTest(step.test, x, step.axis, ctx); });
+    for (var p of step.preds) found = xpathPredicate(p, found, ctx);  // (positions along the axis' own direction)
+    result = result.concat(found);
+  }
+  return xpathUnique(result);
+}
+function xpathPredicate(pred, nodes, ctx) {
+  return nodes.filter(function (n, i) {
+    var v = xpathEval(pred, { node: n, position: i + 1, size: nodes.length, doc: ctx.doc, resolve: ctx.resolve });
+    return typeof v === 'number' ? v === i + 1 : xpathBoolean(v);
+  });
+}
+function xpathCompare(op, a, b) {
+  var test = function (x, y) {
+    if (op === '=' || op === '!=') {
+      var eqv = typeof x === 'boolean' || typeof y === 'boolean' ? xpathBoolean(x) === xpathBoolean(y)
+              : typeof x === 'number' || typeof y === 'number' ? xpathNumber(x) === xpathNumber(y) : xpathString(x) === xpathString(y);
+      return op === '=' ? eqv : !eqv;
+    }
+    var l = xpathNumber(x), r = xpathNumber(y);
+    return op === '<' ? l < r : op === '<=' ? l <= r : op === '>' ? l > r : l >= r;
+  };
+  var aSet = Array.isArray(a), bSet = Array.isArray(b);
+  if (aSet && bSet) return a.some(function (x) { var sx = xpathStringOf(x); return b.some(function (y) { return test(sx, xpathStringOf(y)); }); });
+  if (aSet) return typeof b === 'boolean' ? test(xpathBoolean(a), b) : a.some(function (x) { return test(typeof b === 'number' ? xpathNumber(xpathStringOf(x)) : xpathStringOf(x), b); });
+  if (bSet) return typeof a === 'boolean' ? test(a, xpathBoolean(b)) : b.some(function (y) { return test(a, typeof a === 'number' ? xpathNumber(xpathStringOf(y)) : xpathStringOf(y)); });
+  return test(a, b);
+}
+)JS"
+R"JS(
+function xpathEval(e, ctx) {
+  switch (e.k) {
+    case 'lit': return e.v;
+    case 'num': return e.v;
+    case 'neg': return -xpathNumber(xpathEval(e.a, ctx));
+    case 'union': {
+      var a = xpathEval(e.a, ctx), b = xpathEval(e.b, ctx);
+      if (!Array.isArray(a) || !Array.isArray(b)) throw new TypeError('The operands of | must be node-sets.');
+      return xpathUnique(a.concat(b));
+    }
+    case 'bin': {
+      if (e.op === 'or') return xpathBoolean(xpathEval(e.a, ctx)) || xpathBoolean(xpathEval(e.b, ctx));
+      if (e.op === 'and') return xpathBoolean(xpathEval(e.a, ctx)) && xpathBoolean(xpathEval(e.b, ctx));
+      var l = xpathEval(e.a, ctx), r = xpathEval(e.b, ctx);
+      if (['=', '!=', '<', '<=', '>', '>='].indexOf(e.op) >= 0) return xpathCompare(e.op, l, r);
+      var x = xpathNumber(l), y = xpathNumber(r);
+      return e.op === '+' ? x + y : e.op === '-' ? x - y : e.op === '*' ? x * y : e.op === 'div' ? x / y : x % y;
+    }
+    case 'filter': {
+      var v = xpathEval(e.e, ctx);
+      if (!Array.isArray(v)) throw new TypeError('A predicate filters a node-set.');
+      for (var p of e.preds) v = xpathPredicate(p, v, ctx);
+      return v;
+    }
+    case 'path': {
+      var nodes;
+      if (e.from) { nodes = xpathEval(e.from, ctx); if (!Array.isArray(nodes)) throw new TypeError('A path goes on from a node-set.'); }
+      else if (e.absolute) { var root = ctx.node; while (root.nodeType === 2 ? root.ownerElement : root.parentNode) root = root.nodeType === 2 ? root.ownerElement : root.parentNode; nodes = [root]; }
+      else nodes = [ctx.node];
+      for (var s of e.steps) nodes = xpathStep(s, nodes, ctx);
+      return nodes;
+    }
+    case 'call': return xpathCall(e, ctx);
+  }
+}
+function xpathCall(e, ctx) {
+  var args = e.args, n = args.length;
+  var arg = function (i) { return xpathEval(args[i], ctx); };
+  var str = function (i) { return i < n ? xpathString(arg(i)) : xpathStringOf(ctx.node); };
+  var nodesArg = function (i) { var v = arg(i); if (!Array.isArray(v)) throw new TypeError('The argument of ' + e.name + '() must be a node-set.'); return v; };
+  var want = function (lo, hi) { if (n < lo || n > hi) throw xpathError(e.name + '() takes ' + (lo === hi ? lo : lo + ' to ' + hi) + ' arguments.'); };
+  switch (e.name) {
+    case 'last': want(0, 0); return ctx.size;
+    case 'position': want(0, 0); return ctx.position;
+    case 'count': want(1, 1); return nodesArg(0).length;
+    case 'id': {
+      want(1, 1);
+      var v = arg(0), ids = (Array.isArray(v) ? v.map(xpathStringOf).join(' ') : xpathString(v)).split(/\s+/).filter(Boolean), out = [];
+      var doc = ctx.node.nodeType === 9 ? ctx.node : ctx.node.ownerDocument || ctx.doc;
+      for (var id of ids) { var found = doc.getElementById(id); if (found) out.push(found); }
+      return xpathUnique(out);
+    }
+    case 'local-name': case 'namespace-uri': case 'name': {
+      want(0, 1);
+      var set = n ? nodesArg(0) : [ctx.node], node = set[0];
+      if (!node) return '';
+      if (e.name === 'namespace-uri') return node.namespaceURI || '';
+      var local = node.nodeType === 1 || node.nodeType === 2 ? node.localName : node.nodeType === 7 ? node.target : '';
+      return e.name === 'name' && node.prefix ? node.prefix + ':' + local : local;
+    }
+    case 'string': want(0, 1); return str(0);
+    case 'concat': if (n < 2) throw xpathError('concat() takes 2 or more arguments.'); return args.map(function (a, i) { return xpathString(arg(i)); }).join('');
+    case 'starts-with': want(2, 2); return str(0).startsWith(str(1));
+    case 'contains': want(2, 2); return str(0).indexOf(str(1)) >= 0;
+    case 'substring-before': { want(2, 2); var s1 = str(0), s2 = str(1), at = s1.indexOf(s2); return at < 0 ? '' : s1.slice(0, at); }
+    case 'substring-after': { want(2, 2); var t1 = str(0), t2 = str(1), at2 = t1.indexOf(t2); return at2 < 0 ? '' : t1.slice(at2 + t2.length); }
+    case 'substring': {
+      want(2, 3);
+      var whole = Array.from(str(0)), start = Math.round(xpathNumber(arg(1))), len = n > 2 ? Math.round(xpathNumber(arg(2))) : Infinity;
+      // (characters at positions p with p >= start and p < start + len, rounded as round() does)
+      return whole.filter(function (c, i) { return i + 1 >= start && i + 1 < start + len; }).join('');
+    }
+    case 'string-length': want(0, 1); return Array.from(str(0)).length;
+    case 'normalize-space': want(0, 1); return str(0).replace(/[ \t\n\r]+/g, ' ').replace(/^ | $/g, '');
+    case 'translate': {
+      want(3, 3);
+      var from = Array.from(str(1)), to = Array.from(str(2));
+      return Array.from(str(0)).map(function (c) { var i = from.indexOf(c); return i < 0 ? c : i < to.length ? to[i] : ''; }).join('');
+    }
+    case 'boolean': want(1, 1); return xpathBoolean(arg(0));
+    case 'not': want(1, 1); return !xpathBoolean(arg(0));
+    case 'true': want(0, 0); return true;
+    case 'false': want(0, 0); return false;
+    case 'lang': {  // (the xml:lang attribute: an HTML document's elements have none in the XML namespace)
+      want(1, 1);
+      var lang = str(0).toLowerCase();
+      if (xpathHTML(ctx.doc)) return false;
+      for (var x = ctx.node.nodeType === 2 ? ctx.node.ownerElement : ctx.node; x; x = x.parentNode)
+        if (x.nodeType === 1 && x.hasAttribute('xml:lang')) { var l = x.getAttribute('xml:lang').toLowerCase(); return l === lang || l.startsWith(lang + '-'); }
+      return false;
+    }
+    case 'number': want(0, 1); return n ? xpathNumber(arg(0)) : xpathNumber(xpathStringOf(ctx.node));
+    case 'sum': want(1, 1); return nodesArg(0).reduce(function (s, x) { return s + xpathNumber(xpathStringOf(x)); }, 0);
+    case 'floor': want(1, 1); return Math.floor(xpathNumber(arg(0)));
+    case 'ceiling': want(1, 1); return Math.ceil(xpathNumber(arg(0)));
+    case 'round': { want(1, 1); var r = xpathNumber(arg(0)); return r !== r || !isFinite(r) ? r : r < 0 && r >= -0.5 ? -0 : Math.floor(r + 0.5); }
+  }
+  throw xpathError("'" + e.name + "' is not a function.");
+}
+)JS"
+R"JS(
+// -- the DOM interfaces
+var xpathKey = {};
+class XPathResult {
+  constructor(key) { if (key !== xpathKey) throw new TypeError('Illegal constructor'); }
+  get resultType() { return this._type; }
+  get numberValue() { if (this._type !== 1) throw new TypeError("The result type is not 'NUMBER_TYPE'."); return this._v; }
+  get stringValue() { if (this._type !== 2) throw new TypeError("The result type is not 'STRING_TYPE'."); return this._v; }
+  get booleanValue() { if (this._type !== 3) throw new TypeError("The result type is not 'BOOLEAN_TYPE'."); return this._v; }
+  get singleNodeValue() { if (this._type !== 8 && this._type !== 9) throw new TypeError("The result type is not a single node."); return this._v[0] || null; }
+  get invalidIteratorState() { return false; }
+  get snapshotLength() { if (this._type !== 6 && this._type !== 7) throw new TypeError("The result type is not a snapshot."); return this._v.length; }
+  iterateNext() { if (this._type !== 4 && this._type !== 5) throw new TypeError("The result type is not an iterator."); return this._v[this._at++] || null; }
+  snapshotItem(i) { if (this._type !== 6 && this._type !== 7) throw new TypeError("The result type is not a snapshot."); return this._v[i >>> 0] || null; }
+}
+['ANY_TYPE', 'NUMBER_TYPE', 'STRING_TYPE', 'BOOLEAN_TYPE', 'UNORDERED_NODE_ITERATOR_TYPE', 'ORDERED_NODE_ITERATOR_TYPE', 'UNORDERED_NODE_SNAPSHOT_TYPE',
+ 'ORDERED_NODE_SNAPSHOT_TYPE', 'ANY_UNORDERED_NODE_TYPE', 'FIRST_ORDERED_NODE_TYPE'].forEach(function (name, i) {
+  Object.defineProperty(XPathResult, name, { value: i, enumerable: true });
+  Object.defineProperty(XPathResult.prototype, name, { value: i, enumerable: true });
+});
+function xpathResult(value, type) {
+  var r = new XPathResult(xpathKey);
+  type = type >>> 0;
+  if (type > 9) throw new DOMException("The result type " + type + " is not one XPathResult knows.", 'NotSupportedError');
+  if (type === 0) type = Array.isArray(value) ? 4 : typeof value === 'number' ? 1 : typeof value === 'string' ? 2 : 3;
+  if (type >= 4 && !Array.isArray(value)) throw new TypeError('The value of the expression is not a node-set.');
+  r._type = type; r._at = 0;
+  r._v = type === 1 ? xpathNumber(value) : type === 2 ? xpathString(value) : type === 3 ? xpathBoolean(value) : value;
+  return r;
+}
+class XPathExpression {
+  constructor(key, tree, resolver) { if (key !== xpathKey) throw new TypeError('Illegal constructor'); this._tree = tree; this._resolver = resolver; }
+  evaluate(contextNode, type, result) {
+    if (!(contextNode instanceof Node) && !(contextNode && contextNode.nodeType === 2)) throw new TypeError("Failed to execute 'evaluate' on 'XPathExpression': parameter 1 is not of type 'Node'.");
+    var resolver = this._resolver, doc = contextNode.nodeType === 9 ? contextNode : contextNode.ownerDocument || (contextNode.ownerElement && contextNode.ownerElement.ownerDocument);
+    var resolve = function (prefix) {
+      var ns = resolver ? (typeof resolver === 'function' ? resolver(prefix) : resolver.lookupNamespaceURI(prefix)) : null;
+      if (ns === null || ns === undefined) throw new DOMException("The prefix '" + prefix + "' has no namespace.", 'NamespaceError');
+      return String(ns);
+    };
+    return xpathResult(xpathEval(this._tree, { node: contextNode, position: 1, size: 1, doc: doc, resolve: resolve }), type === undefined ? 0 : type);
+  }
+}
+class XPathEvaluator {
+  createExpression(expression, resolver) { return new XPathExpression(xpathKey, xpathParse(String(expression)), resolver || null); }
+  createNSResolver(node) { return node; }
+  evaluate(expression, contextNode, resolver, type, result) { return this.createExpression(expression, resolver).evaluate(contextNode, type, result); }
+}
+[Document.prototype].forEach(function (proto) {
+  proto.createExpression = XPathEvaluator.prototype.createExpression;
+  proto.createNSResolver = XPathEvaluator.prototype.createNSResolver;
+  proto.evaluate = XPathEvaluator.prototype.evaluate;
+});
+G.XPathEvaluator = XPathEvaluator; G.XPathExpression = XPathExpression; G.XPathResult = XPathResult;
+)JS"
+R"JS(
 // ---- the visual viewport (CSSOM View, 7.1). With no pinch zoom it is the layout viewport, at no offset and scale 1:
 // it gets a resize event after the window's (the resize steps) and never scrolls apart from the page
 var vvKey = {};

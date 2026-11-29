@@ -312,6 +312,9 @@ and the new pages pass in a reference browser too.
 - **@scope** (CSS Cascading 6, 2.5): its rules apply only in the subtrees of their scoping roots, down to and not
   into their limits; `:scope` is the root, relative selectors and `&` start from it, scopes nest, and one with no
   start is the `<style>`'s parent. Its rules applied everywhere before. Not yet: scope proximity in the cascade.
+- **XPath 1.0** (`document.evaluate`, `XPathEvaluator`, `XPathExpression`, `XPathResult`): every axis, node test,
+  operator and function, the four value types and their conversions, the ten result types, HTML's lower-case names.
+  Not yet: variables, and iterators that notice a changed document.
 
 ## Known gaps
 
@@ -332,8 +335,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), CSS animations as
   `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
-  `createImageBitmap`, XPath
-  `document.evaluate`, the Reporting API, `URLPattern`.
+  `createImageBitmap`, the Reporting API, `URLPattern`.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child, `@scope` proximity, subgrid, SVG filters
   through `filter: url()` (a reference to a `<filter>` element is passed over), writing modes other than horizontal
   left to right. Opacity and masks are not backdrop roots yet (what lies behind them shows in a backdrop filter).
