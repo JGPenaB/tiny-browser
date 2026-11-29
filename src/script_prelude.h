@@ -519,7 +519,7 @@ Object.defineProperty(HTMLElement.prototype, 'isContentEditable', { get: functio
 R"JS(
 function prop(ctor, name, get, set) { Object.defineProperty(ctor.prototype, name, { get: get, set: set, configurable: true, enumerable: true }); }
 function textProp(ctor) { prop(ctor, 'text', function () { return this.textContent; }, function (v) { this.textContent = v; }); }
-[HTMLScriptElement, HTMLAnchorElement, HTMLOptionElement, HTMLTitleElement].forEach(textProp);
+[HTMLScriptElement, HTMLAnchorElement, HTMLTitleElement].forEach(textProp);
 // getContext (HTML 4.12.5.1): a 2D or WebGL 1 context, made the first time and the same one after; null for
 // another kind than the canvas already has
 var webglContext = G.__webglContext, canvas2d = G.__canvas2d, canvasReset = G.__canvasReset, canvasDataURL = G.__canvasDataURL;
@@ -1146,24 +1146,389 @@ document.addEventListener('DOMContentLoaded', function () {
 });
 )JS"
 R"JS(
+// ---- forms (HTML 4.10): what the native side leaves to this one
 var F = HTMLFormElement.prototype;
+function domError(name, message) { return new DOMException(message, name); }
+function closestIn(el, name) { for (var p = el.parentNode; p && p.nodeType === 1; p = p.parentNode) if (p.localName === name) return p; return null; }
 prop(HTMLFormElement, 'length', function () { return this.elements.length; });
-
-
-[HTMLFormElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLButtonElement].forEach(function (c) {
-  c.prototype.checkValidity = c.prototype.reportValidity = function () { return true; };
-  c.prototype.setCustomValidity = function () {};
-  prop(c, 'validity', function () { return { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, customError: false }; });
-  prop(c, 'willValidate', function () { return true; });
+prop(HTMLSelectElement, 'type', function () { return this.multiple ? 'select-multiple' : 'select-one'; });
+prop(HTMLTextAreaElement, 'type', function () { return 'textarea'; });
+prop(HTMLFieldSetElement, 'type', function () { return 'fieldset'; });
+prop(HTMLOutputElement, 'type', function () { return 'output'; });
+prop(HTMLTextAreaElement, 'textLength', function () { return this.value.length; });
+prop(HTMLTextAreaElement, 'defaultValue', function () { return this.textContent; }, function (v) { this.textContent = v; });
+prop(HTMLFieldSetElement, 'form', Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'form').get);
+prop(HTMLLegendElement, 'form', function () { var f = this.parentNode; return f && f.localName === 'fieldset' ? f.form : null; });
+// label.control (4.10.4): the element its for attribute names if that is labelable, else its first labelable descendant
+function labelable(e) {
+  var n = e.localName;
+  return e.namespaceURI === 'http://www.w3.org/1999/xhtml' && (n === 'button' || n === 'meter' || n === 'output' || n === 'progress' || n === 'select' || n === 'textarea' || (n === 'input' && e.type !== 'hidden'));
+}
+prop(HTMLLabelElement, 'control', function () {
+  if (this.hasAttribute('for')) {
+    var root = this.getRootNode(), id = this.getAttribute('for'), found = null;
+    if (id !== '') for (var e of root.querySelectorAll('*')) if (e.id === id) { found = e; break; }
+    return found && labelable(found) ? found : null;
+  }
+  for (var d of this.querySelectorAll('*')) if (labelable(d)) return d;
+  return null;
 });
+prop(HTMLLabelElement, 'form', function () { var c = this.control; return c ? c.form : null; });
+// output (4.10.13): its value is its text; its default value is that, or what was set aside when a script set the value
+var outputDefault = new WeakMap();
+prop(HTMLOutputElement, 'value', function () { return this.textContent; }, function (v) { outputDefault.set(this, this.textContent); this.textContent = v; });
+prop(HTMLOutputElement, 'defaultValue', function () { return outputDefault.has(this) ? outputDefault.get(this) : this.textContent; },
+  function (v) { if (outputDefault.has(this)) outputDefault.set(this, String(v)); else this.textContent = v; });
+// select and its options (4.10.7, 4.10.10)
+prop(HTMLSelectElement, 'length', function () { return this.options.length; }, function (n) { this.options.length = n; });
+HTMLSelectElement.prototype.item = function (i) { return this.options.item(i); };
+HTMLSelectElement.prototype.namedItem = function (n) { return this.options.namedItem(n); };
+HTMLSelectElement.prototype.add = function (element, before) { this.options.add(element, before); };
+var childRemove = Element.prototype.remove;
+HTMLSelectElement.prototype.remove = function (index) { if (arguments.length) this.options.remove(index); else childRemove.call(this); };
+var OC = HTMLOptionsCollection.prototype, optionsLength = Object.getOwnPropertyDescriptor(HTMLCollection.prototype, 'length').get;
+function optionsOwner(c) { var o = c[0]; return o ? closestIn(o, 'select') : null; }
+var optionsSelect = new WeakMap();  // a collection and its select, which an empty collection cannot tell
+var optionsGet = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'options').get;
+Object.defineProperty(HTMLSelectElement.prototype, 'options', { get: function () { var c = optionsGet.call(this); optionsSelect.set(c, this); return c; }, enumerable: true, configurable: true });
+Object.defineProperty(OC, 'length', {
+  get: function () { return optionsLength.call(this); },
+  set: function (n) {
+    var s = optionsSelect.get(this) || optionsOwner(this), now = optionsLength.call(this);
+    n = n >>> 0;
+    if (!s || n > 100000) return;
+    if (n > now) { var f = document.createDocumentFragment(); for (var i = now; i < n; i++) f.appendChild(document.createElement('option')); s.appendChild(f); }
+    else while (optionsLength.call(this) > n) this[optionsLength.call(this) - 1].remove();
+  }, enumerable: true, configurable: true
+});
+OC.add = function (element, before) {
+  var s = optionsSelect.get(this);
+  if (!(element instanceof HTMLOptionElement) && !(element instanceof HTMLOptGroupElement)) throw new TypeError("Failed to execute 'add' on 'HTMLOptionsCollection': The element is not an option or optgroup.");
+  if (element.contains(s)) throw domError('HierarchyRequestError', 'The element is an ancestor of the select.');
+  if (before instanceof Element && !s.contains(before)) throw domError('NotFoundError', 'The node before which to add is not in the select.');
+  var ref = before instanceof Element ? before : before == null ? null : this[before >> 0] || null;
+  (ref ? ref.parentNode : s).insertBefore(element, ref);
+};
+OC.remove = function (index) { var o = this[index >> 0]; if (o) o.remove(); };
+prop(HTMLOptionsCollection, 'selectedIndex', function () { var s = optionsSelect.get(this); return s ? s.selectedIndex : -1; },
+  function (i) { var s = optionsSelect.get(this); if (s) s.selectedIndex = i; });
+Object.defineProperty(HTMLOptionElement.prototype, 'text', { get: Object.getOwnPropertyDescriptor(HTMLOptionElement.prototype, 'text').get, set: function (v) { this.textContent = v; }, enumerable: true, configurable: true });
+prop(HTMLOptionElement, 'label', function () { var l = this.getAttribute('label'); return l !== null ? l : this.text; }, function (v) { this.setAttribute('label', v); });
+prop(HTMLOptionElement, 'index', function () { var s = closestIn(this, 'select'); return s ? Array.prototype.indexOf.call(s.options, this) : 0; });
+prop(HTMLOptionElement, 'form', function () { var s = closestIn(this, 'select'); return s ? s.form : null; });
+// the Option constructor (4.10.10): text, value, defaultSelected, selected
+function Option(text, value, defaultSelected, selected) {
+  if (!new.target) throw new TypeError("Failed to construct 'Option': Please use the 'new' operator.");
+  var o = document.createElement('option');
+  if (text !== undefined && String(text) !== '') o.appendChild(document.createTextNode(String(text)));
+  if (value !== undefined) o.setAttribute('value', value);
+  if (defaultSelected) o.setAttribute('selected', '');
+  if (selected) o.selected = true;
+  return o;
+}
+Option.prototype = HTMLOptionElement.prototype;
+G.Option = Option;
+prop(HTMLInputElement, 'list', function () {
+  var id = this.getAttribute('list');
+  if (!id) return null;
+  for (var e of this.getRootNode().querySelectorAll('*')) if (e.id === id) return e.localName === 'datalist' ? e : null;
+  return null;
+});
+)JS"
+R"JS(
+// ---- input values as numbers and dates (HTML 4.10.5.1): the types that have them, how they parse and step
+var DAY = 86400000;
+function fullYear(y, m, d) { var t = new Date(0); t.setUTCFullYear(y, m - 1, d); t.setUTCHours(0, 0, 0, 0); return t.getTime(); }
+function parseTime(s) {
+  var m = /^(\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,3}))?)?$/.exec(s);
+  if (!m || +m[1] > 23 || +m[2] > 59 || (m[3] && +m[3] > 59)) return NaN;
+  return ((+m[1] * 60 + +m[2]) * 60 + (+m[3] || 0)) * 1000 + (m[4] ? +(m[4] + '00').slice(0, 3) : 0);
+}
+var inputNumbers = {
+  date: { parse: function (s) {
+            var m = /^(\d{4,})-(\d\d)-(\d\d)$/.exec(s); if (!m || +m[1] < 1) return NaN;
+            var t = fullYear(+m[1], +m[2], +m[3]), d = new Date(t);
+            return d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3] ? t : NaN; },
+          text: function (n) { var d = new Date(n); return pad(d.getUTCFullYear(), 4) + '-' + pad(d.getUTCMonth() + 1, 2) + '-' + pad(d.getUTCDate(), 2); }, step: DAY, base: 0, date: true },
+  month: { parse: function (s) { var m = /^(\d{4,})-(\d\d)$/.exec(s); return m && +m[2] >= 1 && +m[2] <= 12 ? (+m[1] - 1970) * 12 + +m[2] - 1 : NaN; },
+           text: function (n) { var y = Math.floor(n / 12) + 1970, mo = n - (y - 1970) * 12 + 1; return pad(y, 4) + '-' + pad(mo, 2); }, step: 1, base: 0, toDate: function (n) { var y = Math.floor(n / 12) + 1970; return fullYear(y, n - (y - 1970) * 12 + 1, 1); },
+           fromDate: function (t) { var d = new Date(t); return (d.getUTCFullYear() - 1970) * 12 + d.getUTCMonth(); } },
+  week: { parse: function (s) {
+            var m = /^(\d{4,})-W(\d\d)$/.exec(s); if (!m) return NaN;
+            var y = +m[1], w = +m[2], jan4 = fullYear(y, 1, 4), monday = jan4 - ((new Date(jan4).getUTCDay() + 6) % 7) * DAY;
+            var dow = new Date(fullYear(y, 1, 1)).getUTCDay(), leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+            var last = dow === 4 || (leap && dow === 3) ? 53 : 52;  // a year has 53 weeks when it starts on a Thursday
+            return w >= 1 && w <= last ? monday + (w - 1) * 7 * DAY : NaN; },
+          text: function (n) { var d = new Date(n + 3 * DAY), y = d.getUTCFullYear(), jan4 = fullYear(y, 1, 4), monday = jan4 - ((new Date(jan4).getUTCDay() + 6) % 7) * DAY; return pad(y, 4) + '-W' + pad(Math.floor((n - monday) / (7 * DAY)) + 1, 2); },
+          step: 7 * DAY, base: -259200000, date: true },
+  time: { parse: parseTime, text: function (n) { n = ((n % DAY) + DAY) % DAY; var ms = n % 1000, s = Math.floor(n / 1000) % 60, mi = Math.floor(n / 60000) % 60, h = Math.floor(n / 3600000); return pad(h, 2) + ':' + pad(mi, 2) + (s || ms ? ':' + pad(s, 2) + (ms ? '.' + pad(ms, 3) : '') : ''); },
+          step: 60000, base: 0, date: true },
+  'datetime-local': { parse: function (s) { var m = /^(\d{4,}-\d\d-\d\d)[T ](.+)$/.exec(s); if (!m) return NaN; var d = inputNumbers.date.parse(m[1]), t = parseTime(m[2]); return d + t; },
+                      text: function (n) { return inputNumbers.date.text(n - (((n % DAY) + DAY) % DAY)) + 'T' + inputNumbers.time.text(n); }, step: 60000, base: 0 },
+  number: { parse: function (s) { return /^-?(\d+|\d*\.\d+)([eE][-+]?\d+)?$/.test(s) ? +s : NaN; }, text: function (n) { return String(n); }, step: 1, base: 0 },
+  range: { parse: function (s) { return /^-?(\d+|\d*\.\d+)([eE][-+]?\d+)?$/.test(s) ? +s : NaN; }, text: function (n) { return String(n); }, step: 1, base: 0 }
+};
+function pad(n, w) { var s = String(Math.abs(n)); while (s.length < w) s = '0' + s; return (n < 0 ? '-' : '') + s; }
+function numbersOf(input) { return Object.prototype.hasOwnProperty.call(inputNumbers, input.type) ? inputNumbers[input.type] : null; }
+prop(HTMLInputElement, 'valueAsNumber', function () { var t = numbersOf(this); return t ? t.parse(this.value) : NaN; }, function (v) {
+  var t = numbersOf(this);
+  if (!t) throw domError('InvalidStateError', "This input element's type does not support valueAsNumber.");
+  v = +v;
+  if (!isFinite(v)) { if (isNaN(v)) { this.value = ''; return; } throw new TypeError("Failed to set the 'valueAsNumber' property on 'HTMLInputElement': The value provided is infinite."); }
+  this.value = t.text(v);
+});
+prop(HTMLInputElement, 'valueAsDate', function () {
+  var t = numbersOf(this);
+  if (!t || !(t.date || t.toDate)) return null;
+  var n = t.parse(this.value);
+  return isNaN(n) ? null : new Date(t.toDate ? t.toDate(n) : n);
+}, function (d) {
+  var t = numbersOf(this);
+  if (!t || !(t.date || t.toDate)) throw domError('InvalidStateError', "This input element's type does not support valueAsDate.");
+  if (d !== null && !(d instanceof Date)) throw new TypeError("Failed to set the 'valueAsDate' property on 'HTMLInputElement': The provided value is not a Date.");
+  this.value = d === null || isNaN(d.getTime()) ? '' : t.text(t.fromDate ? t.fromDate(d.getTime()) : d.getTime());
+});
+// the allowed value step (4.10.5.3.8): the step attribute in the type's units, or its default; null for "any"
+function allowedStep(input, t) {
+  var s = input.getAttribute('step');
+  if (s !== null && s.toLowerCase() === 'any') return null;
+  var scale = t === inputNumbers.date ? DAY : t === inputNumbers.week ? 7 * DAY : t === inputNumbers.time || t === inputNumbers['datetime-local'] ? 1000 : 1;
+  var n = s === null ? NaN : +s;
+  if (!(n > 0) || !/^\s*[-+]?(\d+|\d*\.\d+)([eE][-+]?\d+)?\s*$/.test(s)) return t.step;
+  return t === inputNumbers.date || t === inputNumbers.week || t === inputNumbers.month ? Math.max(1, Math.round(n)) * scale : n * scale;
+}
+function stepBase(input, t) {
+  var min = t.parse(input.getAttribute('min') || ''), val = t.parse(input.getAttribute('value') || '');
+  return !isNaN(min) ? min : !isNaN(val) ? val : t.base;
+}
+function stepBy(input, n, dir) {
+  var t = numbersOf(input);
+  if (!t) throw domError('InvalidStateError', "This form element's type does not support stepping.");
+  var step = allowedStep(input, t);
+  if (step === null) throw domError('InvalidStateError', 'This form element does not have an allowed value step.');
+  var min = t.parse(input.getAttribute('min') || ''), max = t.parse(input.getAttribute('max') || '');
+  if (input.type === 'range') { if (isNaN(min)) min = 0; if (isNaN(max)) max = 100; }
+  if (!isNaN(min) && !isNaN(max) && min > max) return;
+  var base = stepBase(input, t), value = t.parse(input.value);
+  if (isNaN(value)) value = 0;
+  var off = (value - base) / step;
+  if (Math.abs(off - Math.round(off)) > 1e-9) value = dir > 0 ? base + Math.floor(off + 1) * step : base + Math.ceil(off - 1) * step;
+  else value += step * n * dir;
+  if (!isNaN(min) && value < min) value = base + Math.ceil((min - base) / step) * step;
+  if (!isNaN(max) && value > max) value = base + Math.floor((max - base) / step) * step;
+  input.value = t.text(Math.round(value * 1e9) / 1e9);
+}
+HTMLInputElement.prototype.stepUp = function (n) { stepBy(this, n === undefined ? 1 : n >> 0, 1); };
+HTMLInputElement.prototype.stepDown = function (n) { stepBy(this, n === undefined ? 1 : n >> 0, -1); };
+)JS"
+R"JS(
+// ---- constraint validation (HTML 4.10.20)
+var customMessages = new WeakMap();
+function barred(e) {  // not a candidate for constraint validation
+  var n = e.localName, type = e.type;
+  if (n !== 'input' && n !== 'select' && n !== 'textarea' && n !== 'button') return true;
+  if (n === 'input' && (type === 'hidden' || type === 'reset' || type === 'button')) return true;
+  if (n === 'button' && type !== 'submit') return true;
+  if (e.hasAttribute('readonly') && (n === 'textarea' || (n === 'input' && readonlyApplies(type)))) return true;
+  if (actuallyDisabled(e)) return true;
+  for (var p = e.parentNode; p && p.nodeType === 1; p = p.parentNode) if (p.localName === 'datalist') return true;
+  return false;
+}
+function readonlyApplies(type) { return !/^(hidden|range|color|checkbox|radio|file|submit|image|reset|button)$/.test(type); }
+// disabled (4.10.18.5): its own attribute, or a disabled fieldset ancestor's, unless it is in that fieldset's first legend
+function actuallyDisabled(e) {
+  if (e.hasAttribute('disabled')) return true;
+  for (var c = e, p = e.parentNode; p && p.nodeType === 1; c = p, p = p.parentNode)
+    if (p.localName === 'fieldset' && p.hasAttribute('disabled')) {
+      var legend = null;
+      for (var k = p.firstElementChild; k; k = k.nextElementSibling) if (k.localName === 'legend') { legend = k; break; }
+      if (c !== legend) return true;
+    }
+  return false;
+}
+var emailRe = /^[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+function radioGroup(e) {
+  if (!e.name) return [e];
+  var root = e.getRootNode(), form = e.form;
+  return Array.prototype.filter.call(root.querySelectorAll('input[type=radio i]'), function (r) { return r.name === e.name && r.form === form; });
+}
+function validityOf(e) {
+  var v = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false,
+            rangeOverflow: false, stepMismatch: false, badInput: false, customError: !!customMessages.get(e) };
+  var n = e.localName, type = e.type, value = n === 'select' || n === 'textarea' || n === 'input' ? e.value : '';
+  var mutable = !actuallyDisabled(e) && !(e.hasAttribute('readonly') && (n === 'textarea' || readonlyApplies(type)));
+  if (e.hasAttribute('required') && mutable) {
+    if (n === 'select') {
+      var opts = e.options, sel = e.selectedOptions;
+      var placeholder = !e.multiple && e.size <= 1 && opts.length && opts[0].value === '' && opts[0].parentNode === e ? opts[0] : null;
+      v.valueMissing = !sel.length || (sel.length === 1 && sel[0] === placeholder);
+    } else if (n === 'input' && type === 'checkbox') v.valueMissing = !e.checked;
+    else if (n === 'input' && type === 'radio') v.valueMissing = !radioGroup(e).some(function (r) { return r.checked; });
+    else if (n === 'input' && type === 'file') v.valueMissing = true;
+    else if (n === 'textarea' || (n === 'input' && readonlyApplies(type))) v.valueMissing = value === '';
+  }
+  if (n === 'input' && value !== '') {
+    if (type === 'email') v.typeMismatch = (e.multiple ? value.split(',') : [value]).some(function (a) { return !emailRe.test(a.trim()); });
+    if (type === 'url') { try { new URL(value); } catch (err) { v.typeMismatch = true; } }
+    var pattern = e.getAttribute('pattern');
+    if (pattern !== null && /^(text|search|url|tel|email|password)$/.test(type)) {
+      var re = null;
+      try { re = new RegExp('^(?:' + pattern + ')$', 'v'); } catch (err) { try { re = new RegExp('^(?:' + pattern + ')$', 'u'); } catch (err2) {} }
+      if (re) v.patternMismatch = (e.multiple && type === 'email' ? value.split(',') : [value]).some(function (x) { return !re.test(x); });
+    }
+    var t = numbersOf(e);
+    if (t) {
+      var num = t.parse(value), min = t.parse(e.getAttribute('min') || ''), max = t.parse(e.getAttribute('max') || '');
+      if (!isNaN(num)) {
+        if (!isNaN(min) && num < min) v.rangeUnderflow = true;
+        if (!isNaN(max) && num > max) v.rangeOverflow = true;
+        var step = allowedStep(e, t);
+        if (step !== null) { var off = (num - stepBase(e, t)) / step; v.stepMismatch = Math.abs(off - Math.round(off)) > 1e-9; }
+      }
+    }
+  }
+  v.valid = !Object.keys(v).some(function (k) { return v[k]; });
+  return v;
+}
+class ValidityState {
+  #el;
+  constructor(key, el) { if (key !== validityKey) throw new TypeError('Illegal constructor'); this.#el = el; }
+  static read(s, k) { return validityOf(s.#el)[k]; }
+}
+var validityKey = {};
+['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong', 'tooShort', 'rangeUnderflow', 'rangeOverflow', 'stepMismatch', 'badInput', 'customError', 'valid'].forEach(function (k) {
+  Object.defineProperty(ValidityState.prototype, k, { get: function () { return ValidityState.read(this, k); }, enumerable: true, configurable: true });
+});
+G.ValidityState = ValidityState;
+var validityObjects = new WeakMap();
+var validationMessages = { valueMissing: 'Please fill out this field.', typeMismatch: 'Please enter a valid value.', patternMismatch: 'Please match the requested format.',
+  rangeUnderflow: 'The value is too low.', rangeOverflow: 'The value is too high.', stepMismatch: 'Please enter a valid value.', tooLong: 'The value is too long.', tooShort: 'The value is too short.' };
+function checkOne(e) {
+  if (barred(e) || validityOf(e).valid) return true;
+  e.dispatchEvent(new Event('invalid', { cancelable: true }));
+  return false;
+}
+[HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLButtonElement, HTMLFieldSetElement, HTMLOutputElement, HTMLObjectElement].forEach(function (c) {
+  var candidate = c !== HTMLFieldSetElement && c !== HTMLOutputElement && c !== HTMLObjectElement;
+  prop(c, 'willValidate', function () { return candidate && !barred(this); });
+  prop(c, 'validity', function () { var v = validityObjects.get(this); if (!v) validityObjects.set(this, v = new ValidityState(validityKey, this)); return v; });
+  prop(c, 'validationMessage', function () {
+    if (!candidate || barred(this)) return '';
+    var v = validityOf(this);
+    if (v.valid) return '';
+    if (v.customError) return customMessages.get(this);
+    for (var k in validationMessages) if (v[k]) return validationMessages[k];
+    return '';
+  });
+  c.prototype.setCustomValidity = function (message) { customMessages.set(this, String(message)); };
+  c.prototype.checkValidity = c.prototype.reportValidity = function () { return !candidate || checkOne(this); };
+});
+F.checkValidity = F.reportValidity = function () {
+  var ok = true;
+  for (var e of Array.from(this.elements)) if (!checkOne(e)) ok = false;
+  return ok;
+};
+// interactive validation before a form is submitted (4.10.21.3): false keeps it from being submitted
+G.__validityHook(function (form) { return form.reportValidity(); });
+delete G.__validityHook;
+)JS"
+R"JS(
+// ---- progress and meter (4.10.14, 4.10.15)
+function floatAttr(e, name) { var s = e.getAttribute(name); return s !== null && /^\s*-?(\d+|\d*\.\d+)([eE][-+]?\d+)?/.test(s) ? parseFloat(s) : NaN; }
+function setFloat(e, name, v) { v = +v; if (!isFinite(v)) throw new TypeError("The provided double value is non-finite."); e.setAttribute(name, String(v)); }
+prop(HTMLProgressElement, 'max', function () { var m = floatAttr(this, 'max'); return m > 0 ? m : 1; }, function (v) { if (+v > 0) setFloat(this, 'max', v); });
+prop(HTMLProgressElement, 'value', function () { var v = floatAttr(this, 'value'); return !(v > 0) ? 0 : Math.min(v, this.max); }, function (v) { setFloat(this, 'value', v); });
+prop(HTMLProgressElement, 'position', function () { return this.hasAttribute('value') ? this.value / this.max : -1; });
+function meterRange(m) {
+  var min = floatAttr(m, 'min'); if (isNaN(min)) min = 0;
+  var max = floatAttr(m, 'max'); max = isNaN(max) ? Math.max(1, min) : Math.max(max, min);
+  return [min, max];
+}
+prop(HTMLMeterElement, 'min', function () { return meterRange(this)[0]; }, function (v) { setFloat(this, 'min', v); });
+prop(HTMLMeterElement, 'max', function () { return meterRange(this)[1]; }, function (v) { setFloat(this, 'max', v); });
+prop(HTMLMeterElement, 'value', function () { var r = meterRange(this), v = floatAttr(this, 'value'); return Math.min(Math.max(isNaN(v) ? 0 : v, r[0]), r[1]); }, function (v) { setFloat(this, 'value', v); });
+prop(HTMLMeterElement, 'low', function () { var r = meterRange(this), l = floatAttr(this, 'low'); return isNaN(l) ? r[0] : Math.min(Math.max(l, r[0]), r[1]); }, function (v) { setFloat(this, 'low', v); });
+prop(HTMLMeterElement, 'high', function () { var r = meterRange(this), h = floatAttr(this, 'high'), l = this.low; return isNaN(h) ? r[1] : Math.max(Math.min(h, r[1]), l); }, function (v) { setFloat(this, 'high', v); });
+prop(HTMLMeterElement, 'optimum', function () { var r = meterRange(this), o = floatAttr(this, 'optimum'); return isNaN(o) ? (r[0] + r[1]) / 2 : Math.min(Math.max(o, r[0]), r[1]); }, function (v) { setFloat(this, 'optimum', v); });
+// ---- tables (4.9)
+function firstChildNamed(e, name) { for (var k = e.firstElementChild; k; k = k.nextElementSibling) if (k.localName === name && k.namespaceURI === e.namespaceURI) return k; return null; }
+function tablePart(name, place) {  // caption, tHead, tFoot: the first child of that name, set in its place
+  var key = name === 'caption' ? 'caption' : name === 'thead' ? 'tHead' : 'tFoot';
+  prop(HTMLTableElement, key, function () { return firstChildNamed(this, name); }, function (v) {
+    if (v !== null && !(v instanceof (name === 'caption' ? HTMLTableCaptionElement : HTMLTableSectionElement))) throw new TypeError("Failed to set the '" + key + "' property on 'HTMLTableElement': The value is not of the right type.");
+    if (v !== null && v.localName !== name) throw domError('HierarchyRequestError', 'The value is not a ' + name + ' element.');
+    var old = firstChildNamed(this, name);
+    if (old) old.remove();
+    if (v) place(this, v);
+  });
+  HTMLTableElement.prototype['create' + (name === 'caption' ? 'Caption' : name === 'thead' ? 'THead' : 'TFoot')] = function () {
+    var e = firstChildNamed(this, name);
+    if (!e) place(this, e = document.createElement(name));
+    return e;
+  };
+  HTMLTableElement.prototype['delete' + (name === 'caption' ? 'Caption' : name === 'thead' ? 'THead' : 'TFoot')] = function () { var e = firstChildNamed(this, name); if (e) e.remove(); };
+}
+tablePart('caption', function (t, e) { t.insertBefore(e, t.firstChild); });
+tablePart('thead', function (t, e) {
+  var k = t.firstChild;
+  while (k && k.nodeType !== 1 || (k && (k.localName === 'caption' || k.localName === 'colgroup'))) k = k.nextSibling;
+  t.insertBefore(e, k);
+});
+tablePart('tfoot', function (t, e) { t.appendChild(e); });
+HTMLTableElement.prototype.createTBody = function () {
+  var last = null;
+  for (var k = this.firstElementChild; k; k = k.nextElementSibling) if (k.localName === 'tbody') last = k;
+  var b = document.createElement('tbody');
+  this.insertBefore(b, last ? last.nextSibling : null);
+  return b;
+};
+HTMLTableElement.prototype.insertRow = function (index) {
+  index = index === undefined ? -1 : index >> 0;
+  var rows = this.rows, n = rows.length;
+  if (index < -1 || index > n) throw domError('IndexSizeError', 'The index provided (' + index + ') is outside the range [-1, ' + n + '].');
+  var tr = document.createElement('tr');
+  if (!n && !this.tBodies.length) { var b = document.createElement('tbody'); b.appendChild(tr); this.appendChild(b); }
+  else if (!n) this.tBodies[this.tBodies.length - 1].appendChild(tr);
+  else if (index === -1 || index === n) rows[n - 1].parentNode.appendChild(tr);
+  else rows[index].parentNode.insertBefore(tr, rows[index]);
+  return tr;
+};
+function deleteRowOf(collection, index, what) {
+  index = index >> 0;
+  var n = collection.length;
+  if (index === -1) { if (n) collection[n - 1].remove(); return; }
+  if (index < 0 || index >= n) throw domError('IndexSizeError', 'The index provided (' + index + ') is outside the range [-1, ' + n + ').');
+  collection[index].remove();
+}
+HTMLTableElement.prototype.deleteRow = function (index) { deleteRowOf(this.rows, index); };
+HTMLTableSectionElement.prototype.insertRow = function (index) {
+  index = index === undefined ? -1 : index >> 0;
+  var rows = this.rows, n = rows.length;
+  if (index < -1 || index > n) throw domError('IndexSizeError', 'The index provided (' + index + ') is outside the range [-1, ' + n + '].');
+  var tr = document.createElement('tr');
+  this.insertBefore(tr, index === -1 || index === n ? null : rows[index]);
+  return tr;
+};
+HTMLTableSectionElement.prototype.deleteRow = function (index) { deleteRowOf(this.rows, index); };
+HTMLTableRowElement.prototype.insertCell = function (index) {
+  index = index === undefined ? -1 : index >> 0;
+  var cells = this.cells, n = cells.length;
+  if (index < -1 || index > n) throw domError('IndexSizeError', 'The index provided (' + index + ') is outside the range [-1, ' + n + '].');
+  var td = document.createElement('td');
+  this.insertBefore(td, index === -1 || index === n ? null : cells[index]);
+  return td;
+};
+HTMLTableRowElement.prototype.deleteCell = function (index) { deleteRowOf(this.cells, index); };
+function tableOf(tr) { var p = tr.parentNode; if (p && /^(thead|tbody|tfoot)$/.test(p.localName)) p = p.parentNode; return p && p.localName === 'table' ? p : null; }
+prop(HTMLTableRowElement, 'rowIndex', function () { var t = tableOf(this); return t ? Array.prototype.indexOf.call(t.rows, this) : -1; });
+prop(HTMLTableRowElement, 'sectionRowIndex', function () { var p = this.parentNode; return p && p.rows ? Array.prototype.indexOf.call(p.rows, this) : -1; });
+prop(HTMLTableCellElement, 'cellIndex', function () { var p = this.parentNode; return p && p.localName === 'tr' ? Array.prototype.indexOf.call(p.cells, this) : -1; });
+
 [HTMLInputElement, HTMLTextAreaElement].forEach(function (c) {
   c.prototype.select = c.prototype.setSelectionRange = c.prototype.setRangeText = function () {};
   prop(c, 'selectionStart', function () { return this.value.length; }, function () {});
   prop(c, 'selectionEnd', function () { return this.value.length; }, function () {});
 });
-prop(HTMLSelectElement, 'length', function () { return this.options.length; });
-prop(HTMLSelectElement, 'selectedOptions', function () { var i = this.selectedIndex; return i < 0 ? [] : [this.options[i]]; });
-prop(HTMLOptionElement, 'index', function () { var s = this.closest('select'); return s ? Array.prototype.indexOf.call(s.options, this) : 0; });
 // img width and height (HTML 4.8.3): the rendered size of an image being rendered, or else its natural size
 ['width', 'height'].forEach(function (d) {
   var natural = d === 'width' ? 'naturalWidth' : 'naturalHeight';
@@ -1249,7 +1614,7 @@ function named(name, instance) {
 named('Navigator', navigator); named('Location', location); named('Screen', screen); named('Performance', performance);
 named('Window').prototype = windowProto;
 ['Range', 'Selection', 'NamedNodeMap', 'Attr', 'DocumentType', 'ProcessingInstruction', 'CDATASection', 'XMLDocument', 'MediaQueryList',
- 'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'DOMRectList', 'DataTransfer', 'FileList', 'ValidityState', 'Touch',
+ 'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'DOMRectList', 'DataTransfer', 'FileList', 'Touch',
  'DOMImplementation', 'DOMStringMap', 'NodeIterator', 'Plugin', 'MimeType', 'PluginArray', 'MimeTypeArray'].forEach(function (n) { named(n); });
 // ImageData (HTML 4.12.5.1.15): width by height RGBA pixels in a Uint8ClampedArray
 class ImageData {
@@ -1307,8 +1672,7 @@ for (var key of Object.keys(more)) Object.defineProperty(G, key, { value: more[k
 R"JS(
 G.Image = function Image(w, h) { var i = document.createElement('img'); if (w !== undefined) i.width = w; if (h !== undefined) i.height = h; return i; };
 G.Audio = function Audio(src) { var a = document.createElement('audio'); if (src) a.src = src; return a; };
-G.Option = function Option(text, value) { var o = document.createElement('option'); if (text !== undefined) o.textContent = text; if (value !== undefined) o.value = value; return o; };
-G.Image.prototype = HTMLImageElement.prototype; G.Audio.prototype = HTMLAudioElement.prototype; G.Option.prototype = HTMLOptionElement.prototype;
+G.Image.prototype = HTMLImageElement.prototype; G.Audio.prototype = HTMLAudioElement.prototype;
 
 function emptyList() { var a = []; a.item = function () { return null; }; a.namedItem = function () { return null; }; a.refresh = function () {}; return a; }
 navigator.plugins = emptyList(); navigator.mimeTypes = emptyList();

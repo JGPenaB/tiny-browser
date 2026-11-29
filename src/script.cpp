@@ -222,7 +222,7 @@ struct ScriptHost::Impl {
     JSObject *nodeProto = nullptr, *elementProto = nullptr, *htmlProto = nullptr, *documentProto = nullptr, *charDataProto = nullptr,
              *textProto = nullptr, *commentProto = nullptr, *eventProto = nullptr, *classListProto = nullptr, *styleProto = nullptr,
              *computedProto = nullptr, *nodeListProto = nullptr, *storageProto = nullptr, *collectionProto = nullptr,
-             *radioListProto = nullptr, *formControlsProto = nullptr, *unknownProto = nullptr;
+             *radioListProto = nullptr, *formControlsProto = nullptr, *optionsProto = nullptr, *unknownProto = nullptr;
     std::vector<ReflSpec> reflSpecs;  // what each reflecting accessor reflects (its index in data2)
     Value currentScript = Value::null();
     uint64_t taskStart = 0;  // when the outermost Entry began
@@ -290,6 +290,7 @@ struct ScriptHost::Impl {
     Value fullscreenHook;     // the prelude's: called with "exit" (the user left) or "removed" (the element left the tree)
     Value fullscreenGoneFn;
     Value detailsHook;  // the prelude's: called with a details element and whether it was open, when that changes
+    Value validityHook;  // the prelude's: interactively validates a form's controls (HTML 4.10.20.2), true when all are valid
     // Dedicated workers (HTML 10.2) this page made: each a script host of its own, pumped with this one; and what
     // they posted, as message (kind 0) and error (kind 1) events for their Worker objects
     std::map<int, std::unique_ptr<WorkerEnv>> workers;
@@ -992,6 +993,17 @@ struct ScriptHost::Impl {
     }
 
     // ---- events
+    // The form submission algorithm's first steps (HTML 4.10.21.3), short of submitting: unless the form has
+    // novalidate or the submitter formnovalidate, its controls are validated, and then the submit event fires.
+    // False when they are not all valid or a listener canceled it.
+    bool submitSteps(Node* form, Node* submitter) {
+        bool skip = form->attr("novalidate") || (submitter && submitter->attr("formnovalidate"));
+        if (!skip && vm.isCallable(validityHook)) {
+            Value arg = wrap(form);
+            if (!vm.toBool(vm.call(validityHook, Value::undef(), &arg, 1))) return false;
+        }
+        return fire(form, submitEvent(submitter));
+    }
     Value submitEvent(Node* submitter) {  // a SubmitEvent for `submit`, with the button that submitted, or null
         Value ev = makeEvent("submit", true, true);
         ((JSHost*)ev.asObject())->slotA = submitter ? wrap(submitter) : Value::null();
@@ -2233,7 +2245,7 @@ JSFN(elementClick) {
     }
     if (isSubmitButton(n)) {
         if (Node* form = formOf(n)) {
-            if (im.fire(form, im.submitEvent(n))) im.client.submitForm(form, n);
+            if (im.submitSteps(form, n)) im.client.submitForm(form, n);
         }
     } else if (n->is("input") && (input_type(n) == "checkbox" || input_type(n) == "radio") && Impl::connected(n)) {
         bool radio = input_type(n) == "radio";
@@ -2251,7 +2263,7 @@ JSFN(formSubmit) {  // data: 0 submit(), 1 requestSubmit(submitter)
     Node* form = thisElem(ci);
     if (!form->is("form")) illegal(ci, "a form");
     Node* submitter = toNode(ci.arg(0));
-    if (ci.callee->data.asInt() == 1 && !im.fire(form, im.submitEvent(ci.argc > 0 ? toNode(ci.arg(0)) : nullptr))) return Value::undef();
+    if (ci.callee->data.asInt() == 1 && !im.submitSteps(form, submitter)) return Value::undef();  // submit() skips them
     im.client.submitForm(form, submitter);
     return Value::undef();
 }
@@ -2316,6 +2328,7 @@ JSFN(checkedSet) {
     im.changed(n);
     return Value::undef();
 }
+JSFN(optionTextGet) { return val8(ci.vm, option_text(thisElem(ci))); }
 JSFN(selectedGet) { return Value::boolean(option_selected(thisElem(ci))); }  // HTMLOptionElement.selected
 JSFN(selectedSet) {
     Impl& im = I(ci.vm);
@@ -3741,7 +3754,7 @@ Value makeCollection(Impl& im, Node* root, int kind, const std::string& arg, boo
     h->hostKind = HK_Collection;
     h->hooks = &kCollHooks;
     h->flagA = html;
-    h->proto = kind == CK_FormControls ? im.formControlsProto : html ? im.collectionProto : im.nodeListProto;
+    h->proto = kind == CK_FormControls ? im.formControlsProto : kind == CK_Options ? im.optionsProto : html ? im.collectionProto : im.nodeListProto;
     JSArray* st = vm.newArray();
     st->elems = {im.wrap(root), Value::i32(kind), val8(vm, arg), Value::dbl(-1)};
     h->slotA = V(st);
@@ -4168,6 +4181,10 @@ JSFN(elementsAtFn) {  // __elementsAt(x, y): the elements at a viewport point, t
     for (Node* n : im.client.elementsAt((float)ci.vm.toNumber(ci.arg(0)), (float)ci.vm.toNumber(ci.arg(1)))) a->elems.push_back(im.wrap(n));
     return V(a);
 }
+JSFN(validityHookSet) {
+    I(ci.vm).validityHook = ci.arg(0);
+    return Value::undef();
+}
 JSFN(detailsHookSet) {
     I(ci.vm).detailsHook = ci.arg(0);
     return Value::undef();
@@ -4422,6 +4439,7 @@ void ScriptHost::Impl::setup() {
         g.mark(fullscreenHook);
         g.mark(sheetHook);
         g.mark(detailsHook);
+        g.mark(validityHook);
         g.mark(fullscreenGoneFn);
         g.mark(workerHooks);
         g.mark(workerHook);
@@ -4524,6 +4542,7 @@ void ScriptHost::Impl::setup() {
     vm.defineOwn(collectionProto, PropKey::of(vm.symIterator), vm.get(V(vm.arrayProto), "values"), PF_W | PF_C);
     formControlsProto = vm.newObject(collectionProto);
     method(formControlsProto, "namedItem", collItem, 1, 1);
+    optionsProto = vm.newObject(collectionProto);  // HTMLOptionsCollection: its add(), remove() and the rest in the prelude
     radioListProto = vm.newObject(nodeListProto);
     getter(radioListProto, "value", radioListValue, radioListValue, 0, 0);
 
@@ -4753,7 +4772,7 @@ void ScriptHost::Impl::setup() {
     } ctors[] = {{"Node", nodeProto}, {"Element", elementProto}, {"HTMLElement", htmlProto}, {"Document", documentProto},
                  {"HTMLDocument", documentProto}, {"CharacterData", charDataProto}, {"Text", textProto}, {"Comment", commentProto},
                  {"DocumentFragment", fragmentProto}, {"NodeList", nodeListProto}, {"HTMLCollection", collectionProto},
-                 {"HTMLFormControlsCollection", formControlsProto}, {"RadioNodeList", radioListProto}};
+                 {"HTMLFormControlsCollection", formControlsProto}, {"HTMLOptionsCollection", optionsProto}, {"RadioNodeList", radioListProto}};
     for (auto& c : ctors) {
         std::string n = c.name;
         int nodeKind = n == "Text" ? 0 : n == "Comment" ? 1 : n == "DocumentFragment" ? 2 : -1;
@@ -4813,6 +4832,7 @@ void ScriptHost::Impl::setup() {
     method(formProto, "requestSubmit", formSubmit, 0, 1);
     method(formProto, "reset", ce<formReset>, 0);
     getter(tagProtos["option"], "selected", selectedGet, ce<selectedSet>);
+    getter(tagProtos["option"], "text", optionTextGet, nullptr);  // (its setter, in the prelude: textContent)
     getter(tagProtos["select"], "selectedIndex", selectedIndexGet, ce<selectedIndexSet>);
     iface("HTMLLabelElement", htmlProto, {"label"}, {{"htmlFor", "for", 0}});
     iface("HTMLFieldSetElement", htmlProto, {"fieldset"}, {{"name", "name", 0}, {"disabled", "disabled", 1}});
@@ -4882,8 +4902,8 @@ void ScriptHost::Impl::setup() {
         const char* tag;
         const char* name;
         int kind;
-    } owned[] = {{"form", "elements", CK_FormControls}, {"select", "options", CK_Options}, {"table", "rows", CK_Rows},
-                 {"table", "tBodies", CK_TBodies}, {"tr", "cells", CK_Cells}, {"map", "areas", CK_Areas},
+    } owned[] = {{"form", "elements", CK_FormControls}, {"select", "options", CK_Options}, {"select", "selectedOptions", CK_SelectedOptions}, {"table", "rows", CK_Rows},
+                 {"table", "tBodies", CK_TBodies}, {"tbody", "rows", CK_Rows}, {"tr", "cells", CK_Cells}, {"map", "areas", CK_Areas},
                  {"fieldset", "elements", CK_FieldsetControls}, {"datalist", "options", CK_DatalistOptions}};
     for (auto& o : owned)
         if (tagProtos.count(o.tag)) getter(tagProtos[o.tag], o.name, sameCollectionFn, nullptr, o.kind, 1);
@@ -4921,6 +4941,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__fullscreen", fullscreenSet, 1);
     vm.defFn(G, "__fullscreenHook", fullscreenHookSet, 1);
     vm.defFn(G, "__detailsHook", detailsHookSet, 1);
+    vm.defFn(G, "__validityHook", validityHookSet, 1);
     vm.defFn(G, "__elementsAt", elementsAtFn, 2);
     {
         JSObject* w = vm.newObject();
@@ -5399,7 +5420,7 @@ bool ScriptHost::submitEvent(Node* form, Node* submitter) {
     if (im.dead) return true;
     Entry entry(im);
     try {
-        return im.fire(form, im.submitEvent(submitter));
+        return im.submitSteps(form, submitter);
     } catch (JSThrow&) {
         im.reportError();
         return true;
