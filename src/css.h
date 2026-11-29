@@ -380,12 +380,22 @@ struct MediaEnv {
 };
 // Whether a <media-query-list> matches (Media Queries 4); an empty list matches
 bool media_matches(std::string_view list, const MediaEnv& env);
+// @container (CSS Conditional 5, 3): the container's name (empty for the nearest container that can answer) and
+// its condition, inside the conditions of the @container rules around it
+struct ContainerQuery {
+    std::string name, condition;
+    std::shared_ptr<const ContainerQuery> outer;
+};
 struct Rule {
     Selector sel;
     std::shared_ptr<std::vector<Decl>> decls;
     int media = -1;
     int layer = -1;  // the cascade layer (CSS Cascade 5, 6.4): an index into Sheet::layers, -1 when unlayered
+    std::shared_ptr<const ContainerQuery> container;  // the @container conditions it is under, if any
 };
+// Whether an element's containers meet a container query, by their content boxes from the last layout. The sizes
+// used are noted in `used`, so that a layout that changes them can be followed by another styling.
+bool container_matches(const ContainerQuery& q, const Node* e, std::unordered_map<const Node*, std::pair<float, float>>* used);
 // @import (CSS Cascade 5, 2): another sheet whose rules come before this one's
 struct SheetImport {
     std::string url;    // resolved against the sheet's own URL where it has one
@@ -478,8 +488,12 @@ public:
     // Which kinds of UserState the rules in force look at, so that the shell restyles only when one of them changes
     enum : uint8_t { UsesHover = 1, UsesActive = 2, UsesFocus = 4, UsesFormState = 8, UsesTarget = 16 };
     uint8_t userActions() const { return userActions_; }
+    // The containers whose sizes container queries read in the last styling, and the sizes they had then: a layout
+    // that gives one another size calls for styling again
+    const std::unordered_map<const Node*, std::pair<float, float>>& containersUsed() const { return containersUsed_; }
 
 private:
+    std::unordered_map<const Node*, std::pair<float, float>> containersUsed_;
     struct IR {
         const Rule* r;
         uint32_t order;

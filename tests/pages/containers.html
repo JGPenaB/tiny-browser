@@ -1,0 +1,48 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Container queries test</title>
+<style>
+body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.card{container-type:inline-size}
+.card p{color:rgb(255,0,0)}
+@container (width > 300px) { .card p{color:rgb(0,128,0)} }
+@container (min-width: 600px) { .card p{font-weight:700} }
+.named{container:sidebar / inline-size}
+@container sidebar (inline-size < 200px) { .named span{display:none} }
+@container nosuch (width > 0px) { .named span{text-decoration:underline} }
+.size{container-type:size;width:100px;height:40px}
+@container (orientation: landscape) and (height <= 40px) { .size i{font-style:normal} }
+.plain p{color:rgb(1,2,3)}
+@container (width > 0px) { .plain p{color:rgb(9,9,9)} }
+</style></head>
+<body><h1>Container queries</h1>
+<div class="card" id="wide" style="width:400px"><p id="wp">wide</p></div>
+<div class="card" id="narrow" style="width:200px"><p id="np">narrow</p></div>
+<div class="card" style="width:700px"><p id="hp">huge</p></div>
+<div class="named" style="width:150px"><span id="ns">hidden in a narrow sidebar</span></div>
+<div class="size"><i id="si">landscape</i></div>
+<div class="plain"><p id="pp">no container</p></div>
+<div id="results"></div>
+<script>
+// CSS Conditional 5, @container: size queries against the nearest container, named containers, the container
+// shorthand, conditions with and, orientation and ranges; no container, no match
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = got === want;
+  ok ? pass++ : fail++;
+  var r = document.createElement('div');
+  r.className = ok ? 'ok' : 'bad';
+  r.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(want) + ')');
+  document.getElementById('results').appendChild(r);
+  console.log(r.textContent);
+}
+function cs(id) { return getComputedStyle(document.getElementById(id)); }
+t('a container wider than 300px', cs('wp').color, 'rgb(0, 128, 0)');
+t('and one narrower', cs('np').color, 'rgb(255, 0, 0)');
+t('min-width', [cs('hp').fontWeight, cs('wp').fontWeight].join(), '700,400');
+t('a named container and inline-size', [cs('ns').display, cs('ns').textDecorationLine].join(), 'none,none');
+t('size containers, orientation and height', cs('si').fontStyle, 'normal');
+t('no container: the rule does not apply', cs('pp').color, 'rgb(1, 2, 3)');
+document.getElementById('narrow').style.width = '350px';
+t('resizing the container changes what matches', cs('np').color, 'rgb(0, 128, 0)');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

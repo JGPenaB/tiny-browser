@@ -1999,6 +1999,21 @@ public:
         in.imgNode = &p.imgNode;
         in.imgByUrl = &p.imgByUrl;
         p.lo = layout_document(in);
+        // container queries (CSS Conditional 5) read the sizes of the last layout: when this one gave a container
+        // another size, style and lay out once more with it
+        bool containersMoved = false;
+        for (auto& [box, size] : p.styles.containersUsed()) {
+            const Style* s = box->style.get();
+            if (!s || !box->hasBox) continue;
+            float w = box->bw - s->border[1] - s->border[3] - s->padding[1].resolve(box->bw) - s->padding[3].resolve(box->bw);
+            float h = box->bh - s->border[0] - s->border[2] - s->padding[0].resolve(box->bw) - s->padding[2].resolve(box->bw);
+            if (std::fabs(w - size.first) >= 0.5f || std::fabs(h - size.second) >= 0.5f) containersMoved = true;
+        }
+        if (containersMoved) {
+            restyle(p, vw);
+            bindImages(p);
+            p.lo = layout_document(in);
+        }
         p.tLayout = now_ms() - t0;
         p.layoutW = vw;
         if (p.domDirty) {

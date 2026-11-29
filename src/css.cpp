@@ -1790,6 +1790,27 @@ std::string nest_selector(std::string_view parent, std::string_view child) {
 
 void parse_block(std::string_view s, int media, Sheet& sh, int depth, const std::string& layer = {});
 // A style rule, with the rules nested in it (CSS Nesting 1, section 2)
+thread_local std::shared_ptr<const ContainerQuery> t_container;  // the @container conditions of what is being parsed
+// "@container name (width > 400px)": the name, when one comes before the condition, and the condition
+std::shared_ptr<const ContainerQuery> container_query(std::string_view prelude) {
+    auto q = std::make_shared<ContainerQuery>();
+    std::string_view p = trim(prelude);
+    size_t i = 0;
+    while (i < p.size() && p[i] != '(' && !isws(p[i])) ++i;
+    std::string first = lower(p.substr(0, i));
+    if (!first.empty() && first != "not" && first != "style" && first != "scroll-state") {
+        q->name = std::string(p.substr(0, i));
+        p = trim(p.substr(i));
+    }
+    q->condition = std::string(p);
+    q->outer = t_container;
+    return q;
+}
+struct ContainerScope {
+    std::shared_ptr<const ContainerQuery> saved = t_container;
+    explicit ContainerScope(std::string_view prelude) { t_container = container_query(prelude); }
+    ~ContainerScope() { t_container = saved; }
+};
 void parse_style_rule(std::string_view selText, std::string_view body, int media, Sheet& sh, int depth, const std::string& layer) {
     std::string decls;
     std::vector<std::pair<std::string_view, std::string_view>> nested;
@@ -1825,7 +1846,7 @@ void parse_style_rule(std::string_view selText, std::string_view body, int media
     if (!d->empty())
         for (auto part : split_top(selText, ',')) {
             Selector x;
-            if (parse_selector(trim(part), x)) sh.rules.push_back({std::move(x), d, media, sheet_layer(sh, layer)});
+            if (parse_selector(trim(part), x)) sh.rules.push_back({std::move(x), d, media, sheet_layer(sh, layer), t_container});
         }
     if (depth >= 8) return;
     for (auto& [prelude, inner] : nested) {
@@ -1839,7 +1860,10 @@ void parse_style_rule(std::string_view selText, std::string_view body, int media
                 if (supports_condition(rest)) parse_style_rule(selText, inner, media, sh, depth + 1, layer);
             } else if (kw == "layer")
                 parse_style_rule(selText, inner, media, sh, depth + 1, layer_name(layer, rest));
-            else if (kw == "container" || kw == "scope")
+            else if (kw == "container") {
+                ContainerScope scope(rest);
+                parse_style_rule(selText, inner, media, sh, depth + 1, layer);
+            } else if (kw == "scope")
                 parse_style_rule(selText, inner, media, sh, depth + 1, layer);
             continue;
         }
@@ -1895,7 +1919,10 @@ void parse_block(std::string_view s, int media, Sheet& sh, int depth, const std:
                     if (supports_condition(prelude)) parse_block(inner, media, sh, depth + 1, layer);
                 } else if (kw == "layer")
                     parse_block(inner, media, sh, depth + 1, layer_name(layer, prelude));
-                else if (kw == "container" || kw == "scope" || kw == "document" || kw == "-moz-document")
+                else if (kw == "container") {
+                    ContainerScope scope(prelude);
+                    parse_block(inner, media, sh, depth + 1, layer);
+                } else if (kw == "scope")
                     parse_block(inner, media, sh, depth + 1, layer);
                 else if (kw == "font-face")
                     parse_font_face(inner, sh);
@@ -2991,7 +3018,8 @@ const KeptKeyword kKeptKeywords[] = {
     {"font-family", true, ""}, {"cursor", true, "auto"}, {"direction", true, "ltr"}, {"writing-mode", true, "horizontal-tb"},
     {"list-style-position", true, "outside"}, {"border-collapse", true, "separate"}, {"user-select", false, "auto"},
     {"table-layout", false, "auto"}, {"isolation", false, "auto"}, {"mix-blend-mode", false, "normal"}, {"order", false, "0"},
-    {"column-count", false, "auto"}, {"overflow-x", false, "visible"}, {"overflow-y", false, "visible"}};
+    {"column-count", false, "auto"}, {"overflow-x", false, "visible"}, {"overflow-y", false, "visible"},
+    {"container-type", false, "normal"}, {"container-name", false, "none"}};
 const KeptKeyword* kept_keyword(std::string_view prop) {
     for (const KeptKeyword& k : kKeptKeywords)
         if (prop == k.name) return &k;
@@ -3984,6 +4012,15 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
             if (ls >= 0) s.listStyle = (uint8_t)ls;
             if (prop == "list-style" && (t == "inside" || t == "outside")) set_keyword(s, *kept_keyword("list-style-position"), &t);
         }
+    } else if (prop == "container") {  // container: <container-name> [ / <container-type> ]
+        std::string name = lv, type = "normal";
+        size_t slash = lv.find('/');
+        if (slash != std::string::npos) {
+            name = std::string(trim(lv.substr(0, slash)));
+            type = lower(trim(lv.substr(slash + 1)));
+        }
+        set_keyword(s, *kept_keyword("container-name"), &name);
+        set_keyword(s, *kept_keyword("container-type"), &type);
     } else if (prop == "border-spacing") {  // one length for both directions, or across then down; no negatives
         std::vector<std::string> parts;
         for (size_t i = 0; i < lv.size();) {
@@ -4836,6 +4873,41 @@ bool media_query(std::string_view q, const MediaEnv& env) {
 }
 }  // namespace
 
+// The query container of an element for a name (CSS Conditional 5, 3.1): its nearest ancestor with a container-type,
+// and that name among its container-names when there is one
+bool container_matches(const ContainerQuery& q, const Node* e, std::unordered_map<const Node*, std::pair<float, float>>* used) {
+    for (const ContainerQuery* c = &q; c; c = c->outer.get()) {
+        const Node* box = nullptr;
+        for (const Node* a = e->parent; a && !box; a = a->parent) {
+            if (a->type != Node::T::Element || !a->style) continue;
+            const std::string& type = *style_keyword(*a->style, "container-type");
+            if (type != "size" && type != "inline-size") continue;
+            if (!c->name.empty()) {
+                const std::string& names = *style_keyword(*a->style, "container-name");
+                bool named = false;
+                for (auto n : split_top(names, ' ')) named = named || trim(n) == c->name;
+                if (!named) continue;
+            }
+            box = a;
+        }
+        if (!box) return false;  // no container: the query is unknown
+        if (!box->hasBox) {      // not laid out yet: unknown too, until layout gives it a size
+            if (used) (*used)[box] = {-1.f, -1.f};
+            return false;
+        }
+        const Style& s = *box->style;
+        float w = box->bw - s.border[1] - s.border[3] - s.padding[1].resolve(box->bw) - s.padding[3].resolve(box->bw);
+        float h = box->bh - s.border[0] - s.border[2] - s.padding[0].resolve(box->bw) - s.padding[2].resolve(box->bw);
+        if (used) (*used)[box] = {w, h};
+        std::string cond = c->condition;  // inline-size and block-size are width and height in horizontal writing
+        for (auto [from, to] : {std::pair<const char*, const char*>{"inline-size", "width"}, {"block-size", "height"}}) {
+            size_t at;
+            while ((at = cond.find(from)) != std::string::npos) cond.replace(at, strlen(from), to);
+        }
+        if (!media_query(cond, MediaEnv{std::max(0.f, w), std::max(0.f, h), 1})) return false;
+    }
+    return true;
+}
 bool media_matches(std::string_view list, const MediaEnv& env) {
     if (trim(list).empty()) return true;
     for (auto q : split_top(list, ','))
@@ -4943,6 +5015,7 @@ void StyleEngine::build(float vw, float vh) {
 }
 
 void StyleEngine::compute(Document& d, float vw, float vh) {
+    containersUsed_.clear();
     g_vw = vw;
     g_vh = vh;
     g_rootFont = 16;
@@ -5193,7 +5266,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         if (role < 0) continue;
         g_selectorScope = ir.ua ? own : ir.scope;
         g_scopeRole = role;
-        bool hit = match_at(ir.r->sel, (int)ir.r->sel.parts.size() - 1, e);
+        bool hit = match_at(ir.r->sel, (int)ir.r->sel.parts.size() - 1, e) && (!ir.r->container || container_matches(*ir.r->container, e, &containersUsed_));
         g_selectorScope = nullptr;
         g_scopeRole = 0;
         if (!hit) continue;
@@ -5307,7 +5380,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         if (role < 0) continue;
         g_selectorScope = ir.ua ? own : ir.scope;
         g_scopeRole = role;
-        bool hit = match_at(ir.r->sel, (int)ir.r->sel.parts.size() - 1, e);
+        bool hit = match_at(ir.r->sel, (int)ir.r->sel.parts.size() - 1, e) && (!ir.r->container || container_matches(*ir.r->container, e, &containersUsed_));
         g_selectorScope = nullptr;
         g_scopeRole = 0;
         if (!hit) continue;
