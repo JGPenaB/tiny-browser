@@ -45,7 +45,7 @@ around pictures and canvases, whose rounded corners trim the picture (`tests/pag
 `opacity` and `transform` (`@keyframes`, the `animation-*` and `transition-*` properties, timing functions, fill
 modes, directions, the four events; run when painting, as a compositor would; `tests/pages/animations.html`), and the colour functions of
 `filter` (grayscale, sepia, saturate, hue-rotate, invert, brightness, contrast, opacity; pictures through a colour
-matrix effect; `tests/pages/filters.html`, checked by eye; blur() and drop-shadow() still do nothing). Still open: subgrid, filter blur() and drop-shadow(), SVG text, `clip-path: url()` and SVG `<mask>` references, find-in-page, zoom, downloads, text selection.
+matrix effect; `tests/pages/filters.html`, checked by eye; blur() and drop-shadow() came later). Still open: subgrid, SVG text, `clip-path: url()` and SVG `<mask>` references, find-in-page, zoom, downloads.
 
 ## Milestone 3 - JavaScript engine (built)
 
@@ -167,8 +167,8 @@ item is laid out again with its stretched height, so positioned boxes and percen
 (Flexbox 9.4 step 11), column flex containers shrink their items and flex containers size themselves to their items (Flexbox 9.7
 and 9.9), `overflow: auto` boxes scroll with the wheel and `scrollTop`, fixed boxes stay in the viewport, and
 scrolling fires `scroll` events at the element or the document (`tests/pages/layout.html`). Known gaps there:
-margins and paddings read as computed values (a percentage or `auto` is not turned into px), boxes scroll
-only vertically and their thumb cannot be dragged, and there is no `scrollend` event. Styling after a change is incremental: a script's change to an element, its children or its text, and the pointer moving between elements, style again only the subtree of that element's parent (a `<style>` or `<link>` coming or going, `:has()` rules and counters in generated content still restyle the page), and the rule index is kept while the sheets stay the same. Still open: incremental relayout, per-site controls (JavaScript, cookies, images), the security baseline
+margins and paddings read as computed values (a percentage or `auto` is not turned into px), a box's scroll thumb
+cannot be dragged, and there is no `scrollend` event. Styling after a change is incremental: a script's change to an element, its children or its text, and the pointer moving between elements, style again only the subtree of that element's parent (a `<style>` or `<link>` coming or going, `:has()` rules and counters in generated content still restyle the page), and the rule index is kept while the sheets stay the same. Still open: incremental relayout, per-site controls (JavaScript, cookies, images), the security baseline
 (script time and memory limits, certificate and mixed-content warnings, per-site exceptions), content blocker
 (EasyList-format lists), tab sleeping.
 
@@ -255,6 +255,15 @@ and the new pages pass in a reference browser too.
   leaving a changed text field; links, tabindex elements and the other focusable areas; Tab order by tabindex;
   Enter and Space activate. `:user-valid` and `:user-invalid` by user validity.
 - **::selection**, **container query units** (`cqw`, `cqh`, `cqi`, `cqb`, `cqmin`, `cqmax`) and **column-span: all**.
+- **Text control selection APIs** (HTML 4.10.20.8): `selectionStart`, `selectionEnd`, `selectionDirection`,
+  `setSelectionRange()`, `setRangeText()` and `select()`, with the `select` event, on the input types they apply to.
+- **Scrolling across**: boxes scroll horizontally (shift+wheel or a tilting wheel), `scrollLeft`, `scroll()`,
+  `scrollTo()` and `scrollBy()` on elements, and `clientWidth`, `clientHeight`, `clientLeft`, `clientTop` and
+  `scrollWidth` as CSSOM View says.
+- **filter: blur() and drop-shadow()** (Filter Effects 1), with every function applied in order and clamped after
+  each step, nested filters inside out, the root's filter (on the canvas's background too), the containing block a
+  filter makes, and the grammar checked strictly; `getComputedStyle` gives the computed value. CSS numbers are read
+  by the CSS Syntax grammar, and `<style>` sheets resolve their URLs against the document.
 
 ## Known gaps
 
@@ -270,14 +279,17 @@ What the audit found still missing or approximate, roughly by how often pages me
   can shift it); selection keyboard extension (Shift+arrows) and `Selection.modify()` are not there;
   `document.doctype` and `Attr` nodes are approximations; namespaced attribute methods ignore the namespace.
 - **Editing.** `contenteditable` and `designMode` are reported but not editable.
-- **Forms.** Text selection APIs (`selectionStart`, `setRangeText`) are stubs; no file picker; date and color
-  inputs are plain text fields; `:user-invalid` styling never shows.
+- **Forms.** No file picker; date and color inputs are plain text fields.
+- **CSSOM.** Setting a declaration from a script (`el.style.filter = ...`, `setProperty`) keeps the value as written,
+  also an invalid one, which then replaces the valid value before it (browsers drop it); values read back as written
+  rather than serialized; URLs in `style` attributes stay relative in computed values.
 - **APIs not there yet.** Ed25519, X25519 and AES-KW in `crypto.subtle` (not in Windows' CNG), CSS animations as
   `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
   `createImageBitmap`, `FontFace`, `CSS.registerProperty` and `@property`, `visualViewport`, XPath
   `document.evaluate`, `ElementInternals`, the Reporting API, `URLPattern`.
-- **CSS not there yet.** A spanner deeper than a multi-column container's child, `@scope`, subgrid, `filter: blur()` and `drop-shadow()`,
-  `backdrop-filter`, horizontal scrolling of boxes, writing modes other than horizontal left to right.
+- **CSS not there yet.** A spanner deeper than a multi-column container's child, `@scope`, subgrid,
+  `backdrop-filter`, SVG filters through `filter: url()` (a reference to a `<filter>` element is passed over),
+  writing modes other than horizontal left to right.
 - **Rendering.** SVG `<image>` and SVG text, `clip-path: url()`.
 
 ## Milestone 5 - performance, security, graphics

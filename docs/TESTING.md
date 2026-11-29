@@ -20,7 +20,8 @@ Opened as `file:` URLs: `dom.html`, `components.html`, `layout.html`, `svg.html`
 `firstline.html` (`::first-line`), `multicol.html` (multi-column layout), `mediadocs.html` (pictures and videos
 opened as pages; needs the generated test clip), `selection.html` (Selection API, and selecting with the mouse), `focus.html` (focus events, focusable elements,
 change on blur, `:user-invalid`), `selector-parsing.html` (invalid selectors, attribute case flags),
-`pointer.html` and `details.html`.
+`textselection.html` (the text control selection APIs), `hscroll.html` (scrolling across, element scroll methods,
+the client metrics), `pointer.html` and `details.html`.
 
 Served by the test server (`python tests/server.py`, then `http://localhost:8765/pages/...`): `net.html`,
 `modules.html`, `late.html`, `history.html`, `svgimg.html`, `masks.html`, `navigation.html` (the Navigation API),
@@ -29,7 +30,9 @@ Served by the test server (`python tests/server.py`, then `http://localhost:8765
 messages between windows), `frames-same.html` (same-origin frames reached as themselves), `frames-input.html` (input into a frame), `ports.html` (ports sent to workers and frames),
 `sandbox.html` (sandboxed frames, link targets), `windows.html` (window.open and javascript: URLs; the reference
 browser's pane does not block popups, so its first check differs there), `webcrypto.html` (crypto.subtle with the standard test vectors, and
-public keys, signatures and ciphertexts a reference browser made) and `compression.html`.
+public keys, signatures and ciphertexts a reference browser made), `compression.html` and `filter-syntax.html` (the
+`filter` grammar, its computed values, and the containing block a filter makes; `filters.html` beside it shows the
+functions painted and is checked by eye).
 
 Some want scripted input with `--do`:
 
@@ -53,6 +56,8 @@ Some want scripted input with `--do`:
 | `mediadocs.html` | `wait:2500` |
 | `selection.html` | `wait:200;down:20,142;move:110,142;up:110,142;wait:100;click:40,172;click:40,172;wait:100` |
 | `focus.html` | `wait:200;click:60,144;type:ab;click:700,600;wait:100` |
+| `textselection.html` | `wait:300` |
+| `hscroll.html` | `wait:300;hwheel:100,250,120;hwheel:100,160,120;wait:400` |
 | `frames-input.html` | `wait:1500;click:150,234;type:abc;click:140,274;wheel:200,350,-120;wait:500` |
 | `video.html` | `wait:14000` |
 
