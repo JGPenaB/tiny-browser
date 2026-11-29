@@ -1,0 +1,31 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Transferred ports test</title></head>
+<body style="font:14px sans-serif;margin:20px"><h1>Ports sent to workers and frames</h1>
+<iframe id="f" src="frames/port.html"></iframe>
+<div id="results"></div>
+<script>
+// HTML 9.4.4: a MessagePort in a transfer list moves to the worker or window it is sent to, and stays entangled
+var pass = 0, fail = 0, left = 2;
+function t(name, got, want) {
+  var ok = got === want;
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(want) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+  if (--left === 0) console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+}
+var code = "onmessage = function (e) { var p = e.ports[0]; p.onmessage = function (m) { p.postMessage('worker got ' + m.data + ' with ' + (m.ports.length) + ' ports'); }; };";
+var w = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+var ch = new MessageChannel();
+w.postMessage('here is a port', [ch.port2]);
+ch.port1.onmessage = function (e) { t('a port sent to a worker answers through its partner', e.data, 'worker got ping with 0 ports'); };
+ch.port1.postMessage('ping');
+document.getElementById('f').onload = function () {
+  var c2 = new MessageChannel();
+  this.contentWindow.postMessage('port', '*', [c2.port2]);
+  c2.port1.onmessage = function (e) { t('and to a frame', e.data, 'frame got hello'); };
+  c2.port1.postMessage('hello');
+};
+setTimeout(function () { if (left > 0) { left = 1; t('both answered in time', 'no', 'yes'); } }, 4000);
+</script></body></html>

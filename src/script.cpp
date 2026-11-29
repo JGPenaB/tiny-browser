@@ -293,6 +293,7 @@ struct ScriptHost::Impl {
     Value validityHook;  // the prelude's: interactively validates a form's controls (HTML 4.10.20.2), true when all are valid
     Value overlayHooks;  // the prelude's dialogs and popovers: {closeRequest(), activated(button), closeDialog(dialog, result)}
     Value framesHook;    // the prelude's windows of other tabs: {proxy(id), message(data, origin, source)}
+    Value portsHook;     // the prelude's: (id, side, data) a message for a port entangled across environments
     // Dedicated workers (HTML 10.2) this page made: each a script host of its own, pumped with this one; and what
     // they posted, as message (kind 0) and error (kind 1) events for their Worker objects
     std::map<int, std::unique_ptr<WorkerEnv>> workers;
@@ -3223,6 +3224,65 @@ JSFN(viewportGet) {  // data: 0 innerWidth, 1 innerHeight, 2 scrollY, 3 scrollX
     return Value::num(std::round(which == 0 ? w : which == 1 ? h : which == 2 ? sy : 0));
 }
 JSFN(windowSelfFn) { return V(ci.vm.global); }
+// ---- MessagePorts entangled across script environments (HTML 9.4.4): a port transferred to a worker or another
+// window becomes a pair of ends, one in each environment, between which messages go serialized. The ends are kept
+// here for the whole process (one UI thread), each with the environment that holds it and what was sent to it.
+struct PortEnd {
+    ScriptHost::Impl* owner = nullptr;
+    std::deque<std::string> inbox;
+};
+std::map<int, std::array<PortEnd, 2>> g_ports;
+int g_nextPort = 0;
+JSFN(portsOp) {  // data: 0 bridge() -> id, this environment holding end 0; 1 claim(id, side); 2 post(id, side, data); 3 hook(fn)
+    Impl& im = I(ci.vm);
+    Vm& vm = ci.vm;
+    switch (ci.callee->data.asInt()) {
+        case 0: {
+            int id = ++g_nextPort;
+            g_ports[id][0].owner = &im;
+            return Value::i32(id);
+        }
+        case 1: {
+            auto it = g_ports.find(vm.toInt32(ci.arg(0)));
+            int side = vm.toInt32(ci.arg(1)) & 1;
+            if (it != g_ports.end()) {
+                it->second[side].owner = &im;
+                if (!it->second[side].inbox.empty()) im.client.wake(0);
+            }
+            return Value::undef();
+        }
+        case 2: {
+            auto it = g_ports.find(vm.toInt32(ci.arg(0)));
+            if (it == g_ports.end()) return Value::undef();
+            PortEnd& to = it->second[1 - (vm.toInt32(ci.arg(1)) & 1)];
+            to.inbox.push_back(str8(vm, ci.arg(2)));
+            if (to.owner) to.owner->client.wake(0);
+            return Value::undef();
+        }
+        default: im.portsHook = ci.arg(0); return Value::undef();
+    }
+}
+void deliverPorts(Impl& im) {  // what other environments sent to the ends this one holds
+    if (!im.vm.isCallable(im.portsHook)) return;
+    std::vector<std::tuple<int, int, std::string>> got;
+    for (auto& [id, ends] : g_ports)
+        for (int side = 0; side < 2; ++side)
+            if (ends[side].owner == &im)
+                while (!ends[side].inbox.empty()) {
+                    got.emplace_back(id, side, std::move(ends[side].inbox.front()));
+                    ends[side].inbox.pop_front();
+                }
+    if (got.empty()) return;
+    Entry entry(im);
+    for (auto& [id, side, data] : got) {
+        Value args[3] = {Value::i32(id), Value::i32(side), im.vm.strv(utf8to16(data))};
+        try {
+            im.vm.call(im.portsHook, Value::undef(), args, 3);
+        } catch (JSThrow&) {
+            im.reportError();
+        }
+    }
+}
 // window.top (HTML 7.3.1): this window, or the proxy of the top-level one when this is a frame's
 JSFN(windowTopFn) {
     Impl& im = I(ci.vm);
@@ -4719,6 +4779,7 @@ void ScriptHost::Impl::setup() {
         g.mark(validityHook);
         g.mark(overlayHooks);
         g.mark(framesHook);
+        g.mark(portsHook);
         g.mark(fullscreenGoneFn);
         g.mark(workerHooks);
         g.mark(workerHook);
@@ -5265,6 +5326,14 @@ void ScriptHost::Impl::setup() {
             vm.def(f, ops[i], V(fn), PF_ALL);
         }
         vm.def(G, "__frames", V(f), PF_ALL);
+        JSObject* ports = vm.newObject();
+        const char* portOps[] = {"bridge", "claim", "post", "hook"};
+        for (int i = 0; i < 4; ++i) {
+            JSNative* fn = vm.newNative(portsOp, portOps[i], 1);
+            fn->data = Value::i32(i);
+            vm.def(ports, portOps[i], V(fn), PF_ALL);
+        }
+        vm.def(G, "__ports", V(ports), PF_ALL);
     }
     for (const char* n : {"self", "parent", "frames"}) vm.def(G, n, V(G), PF_W | PF_C | PF_E);
     {
@@ -5517,6 +5586,9 @@ void ScriptHost::workerMessage(const std::string& data) {
     }
 }
 ScriptHost::~ScriptHost() {
+    for (auto& [id, ends] : g_ports)  // its ends of entangled ports are held by nothing now
+        for (auto& e : ends)
+            if (e.owner == impl_.get()) e.owner = nullptr;
     webgl_release(impl_->vm);
     canvas2d_release(impl_->vm);
     media_release(impl_->vm);
@@ -5813,6 +5885,7 @@ void ScriptHost::pump() {
     Impl& im = *impl_;
     if (im.dead || im.depth) return;
     drainNet(im);
+    deliverPorts(im);
     {
         Entry entry(im);
         media_pump(im.vm);  // what the media players reported, and new video frames

@@ -1,0 +1,3 @@
+<!doctype html><html><body><script>
+addEventListener('message', function (e) { var p = e.ports[0]; p.onmessage = function (m) { p.postMessage('frame got ' + m.data); }; });
+</script></body></html>

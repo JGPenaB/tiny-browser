@@ -3090,6 +3090,7 @@ class MessagePort extends EventTarget {
     var ports = list.filter(function (p) { return p instanceof MessagePort; });
     var data = structuredCopy(message, list);
     var moved = ports.map(movePort);
+    if (st.remote && !st.closed) { portsNative.post(st.remote.id, st.remote.side, wireEncode(message, list)); return; }
     var peer = st.peer;
     if (!peer || st.closed) return;
     portState.get(peer).queue.push({ data: data, ports: moved });
@@ -5745,10 +5746,39 @@ R"JS(
 // they are met, so shared and cyclic references come back as such.
 function bytesToBase64(u8) { var s = ''; for (var i = 0; i < u8.length; i += 32768) s += String.fromCharCode.apply(null, u8.subarray(i, i + 32768)); return btoa(s); }
 function base64ToBytes(b) { var s = atob(b), u8 = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i); return u8; }
+// MessagePorts sent to another environment (HTML 9.4.4): the port becomes one end of a bridge whose other end is
+// made there, and the port it was entangled with here sends across the bridge from now on
+var portsNative = G.__ports, remotePorts = new Map();  // 'id:side' -> the port here at that end
+delete G.__ports;
+function bridgePort(p) {
+  var st = portState.get(p);
+  if (st.closed) throw new DOMException('A MessagePort could not be cloned because it was detached.', 'DataCloneError');
+  var id = portsNative.bridge(), peer = st.peer;
+  if (peer) { portState.get(peer).remote = { id: id, side: 0 }; portState.get(peer).peer = null; remotePorts.set(id + ':0', peer); }
+  for (var m of st.queue) portsNative.post(id, 0, wireEncode(m.data, []));  // what was waiting for it goes with it
+  st.peer = null; st.queue = []; st.closed = true;
+  return id;
+}
+function claimPort(id) {
+  var p = newPort();
+  portState.get(p).remote = { id: id, side: 1 };
+  remotePorts.set(id + ':1', p);
+  portsNative.claim(id, 1);
+  return p;
+}
+portsNative.hook(function (id, side, text) {
+  var p = remotePorts.get(id + ':' + side);
+  if (!p) return;
+  var got;
+  try { got = wireDecodeFull(text); } catch (e) { p.dispatchEvent(new MessageEvent('messageerror')); return; }
+  portState.get(p).queue.push({ data: got.value, ports: got.ports });
+  deliver(p);
+});
 function wireEncode(value, transfer) {
-  var ids = new Map(), moved = [];
+  var ids = new Map(), moved = [], ports = [];
   for (var t of transfer || []) {
-    if (!brand(abLength, t)) throw new DOMException('Only ArrayBuffers can be transferred to or from a worker.', 'DataCloneError');
+    if (t instanceof MessagePort) { if (ports.indexOf(t) < 0) ports.push(t); continue; }
+    if (!brand(abLength, t)) throw new DOMException('Only ArrayBuffers and MessagePorts can be transferred.', 'DataCloneError');
     if (moved.indexOf(t) >= 0) throw new DOMException('ArrayBuffer at index ' + moved.length + ' is a duplicate of an earlier ArrayBuffer.', 'DataCloneError');
     if (t.detached) throw new DOMException('An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');
     moved.push(t);
@@ -5786,9 +5816,15 @@ function wireEncode(value, transfer) {
     if (Array.isArray(v)) return { A: v.length, p: entries(Object.keys(v), function (k) { return v[k]; }) };
     return { O: entries(Object.keys(v), function (k) { return v[k]; }) };
   }
-  var text = JSON.stringify(enc(value));
+  var encoded = enc(value);
+  var text = JSON.stringify(ports.length ? { XP: ports.map(bridgePort), XV: encoded } : encoded);
   for (var m of moved) m.transfer();  // what was transferred is detached here
   return text;
+}
+function wireDecodeFull(text) {  // the value and the ports that came with it
+  var x = JSON.parse(text);
+  if (x && typeof x === 'object' && 'XP' in x) return { value: wireDecode(JSON.stringify(x.XV)), ports: x.XP.map(claimPort) };
+  return { value: wireDecode(text), ports: [] };
 }
 function wireDecode(text) {
   var objs = [];
@@ -5850,9 +5886,9 @@ if (G.__workers) (function () {
     var w = workerObjects.get(id);
     if (!w) return;
     if (kind === 1) { w.dispatchEvent(new ErrorEvent('error', { message: data, filename: '', lineno: 0, colno: 0, cancelable: true })); return; }
-    var value;
-    try { value = wireDecode(data); } catch (e) { w.dispatchEvent(new MessageEvent('messageerror')); return; }
-    w.dispatchEvent(new MessageEvent('message', { data: value }));
+    var got;
+    try { got = wireDecodeFull(data); } catch (e) { w.dispatchEvent(new MessageEvent('messageerror')); return; }
+    w.dispatchEvent(new MessageEvent('message', { data: got.value, ports: got.ports }));
   });
   Object.defineProperty(Worker.prototype, Symbol.toStringTag, { value: 'Worker', configurable: true });
   Object.defineProperty(G, 'Worker', { value: Worker, writable: true, configurable: true });
@@ -5897,6 +5933,7 @@ class RemoteWindow {
     var list = [];
     if (targetOrigin && typeof targetOrigin === 'object') { list = transferList(targetOrigin); targetOrigin = targetOrigin.targetOrigin === undefined ? '/' : targetOrigin.targetOrigin; }
     else if (targetOrigin === undefined) throw new TypeError("Failed to execute 'postMessage' on 'Window': 2 arguments required.");
+    else list = transferList(transfer);
     framesNative.post(remoteIds.get(this), wireEncode(message, list), checkTargetOrigin(targetOrigin));
   }
   get window() { return this; }
@@ -5923,9 +5960,9 @@ HTMLIFrameElement.prototype.getSVGDocument = function () { return null; };
 framesNative.hook({
   proxy: proxyFor,
   message: function (data, origin, source) {
-    var value;
-    try { value = wireDecode(data); } catch (e) { G.dispatchEvent(new MessageEvent('messageerror', { origin: origin, source: proxyFor(source) })); return; }
-    G.dispatchEvent(messageEvent({ data: value, origin: origin, source: proxyFor(source) }));
+    var got;
+    try { got = wireDecodeFull(data); } catch (e) { G.dispatchEvent(new MessageEvent('messageerror', { origin: origin, source: proxyFor(source) })); return; }
+    G.dispatchEvent(messageEvent({ data: got.value, origin: origin, source: proxyFor(source), ports: got.ports }));
   }
 });
 )JS"
@@ -5968,9 +6005,9 @@ if (G.__workerScope) (function () {
   G.onmessage = null;
   G.onmessageerror = null;
   scope.hooks(function (data) {
-    var value;
-    try { value = wireDecode(data); } catch (e) { G.dispatchEvent(new MessageEvent('messageerror')); return; }
-    G.dispatchEvent(new MessageEvent('message', { data: value }));
+    var got;
+    try { got = wireDecodeFull(data); } catch (e) { G.dispatchEvent(new MessageEvent('messageerror')); return; }
+    G.dispatchEvent(new MessageEvent('message', { data: got.value, ports: got.ports }));
   });
 })();
 })();
