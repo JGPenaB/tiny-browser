@@ -4476,7 +4476,6 @@ void hints(const Node* e, std::vector<Decl>& out) {
         }
     }
     if (auto a = e->attr("bgcolor")) add("background-color", *a);
-    if (auto a = e->attr("hidden"); a) add("display", "none");
     if (n == "font") {
         if (auto a = e->attr("color")) add("color", *a);
         if (auto a = e->attr("face")) add("font-family", *a);

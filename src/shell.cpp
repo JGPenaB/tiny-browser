@@ -35,10 +35,13 @@ namespace tb {
 
 // ---------------------------------------------------------------------------- UA stylesheet
 static const char* kUACss = R"CSS(
-html,address,blockquote,body,dd,div,dl,dt,fieldset,form,frame,frameset,h1,h2,h3,h4,h5,h6,noframes,ol,p,ul,center,dir,hr,menu,pre,
+html,address,blockquote,body,dd,div,dl,dt,fieldset,form,frame,frameset,h1,h2,h3,h4,h5,h6,ol,p,ul,center,dir,hr,menu,pre,
 article,aside,footer,header,hgroup,main,nav,section,figure,figcaption,details,summary,legend,search,dialog,optgroup,address,listing,xmp,plaintext{display:block}
-head,script,style,title,meta,link,template,base,datalist,param,noembed,area,map,source,track,option,math,col,colgroup{display:none}
-dialog:not([open]),audio:not([controls]),input[type=hidden]{display:none}
+head,script,style,title,meta,link,template,base,basefont,datalist,param,noembed,noframes,rp,area,map,source,track,option,math,col,colgroup{display:none}
+[hidden]:not([hidden=until-found i]):not(embed){display:none}
+embed[hidden]{display:inline;height:0;width:0}
+slot{display:contents}
+dialog:not([open]),audio:not([controls]),input[type=hidden i]{display:none}
 dialog{position:absolute;inset-inline-start:0;inset-inline-end:0;width:fit-content;height:fit-content;margin:auto;border:solid;padding:1em;background-color:Canvas;color:CanvasText}
 dialog:modal{position:fixed;overflow:auto;inset-block:0;max-width:calc(100% - 6px - 2em);max-height:calc(100% - 6px - 2em)}
 dialog::backdrop{background:rgba(0,0,0,.1)}
@@ -52,7 +55,9 @@ video{object-fit:contain}
 :not(:root):fullscreen{position:fixed!important;inset:0!important;margin:0!important;box-sizing:border-box!important;min-width:0!important;max-width:none!important;min-height:0!important;max-height:none!important;width:100%!important;height:100%!important;transform:none!important;object-fit:contain}
 iframe:fullscreen{border:none!important;padding:0!important}
 li{display:list-item}
-table{display:table}
+table{display:table;box-sizing:border-box;border-spacing:2px;border-collapse:separate;text-indent:initial}
+table,td,th{border-color:gray}
+thead,tbody,tfoot,tr{border-color:inherit}
 thead,tbody,tfoot{display:table-row-group}
 tr{display:table-row}
 td,th{display:table-cell;padding:1px}
@@ -69,34 +74,42 @@ h3{font-size:1.17em;margin:1em 0;font-weight:bold}
 h4{margin:1.33em 0;font-weight:bold}
 h5{font-size:.83em;margin:1.67em 0;font-weight:bold}
 h6{font-size:.67em;margin:2.33em 0;font-weight:bold}
-p,dl,pre,menu,ol,ul{margin:1em 0}
+p,dl,pre,menu,ol,ul,dir,listing,plaintext,xmp{margin:1em 0}
 blockquote,figure{margin:1em 40px}
 ul,ol,menu,dir{padding-left:40px}
-li ul,li ol,ul ul,ol ul,ul ol,ol ol{margin:0}
+:is(dir,dl,menu,ol,ul) :is(dir,dl,menu,ol,ul){margin-top:0;margin-bottom:0}
 ol{list-style-type:decimal}
 ol,ul,menu{counter-reset:list-item}
-ul ul,ol ul{list-style-type:circle}
-ul ul ul,ol ul ul,ul ol ul{list-style-type:square}
+:is(dir,menu,ol,ul) :is(dir,menu,ul){list-style-type:circle}
+:is(dir,menu,ol,ul) :is(dir,menu,ol,ul) :is(dir,menu,ul){list-style-type:square}
 dd{margin-left:40px}
-b,strong{font-weight:bold}
+b,strong{font-weight:bolder}
 i,em,cite,var,dfn,address{font-style:italic}
 pre,code,kbd,samp,tt,listing,xmp,plaintext{font-family:monospace}
 pre{white-space:pre}
 listing,xmp,plaintext{white-space:pre}
 :link{color:#0000ee}
+:visited{color:#551a8b}
+:link:active,:visited:active{color:#ff0000}
 :link,:visited{text-decoration:underline;cursor:pointer}
+:focus-visible{outline:auto}
+abbr[title],acronym[title]{text-decoration:dotted underline}
+q::before{content:open-quote}
+q::after{content:close-quote}
+nobr wbr{white-space:normal}
 u,ins{text-decoration:underline}
 s,strike,del{text-decoration:line-through}
-hr{margin:.5em auto;border-style:inset;border-width:1px;color:#9a9a9a}
+hr{margin:.5em auto;border-style:inset;border-width:1px;color:gray;overflow:hidden}
 center{text-align:-webkit-center}
 small{font-size:smaller}
 big{font-size:larger}
-sub{vertical-align:sub;font-size:smaller}
-sup{vertical-align:super;font-size:smaller}
+sub{vertical-align:sub;font-size:smaller;line-height:normal}
+sup{vertical-align:super;font-size:smaller;line-height:normal}
 mark{background-color:yellow;color:black}
 nobr{white-space:nowrap}
-input,button,select,textarea{display:inline-block;font-family:Arial;font-size:13.33px;line-height:normal;color:#000;
-  font-weight:400;font-style:normal;text-transform:none;text-decoration:none;white-space:normal;text-align:initial}
+input,button,select,textarea{display:inline-block;font-family:Arial;font-size:13.33px;color:#000;font-weight:400;font-style:normal;
+  letter-spacing:initial;word-spacing:initial;line-height:initial;text-transform:initial;text-indent:initial;text-shadow:initial}
+input,select,textarea{text-align:initial}
 input,select,textarea{border:1px solid #767676;padding:1px 4px;background-color:#fff}
 textarea{white-space:pre-wrap;padding:2px}
 select{padding:1px 2px}
