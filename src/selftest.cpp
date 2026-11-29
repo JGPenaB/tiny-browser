@@ -100,6 +100,40 @@ int run_selftest(const std::wstring& outPath) {
         t.check(parse_color("hsl(120, 100%, 50%)", c) && approx(c.g, 1) && approx(c.r, 0), "hsl()");
     }
 
+    // Cookies must not let an insecure response replace or shadow a secure session.
+    {
+        auto& jar = CookieJar::get();
+        Url secure = Url::parse("https://example.com/login"), plain = Url::parse("http://example.com/login");
+        jar.clear();
+        jar.store(secure, "session=trusted; Secure; Path=/login");
+        jar.store(plain, "session=attacker; Path=/login");
+        t.check(jar.header(secure, false, false) == "session=trusted", "HTTP cannot replace a Secure cookie");
+        jar.store(plain, "session=deleted; Path=/login; Max-Age=0");
+        t.check(jar.header(secure, false, false) == "session=trusted", "HTTP cannot delete a Secure cookie");
+        jar.store(Url::parse("http://sub.example.com/login/en"), "session=shadow; Path=/login/en");
+        t.check(jar.count() == 1, "HTTP subdomain cannot shadow a Secure cookie with a narrower path");
+        jar.store(plain, "session=other; Path=/");
+        t.check(jar.count() == 2, "a wider path does not shadow a Secure cookie");
+        jar.clear();
+        jar.store(plain, "none=bad; SameSite=None");
+        t.check(jar.count() == 0, "SameSite=None requires Secure");
+        jar.clear();
+        jar.store(secure, "secret=server; HttpOnly; Path=/");
+        jar.store(secure, "secret=script; Path=/", true);
+        t.check(jar.header(secure, false, false) == "secret=server" && jar.header(secure, false, false, true).empty(),
+                "scripts cannot read or overwrite HttpOnly cookies");
+        jar.clear();
+        jar.store(secure, "age=kept; Max-Age=9223372036854775807");
+        t.check(jar.header(secure, false, false) == "age=kept", "large Max-Age does not overflow into expiry");
+        jar.clear();
+        jar.store(secure, "age=kept; Max-Age=nonsense");
+        t.check(jar.header(secure, false, false) == "age=kept", "invalid Max-Age is ignored");
+        jar.clear();
+        jar.store(secure, "age=gone; Expires=Thu, 01 Jan 1970 00:00:01 GMT; Max-Age=10x");
+        t.check(jar.count() == 0, "invalid Max-Age does not override Expires");
+        jar.clear();
+    }
+
     // DPAPI password vault round trip.
     {
         wchar_t tmp[MAX_PATH];

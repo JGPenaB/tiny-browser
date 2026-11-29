@@ -122,11 +122,14 @@ bool has_ctl(std::string_view s) {
     return false;
 }
 
+bool domain_match(const std::string& host, const std::string& domain) {
+    return host == domain ||
+           (host.size() > domain.size() && host.compare(host.size() - domain.size(), domain.size(), domain) == 0 &&
+            host[host.size() - domain.size() - 1] == '.');
+}
+
 bool domain_match(const Cookie& c, const std::string& host) {
-    if (c.hostOnly) return host == c.domain;
-    return host == c.domain ||
-           (host.size() > c.domain.size() && host.compare(host.size() - c.domain.size(), c.domain.size(), c.domain) == 0 &&
-            host[host.size() - c.domain.size() - 1] == '.');
+    return c.hostOnly ? host == c.domain : domain_match(host, c.domain);
 }
 
 bool path_match(const Cookie& c, const std::string& p) {
@@ -179,9 +182,16 @@ void CookieJar::store(const Url& u, std::string_view h, bool fromScript) {
                 if (t >= 0) c.expires = std::max<int64_t>(t, 1);
             }
         } else if (key == "max-age") {
+            // Invalid attributes are ignored; saturate before adding to the clock (RFC 6265bis 5.6.2).
+            std::string_view digits = v;
+            bool negative = !digits.empty() && digits.front() == '-';
+            if (negative) digits.remove_prefix(1);
+            if (digits.empty() || !std::all_of(digits.begin(), digits.end(), isdigit_)) continue;
+            constexpr int64_t limit = 400LL * 24 * 60 * 60;
+            int64_t seconds = 0;
+            for (char digit : digits) seconds = std::min(limit, seconds * 10 + digit - '0');
             hasMaxAge = true;
-            long long s = atoll(std::string(v).c_str());
-            c.expires = s <= 0 ? 1 : now + s;
+            c.expires = negative || seconds == 0 ? 1 : now + seconds;
         } else if (key == "secure") {
             c.secure = true;
         } else if (key == "httponly") {
@@ -208,10 +218,15 @@ void CookieJar::store(const Url& u, std::string_view h, bool fromScript) {
     if (c.secure && u.scheme != "https") return;
     if (c.name.rfind("__Secure-", 0) == 0 && !c.secure) return;
     if (c.name.rfind("__Host-", 0) == 0 && (!c.secure || !c.hostOnly || c.path != "/")) return;
-    if (c.sameSite == 0 && !c.secure) c.sameSite = 1;
+    if (c.sameSite == 0 && !c.secure) return;
     if (fromScript && c.httpOnly) return;  // scripts can neither create nor replace HttpOnly cookies
 
     std::lock_guard<std::mutex> lk(g_cmu);
+    if (!c.secure && u.scheme != "https")
+        for (const auto& o : g_cookies)
+            if (o.secure && (!o.expires || o.expires > now) && o.name == c.name &&
+                (domain_match(o.domain, c.domain) || domain_match(c.domain, o.domain)) && path_match(o, c.path))
+                return;  // an insecure cookie must not overlay a Secure cookie, even on a subdomain or narrower path
     if (fromScript)
         for (auto& o : g_cookies)
             if (o.httpOnly && o.name == c.name && o.domain == c.domain && o.path == c.path) return;
