@@ -218,6 +218,18 @@ and the new pages pass in a reference browser too.
 - On the way: `border-spacing` as a real property, tables that give rows their extra height, and opacity 0 kept
   invisible under animations of other properties.
 
+## Milestone 4: APIs and CSS from the known gaps (November 2026)
+
+- **Web Animations**: `element.animate()`, `Animation`, `KeyframeEffect`, the document timeline and
+  `getAnimations()`. Values go to the animation origin of the cascade, so any property animates and
+  `getComputedStyle` sees it.
+- **crypto.subtle** on Windows' CNG: digests, HMAC, AES-GCM, AES-CBC and AES-CTR, PBKDF2 and HKDF, with raw and JWK
+  keys. **CompressionStream / DecompressionStream** in gzip, deflate and deflate-raw, on a DEFLATE codec of our own.
+- **Container queries**: `@container` with `container-type`, `container-name` and size conditions. Before this,
+  their rules applied everywhere.
+- **::first-letter**, drop caps included.
+- `window.name` is the browsing context's name, kept across navigations.
+
 ## Known gaps
 
 What the audit found still missing or approximate, roughly by how often pages meet it.
@@ -226,7 +238,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   reachable through `contentDocument`, and an about:blank frame's window has its built-ins but no document yet.
   `sandbox`, `allow` and lazy loading are not applied, and `<object>`/`<embed>` documents are not loaded.
   reCAPTCHA still reports some script errors in its challenge frame.
-- **Pseudo-elements.** `::first-line`, `::first-letter`, `::selection` and `::file-selector-button` are not styled.
+- **Pseudo-elements.** `::first-line`, `::selection` and `::file-selector-button` are not styled, and `::first-letter`
+  is not found inside a child element.
 - **Pseudo-classes.** `:user-valid` and `:user-invalid` never match (no record of user interaction yet), and
   `:playing`, `:paused` and the other media states are unknown.
 - **DOM.** Ranges are not live (a change to the tree does not move them); `Selection` and `getSelection()` are
@@ -235,11 +248,11 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Editing.** `contenteditable` and `designMode` are reported but not editable.
 - **Forms.** Text selection APIs (`selectionStart`, `setRangeText`) are stubs; no file picker; date and color
   inputs are plain text fields; `:user-invalid` styling never shows.
-- **APIs not there yet.** Web Animations (`element.animate`, `getAnimations`), `crypto.subtle`,
-  `CompressionStream`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
+- **APIs not there yet.** Public-key algorithms in `crypto.subtle` (ECDSA, RSA, Ed25519), CSS animations as
+  `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
   `createImageBitmap`, `FontFace`, `CSS.registerProperty` and `@property`, `visualViewport`, XPath
   `document.evaluate`, `ElementInternals`, the Reporting API, `URLPattern`.
-- **CSS not there yet.** Multi-column layout, container queries, subgrid, `filter: blur()` and `drop-shadow()`,
+- **CSS not there yet.** Multi-column layout, container query units (`cqw`...), `@scope`, subgrid, `filter: blur()` and `drop-shadow()`,
   `backdrop-filter`, horizontal scrolling of boxes, writing modes other than horizontal left to right.
 - **Rendering.** SVG `<image>` and SVG text, `clip-path: url()`.
 
