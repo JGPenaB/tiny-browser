@@ -35,7 +35,8 @@ Served by the test server (`python tests/server.py`, then `http://localhost:8765
 messages between windows), `frames-same.html` (same-origin frames reached as themselves), `frames-input.html` (input into a frame), `ports.html` (ports sent to workers and frames),
 `sandbox.html` (sandboxed frames, link targets), `windows.html` (window.open and javascript: URLs; the reference
 browser's pane does not block popups, so its first check differs there), `webcrypto.html` (crypto.subtle with the standard test vectors, and
-public keys, signatures and ciphertexts a reference browser made), `properties.html` (`@property` and
+public keys, signatures and ciphertexts a reference browser made), `formdata.html` (form entry lists, FormData,
+the formdata event, a submission into a frame), `properties.html` (`@property` and
 `CSS.registerProperty()`), `compression.html` and `filter-syntax.html` (the
 `filter` and `backdrop-filter` grammar, their computed values, and the containing block they make; `filters.html`
 beside it shows them painted and is checked by eye).
@@ -65,6 +66,7 @@ Some want scripted input with `--do`:
 | `textselection.html` | `wait:300` |
 | `mediastates.html` | `wait:4000` |
 | `fontloading.html` | `wait:1500` |
+| `formdata.html` | `wait:4000` |
 | `viewport.html` | `wait:200;size:1000,700;wait:300` |
 | `hscroll.html` | `wait:300;hwheel:100,250,120;hwheel:100,160,120;wait:400` |
 | `cursor.html` | `wait:200;cursor:70,147;cursor:190,147;cursor:290,147;cursor:430,147;cursor:70,207;cursor:150,207;cursor:270,207;cursor:400,207;cursor:520,207` |

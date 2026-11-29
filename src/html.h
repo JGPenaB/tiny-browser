@@ -21,6 +21,17 @@ Node* details_of_summary(const Node* n);
 // The form owner of a form-associated element (HTML 4.10.17.3): the form its form attribute names, else its nearest
 // form ancestor
 Node* form_owner(Node* n);
+// An entry of a form's entry list: a name and a value, or a file input's empty file (no files are chosen here)
+struct FormEntry {
+    std::string name, value;
+    bool emptyFile = false;
+};
+// Constructing the entry list (HTML 4.10.21.4) from the controls whose form owner is `form`, in tree order, with the
+// submit button that submits it (or null); the formdata event is the script host's
+std::vector<FormEntry> form_entries(Node* form, const Node* submitter);
+// Whether an element is a submit button (HTML 4.10.2): a button of the Submit Button state, or an input of the Submit
+// Button or Image Button state
+bool submit_button(const Node* e);
 // A form control's user validity (HTML 4.10.20.1), which :user-valid and :user-invalid look at; and every control
 // of a form at once (a submission it was tried for)
 void set_user_validity(Node* control, bool on);

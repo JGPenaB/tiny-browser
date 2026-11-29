@@ -225,6 +225,7 @@ struct ScriptHost::Impl {
     Value detailsHook;  // the prelude's: called with a details element and whether it was open, when that changes
     Value validityHook;  // the prelude's: interactively validates a form's controls (HTML 4.10.20.2), true when all are valid
     Value overlayHooks;  // the prelude's dialogs and popovers: {closeRequest(), activated(button), closeDialog(dialog, result)}
+    Value entryListHook;  // the prelude's construct-the-entry-list: (form, submitter) -> [[name, value], ...] or null
     Value framesHook;    // the prelude's windows of other tabs: {proxy(id), message(data, origin, source)}
     Value engineShared;  // of the page whose engine this is: what the preludes of all its windows share
     Value portsHook;     // the prelude's: (id, side, data) a message for a port entangled across environments
@@ -5025,6 +5026,22 @@ JSFN(elementsAtFn) {  // __elementsAt(x, y): the elements at a viewport point, t
     for (Node* n : im.client.elementsAt((float)ci.vm.toNumber(ci.arg(0)), (float)ci.vm.toNumber(ci.arg(1)))) a->elems.push_back(im.wrap(n));
     return V(a);
 }
+JSFN(formEntriesFn) {  // __formEntries(form, submitter or null): the controls' entries, [name, value, empty file]
+    Vm& vm = ci.vm;
+    Node* form = toNode(ci.arg(0));
+    JSArray* out = vm.newArray();
+    if (!form || !form->is("form")) return V(out);
+    for (const FormEntry& e : form_entries(form, toNode(ci.arg(1)))) {
+        JSArray* one = vm.newArray();
+        one->elems = {val8(vm, e.name), val8(vm, e.value), Value::boolean(e.emptyFile)};
+        out->elems.push_back(V(one));
+    }
+    return V(out);
+}
+JSFN(entryListHookSet) {
+    I(ci.vm).entryListHook = ci.arg(0);
+    return Value::undef();
+}
 JSFN(overlayHooksSet) {
     I(ci.vm).overlayHooks = ci.arg(0);
     return Value::undef();
@@ -5333,6 +5350,7 @@ void ScriptHost::Impl::setup() {
         g.mark(detailsHook);
         g.mark(validityHook);
         g.mark(overlayHooks);
+        g.mark(entryListHook);
         g.mark(framesHook);
         g.mark(engineShared);
         g.mark(portsHook);
@@ -5839,6 +5857,8 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__detailsHook", detailsHookSet, 1);
     vm.defFn(G, "__validityHook", validityHookSet, 1);
     vm.defFn(G, "__overlayHooks", overlayHooksSet, 1);
+    vm.defFn(G, "__formEntries", formEntriesFn, 2);
+    vm.defFn(G, "__entryListHook", entryListHookSet, 1);
     vm.defFn(G, "__validity", validityFn, 2);
     vm.defFn(G, "__mediaPseudo", mediaPseudoFn, 2);
     vm.defFn(G, "__fontFace", fontFaceFn, 2);
@@ -6513,6 +6533,32 @@ bool ScriptHost::submitEvent(Node* form, Node* submitter) {
         return im.submitSteps(form, submitter);
     } catch (JSThrow&) {
         im.reportError();
+        return true;
+    }
+}
+
+bool ScriptHost::submissionEntries(Node* form, Node* submitter, std::vector<FormEntry>& out) {
+    Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
+    out.clear();
+    if (im.dead || !im.vm.isCallable(im.entryListHook)) {
+        out = form_entries(form, submitter);
+        return true;
+    }
+    Entry entry(im);
+    try {
+        Value args[2] = {im.wrap(form), submitter ? im.wrap(submitter) : Value::null()};
+        Value list = im.vm.call(im.entryListHook, Value::undef(), args, 2);
+        if (!list.isObject()) return false;
+        uint32_t n = im.vm.lengthOf(list);
+        for (uint32_t i = 0; i < n; ++i) {
+            Value pair = im.vm.get(list, PropKey::index(i));
+            out.push_back({str8(im.vm, im.vm.get(pair, PropKey::index(0))), str8(im.vm, im.vm.get(pair, PropKey::index(1)))});
+        }
+        return true;
+    } catch (JSThrow&) {
+        im.reportError();
+        out = form_entries(form, submitter);
         return true;
     }
 }

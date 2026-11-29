@@ -1,0 +1,69 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Form entry list test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body>
+<form id="f" action="about:blank" target="sink"><input name="t" value="a"><input type="submit" name="s2" value="Go"><button name="b" value="bv">B</button>
+<fieldset disabled><input name="dis" value="x"></fieldset><input type="file" name="file"><input type="hidden" name="_charset_">
+<textarea name="ta">l1
+l2</textarea><input name="dir" value="v" dirname="dir.d"><input type="image" name="img" alt="i"><select name="sel" multiple><option selected>o1</option><option selected disabled>o2</option><optgroup disabled><option selected>o3</option></optgroup><option selected value="v4">o4</option></select>
+<input type="checkbox" name="c"><input type="checkbox" name="c2" checked><input type="radio" name="r" value="rv" checked><input name="" value="noname"><object name="obj"></object></form>
+<input name="outside" form="f" value="o">
+<form id="g"><input name="x" value="1"></form>
+<iframe name="sink" style="display:none"></iframe>
+<div id="results"></div>
+<script>
+// Constructing the entry list (HTML 4.10.21.4) for FormData (XHR 4.3) and for a submission, with the formdata event
+// (FormDataEvent). The values a reference browser gives.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function err(f) { try { f(); return 'ok'; } catch (e) { return e.name; } }
+function show(fd) { return Array.from(fd).map(function (p) { var v = p[1]; return p[0] + '=' + (v instanceof File ? 'File(' + v.name + ',' + v.type + ',' + v.size + ')' : JSON.stringify(v)); }).join(' '); }
+var f = document.getElementById('f'), events = [];
+f.addEventListener('formdata', function (e) { events.push([e.constructor.name, e.bubbles, e.cancelable, e.formData instanceof FormData].join(':')); });
+t('the entries: disabled, unnamed, unchecked, buttons and objects left out; files empty; options selected and not disabled', function () { return show(new FormData(f)); },
+  't="a" file=File(,application/octet-stream,0) _charset_="UTF-8" ta="l1\\nl2" dir="v" dir.d="ltr" sel="o1" sel="v4" c2="on" r="rv" outside="o"');
+t('a formdata event, with the list', function () { return events.join(); }, 'FormDataEvent:true:false:true');
+t('the submitter\'s entry', function () {
+  var a = new FormData(f, f.querySelector('[name=s2]')), b = new FormData(f, f.querySelector('[name=img]')), c = new FormData(f, f.querySelector('[name=b]'));
+  return [a.getAll('s2'), b.get('img.x') + ',' + b.get('img.y'), c.get('b'), c.has('s2')].join(' | ');
+}, 'Go | 0,0 | bv | false');
+t('errors: not a form, not a submit button, another form\'s button, while constructing', function () {
+  var r = [err(function () { new FormData(document.body); }), err(function () { new FormData(f, f.querySelector('[name=t]')); }),
+           err(function () { new FormData(f, document.createElement('button')); })];
+  f.addEventListener('formdata', function () { r.push(err(function () { new FormData(f); })); }, { once: true });
+  new FormData(f);
+  return r.join();
+}, 'TypeError,TypeError,NotFoundError,InvalidStateError');
+t('a formdata handler changes the list', function () {
+  var g = document.getElementById('g');
+  g.addEventListener('formdata', function (e) { e.formData.append('added', 'yes'); e.formData.delete('x'); }, { once: true });
+  return show(new FormData(g));
+}, 'added="yes"');
+t('FormDataEvent needs its formData', function () { return [err(function () { new FormDataEvent('formdata'); }), new FormDataEvent('x', { formData: new FormData() }).formData instanceof FormData].join(); }, 'TypeError,true');
+// a submission: its formdata event, and what it sends
+var sent = [];
+f.addEventListener('formdata', function (e) { sent.push(e.formData.get('t')); e.formData.set('t', 'changed'); });
+f.querySelector('[name=t]').value = 'line\nbreak';  // (a text field's value loses its line breaks)
+f.requestSubmit(f.querySelector('[name=s2]'));
+var sink = document.querySelector('iframe'), tries = 0;
+(function wait() {
+  var href = '';
+  try { href = sink.contentWindow.location.href; } catch (e) {}
+  if (href.indexOf('?') < 0 && ++tries < 60) { setTimeout(wait, 50); return; }
+  t('a submission fires formdata, and sends the list as changed, line breaks as CR LF', function () {
+    var q = href.slice(href.indexOf('?') + 1).split('&');
+    return [sent.join(), q[0], q.indexOf('s2=Go') >= 0, q.indexOf('ta=l1%0D%0Al2') >= 0, q.some(function (p) { return p.indexOf('file=') === 0; }), location.search].join(' | ');
+  }, 'linebreak | t=changed | true | true | true | ');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+})();
+</script></body></html>

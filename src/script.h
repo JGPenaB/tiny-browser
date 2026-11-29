@@ -9,6 +9,8 @@
 
 namespace tb {
 
+struct FormEntry;  // (html.h)
+
 struct ScriptSource {
     enum Kind { Classic, Module, ImportMap };
     Node* node = nullptr;  // the <script> element
@@ -172,6 +174,9 @@ public:
     int beforeNavigate(const std::string& url, const std::string& type, bool userInitiated);
     // Fires the submit event (a SubmitEvent naming the submitter, HTML 4.10.21.3) at a form. False when cancelled.
     bool submitEvent(Node* form, Node* submitter);
+    // The entry list a form submits (HTML 4.10.21.4), after its formdata event: false when there is none (the form
+    // is constructing one already)
+    bool submissionEntries(Node* form, Node* submitter, std::vector<FormEntry>& out);
     // A message from another window (HTML 9.3.3): a message event at this window, from the proxy of window `source`
     void windowMessage(const std::string& data, const std::string& origin, int source);
     std::string origin() const;  // this document's origin, serialized

@@ -299,6 +299,10 @@ and the new pages pass in a reference browser too.
   status and promises, the set's `add`, `delete`, `check`, `load`, `ready` and its events; a loaded face of the set
   is used by the page's text at once. Not yet: the faces of `@font-face` rules in the set, and weight and style
   descriptors choosing between faces (the font's own are used).
+- **Form entry lists** (HTML 4.10.21.4): one construction for `FormData` and for submissions (disabled fieldsets,
+  datalists, the submitter, image buttons, file inputs, `dirname`, `_charset_`), the `formdata` event with
+  `FormDataEvent`, `new FormData(form, submitter)` and its errors; line breaks sent as CR LF; a submission goes to
+  the window its `formtarget`, `target` or base target names (it went to the form's own window).
 
 ## Known gaps
 

@@ -2843,54 +2843,44 @@ public:
         }
         if (t->page.get() != &p) return;
         if (!submitter) submitter = defaultSubmit(form);
-        std::string body, passVal, userVal, lastText;
-        bool sawPass = false;
-        auto add = [&](const std::string& name, const std::string& value) {
-            if (!body.empty()) body += '&';
-            body += form_encode(name) + "=" + form_encode(value);
+        // the entry list (HTML 4.10.21.4), after the formdata event where scripts run; none when the form is
+        // constructing one already
+        std::vector<FormEntry> entries;
+        if (p.script) {
+            bool got = p.script->submissionEntries(form, submitter, entries);
+            afterScript(*t);
+            if (!got || t->page.get() != &p) return;
+        } else {
+            entries = form_entries(form, submitter);
+        }
+        // application/x-www-form-urlencoded (4.10.21.8): line breaks as CR LF, a file as its name
+        auto crlf = [](const std::string& v) {
+            std::string out;
+            for (size_t i = 0; i < v.size(); ++i) {
+                if (v[i] == '\r' || v[i] == '\n') {
+                    out += "\r\n";
+                    if (v[i] == '\r' && i + 1 < v.size() && v[i + 1] == '\n') ++i;
+                } else
+                    out += v[i];
+            }
+            return out;
         };
+        std::string body, passVal, userVal, lastText;
+        for (const FormEntry& e : entries) {
+            if (!body.empty()) body += '&';
+            body += form_encode(crlf(e.name)) + "=" + form_encode(crlf(e.value));
+        }
+        // a login form: the first password, and the text before it, offered to be saved
+        bool sawPass = false;
         for_each_form_element(form, [&](Node* e) {
-            if (e->attr("disabled")) return true;
-            const std::string* name = e->attr("name");
-            bool named = name && !name->empty();
-            if (e->name == "input") {
-                std::string type = e->attr("type") ? lower(*e->attr("type")) : "text";
-                std::string value = narrow(control_value(e));
-                if (type == "password") {
-                    if (!value.empty() && !sawPass) {
-                        sawPass = true;
-                        passVal = value;
-                        userVal = lastText;
-                    }
-                } else if (type == "text" || type == "email" || type == "tel") {
-                    if (!sawPass && !value.empty()) lastText = value;
-                }
-                if (!named) return true;
-                if (type == "checkbox" || type == "radio") {
-                    if (control_checked(e)) add(*name, e->attr("value") ? *e->attr("value") : "on");
-                } else if (type == "submit") {
-                    if (e == submitter) add(*name, e->attr("value") ? *e->attr("value") : "Submit");
-                } else if (type == "image") {
-                    if (e == submitter) {
-                        add(*name + ".x", "0");
-                        add(*name + ".y", "0");
-                    }
-                } else if (type != "button" && type != "reset" && type != "file") {
-                    add(*name, value);
-                }
-            } else if (e->name == "textarea" && named) {
-                std::string v = narrow(control_value(e)), out;
-                for (char ch : v) {
-                    if (ch == '\r') continue;
-                    if (ch == '\n') out += "\r\n";
-                    else out += ch;
-                }
-                add(*name, out);
-            } else if (e->name == "select" && named) {
-                for (Node* o : select_options(e))  // every selected option that is not disabled (HTML 4.10.21.4)
-                    if (option_selected(o) && !o->attr("disabled")) add(*name, option_value(o));
-            } else if (e->name == "button" && named && e == submitter) {
-                add(*name, e->attr("value") ? *e->attr("value") : "");
+            if (!e->is("input") || actually_disabled(e)) return true;
+            std::string type = input_type(e), value = narrow(control_value(e));
+            if (type == "password" && !value.empty() && !sawPass) {
+                sawPass = true;
+                passVal = value;
+                userVal = lastText;
+            } else if ((type == "text" || type == "email" || type == "tel") && !sawPass && !value.empty()) {
+                lastText = value;
             }
             return true;
         });
@@ -2908,12 +2898,29 @@ public:
         if (sawPass) offerSave(p.url, userVal, passVal);
         secure_wipe(passVal);
 
+        // the navigable the submission goes to (4.10.21.3 step 16): the submitter's formtarget, the form's target,
+        // the document's base target; a new window for _blank or a name no window has
+        std::string target = pick("formtarget", "target");
+        if (target.empty())
+            for_each_element(p.doc->root.get(), [&](Node* n) {
+                if (!n->is("base") || !n->attr("target")) return true;
+                target = *n->attr("target");
+                return false;
+            });
+        Tab* to = chooseNavigable(*t, target);
+        bool activated = hasTransientActivation(*t);
+        if (to && !allowedBySandboxing(*t, *to, activated)) {
+            reportBlockedNavigation(*t, *to);
+            secure_wipe(body);
+            return;
+        }
         if (method == "post") {
             FetchOpts o;
             o.method = "POST";
             o.body = body;
             o.contentType = "application/x-www-form-urlencoded";
-            navigate(*t, url, true, &o, true);
+            if (to) navigate(*to, url, true, &o, true);
+            else if (popupAllowed(*t, url, activated)) conAdd(2, L"A form posted to a new window is not supported: it was not sent.");
             secure_wipe(o.body);
         } else {
             Url u = Url::parse(url);
@@ -2921,7 +2928,8 @@ public:
             u.query = body;
             u.hasQuery = true;
             u.hasFragment = false;
-            navigate(*t, u.str(), true, nullptr, true);
+            if (to) navigate(*to, u.str(), true, nullptr, true);
+            else if (popupAllowed(*t, u.str(), activated)) openTab(u.str(), ieq(target, "_blank") ? "" : target, 0);
         }
         secure_wipe(body);
     }

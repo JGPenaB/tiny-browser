@@ -270,27 +270,69 @@ class File extends Blob {
   constructor(parts, name, opts) { super(parts, opts); this.name = String(name); this.lastModified = Date.now(); }
 }
 class FormData {
-  constructor(form) {
+  // XHR 4.3: with a form, its entry list (HTML 4.10.21.4) as a submission by `submitter` would make it
+  constructor(form, submitter) {
     this._l = [];
-    if (form && form.querySelectorAll) for (var el of form.querySelectorAll('input, select, textarea')) {
-      var n = el.name, t = (el.type || '').toLowerCase();
-      if (!n || el.disabled || t === 'submit' || t === 'button' || t === 'file' || t === 'image' || t === 'reset') continue;
-      if ((t === 'checkbox' || t === 'radio') && !el.checked) continue;
-      this._l.push([n, t === 'checkbox' || t === 'radio' ? (el.getAttribute('value') === null ? 'on' : el.value) : String(el.value)]);
+    if (form === undefined) return;
+    if (!(form instanceof HTMLFormElement)) throw new TypeError("Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.");
+    if (submitter !== undefined && submitter !== null) {
+      var kind = submitter instanceof HTMLButtonElement ? submitter.type : submitter instanceof HTMLInputElement ? submitter.type : '';
+      if (kind !== 'submit' && kind !== 'image') throw new TypeError("Failed to construct 'FormData': The specified element is not a submit button.");
+      if (submitter.form !== form) throw new DOMException("Failed to construct 'FormData': The specified element is not owned by this form element.", 'NotFoundError');
     }
+    var list = constructEntryList(form, submitter);
+    if (!list) throw new DOMException("Failed to construct 'FormData': The form is constructing an entry list already.", 'InvalidStateError');
+    this._l = list._l;
   }
   append(k, v) { this._l.push([String(k), v instanceof Blob ? v : String(v)]); }
   delete(k) { k = String(k); this._l = this._l.filter(function (p) { return p[0] !== k; }); }
   get(k) { k = String(k); var p = this._l.find(function (p) { return p[0] === k; }); return p ? p[1] : null; }
   getAll(k) { k = String(k); return this._l.filter(function (p) { return p[0] === k; }).map(function (p) { return p[1]; }); }
   has(k) { k = String(k); return this._l.some(function (p) { return p[0] === k; }); }
-  set(k, v) { this.delete(k); this.append(k, v); }
+  set(k, v) {  // (the first entry of that name takes the value, in its place; the others go)
+    k = String(k); v = v instanceof Blob ? v : String(v);
+    var i = this._l.findIndex(function (p) { return p[0] === k; });
+    if (i < 0) { this._l.push([k, v]); return; }
+    this._l[i] = [k, v];
+    this._l = this._l.filter(function (p, j) { return j <= i || p[0] !== k; });
+  }
   forEach(f, t) { for (var p of this._l.slice()) f.call(t, p[1], p[0], this); }
   keys() { return this._l.map(function (p) { return p[0]; })[Symbol.iterator](); }
   values() { return this._l.map(function (p) { return p[1]; })[Symbol.iterator](); }
   entries() { return this._l.map(function (p) { return [p[0], p[1]]; })[Symbol.iterator](); }
   [Symbol.iterator]() { return this.entries(); }
 }
+)JS"
+R"JS(
+// Constructing the entry list (HTML 4.10.21.4): the controls' entries (__formEntries), then the formdata event, whose
+// handlers may change them; null while the form is constructing one already
+var formEntries = G.__formEntries; delete G.__formEntries;
+var constructingEntryList = new WeakSet();
+function constructEntryList(form, submitter) {
+  if (constructingEntryList.has(form)) return null;
+  constructingEntryList.add(form);
+  try {
+    var data = new FormData();
+    for (var e of formEntries(form, submitter || null)) data._l.push([e[0], e[2] ? new File([], '', { type: 'application/octet-stream' }) : e[1]]);
+    form.dispatchEvent(new FormDataEvent('formdata', { bubbles: true, formData: data }));
+    return data;
+  } finally { constructingEntryList.delete(form); }
+}
+class FormDataEvent extends Event {
+  constructor(type, init) {
+    if (!init || !(init.formData instanceof FormData)) throw new TypeError("Failed to construct 'FormDataEvent': Failed to read the 'formData' property from 'FormDataEventInit': Required member is undefined.");
+    super(type, init);
+    Object.defineProperty(this, '_formData', { value: init.formData });
+  }
+  get formData() { return this._formData; }
+}
+G.FormDataEvent = FormDataEvent;
+// (a submission's entries, for the engine: a file's name stands for it)
+G.__entryListHook(function (form, submitter) {
+  var data = constructEntryList(form, submitter);
+  return data && data._l.map(function (p) { return [p[0], p[1] instanceof Blob ? String(p[1].name || '') : String(p[1])]; });
+});
+delete G.__entryListHook;
 )JS"
 R"JS(
 // ---- fetch, Headers, Request, Response, XMLHttpRequest

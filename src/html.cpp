@@ -169,6 +169,71 @@ Node* form_owner(Node* n) {
         if (p->is("form")) return p;
     return nullptr;
 }
+bool submit_button(const Node* e) {
+    if (e->is("input")) return input_type(e) == "submit" || input_type(e) == "image";
+    if (!e->is("button")) return false;
+    const std::string* type = e->attr("type");
+    std::string t = type ? lower(*type) : "submit";
+    return t != "reset" && t != "button";  // (a missing or unknown type is the Submit Button state)
+}
+std::vector<FormEntry> form_entries(Node* form, const Node* submitter) {
+    std::vector<FormEntry> out;
+    Node* root = form;
+    while (root->parent) root = root->parent;
+    std::vector<Node*> st{root};
+    while (!st.empty()) {
+        Node* e = st.back();
+        st.pop_back();
+        for (auto it = e->kids.rbegin(); it != e->kids.rend(); ++it) st.push_back(it->get());
+        if (e->type != Node::T::Element || !(e->is("input") || e->is("button") || e->is("select") || e->is("textarea") || e->is("object")))
+            continue;
+        if (form_owner(e) != form) continue;
+        bool inDatalist = false;
+        for (const Node* a = e->parent; a && !inDatalist; a = a->parent) inDatalist = a->is("datalist");
+        std::string type = e->is("input") ? input_type(e) : "";
+        bool button = e->is("button") || type == "submit" || type == "image" || type == "reset" || type == "button";
+        if (inDatalist || actually_disabled(e) || (button && e != submitter) || ((type == "checkbox" || type == "radio") && !control_checked(e)) ||
+            e->is("object"))
+            continue;
+        const std::string* nameAttr = e->attr("name");
+        std::string name = nameAttr ? *nameAttr : "";
+        if (type == "image") {  // the coordinates of the click, which is not known here: 0, 0
+            std::string prefix = name.empty() ? "" : name + ".";
+            out.push_back({prefix + "x", "0"});
+            out.push_back({prefix + "y", "0"});
+            continue;
+        }
+        if (name.empty()) continue;
+        if (e->is("select")) {
+            for (Node* o : select_options(e))
+                if (option_selected(o) && !o->attr("disabled") && !(o->parent && o->parent->is("optgroup") && o->parent->attr("disabled")))
+                    out.push_back({name, option_value(o)});
+        } else if (type == "checkbox" || type == "radio") {
+            out.push_back({name, e->attr("value") ? *e->attr("value") : "on"});
+        } else if (type == "file") {
+            out.push_back({name, "", true});
+        } else if (type == "hidden" && lower(name) == "_charset_") {
+            out.push_back({name, "UTF-8"});
+        } else if (e->is("button")) {
+            out.push_back({name, e->attr("value") ? *e->attr("value") : ""});
+        } else if (type == "submit") {  // (with no value attribute, its label)
+            out.push_back({name, e->attr("value") ? *e->attr("value") : "Submit"});
+        } else {
+            out.push_back({name, narrow(control_value(e))});
+        }
+        // dirname (4.10.18.2): the direction of the text, which is left to right unless dir says otherwise
+        if (const std::string* dirname = e->attr("dirname"); dirname && !dirname->empty() && (e->is("textarea") || type == "text" || type == "search")) {
+            std::string dir = "ltr";
+            for (const Node* a = e; a; a = a->parent)
+                if (a->type == Node::T::Element && a->attr("dir")) {
+                    dir = lower(*a->attr("dir")) == "rtl" ? "rtl" : "ltr";
+                    break;
+                }
+            out.push_back({*dirname, dir});
+        }
+    }
+    return out;
+}
 // ---- form controls
 std::vector<Node*> select_options(const Node* select) {
     std::vector<Node*> r;
