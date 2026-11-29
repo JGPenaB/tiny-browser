@@ -215,6 +215,7 @@ static const Sheet& scripting_sheet() {
 
 constexpr UINT WM_APP_LOADED = WM_APP + 1;
 constexpr UINT WM_APP_SCRIPT = WM_APP + 2;  // a worker thread has results for a page script
+constexpr UINT WM_APP_CLOSE_TAB = WM_APP + 3;  // a script closed its window (wparam: the tab's id)
 constexpr float kTabH = 38, kToolH = 44, kBmH = 30, kMenuH = 28, kDevW = 500, kSbW = 10, kLine = 18, kInfoH = 42, kRowH = 22;
 
 static inline D2D1_COLOR_F hexc(uint32_t v, float a = 1) { return D2D1::ColorF(v, a); }
@@ -346,6 +347,7 @@ struct Tab {
     Node* submitForm = nullptr;  // form a script asked to submit
     Node* submitBy = nullptr;
     std::string navRequest;  // navigation asked for by script; done once the script has returned
+    std::vector<std::string> jsUrls;  // javascript: URLs navigated to by script, to run in turn when it has returned
     // A nested browsing context (HTML 7.3.1): the tab of an iframe's document. It is not among the window's tabs but
     // belongs to its parent's page, and is laid out in the iframe's content box.
     Tab* parent = nullptr;
@@ -361,6 +363,8 @@ struct Tab {
     };
     std::vector<Message> inbox;  // messages from other windows, delivered as tasks (HTML 9.3.3)
     double activatedAt = -1e9;   // its window's last activation timestamp (HTML 6.4.1), in now_ms() time
+    int openerId = 0;            // (top-level) the window whose script or link opened it, 0 when none or let go
+    bool scriptOpened = false;   // opened by window.open or a link's target: its scripts may close it
 };
 
 struct PendingSave {
@@ -776,7 +780,10 @@ public:
     void navigate(Tab& t, const std::string& input, bool push = true, const FetchOpts* req = nullptr, bool fromPage = false,
                   bool userInitiated = false) {
         std::string url = input;
-        if (istarts(url, "javascript:")) return;  // javascript: links are not run
+        if (istarts(url, "javascript:")) {  // run in the document there when a page asked for it, never from the address bar
+            if (fromPage) runJavascriptUrl(t, url);
+            return;
+        }
         if (fromPage && !req && t.page && t.page->script) {  // the page's navigate event may cancel or intercept it
             int decision = t.page->script->beforeNavigate(url, push ? "push" : "replace", userInitiated);
             if (decision != 0) {
@@ -857,6 +864,8 @@ public:
     }
 
     void startLoad(Tab& t, const std::string& url, const FetchOpts* req = nullptr, bool fromPage = false) {
+        t.navPending = false;  // (a navigation that starts now goes after any that a script asked for before)
+        t.jsUrls.clear();
         uint32_t sandbox = creationSandbox(t);
         bool scripting = !(sandbox & SB_Scripts);
         FetchOpts o = req ? *req : FetchOpts{};
@@ -959,9 +968,9 @@ public:
         t.loading = false;
         t.scroll = t.scrollSeen = 0;
         t.scriptDue = -1;
-        t.navPending = false;
         t.submitForm = t.submitBy = nullptr;
         if (hwnd) KillTimer(hwnd, kScriptTimerBase + t.id);
+        if (t.navPending || !t.jsUrls.empty()) scheduleScript(t, 0);  // (asked for while this document loaded: it comes next)
         // A new document: the entry it was loaded for is its first, and the entries of the document before no
         // longer share theirs with what is shown. Numbered before any script can add entries of its own.
         if (t.hi >= 0 && t.hi < (int)t.hist.size()) t.hist[t.hi].doc = ++t.docCount;
@@ -1077,12 +1086,7 @@ public:
             app.invalidate();
         }
         void consoleMessage(int level, const std::wstring& text) override { app.conAdd(level, text); }
-        void navigate(const std::string& url, bool replace) override {
-            tab.navRequest = url;
-            tab.navReplace = replace;
-            tab.navPending = true;
-            app.scheduleScript(tab, 0);  // (also when another window's script asked, which no afterScript of this tab follows)
-        }
+        void navigate(const std::string& url, bool replace) override { app.requestNavigation(tab, url, replace); }
         uint32_t sandboxFlags() override { return tab.page ? tab.page->sandbox : 0; }
         std::string documentOrigin() override {
             const Tab* t = &tab;
@@ -1091,7 +1095,13 @@ public:
             Url u = Url::parse(t->page->url);
             return u.valid && u.hierarchical && !u.host.empty() ? u.origin() : "null";
         }
-        void followHyperlink(Node* a) override { app.followHyperlink(tab, a, hasTransientActivation(tab)); }
+        void followHyperlink(Node* a) override { app.followHyperlink(tab, a, hasTransientActivation(tab), true); }
+        int openWindow(const std::string& url, const std::string& target, bool noopener) override {
+            return app.openWindow(tab, url, target, noopener);
+        }
+        int windowOpener() override { return tab.openerId && app.findTab(tab.openerId) ? tab.openerId : 0; }
+        void disownOpener() override { tab.openerId = 0; }
+        void closeWindow(int id) override { app.closeWindow(tab, id); }
         bool allowedToNavigate(int target) override {
             Tab* t = app.findTab(target);
             if (!t || allowedBySandboxing(tab, *t, hasTransientActivation(tab))) return true;
@@ -1177,14 +1187,12 @@ public:
         bool windowNavigate(int target, const std::string& url, bool replace) override {
             Tab* t = app.findTab(target);
             if (!t || t == &tab) return true;
+            if (istarts(url, "javascript:") && app.originOf(*t) != app.originOf(tab)) return true;  // (runs only in its own origin)
             if (!allowedBySandboxing(tab, *t, hasTransientActivation(tab))) {
                 app.reportBlockedNavigation(tab, *t);
                 return false;
             }
-            t->navRequest = url;
-            t->navReplace = replace;
-            t->navPending = true;
-            app.scheduleScript(*t, 0);
+            app.requestNavigation(*t, url, replace);
             return true;
         }
         void viewport(float& w, float& h, float& sy) override {  // (a frame's is its iframe's content box)
@@ -1455,7 +1463,8 @@ public:
     }
     // Follow a hyperlink (HTML 4.6.4): in the window its target (or its document's base target) chooses, when this
     // document's sandboxing allows that
-    void followHyperlink(Tab& t, Node* a, bool activated) {
+    // fromScript: a script's click, while that script still runs: the navigation waits until it returns
+    void followHyperlink(Tab& t, Node* a, bool activated, bool fromScript = false) {
         const std::string* href = a->attr("href");
         if (!t.page || !t.page->doc || !href) return;
         std::string url = resolve_url(t.page->doc->baseUrl, *href), target;
@@ -1468,20 +1477,93 @@ public:
             });
         if (target.find_first_of("\t\n") != std::string::npos && target.find('<') != std::string::npos) target = "_blank";
         Tab* to = chooseNavigable(t, target);
-        if (!to) {
-            if (t.page->sandbox & SB_Popups) {
-                conAdd(3, L"Blocked opening '" + widen(url) + L"' in a new window because the request was made in a sandboxed frame whose 'allow-popups' permission is not set.");
-                return;
-            }
-            Tab& opened = newTab(url, true);
-            if (!ieq(target, "_blank")) opened.windowName = target;
+        if (!to) {  // a new window, without an opener (HTML 4.6.4: links to _blank are noopener)
+            if (popupAllowed(t, url, activated)) openTab(url, ieq(target, "_blank") ? "" : target, 0);
             return;
         }
         if (!allowedBySandboxing(t, *to, activated)) {
             reportBlockedNavigation(t, *to);
             return;
         }
-        navigate(*to, url, true, nullptr, true, activated);
+        if (istarts(url, "javascript:") && originOf(*to) != originOf(t)) return;
+        if (fromScript) requestNavigation(*to, url, false);
+        else
+            navigate(*to, url, true, nullptr, true, activated);
+    }
+    // Whether t's document may open a new top-level window (HTML 7.3.1.7): not from a sandbox without allow-popups,
+    // and only for a user action, whose activation it uses up (as other browsers' popup blockers do)
+    bool popupAllowed(Tab& t, const std::string& url, bool activated) {
+        if (t.page && (t.page->sandbox & SB_Popups)) {
+            conAdd(3, L"Blocked opening '" + widen(url) + L"' in a new window because the request was made in a sandboxed frame whose 'allow-popups' permission is not set.");
+            return false;
+        }
+        if (!activated) {
+            conAdd(2, L"Blocked a popup: opening '" + widen(url) + L"' in a new window needs a click or a key press first.");
+            return false;
+        }
+        for (Tab* x = &t; x; x = x->parent) x->activatedAt = -1e9;  // (consume user activation, HTML 6.4.1)
+        return true;
+    }
+    // A navigation that a script asked for, done once that script has returned (afterScript): javascript: URLs each in
+    // turn (HTML 7.4.6.2 queues a task for each), any other URL the last one asked for. (Also when another window's
+    // script asked, which no afterScript of this tab follows.)
+    void requestNavigation(Tab& to, const std::string& url, bool replace) {
+        if (istarts(url, "javascript:")) to.jsUrls.push_back(url);
+        else {
+            to.navRequest = url;
+            to.navReplace = replace;
+            to.navPending = true;
+        }
+        scheduleScript(to, 0);
+    }
+    // A new tab for a page's request, made at once (its window is there for the script that asked) and loading at
+    // the next safe point
+    Tab& openTab(const std::string& url, const std::string& name, int opener) {
+        Tab& n = newTab("", true);
+        n.windowName = name;
+        n.openerId = opener;
+        n.scriptOpened = true;
+        requestNavigation(n, url.empty() ? "about:blank" : url, true);
+        return n;
+    }
+    // window.open (HTML 7.2.2.1, the window open steps): the window its target names, navigated when a URL was given,
+    // or a new one; its id, 0 when none was opened
+    int openWindow(Tab& t, const std::string& url, const std::string& target, bool noopener) {
+        Tab* to = chooseNavigable(t, target);
+        bool activated = hasTransientActivation(t);
+        if (!to) return popupAllowed(t, url.empty() ? "about:blank" : url, activated) ? openTab(url, ieq(target, "_blank") ? "" : target, noopener ? 0 : t.id).id : 0;
+        if (!allowedBySandboxing(t, *to, activated)) {
+            reportBlockedNavigation(t, *to);
+            return 0;
+        }
+        if (!url.empty() && !(istarts(url, "javascript:") && originOf(*to) != originOf(t))) requestNavigation(*to, url, false);
+        return to->id;
+    }
+    // window.close() (HTML 7.2.2.1): a top-level window that a script opened, or that has only its first document, by
+    // a script of its own or of the window that opened it; closed once that script has returned
+    void closeWindow(Tab& from, int id) {
+        Tab* t = findTab(id);
+        if (!t || t->parent) return;
+        if (!(t->scriptOpened || t->hist.size() <= 1) || (t != &from && t->openerId != from.id)) {
+            conAdd(2, L"Scripts may close only the windows that were opened by them.");
+            return;
+        }
+        if (hwnd) PostMessageW(hwnd, WM_APP_CLOSE_TAB, (WPARAM)id, 0);
+    }
+    // A javascript: URL navigated to (HTML 7.4.6.2): its code runs in the document there, unless scripting is off
+    // there, and a string it ends with replaces that document
+    void runJavascriptUrl(Tab& t, const std::string& url) {
+        if (!t.page || !t.page->doc || (t.page->sandbox & SB_Scripts) || (script_policy && !script_policy(t.page->url))) return;
+        if (!t.page->script) {
+            makeHost(t);
+            t.page->script->runScripts({});
+        }
+        std::string html;
+        if (t.page->script->evaluateJavascriptUrl(percent_decode(url.substr(11)), html)) {
+            auto r = load_page(t.page->url, &html, nullptr);
+            r->sandbox = creationSandbox(t);
+            installPage(t, std::move(r));
+        }
     }
 
     void startScripts(Tab& t, const std::vector<ScriptSource>& scripts) {
@@ -1514,6 +1596,11 @@ public:
     }
     // Called whenever control comes back from page script: carries out a navigation the script asked for.
     void afterScript(Tab& t) {
+        while (!t.jsUrls.empty()) {
+            std::string url = t.jsUrls.front();
+            t.jsUrls.erase(t.jsUrls.begin());
+            runJavascriptUrl(t, url);
+        }
         if (t.submitForm) {
             Node* form = t.submitForm;
             Node* by = t.submitBy;
@@ -1600,10 +1687,12 @@ public:
         t.scriptDue = -1;
         if (t.frameLoadPending) {  // a frame's document to load, asked for by its parent's layout
             t.frameLoadPending = false;
-            navigate(t, t.frameSrc, true);
-            return;
+            if (!t.navPending) {  // (unless a script asked for another one first)
+                navigate(t, t.frameSrc, true);
+                return;
+            }
         }
-        if (t.navPending) {  // another window's script navigated this one
+        if (t.navPending || !t.jsUrls.empty()) {  // another window's script navigated this one
             afterScript(t);
             if (t.frameLoadPending || t.loading) return;
         }
@@ -4740,6 +4829,10 @@ public:
             case WM_CHAR: onChar((wchar_t)wp); return 0;
             case WM_TIMER: onTimer((UINT_PTR)wp); return 0;
             case WM_APP_LOADED: onLoaded((LoadResult*)lp); return 0;
+            case WM_APP_CLOSE_TAB:
+                for (int i = 0; i < (int)tabs.size(); ++i)
+                    if (tabs[i]->id == (int)wp) closeTab(i);
+                return 0;
             case WM_APP_SCRIPT:
                 if (Tab* t = findTab((int)wp)) runScriptTimers(*t);
                 return 0;

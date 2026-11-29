@@ -1,0 +1,46 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>window.open and javascript: URLs test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:200px;height:60px}</style></head>
+<body><h1>window.open, opener and javascript: URLs</h1>
+<iframe name="f1" id="f1" src="about:blank"></iframe>
+<iframe id="f2" src="about:blank"></iframe>
+<a id="js" href="javascript:void(document.getElementById('out').textContent = 'ran from a link')">run</a>
+<p id="out"></p>
+<div id="results"></div>
+<script>
+// HTML 7.2.2.1 (window.open: a window by name, or a new one only for a user action) and 7.4.6.2 (a javascript: URL
+// runs in the document it is navigated to; a string it ends with becomes that document)
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var hello = false, f1 = document.getElementById('f1');
+addEventListener('message', function (e) { if (e.data && e.data.kind === 'hello' && e.source === f1.contentWindow) hello = true; });
+t('window.open with no user action opens no new window', function () { return window.open('frames/other.html'); }, 'null');
+t('a window by name: the frame, navigated', function () { return window.open('frames/child.html', 'f1') === f1.contentWindow; }, 'true');
+t('without a URL it is not navigated, with noopener nothing comes back', function () {
+  return [window.open('', 'f1') === f1.contentWindow, String(window.open('', 'f1', 'noopener'))].join();
+}, 'true,null');
+t('this window has no opener, and may be asked to close', function () { return [String(window.opener), typeof window.close].join(); }, 'null,function');
+document.getElementById('js').click();
+location.href = 'javascript:void(window.ranFromLocation = true)';
+document.getElementById('f2').contentWindow.location.href = "javascript:'<p id=x>made by a javascript: URL</p>'";
+setTimeout(function () {
+  t('a javascript: link runs in its document', function () { return document.getElementById('out').textContent; }, 'ran from a link');
+  t('so does one given to location', function () { return window.ranFromLocation; }, 'true');
+  t('one that ends with a string replaces the document', function () {
+    var x = document.getElementById('f2').contentDocument.getElementById('x');
+    return x && x.textContent;
+  }, 'made by a javascript: URL');
+  t('the named frame loaded what window.open gave it', function () { return hello; }, 'true');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+}, 1200);
+</script></body></html>

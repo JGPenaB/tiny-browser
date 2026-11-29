@@ -97,6 +97,14 @@ public:
         // the origin of its URL
         virtual std::string documentOrigin() { return {}; }
         virtual void followHyperlink(Node* a) {}  // a script clicked a link: follow it to the window its target chooses
+        // window.open (HTML 7.2.2.1): the window a URL is opened in, by target name or a new one; 0 when none was
+        // (a popup without user activation, sandboxing) or noopener asked that none be returned
+        virtual int openWindow(const std::string& url, const std::string& target, bool noopener) { return 0; }
+        virtual int windowOpener() { return 0; }  // the window that opened this one, while it has not been let go
+        virtual void disownOpener() {}
+        virtual void closeWindow(int id) {}  // window.close() (HTML 7.2.2.1), from this window's script
+        // A javascript: URL navigated to (HTML 7.4.6.2): its code ran here; a string it ended with is a new document
+        virtual void replaceDocument(const std::string& html) {}
         // The script host of an iframe's window when it shares this page's engine (a frame of the same origin), made
         // at once for an about:blank frame when `create`; of window `id`; the iframe of this frame's window
         virtual ScriptHost* frameHost(Node* iframe, bool create) { return nullptr; }
@@ -165,6 +173,9 @@ public:
     void exitFullscreen();
     // The user used a media element's controls (HTML 4.8.11.13): 0 plays or pauses it, 1 seeks to `fraction` of it
     void mediaControl(Node* element, int action, double fraction);
+    // Runs a javascript: URL's code as a classic script of this document (HTML 7.4.6.2); true when it ended with a
+    // string, which is in `html`
+    bool evaluateJavascriptUrl(const std::string& source, std::string& html);
     void toggleDetails(Node* details);  // the activation behaviour of its summary (HTML 4.11.2): open or close it  // the user left fullscreen (Esc): fully exit fullscreen, with its events
     // Devtools console: evaluates in the page's global scope. Returns false and the error text on failure.
     bool eval(const std::wstring& source, std::wstring& out);

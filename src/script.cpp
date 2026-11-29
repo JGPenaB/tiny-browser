@@ -2378,7 +2378,7 @@ JSFN(elementClick) {
     if (!im.fire(n, ev)) return Value::undef();
     for (Node* a = n; a; a = a->parent) {  // a click inside a link follows it; inside a summary, opens or closes its details
         if (a->is("a") && a->attr("href")) {
-            if (!istarts(*a->attr("href"), "javascript:")) im.client.followHyperlink(a);
+            im.client.followHyperlink(a);
             return Value::undef();
         }
         if (Node* details = details_of_summary(a)) {
@@ -3699,6 +3699,10 @@ JSFN(framesOp) {  // data: 0 self, 1 parent, 2 top, 3 children, 4 ofElement(el),
             return V(g);
         }
         case 8: im.framesHook = ci.arg(0); return Value::undef();
+        case 19: return Value::i32(im.client.openWindow(str8(vm, ci.arg(0)), str8(vm, ci.arg(1)), vm.toBool(ci.arg(2))));  // open(url, target, noopener)
+        case 20: return Value::i32(im.client.windowOpener());
+        case 21: im.client.disownOpener(); return Value::undef();
+        case 22: im.client.closeWindow(vm.toInt32(ci.arg(0))); return Value::undef();
         case 18: {  // shared(): one object for the preludes of all the windows of this engine, kept by its page
             Impl* owner = &im;
             for (uint16_t r = 0; r < vm.realms.size(); ++r)
@@ -5781,8 +5785,9 @@ void ScriptHost::Impl::setup() {
     {
         JSObject* f = vm.newObject();
         const char* ops[] = {"self", "parent", "top", "children", "ofElement", "alive", "post", "navigate", "hook", "parentOf", "lengthOf",
-                             "blankWindow", "childOf", "windowOf", "frameWindow", "frameDocument", "frameElement", "incumbent", "shared"};
-        for (int i = 0; i < 19; ++i) {
+                             "blankWindow", "childOf", "windowOf", "frameWindow", "frameDocument", "frameElement", "incumbent", "shared",
+                             "open", "opener", "disown", "close"};
+        for (int i = 0; i < 23; ++i) {
             JSNative* fn = vm.newNative(framesOp, ops[i], 1);
             fn->data = Value::i32(i);
             vm.def(f, ops[i], V(fn), PF_ALL);
@@ -5854,7 +5859,7 @@ void ScriptHost::Impl::setup() {
     method(G, "scrollBy", scrollToFn, 2, 1);
     method(G, "btoa", btoaFn, 1);
     method(G, "atob", atobFn, 1);
-    for (const char* n : {"focus", "blur", "close", "stop", "print", "postMessage"}) method(G, n, noopFn, 0);
+    for (const char* n : {"focus", "blur", "stop", "print", "postMessage"}) method(G, n, noopFn, 0);
     getter(G, "innerWidth", viewportGet, nullptr, 0);
     getter(G, "innerHeight", viewportGet, nullptr, 1);
     getter(G, "outerWidth", viewportGet, nullptr, 0);
@@ -6295,6 +6300,22 @@ void ScriptHost::windowMessage(const std::string& data, const std::string& origi
     } catch (JSThrow&) {
         im.reportError();
     }
+}
+bool ScriptHost::evaluateJavascriptUrl(const std::string& source, std::string& html) {
+    Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
+    if (im.dead || (im.sandbox & SB_Scripts)) return false;
+    Entry entry(im);
+    try {
+        Value v = im.vm.eval(utf8to16(source), "javascript:");
+        if (v.isString()) {
+            html = utf16to8(v.asString()->s);
+            return true;
+        }
+    } catch (JSThrow&) {
+        im.reportError();
+    }
+    return false;
 }
 void ScriptHost::mediaControl(Node* element, int action, double fraction) {
     Impl& im = *impl_;

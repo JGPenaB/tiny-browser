@@ -3002,7 +3002,6 @@ performance.memory = { usedJSHeapSize: 0, totalJSHeapSize: 0, jsHeapSizeLimit: 0
 
 G.requestIdleCallback = function (cb) { return setTimeout(function () { cb({ didTimeout: false, timeRemaining: function () { return 10; } }); }, 1); };
 G.reportError = function (e) { console.error(e); };
-G.open = function () { return null; };
 )JS"
 R"JS(
 // ---- Streams (WHATWG Streams): readable streams, their readers and controllers. Each object keeps its state under
@@ -6862,6 +6861,27 @@ if (!engineShared.postFrom) engineShared.postFrom = new WeakMap();
 engineShared.postFrom.set(G, function (id, message, targetOrigin, list) {
   framesNative.post(id, wireEncode(message, list), checkTargetOrigin(targetOrigin));
 });
+// window.open, opener and close (HTML 7.2.2.1): a new window is a top-level one of its own, reached through a proxy
+G.open = function open(url, target, features) {
+  url = url === undefined || url === '' ? '' : String(url);
+  if (url !== '') {
+    try { url = new URL(url, document.baseURI).href; } catch (e) { throw new DOMException("Failed to execute 'open' on 'Window': Unable to open a window with invalid URL '" + url + "'.", 'SyntaxError'); }
+  }
+  target = target === undefined || target === '' ? '_blank' : String(target);
+  var tokens = String(features === undefined ? '' : features).toLowerCase().split(/[\s,]+/).map(function (f) { return f.split('=')[0]; });
+  var noopener = tokens.indexOf('noopener') >= 0 || tokens.indexOf('noreferrer') >= 0;
+  var id = framesNative.open(url, target, noopener);
+  return id && !noopener ? proxyFor(id) : null;
+};
+Object.defineProperty(G, 'opener', {
+  get: function () { return proxyFor(framesNative.opener()); },
+  set: function (v) {
+    if (v === null) framesNative.disown();
+    else Object.defineProperty(G, 'opener', { value: v, writable: true, enumerable: true, configurable: true });
+  },
+  enumerable: true, configurable: true
+});
+G.close = function close() { framesNative.close(framesNative.self()); };
 function checkTargetOrigin(targetOrigin) {
   targetOrigin = String(targetOrigin);
   if (targetOrigin === '/') return G.origin;
@@ -6906,6 +6926,7 @@ class RemoteWindow {
   get opener() { return null; }
   focus() {}
   blur() {}
+  close() { framesNative.close(remoteIds.get(this)); }
   close() {}
 }
 Object.defineProperty(RemoteWindow.prototype, Symbol.toStringTag, { value: 'Window', configurable: true });
