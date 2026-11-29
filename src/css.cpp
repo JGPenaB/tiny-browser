@@ -2300,6 +2300,54 @@ std::shared_ptr<const ContainerQuery> container_query(std::string_view prelude) 
     q->outer = t_container;
     return q;
 }
+// @scope's prelude: [(<scope-start>)]? [to (<scope-end>)]?, each a selector list; null when it does not parse
+thread_local std::shared_ptr<const ScopeRule> t_scope;  // the @scope of what is being parsed
+std::shared_ptr<const ScopeRule> parse_scope(std::string_view prelude) {
+    auto sc = std::make_shared<ScopeRule>();
+    sc->outer = t_scope;
+    std::string_view rest = trim(prelude);
+    auto list = [&](std::vector<Selector>& out) {  // a parenthesized selector list at the start of rest
+        if (rest.empty() || rest[0] != '(') return false;
+        size_t close = 0;  // (the parenthesis that closes it)
+        for (int depth = 0; close < rest.size(); ++close) {
+            if (rest[close] == '(') ++depth;
+            else if (rest[close] == ')' && --depth == 0) break;
+        }
+        if (close >= rest.size()) return false;
+        for (auto part : split_top(rest.substr(1, close - 1), ',')) {
+            Selector x;
+            if (!parse_selector(trim(part), x)) return false;
+            out.push_back(std::move(x));
+        }
+        rest = trim(rest.substr(close + 1));
+        return !out.empty();
+    };
+    if (!rest.empty() && rest[0] == '(' && !list(sc->start)) return nullptr;
+    if (!rest.empty()) {
+        if (rest.size() < 2 || lower(rest.substr(0, 2)) != "to") return nullptr;
+        rest = trim(rest.substr(2));
+        if (!list(sc->end) || !rest.empty()) return nullptr;
+    }
+    return sc;
+}
+struct ScopeParse {  // (while an @scope's block is parsed)
+    std::shared_ptr<const ScopeRule> saved = t_scope;
+    explicit ScopeParse(std::shared_ptr<const ScopeRule> sc) { t_scope = std::move(sc); }
+    ~ScopeParse() { t_scope = saved; }
+};
+// A selector list at the top of an @scope block: one that starts with a combinator is relative to :scope, and & is
+// :where(:scope) (2.5.2)
+std::string scoped_selectors(std::string_view list) {
+    std::string out;
+    for (auto part : split_top(list, ',')) {
+        std::string s(trim(part));
+        if (!s.empty() && (s[0] == '>' || s[0] == '+' || s[0] == '~')) s = ":scope " + s;
+        std::string replaced;
+        for (char ch : s) replaced += ch == '&' ? std::string(":where(:scope)") : std::string(1, ch);
+        out += (out.empty() ? "" : ", ") + replaced;
+    }
+    return out;
+}
 struct ContainerScope {
     std::shared_ptr<const ContainerQuery> saved = t_container;
     explicit ContainerScope(std::string_view prelude) { t_container = container_query(prelude); }
@@ -2344,7 +2392,7 @@ void parse_style_rule(std::string_view selText, std::string_view body, int media
     if (start < body.size()) decls.append(body.substr(start));
     auto d = std::make_shared<std::vector<Decl>>(parse_decls(decls));
     if (!d->empty())
-        for (auto& x : selectors) sh.rules.push_back({std::move(x), d, media, sheet_layer(sh, layer), t_container});
+        for (auto& x : selectors) sh.rules.push_back({std::move(x), d, media, sheet_layer(sh, layer), t_container, t_scope});
     if (depth >= 8) return;
     for (auto& [prelude, inner] : nested) {
         if (prelude.empty()) continue;
@@ -2360,8 +2408,12 @@ void parse_style_rule(std::string_view selText, std::string_view body, int media
             else if (kw == "container") {
                 ContainerScope scope(rest);
                 parse_style_rule(selText, inner, media, sh, depth + 1, layer);
-            } else if (kw == "scope")
-                parse_style_rule(selText, inner, media, sh, depth + 1, layer);
+            } else if (kw == "scope") {
+                if (auto sc = parse_scope(rest)) {
+                    ScopeParse scoped(std::move(sc));
+                    parse_style_rule(selText, inner, media, sh, depth + 1, layer);
+                }
+            }
             continue;
         }
         parse_style_rule(nest_selector(selText, prelude), inner, media, sh, depth + 1, layer);
@@ -2419,8 +2471,12 @@ void parse_block(std::string_view s, int media, Sheet& sh, int depth, const std:
                 else if (kw == "container") {
                     ContainerScope scope(prelude);
                     parse_block(inner, media, sh, depth + 1, layer);
-                } else if (kw == "scope")
-                    parse_block(inner, media, sh, depth + 1, layer);
+                } else if (kw == "scope") {
+                    if (auto sc = parse_scope(prelude)) {  // (one that does not parse is dropped, with its rules)
+                        ScopeParse scoped(std::move(sc));
+                        parse_block(inner, media, sh, depth + 1, layer);
+                    }
+                }
                 else if (kw == "font-face")
                     parse_font_face(inner, sh);
                 else if (kw == "property")
@@ -2435,7 +2491,10 @@ void parse_block(std::string_view s, int media, Sheet& sh, int depth, const std:
         if (brace == npos) break;
         size_t end = block_end(s, brace);
         if (end == npos) end = s.size();
-        parse_style_rule(trim(s.substr(i, brace - i)), s.substr(brace + 1, std::min(end, s.size()) - brace - 1), media, sh, depth, layer);
+        std::string_view selText = trim(s.substr(i, brace - i));
+        std::string scopedText;
+        if (t_scope) selText = scopedText = scoped_selectors(selText);
+        parse_style_rule(selText, s.substr(brace + 1, std::min(end, s.size()) - brace - 1), media, sh, depth, layer);
         i = end + 1;
     }
 }
@@ -3284,6 +3343,50 @@ const Node* selector_parent(const Node* e) {
     if (par && par->isShadowRoot()) return par == g_selectorScope ? par->parent : nullptr;
     return par;
 }
+// @scope (CSS Cascading 6, 2.5.1): whether e is not at or below a scoping limit of `root`: an element from e up to
+// the root that an end selector matches, with :scope the root
+bool scope_contains(const ScopeRule& sc, const Node* root, const Node* e) {
+    const Node* saved = g_queryScope;
+    g_queryScope = root;
+    bool limited = false;
+    for (const Node* x = e; x && x != root && !limited; x = x->parent)
+        if (x->type == Node::T::Element)
+            for (const Selector& s : sc.end)
+                if (match_at(s, (int)s.parts.size() - 1, x)) {
+                    limited = true;
+                    break;
+                }
+    g_queryScope = saved;
+    return !limited;
+}
+// Each scoping root of `sc` that e is in scope of, nearest first, until `then` says yes: an inclusive ancestor of e
+// that a start selector matches (with none, `implicit`, or the root of the tree when that is null), itself in scope
+// of the @scope around sc, with e not past one of its limits
+bool in_scope(const ScopeRule& sc, const Node* e, const Node* implicit, const std::function<bool(const Node*)>& then) {
+    for (const Node* r = e; r; r = r->parent) {
+        bool treeRoot = r->type == Node::T::Document || r->isShadowRoot();
+        bool isRoot = false;
+        if (sc.start.empty()) isRoot = implicit ? r == implicit : treeRoot;
+        else if (r->type == Node::T::Element)
+            for (const Selector& s : sc.start) isRoot = isRoot || match_at(s, (int)s.parts.size() - 1, r);
+        if (isRoot && (!sc.outer || in_scope(*sc.outer, r, implicit, [](const Node*) { return true; })) && scope_contains(sc, r, e) && then(r))
+            return true;
+        if (treeRoot) break;
+    }
+    return false;
+}
+// A rule of an @scope: its selector matched with :scope as a scoping root that the element is in scope of
+bool scoped_rule_matches(const Rule& r, const Node* e, const Node* owner) {
+    const Node* implicit = owner && owner->parent && owner->parent->type == Node::T::Element ? owner->parent : nullptr;
+    return in_scope(*r.scope, e, implicit, [&](const Node* root) {
+        const Node* saved = g_queryScope;
+        g_queryScope = root;
+        bool hit = match_at(r.sel, (int)r.sel.parts.size() - 1, e);
+        g_queryScope = saved;
+        return hit;
+    });
+}
+
 bool match_at(const Selector& s, int idx, const Node* e, int budget) {
     if (!match_compound(s.parts[idx], e)) return false;
     if (idx == 0) return true;
@@ -5628,7 +5731,7 @@ void StyleEngine::build(float vw, float vh) {
     };
     rankFrom(0);
     uint32_t order = 1;
-    for (auto& [sh, ua, scope, layer, gate] : sheets_) {
+    for (auto& [sh, ua, scope, layer, gate, owner] : sheets_) {
         bool gated = gate != nullptr;  // an import for media that never match (print) has no alternatives
         if (gated) hasMedia_ = true;
         if (gated && !media_matches(gate->text, env)) continue;
@@ -5640,7 +5743,7 @@ void StyleEngine::build(float vw, float vh) {
             }
             uint8_t rank = 0;
             if (!ua) rank = tree[layerOf(fullName(layer, r.layer >= 0 ? sh->layers[r.layer] : std::string()))].rank;
-            all_.push_back({&r, order, ua, scope, rank});
+            all_.push_back({&r, order, ua, scope, rank, owner});
             uint32_t idx = (uint32_t)all_.size() - 1;
             const Compound& last = r.sel.parts.back();
             if (last.never) continue;
@@ -5688,9 +5791,9 @@ void StyleEngine::compute(Document& d, float vw, float vh) {
     g_vw = vw;
     g_vh = vh;
     g_rootFont = 16;
-    std::vector<std::tuple<uint64_t, bool, const Node*, std::string, std::string>> from;
+    std::vector<std::tuple<uint64_t, bool, const Node*, std::string, std::string, const Node*>> from;
     from.reserve(sheets_.size());
-    for (auto& a : sheets_) from.emplace_back(a.sheet->serial, a.ua, a.scope, a.layer, a.media ? a.media->text : std::string());
+    for (auto& a : sheets_) from.emplace_back(a.sheet->serial, a.ua, a.scope, a.layer, a.media ? a.media->text : std::string(), a.owner);
     if (from != builtFrom_ || vw != builtW_ || vh != builtH_) {
         build(vw, vh);
         builtFrom_ = std::move(from);
@@ -6007,7 +6110,8 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         if (role < 0) continue;
         g_selectorScope = ir.ua ? own : ir.scope;
         g_scopeRole = role;
-        bool hit = match_at(ir.r->sel, (int)ir.r->sel.parts.size() - 1, e) && (!ir.r->container || container_matches(*ir.r->container, e, &containersUsed_));
+        bool hit = (ir.r->scope ? scoped_rule_matches(*ir.r, e, ir.owner) : match_at(ir.r->sel, (int)ir.r->sel.parts.size() - 1, e)) &&
+                   (!ir.r->container || container_matches(*ir.r->container, e, &containersUsed_));
         g_selectorScope = nullptr;
         g_scopeRole = 0;
         if (!hit) continue;
@@ -6132,7 +6236,8 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         if (role < 0) continue;
         g_selectorScope = ir.ua ? own : ir.scope;
         g_scopeRole = role;
-        bool hit = match_at(ir.r->sel, (int)ir.r->sel.parts.size() - 1, e) && (!ir.r->container || container_matches(*ir.r->container, e, &containersUsed_));
+        bool hit = (ir.r->scope ? scoped_rule_matches(*ir.r, e, ir.owner) : match_at(ir.r->sel, (int)ir.r->sel.parts.size() - 1, e)) &&
+                   (!ir.r->container || container_matches(*ir.r->container, e, &containersUsed_));
         g_selectorScope = nullptr;
         g_scopeRole = 0;
         if (!hit) continue;

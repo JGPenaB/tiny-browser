@@ -20,7 +20,7 @@ Opened as `file:` URLs: `dom.html`, `components.html`, `layout.html`, `svg.html`
 `firstline.html` (`::first-line`), `multicol.html` (multi-column layout), `mediadocs.html` (pictures and videos
 opened as pages; needs the generated test clip), `selection.html` (Selection API, and selecting with the mouse), `focus.html` (focus events, focusable elements,
 change on blur, `:user-invalid`), `selector-parsing.html` (invalid selectors, attribute case flags),
-`textselection.html` (the text control selection APIs), `fontloading.html` (`FontFace` and `document.fonts`, loading
+`textselection.html` (the text control selection APIs), `scope.html` (`@scope`), `fontloading.html` (`FontFace` and `document.fonts`, loading
 a font of Windows by its file URL), `hscroll.html` (scrolling across, element scroll methods,
 the client metrics), `mediastates.html` (`:playing`, `:paused` and the other media states; needs the clip of
 `video.html`), `viewport.html` (the visual viewport, the resize steps, the root's and body's metrics),

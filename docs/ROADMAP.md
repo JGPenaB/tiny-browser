@@ -309,6 +309,9 @@ and the new pages pass in a reference browser too.
   and the callbacks `formAssociatedCallback`, `formResetCallback` and `formDisabledCallback` in the DOM's order.
   Not yet: `formStateRestoreCallback` (no state is restored), and the owner a form attribute's target coming or
   going gives.
+- **@scope** (CSS Cascading 6, 2.5): its rules apply only in the subtrees of their scoping roots, down to and not
+  into their limits; `:scope` is the root, relative selectors and `&` start from it, scopes nest, and one with no
+  start is the `<style>`'s parent. Its rules applied everywhere before. Not yet: scope proximity in the cascade.
 
 ## Known gaps
 
@@ -331,7 +334,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
   `createImageBitmap`, XPath
   `document.evaluate`, the Reporting API, `URLPattern`.
-- **CSS not there yet.** A spanner deeper than a multi-column container's child, `@scope`, subgrid, SVG filters
+- **CSS not there yet.** A spanner deeper than a multi-column container's child, `@scope` proximity, subgrid, SVG filters
   through `filter: url()` (a reference to a `<filter>` element is passed over), writing modes other than horizontal
   left to right. Opacity and masks are not backdrop roots yet (what lies behind them shows in a backdrop filter).
 - **Rendering.** SVG `<image>` and SVG text, `clip-path: url()`.

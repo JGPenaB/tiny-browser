@@ -429,12 +429,19 @@ struct ContainerQuery {
     std::string name, condition;
     std::shared_ptr<const ContainerQuery> outer;
 };
+// @scope (CSS Cascading 6, 2.5): where its rules apply: in the subtree of an element its start selectors match (with
+// none, the parent of the style sheet's owner node), down to and not into the elements its end selectors match
+struct ScopeRule {
+    std::vector<Selector> start, end;
+    std::shared_ptr<const ScopeRule> outer;  // the @scope it is inside, if any
+};
 struct Rule {
     Selector sel;
     std::shared_ptr<std::vector<Decl>> decls;
     int media = -1;
     int layer = -1;  // the cascade layer (CSS Cascade 5, 6.4): an index into Sheet::layers, -1 when unlayered
     std::shared_ptr<const ContainerQuery> container;  // the @container conditions it is under, if any
+    std::shared_ptr<const ScopeRule> scope;            // the @scope it is in, if any
 };
 // Whether an element's containers meet a container query, by their content boxes from the last layout. The sizes
 // used are noted in `used`, so that a layout that changes them can be followed by another styling.
@@ -527,8 +534,10 @@ public:
 
     // scope: the shadow root whose <style> the sheet is, or null for a sheet of the document
     // layer: the cascade layer an imported sheet goes in ("" for none); media: what an import's media must match
-    void add(const Sheet* s, bool ua, const Node* scope = nullptr, std::string layer = {}, const MediaQuery* media = nullptr) {
-        sheets_.push_back({s, ua, scope, std::move(layer), media});
+    // owner: the element whose sheet it is (a <style> or a <link>), for @scope with no start
+    void add(const Sheet* s, bool ua, const Node* scope = nullptr, std::string layer = {}, const MediaQuery* media = nullptr,
+             const Node* owner = nullptr) {
+        sheets_.push_back({s, ua, scope, std::move(layer), media, owner});
     }
     void compute(Document& d, float vw, float vh);
     void clearSheets() { sheets_.clear(); }  // for the next compute, which keeps the rule index if they come back the same
@@ -553,6 +562,7 @@ private:
         bool ua;
         const Node* scope;
         uint8_t layerRank;  // where the rule's layer comes in the layer order; unlayered rules last
+        const Node* owner;  // its sheet's owner element (Added::owner)
     };
     struct Added {
         const Sheet* sheet;
@@ -560,6 +570,7 @@ private:
         const Node* scope;
         std::string layer;
         const MediaQuery* media;
+        const Node* owner;
     };
     void build(float vw, float vh);
     static const Node* uaScope() {  // the bucket of user-agent rules: an address no node has, never followed
@@ -593,7 +604,7 @@ private:
     std::vector<Added> sheets_;
     // what the rule index was last built from (build): each sheet's serial, origin, scope, layer and media gate, and
     // the viewport the media queries were evaluated for. The same again needs no new index.
-    std::vector<std::tuple<uint64_t, bool, const Node*, std::string, std::string>> builtFrom_;
+    std::vector<std::tuple<uint64_t, bool, const Node*, std::string, std::string, const Node*>> builtFrom_;
     float builtW_ = -1, builtH_ = -1;
     std::vector<IR> all_;
     // The rules by what their last compound needs (an id, its first class, a tag, an attribute), kept apart for the

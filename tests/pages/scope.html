@@ -1,0 +1,43 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>@scope test</title>
+<style>
+body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+i{font-style:normal}
+@scope (.card) { i { border: 0 solid; border-left-width: 3px } :scope { outline: 0 solid; outline-width: 2px } > b { letter-spacing: 2px } & u { word-spacing: 4px } }
+@scope (.card) to (.content) { i { margin-left: 5px } .content { padding-left: 7px } }
+@scope (.outer) { @scope (.inner) { i { margin-top: 9px } } }
+@scope (.card { i { color: red } }
+@scope (.card) nonsense { i { color: red } }
+</style></head>
+<body>
+<div class="card" id="card"><i id="in1">a</i><b id="kid">b</b><span><b id="grandkid">b</b><u id="u1">u</u></span>
+  <div class="content" id="content"><i id="deep">c</i></div></div>
+<i id="out1">d</i><u id="u2">u</u>
+<div class="outer"><div class="inner"><i id="both">e</i></div></div><div class="inner"><i id="innerOnly">f</i></div>
+<div id="host"><style>@scope { em { text-indent: 11px } }</style><em id="em1">in</em></div><em id="em2">out</em>
+<div id="results"></div>
+<script>
+// @scope (CSS Cascading 6, 2.5): scoping roots, limits, :scope, relative selectors and &, nesting, the implicit
+// root of a <style>, and preludes that do not parse. Values a reference browser gives.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function cs(id, prop) { return getComputedStyle(document.getElementById(id))[prop]; }
+t('only inside the scoping root', function () { return [cs('in1', 'borderLeftWidth'), cs('deep', 'borderLeftWidth'), cs('out1', 'borderLeftWidth')].join(); }, '3px,3px,0px');
+t(':scope is the root', function () { return [cs('card', 'outlineWidth'), cs('content', 'outlineStyle')].join(); }, '2px,none');
+t('a relative selector starts at :scope; & is :where(:scope)', function () { return [cs('kid', 'letterSpacing'), cs('grandkid', 'letterSpacing'), cs('u1', 'wordSpacing'), cs('u2', 'wordSpacing')].join(); }, '2px,normal,4px,0px');
+t('not at or below a limit', function () { return [cs('in1', 'marginLeft'), cs('deep', 'marginLeft'), cs('content', 'paddingLeft')].join(); }, '5px,0px,0px');
+t('nested: an inner root inside an outer one', function () { return [cs('both', 'marginTop'), cs('innerOnly', 'marginTop')].join(); }, '9px,0px');
+t('no start: the <style>\'s parent', function () { return [cs('em1', 'textIndent'), cs('em2', 'textIndent')].join(); }, '11px,0px');
+t('a prelude that does not parse drops its rules', function () { return [cs('in1', 'color'), cs('out1', 'color')].join(); }, 'rgb(0, 0, 0),rgb(0, 0, 0)');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

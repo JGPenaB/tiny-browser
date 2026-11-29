@@ -2164,8 +2164,9 @@ public:
         if (p.doc->quirks) se.add(&quirks_sheet(), true);
         // A sheet comes after the sheets it imports (CSS Cascade 5, 2), which are fetched the first time they are
         // needed; the page is styled again when they arrive. An import's layer and media hold for all it imports.
-        std::function<void(Sheet*, const Node*, const std::string&, const MediaQuery*, int)> addSheet =
-            [&](Sheet* sheet, const Node* scope, const std::string& layer, const MediaQuery* media, int depth) {
+        // owner: the <style> or <link> whose sheet it is (imports and adopted sheets have none)
+        std::function<void(Sheet*, const Node*, const std::string&, const MediaQuery*, int, const Node*)> addSheet =
+            [&](Sheet* sheet, const Node* scope, const std::string& layer, const MediaQuery* media, int depth, const Node* owner) {
                 for (auto& im : sheet->imports) {
                     if (depth >= 4) break;
                     std::string url = resolve_url(p.doc->baseUrl, im.url);
@@ -2178,10 +2179,10 @@ public:
                     if (!it->second) continue;  // still on its way
                     std::string inner = layer;
                     if (im.layer >= 0) inner = layer.empty() ? sheet->layers[im.layer] : layer + "." + sheet->layers[im.layer];
-                    addSheet(it->second.get(), scope, inner, im.media >= 0 ? &sheet->media[im.media] : media, depth + 1);
+                    addSheet(it->second.get(), scope, inner, im.media >= 0 ? &sheet->media[im.media] : media, depth + 1, nullptr);
                 }
                 if (!sheet->fontFaces.empty()) requestFonts(p, *sheet);
-                se.add(sheet, false, scope, layer, media);
+                se.add(sheet, false, scope, layer, media, owner);
             };
         // The page's sheets, in tree order: every <style>, and every linked sheet that has arrived, wherever it is
         // now. One inside a shadow tree styles that tree only.
@@ -2226,7 +2227,7 @@ public:
                 if (sheet) {
                     const MediaQuery* gate = nullptr;  // the media attribute (HTML 4.2.4)
                     if (const std::string* m = n->attr("media")) gate = &mediaAttrs.emplace_back(MediaQuery{*m});
-                    addSheet(sheet, shadow_root_of(n), {}, gate, 0);
+                    addSheet(sheet, shadow_root_of(n), {}, gate, 0, n);
                 }
             }
             if (n->shadow) st.push_back(n->shadow.get());
@@ -2239,7 +2240,7 @@ public:
             for (auto& [scope, css] : p.script->adoptedStyles()) {
                 auto& known = p.adoptedSheets[css.get()];  // the same text object is the same sheet: parsed once
                 if (!known.second) known = {css, sheetFromText(p, *css)};
-                addSheet(known.second, scope, {}, nullptr, 0);
+                addSheet(known.second, scope, {}, nullptr, 0, nullptr);
             }
         ts.setWebFamilies(&p.webFamilies, ((uint64_t)p.fontScope << 32) | (uint32_t)p.webFontsLoaded);
         se.compute(*p.doc, vw, vh);
