@@ -491,6 +491,8 @@ Color color_filtered(const std::array<float, 20>& m, const Color& c);
 bool parse_font(std::string_view value, const Style& parent, Style& out);
 // Whether a <supports-condition> holds, as @supports and CSS.supports() ask (CSS Conditional Rules 3, 2.1)
 bool css_supports(std::string_view condition);
+// Whether a value fits a property's grammar, as far as this engine checks it (true for a property it does not check)
+bool css_value_valid(std::string_view prop, std::string_view value);
 const char* display_name(Display d);
 // The value of a keyword property kept for scripts (Style::inheritedKw, ownKw), or its initial value; null for a
 // property that is not one of them

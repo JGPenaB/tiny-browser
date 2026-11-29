@@ -1590,6 +1590,53 @@ int parse_media(std::string_view prelude, Sheet& sh) {
 bool parse_display(const std::string& v, Display& d);
 bool parse_filter(std::string_view v, float fs, std::shared_ptr<const FilterOps>& out);
 
+// Whether a value fits its property's grammar, for the properties checked here; the others' values are taken as they
+// come, each parser keeping what it understands. The value is trimmed, in lower case, with var() substituted and no
+// CSS-wide keyword. Style sheets, style attributes, CSS.supports() and script setters all ask this.
+bool value_valid(std::string_view prop, const std::string& v) {
+    // <length-percentage>, or not negative: a negative length is invalid there, while a math function's result is
+    // clamped (CSS Values 4, 10.12)
+    auto length = [&](bool negative) {
+        Len l;
+        if (!parse_len(v, 16, l, false) || (l.u != Len::Px && l.u != Len::Pct)) return false;
+        return negative || l.v >= 0 || v.find('(') != npos;
+    };
+    bool sizing = in(v, {"min-content", "max-content", "fit-content"});  // (CSS Sizing 3, 3.1)
+    if (in(prop, {"width", "height", "min-width", "min-height", "inline-size", "block-size", "min-inline-size", "min-block-size"}))
+        return v == "auto" || sizing || length(false);
+    if (in(prop, {"max-width", "max-height", "max-inline-size", "max-block-size"})) return v == "none" || sizing || length(false);
+    if (prop == "flex-basis") return v == "auto" || v == "content" || sizing || length(false);  // (Flexbox 7.3.3)
+    if (in(prop, {"padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end",
+                  "padding-block-start", "padding-block-end"}))
+        return length(false);
+    if (in(prop, {"margin-top", "margin-right", "margin-bottom", "margin-left", "margin-inline-start", "margin-inline-end",
+                  "margin-block-start", "margin-block-end", "top", "right", "bottom", "left", "inset-inline-start", "inset-inline-end",
+                  "inset-block-start", "inset-block-end"}))
+        return v == "auto" || length(true);
+    if (prop == "row-gap" || prop == "column-gap") return v == "normal" || length(false);  // (CSS Box Alignment 3, 8.1)
+    Color c;
+    if (prop == "color" || prop == "background-color" ||
+        in(prop, {"border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "column-rule-color"}))
+        return v == "currentcolor" || parse_color(v, c);
+    if (prop == "border-color") {  // one to four colours
+        auto parts = tokens(v);
+        if (parts.empty() || parts.size() > 4) return false;
+        for (auto& part : parts)
+            if (part != "currentcolor" && !parse_color(part, c)) return false;
+        return true;
+    }
+    if (prop == "display") {
+        Display d;
+        return parse_display(v, d);
+    }
+    if (prop == "position") return in(v, {"static", "relative", "absolute", "fixed", "sticky"});
+    if (prop == "filter" || prop == "-webkit-filter" || prop == "backdrop-filter") {
+        std::shared_ptr<const FilterOps> list;
+        return parse_filter(v, 16, list);
+    }
+    return true;
+}
+
 // ---- @supports (CSS Conditional 3, section 2; selector() from Conditional 4)
 // Whether this engine takes a declaration: a property it knows, with a value of the kind the property takes
 bool supports_declaration(std::string_view decl) {
@@ -1634,26 +1681,7 @@ bool supports_declaration(std::string_view decl) {
     if (!isKnown) return false;
     if (contains(value, "var(")) return true;
     if (in(value, {"inherit", "initial", "unset", "revert", "revert-layer"})) return true;
-    if (prop == "display") {
-        Display d;
-        return parse_display(value, d);
-    }
-    if (prop == "position") return in(value, {"static", "relative", "absolute", "fixed", "sticky"});
-    if (prop == "filter" || prop == "-webkit-filter" || prop == "backdrop-filter") {
-        std::shared_ptr<const FilterOps> list;
-        return parse_filter(value, 16, list);
-    }
-    if (prop == "color" || prop == "background-color" || (istarts(prop, "border-") && prop.size() > 6 && prop.compare(prop.size() - 6, 6, "-color") == 0)) {
-        Color c;
-        return parse_color(value, c);
-    }
-    if (in(prop, {"width", "height", "min-width", "min-height", "max-width", "max-height", "top", "right", "bottom", "left",
-                  "margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom",
-                  "padding-left", "row-gap", "column-gap", "inline-size", "block-size", "flex-basis"})) {
-        Len l;
-        return parse_len(value, 16, l, true);
-    }
-    return true;
+    return value_valid(prop, value);
 }
 bool supports_condition(std::string_view v);
 bool supports_in_parens(std::string_view v) {
@@ -3205,12 +3233,12 @@ std::string family_list(std::string_view v) {
 
 bool parse_display(const std::string& v, Display& d) {
     if (v == "none") d = Display::None;
-    else if (in(v, {"flex", "block flex", "-webkit-box", "-ms-flexbox", "-webkit-flex"})) d = Display::Flex;
-    else if (in(v, {"inline-flex", "inline flex", "inline-flexbox", "-webkit-inline-box", "-webkit-inline-flex"}))
-        d = Display::InlineFlex;
+    // (with the Compatibility Standard's -webkit- forms)
+    else if (in(v, {"flex", "block flex", "-webkit-box", "-webkit-flex"})) d = Display::Flex;
+    else if (in(v, {"inline-flex", "inline flex", "-webkit-inline-box", "-webkit-inline-flex"})) d = Display::InlineFlex;
     else if (v == "grid" || v == "block grid") d = Display::Grid;
     else if (v == "inline-grid" || v == "inline grid") d = Display::InlineGrid;
-    else if (in(v, {"block", "flow-root", "block flow", "table-caption", "block flow-root"}))
+    else if (in(v, {"block", "flow", "flow-root", "block flow", "table-caption", "block flow-root"}))
         d = Display::Block;
     else if (v == "contents") d = Display::Contents;
     else if (in(v, {"inline", "inline flow", "ruby", "ruby-text"})) d = Display::Inline;
@@ -4058,6 +4086,8 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
     if (trim(val).empty() && raw.find("var(") != npos) val = "unset";
     std::string lv = lower(trim(val));
     if (lv.empty()) return;
+    bool cssWide = in(lv, {"inherit", "initial", "unset", "revert", "revert-layer"});
+    if (!cssWide && !value_valid(prop, lv)) return;  // (a declaration with an illegal value is ignored: CSS 2, 4.2)
     if (const KeptKeyword* k = kept_keyword(prop == "-webkit-user-select" ? std::string_view("user-select") : prop)) {
         bool global = lv == "inherit" || lv == "initial" || lv == "unset" || lv == "revert" || lv == "revert-layer";
         if (lv == "inherit" || (global && lv != "initial" && k->inherited)) {
@@ -6130,6 +6160,11 @@ bool parse_font(std::string_view value, const Style& parent, Style& out) {
 }
 
 bool css_supports(std::string_view condition) { return supports_condition(condition); }
+bool css_value_valid(std::string_view prop, std::string_view value) {
+    std::string v = lower(trim(value));
+    if (v.find("var(") != npos || in(v, {"inherit", "initial", "unset", "revert", "revert-layer"})) return true;
+    return value_valid(lower(prop), v);
+}
 
 std::string computed_overflow(const Style& s, int axis) {
     auto scrolls = [](const std::string& v) { return v != "visible" && v != "clip"; };

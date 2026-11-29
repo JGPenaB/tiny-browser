@@ -1,0 +1,74 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Declaration validation test</title>
+<style>
+body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+/* each second declaration is invalid, so the first stays (CSS 2, 4.2) */
+#a{width:50px;width:-10px;padding-top:4px;padding-top:-1px;max-width:80px;max-width:auto;top:3px;top:none;margin-left:2px;margin-left:none;
+   row-gap:5px;row-gap:-1px;flex-basis:7px;flex-basis:none;color:rgb(1, 2, 3);color:notacolor;border-top-color:red;border-top-color:red blue;
+   display:block;display:bogus;position:relative;position:-webkit-sticky;min-height:6px;min-height:none;width:calc(10px - 20px)}
+</style></head>
+<body>
+<div id="a"></div><div id="b"></div>
+<div id="results"></div>
+<script>
+// What a property's grammar takes, as CSS.supports() (CSS Conditional 3, 8.1), style sheets (CSS 2, 4.2) and script
+// setters (CSSOM 6.7.3) all see it. Values a reference browser gives for the same questions.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function $(id) { return document.getElementById(id); }
+function supported(prop, list) { return list.map(function (v) { return CSS.supports(prop, v) ? 1 : 0; }).join(''); }
+t('widths and heights: not negative, no none', function () {
+  return [supported('width', ['10px', '-10px', 'auto', 'none', '10%', '-5%', 'min-content', 'fit-content', 'calc(10px - 20px)', '0', '10', '10px 20px', 'inherit']),
+    supported('inline-size', ['-1px', 'auto']), supported('min-height', ['auto', 'none', '-1px', '0'])].join(' ');
+}, '1010101111001 01 1001');
+t('max sizes: none, but not auto', function () { return supported('max-width', ['none', 'auto', '-1px', '10px', 'min-content']); }, '10011');
+t('paddings: not negative, no auto; margins and insets: negative and auto, no none', function () {
+  return [supported('padding-top', ['-1px', '0', '5%', 'auto']), supported('margin-left', ['-1px', 'auto', '5%', 'none']), supported('top', ['-1px', 'auto', 'none', '5%'])].join(' ');
+}, '0110 1110 1101');
+t('gaps and flex-basis', function () {
+  return [supported('row-gap', ['normal', '-1px', '5px', '10%', 'auto']), supported('column-gap', ['normal', '0']),
+    supported('flex-basis', ['content', 'auto', '-1px', '10px', 'max-content', 'none'])].join(' ');
+}, '10110 11 110110');
+t('colours: currentcolor, and one to four for border-color', function () {
+  return [supported('border-color', ['red', 'red blue', 'red blue green yellow', 'red blue green yellow black', 'currentcolor', 'transparent red']),
+    supported('border-top-color', ['red', 'red blue', 'currentcolor']), supported('color', ['red', 'notacolor', 'rgb(1,2,3)', 'currentcolor', '#12', '#1234']),
+    supported('background-color', ['red blue', 'transparent'])].join(' ');
+}, '111011 101 101101 01');
+t('display and position', function () {
+  return [supported('display', ['block', 'inline flow-root', 'grid', 'contents', 'bogus', 'block flex', 'list-item', 'flow', 'table-cell', '-webkit-box', '-webkit-flex', '-ms-flexbox', 'none']),
+    supported('position', ['sticky', '-webkit-sticky', 'static', 'fixed', 'bogus'])].join(' ');
+}, '1111011111101 10110');
+t('a style sheet\'s invalid declarations are ignored', function () {
+  var s = getComputedStyle($('a'));
+  return [s.width, s.paddingTop, s.maxWidth, s.top, s.marginLeft, s.rowGap, s.flexBasis, s.color, s.borderTopColor, s.display, s.position, s.minHeight].join(' ');
+}, '0px 4px 80px 3px 2px 5px 7px rgb(1, 2, 3) rgb(255, 0, 0) block relative 6px');
+t('a setter drops a value that does not parse', function () {
+  var b = $('b');
+  b.style.width = '30px'; b.style.width = '-30px'; b.style.width = 'none';
+  b.style.paddingLeft = '2px'; b.style.paddingLeft = 'auto';
+  b.style.display = 'inline'; b.style.display = 'blocky';
+  b.style.color = 'red'; b.style.color = 'reddish';
+  b.style.setProperty('position', 'absolute'); b.style.setProperty('position', 'nowhere');
+  b.style.setProperty('max-height', '10px'); b.style.setProperty('max-height', 'auto');
+  return [b.style.width, b.style.paddingLeft, b.style.display, b.style.color, b.style.position, b.style.maxHeight].join(' ');
+}, '30px 2px inline red absolute 10px');
+t('an empty value removes the declaration; the CSS-wide keywords and var() are always taken', function () {
+  var b = $('b');
+  b.style.width = '';
+  b.style.paddingLeft = 'inherit';
+  b.style.setProperty('--w', '5px');
+  b.style.height = 'var(--w)';
+  return [b.style.width, b.style.paddingLeft, b.style.height, getComputedStyle(b).height].join(' ');
+}, ' inherit var(--w) 5px');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

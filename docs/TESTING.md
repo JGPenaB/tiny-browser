@@ -21,7 +21,8 @@ Opened as `file:` URLs: `dom.html`, `components.html`, `layout.html`, `svg.html`
 opened as pages; needs the generated test clip), `selection.html` (Selection API, and selecting with the mouse), `focus.html` (focus events, focusable elements,
 change on blur, `:user-invalid`), `selector-parsing.html` (invalid selectors, attribute case flags),
 `textselection.html` (the text control selection APIs), `hscroll.html` (scrolling across, element scroll methods,
-the client metrics), `pointer.html` and `details.html`.
+the client metrics), `validation.html` (what each property's grammar takes, in style sheets, `CSS.supports()` and
+script setters), `pointer.html` and `details.html`.
 
 Served by the test server (`python tests/server.py`, then `http://localhost:8765/pages/...`): `net.html`,
 `modules.html`, `late.html`, `history.html`, `svgimg.html`, `masks.html`, `navigation.html` (the Navigation API),

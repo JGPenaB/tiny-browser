@@ -266,6 +266,10 @@ and the new pages pass in a reference browser too.
   by the CSS Syntax grammar, and `<style>` sheets resolve their URLs against the document.
 - **backdrop-filter** (Filter Effects 2): what lies behind the box, from its backdrop root (the document or a
   filtered ancestor), painted again, its edges mirrored, filtered and shown in the box with its rounded corners.
+- **Declarations checked against their property's grammar**: sizes, margins, paddings, insets, gaps, `flex-basis`,
+  colours, `display`, `position` and the filters. An invalid value is ignored in style sheets and `style` attributes
+  (CSS 2, 4.2), refused by `CSS.supports()`, and dropped by `el.style.x = ...` and `setProperty()` (CSSOM 6.7.3), so
+  negative paddings and widths, `width: none` or `max-width: auto` no longer take effect.
 
 ## Known gaps
 
@@ -282,9 +286,9 @@ What the audit found still missing or approximate, roughly by how often pages me
   `document.doctype` and `Attr` nodes are approximations; namespaced attribute methods ignore the namespace.
 - **Editing.** `contenteditable` and `designMode` are reported but not editable.
 - **Forms.** No file picker; date and color inputs are plain text fields.
-- **CSSOM.** Setting a declaration from a script (`el.style.filter = ...`, `setProperty`) keeps the value as written,
-  also an invalid one, which then replaces the valid value before it (browsers drop it); values read back as written
-  rather than serialized; URLs in `style` attributes stay relative in computed values.
+- **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
+  above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
+  Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.
 - **APIs not there yet.** Ed25519, X25519 and AES-KW in `crypto.subtle` (not in Windows' CNG), CSS animations as
   `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
   `createImageBitmap`, `FontFace`, `CSS.registerProperty` and `@property`, `visualViewport`, XPath

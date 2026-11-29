@@ -2591,6 +2591,7 @@ std::string styleValue(const Node* n, const std::string& name) {
     return val;
 }
 void setStyleProp(Impl& im, Node* n, const std::string& name, const std::string& value, bool important = false) {
+    if (!value.empty() && !css_value_valid(name, value)) return;  // (CSSOM 6.7.3 setProperty(): a value that does not parse is dropped)
     std::vector<Decl> decls;
     if (const std::string* st = n->attr("style")) decls = parse_decls(*st);
     decls.erase(std::remove_if(decls.begin(), decls.end(), [&](const Decl& d) { return d.prop == name; }), decls.end());
