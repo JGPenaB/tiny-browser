@@ -1,11 +1,14 @@
 #include "html.h"
 
+#include <algorithm>
+#include <climits>
 #include <cstring>
 #include <initializer_list>
 #include <cmath>
 #include <regex>
 #include <unordered_set>
 
+#include "css.h"
 #include "url.h"
 
 namespace tb {
@@ -396,7 +399,47 @@ void uncheck_radio_group(Node* radio) {
         for (auto& k : e->kids) st.push_back(k.get());
     }
 }
+void set_user_validity(Node* n, bool on) { n->userValidity = on; }
+void form_user_validity(Node* form) {
+    const Node* root = form;
+    while (root->parent) root = root->parent;
+    std::vector<Node*> st{const_cast<Node*>(root)};
+    while (!st.empty()) {
+        Node* n = st.back();
+        st.pop_back();
+        if (n->type == Node::T::Element && n->ns == 0 && (n->name == "input" || n->name == "select" || n->name == "textarea") &&
+            form_owner(n) == form)
+            set_user_validity(n, true);
+        for (auto& k : n->kids) st.push_back(k.get());
+    }
+}
+int tab_index(const Node* n) {
+    if (!n || n->type != Node::T::Element) return INT_MIN;
+    if (const std::string* v = n->attr("tabindex")) {  // the rules for parsing integers (2.3.4.1)
+        std::string s(trim(*v));
+        char* end = nullptr;
+        long x = s.empty() ? 0 : strtol(s.c_str(), &end, 10);
+        if (!s.empty() && end && *end == 0) return (int)std::clamp(x, -32768L, 32767L);
+    }
+    if (n->ns != 0) return n->ns == 1 && n->name == "a" && (n->attr("href") || n->attr("xlink:href")) ? 0 : INT_MIN;
+    const std::string& nm = n->name;
+    if ((nm == "a" || nm == "area") && n->attr("href")) return 0;
+    if ((nm == "input" && input_type(n) != "hidden") || nm == "select" || nm == "textarea" || nm == "button")
+        return actually_disabled(n) ? INT_MIN : 0;
+    if (nm == "iframe" || nm == "embed" || nm == "object") return 0;
+    if ((nm == "video" || nm == "audio") && n->attr("controls")) return 0;
+    if (nm == "summary" && n->parent && details_of_summary(n)) return 0;
+    if (const std::string* ce = n->attr("contenteditable"); ce && lower(*ce) != "false") return 0;
+    return INT_MIN;
+}
+bool focusable(const Node* n) {
+    if (tab_index(n) == INT_MIN || !n->style || n->style->display == Display::None || n->style->invisible) return false;
+    for (const Node* p = n->parent; p; p = p->parent)  // (not inside a display: none subtree)
+        if (p->type == Node::T::Element && p->style && p->style->display == Display::None) return false;
+    return true;
+}
 void reset_control(Node* n) {
+    n->userValidity = false;
     n->control.reset();
     if (n->is("select"))
         for (Node* o : select_options(n)) o->control.reset();

@@ -56,6 +56,8 @@ struct Node {
     // ::first-letter (CSS Pseudo 4, 2.2): the box of the first letter of its first child text, and the rest of that
     // text, which stand for the text node firstLetterOf in the flat tree
     std::unique_ptr<Node> firstLetter, firstLetterRest;
+    // a form control's user validity (HTML 4.10.20.1): the user has interacted with it, or tried to submit its form
+    bool userValidity = false;
     const Node* firstLetterOf = nullptr;
     // Its style on the first formatted line of its block (CSS Pseudo 4, 2.1), when ::first-line styles that line: a
     // block container's is the line's own; an inline box's is its own style on that line

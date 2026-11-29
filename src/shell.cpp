@@ -1252,13 +1252,14 @@ public:
             if (&tab == app.cur() && app.focus == n) app.fCaret = app.fAnchor = control_value(n).size();
             p->formGen++;
         }
-        void focusNode(Node* n) override {
-            if (&tab != app.cur()) return;
-            if (n && (n->name == "input" || n->name == "textarea" || n->name == "select" || n->name == "button")) app.focusWidget(n, false);
-            else app.focus = nullptr;
+        void focusNode(Node* n) override {  // focus() of a focusable element (HTML 6.6.5); null: blur() of the focused one
+            if (n) app.ensureLayout(tab);  // (whether it can have the focus depends on its style)
+            if (n && !focusable(n)) return;
+            if (n && widget_kind(n) != WidgetKind::None) app.focusWidget(n, false);
+            else app.changeFocus(n);
             app.invalidate();
         }
-        Node* focusedNode() override { return &tab == app.cur() ? app.focus : nullptr; }
+        Node* focusedNode() override { return app.focus && app.tabOfNode(app.focus) == &tab ? app.focus : nullptr; }
         void imageSourceChanged(Node* img) override {
             if (Page* p = page()) app.bindImage(*p, img, true);
         }
@@ -2676,8 +2677,48 @@ public:
         return best;
     }
 
-    void focusWidget(Node* n, bool selectAll) {
+    // The focus update steps (HTML 6.6.4): the element that had the focus gets change (a text control whose value the
+    // user changed while it had it, HTML 4.10.5.5, which also gives it user validity), blur and focusout; the new one
+    // focus and focusin. Whatever moved it: a click, the Tab key or a script.
+    std::wstring focusValue;  // the focused text control's value when it got the focus
+    void changeFocus(Node* n) {
+        Node* old = focus;
+        if (old == n) return;
         focus = n;
+        g_userState.focus = n ? ancestry(n) : std::vector<const Node*>{};  // (what scripts' :focus queries see at once)
+        WidgetKind nk = n ? widget_kind(n) : WidgetKind::None;
+        focusValue = n && (nk == WidgetKind::Text || nk == WidgetKind::Password || nk == WidgetKind::TextArea) ? control_value(n) : L"";
+        if (old)
+            if (Tab* t = tabOfNode(old)) {
+                WidgetKind ok = widget_kind(old);
+                if ((ok == WidgetKind::Text || ok == WidgetKind::Password || ok == WidgetKind::TextArea) && old->control && old->control->dirtyValue &&
+                    control_value(old) != oldFocusValue) {
+                    set_user_validity(old, true);
+                    if (t->page) t->page->doc->restyleAll = true;
+                    fireEvent(*t, old, "change", true, false);
+                }
+                fireEvent(*t, old, "blur", false, false);
+                fireEvent(*t, old, "focusout", true, false);
+            }
+        if (n && focus == n)
+            if (Tab* t = tabOfNode(n)) {
+                fireEvent(*t, n, "focus", false, false);
+                fireEvent(*t, n, "focusin", true, false);
+            }
+        oldFocusValue = focusValue;
+        invalidate();
+    }
+    std::wstring oldFocusValue;  // (focusValue of the one losing the focus, kept until its change is decided)
+    // The element a press there focuses (HTML 6.6.4, the focusing steps of the click target): the nearest focusable
+    // one round it, else none
+    static Node* focusTargetAt(Node* n) {
+        for (; n; n = n->parent)
+            if (n->type == Node::T::Element && focusable(n)) return n;
+        return nullptr;
+    }
+
+    void focusWidget(Node* n, bool selectAll) {
+        changeFocus(n);
         conFocus = false;
         fScroll = 0;
         popup = -1;
@@ -2903,7 +2944,7 @@ public:
     // a <button> is laid out like any element, so a click anywhere inside it reaches it here.
     void pressButton(Page& p, Node* n) {
         if (n->attr("disabled")) return;
-        focus = n;
+        changeFocus(n);
         std::string type = n->attr("type") ? lower(*n->attr("type")) : (n->name == "button" ? "submit" : "");
         if (n->name == "button" && type != "reset" && type != "button") type = "submit";  // an invalid type means submit
         if ((type == "submit" || type == "image") && form_of(n)) submitForm(n, n);
@@ -2937,7 +2978,8 @@ public:
                 break;
             }
             case WidgetKind::Check:
-                focus = n;
+                changeFocus(n);
+                set_user_validity(n, true);
                 set_control_checked(n, !control_checked(n));
                 p->formGen++;
                 if (Tab* t = cur()) {
@@ -2946,7 +2988,8 @@ public:
                 }
                 break;
             case WidgetKind::Radio: {
-                focus = n;
+                changeFocus(n);
+                set_user_validity(n, true);
                 uncheck_radio_group(n);
                 set_control_checked(n, true);
                 p->formGen++;
@@ -2957,7 +3000,7 @@ public:
                 break;
             }
             case WidgetKind::Select:
-                focus = n;
+                changeFocus(n);
                 popup = popup == wi ? -1 : wi;
                 popupScroll = std::max(0, selected_index(n) - 5);
                 break;
@@ -3324,6 +3367,21 @@ public:
         node = pc[k].node;
         off = std::min(pc[k].off + std::min(at, pc[k + 1].at) - pc[k].at, nodeLength(node));
         return true;
+    }
+    // The activation behaviour of a focused element from the keyboard (HTML 6.6.?: a synthetic click): a link follows
+    // its href on Enter, a button or a summary is pressed
+    void activateFocused(Tab& t, Node* n, bool enter) {
+        if (!t.page) return;
+        Page& p = *t.page;
+        bool link = (n->is("a") || n->is("area")) && n->attr("href");
+        if (link && !enter) return;
+        if (!fireEvent(t, n, "click", true, true) || t.page.get() != &p) return;
+        if (link) followHyperlink(t, n, true);
+        else if (n->is("button")) pressButton(p, n);
+        else if (Node* details = details_of_summary(n)) {
+            if (p.script) p.script->toggleDetails(details);
+        }
+        invalidate();
     }
     // Selecting with the mouse: a press puts a collapsed selection there (two presses select the word, three the
     // block), and moving with the button down extends it
@@ -4421,6 +4479,7 @@ public:
                 if (i >= 0 && i < (int)opts.size()) {
                     Node* chosen = w.node;
                     set_selected_index(chosen, i);
+                    set_user_validity(chosen, true);
                     fireEvent(*t, chosen, "input", true, false);
                     fireEvent(*t, chosen, "change", true, false);
                 }
@@ -4508,7 +4567,7 @@ public:
             activateWidget(wi, dx, dy);
             return;
         }
-        focus = nullptr;
+        if (!middle) changeFocus(focusTargetAt(nodeAt(p, dx, dy)));
         Node* a = linkAt(x, y);
         for (Node* e = nodeAt(p, dx, dy); e && !middle; e = e->parent) {
             if (e == a) break;  // a link inside a button is followed instead
@@ -4728,19 +4787,35 @@ public:
         caret += s.size();
     }
 
+    // Sequential focus navigation (HTML 6.6.3): the focusable elements with a tabindex of 1 or more in its order, then
+    // those with 0 (or focusable by default) in tree order; -1 is left out
     void moveFocus(int dir) {
         Page* p = curPage();
-        if (!p || p->lo.widgets.empty()) return;
-        int n = (int)p->lo.widgets.size();
-        int i = widgetIndex(focus);
-        for (int step = 0; step < n; ++step) {
-            i = i < 0 ? (dir > 0 ? 0 : n - 1) : (i + dir + n) % n;
-            Node* c = p->lo.widgets[i].node;
-            if (!c->attr("disabled") && !p->lo.widgets[i].st->hidden) {
-                focusFromKey = true;
-                focusWidget(c, true);
-                break;
-            }
+        if (!p || !p->doc) return;
+        std::vector<std::pair<int, Node*>> order;
+        std::vector<Node*> st{p->doc->root.get()};
+        while (!st.empty()) {
+            Node* n = st.back();
+            st.pop_back();
+            for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
+            int ti = tab_index(n);
+            if (ti >= 0 && focusable(n) && n->hasBox) order.push_back({ti, n});
+        }
+        std::stable_sort(order.begin(), order.end(), [](auto& a, auto& b) { return (a.first == 0 ? INT_MAX : a.first) < (b.first == 0 ? INT_MAX : b.first); });
+        if (order.empty()) return;
+        int n = (int)order.size(), i = -1;
+        for (int k = 0; k < n; ++k)
+            if (order[k].second == focus) i = k;
+        i = i < 0 ? (dir > 0 ? 0 : n - 1) : (i + dir + n) % n;
+        focusFromKey = true;
+        Node* c = order[i].second;
+        if (widget_kind(c) != WidgetKind::None) focusWidget(c, true);
+        else changeFocus(c);
+        if (Tab* t = cur(); t && c->hasBox) {  // (kept on screen)
+            float viewH = contentRect().h();
+            if (c->by < t->scroll + 8) t->scroll = c->by - 40;
+            else if (c->by + c->bh > t->scroll + viewH - 8) t->scroll = c->by + c->bh - viewH + 40;
+            clampScroll(*t);
         }
         invalidate();
     }
@@ -4748,7 +4823,11 @@ public:
     void onFormChar(wchar_t ch) {
         Page* p = curPage();
         if (!p) return;
-        if (!focus) {  // the page's selection: Ctrl+A selects all of the body, Ctrl+C copies what is selected
+        if (focus && !focusText() && (ch == 13 || ch == L' ') && widgetIndex(focus) < 0) {  // Enter on a link, Enter or Space on a button
+            if (Tab* t = cur()) activateFocused(*t, focus, ch == 13);
+            return;
+        }
+        if (!focusText()) {  // the page's selection: Ctrl+A selects all of the body, Ctrl+C copies what is selected
             if (ch == 1 && p->doc && p->doc->body) {
                 select(*p, p->doc->body, 0, p->doc->body, (uint32_t)p->doc->body->kids.size());
                 if (Tab* t = cur()) selectionChanged(*t);
@@ -4795,7 +4874,7 @@ public:
                 else submitForm(focus, nullptr);
                 break;
             case 27:
-                focus = nullptr;
+                changeFocus(nullptr);
                 break;
             case 9: break;
             default:

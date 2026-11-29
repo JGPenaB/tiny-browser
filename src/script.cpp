@@ -956,6 +956,8 @@ struct ScriptHost::Impl {
     // novalidate or the submitter formnovalidate, its controls are validated, and then the submit event fires.
     // False when they are not all valid or a listener canceled it.
     bool submitSteps(Node* form, Node* submitter) {
+        form_user_validity(form);  // (a submission was tried: its controls show :user-valid or :user-invalid)
+        doc.restyleAll = true;
         if (sandbox & SB_Forms) {  // (step 4: before the submit event)
             const std::string* action = form->attr("action");
             std::string to = action ? resolve_url(doc.baseUrl, *action) : url;

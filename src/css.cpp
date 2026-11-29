@@ -1493,7 +1493,9 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 p.k = Pseudo::PopoverOpen;
             } else if (name == "open") {
                 p.k = Pseudo::Open;
-            } else if (in(name, {"visited", "autofill", "user-invalid", "user-valid", "picture-in-picture"})) {
+            } else if (name == "user-valid" || name == "user-invalid") {  // Selectors 4, 13.3.4
+                p.k = name == "user-valid" ? Pseudo::UserValid : Pseudo::UserInvalid;
+            } else if (in(name, {"visited", "autofill", "picture-in-picture"})) {
                 p.k = Pseudo::Never;  // states that never hold here (a link is never reported as visited: Selectors 4, 8.1)
             } else {
                 return false;  // vendor and unknown pseudo-classes make the selector invalid, and its whole rule (Selectors 4, 3.9)
@@ -2739,6 +2741,11 @@ bool match_compound(const Compound& c, const Node* e) {
                 if (invalid != (p.k == Pseudo::Invalid)) return false;
                 break;
             }
+            case Pseudo::UserValid:
+            case Pseudo::UserInvalid:  // a control as :valid or :invalid, once the user has interacted with it
+                if (!e->userValidity || !validation_candidate(e)) return false;
+                if ((control_validity(e) != 0) != (p.k == Pseudo::UserInvalid)) return false;
+                break;
             case Pseudo::InRange:
             case Pseudo::OutOfRange: {
                 if (!has_range_limits(e) || !validation_candidate(e)) return false;
@@ -4761,6 +4768,8 @@ uint8_t user_actions(const Selector& s) {
                 case Pseudo::FocusWithin:
                 case Pseudo::FocusVisible: r |= StyleEngine::UsesFocus; break;
                 case Pseudo::Checked:
+                case Pseudo::UserValid:
+                case Pseudo::UserInvalid:
                 case Pseudo::PlaceholderShown: r |= StyleEngine::UsesFormState; break;
                 case Pseudo::Target: r |= StyleEngine::UsesTarget; break;
                 default: break;

@@ -1,0 +1,59 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Focus test</title>
+<style>
+body{font:14px sans-serif;margin:0}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#i1{position:absolute;left:20px;top:20px;width:150px;height:24px}
+#i1:user-invalid{outline:3px solid red}
+#results{position:absolute;left:20px;top:80px}
+</style></head>
+<body>
+<input id="i1" required pattern="x+">
+<input id="i2" style="position:absolute;left:220px;top:20px">
+<div id="plain">plain</div><div id="tabbable" tabindex="-1">tabindex -1</div><a id="link" href="#nowhere">link</a>
+<div id="results"></div>
+<script>
+// HTML 6.6: what can have the focus, the events when it moves (blur, focusout, focus, focusin), activeElement,
+// and change and :user-invalid once the user has left a text control they changed. With the runner's input:
+// a click into the first field, typing, a click on nothing (see docs/TESTING.md)
+var pass = 0, fail = 0, log = [];
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function $(id) { return document.getElementById(id); }
+['focus', 'blur', 'focusin', 'focusout', 'change'].forEach(function (type) {
+  document.addEventListener(type, function (e) { log.push(type + ' ' + e.target.id); }, true);
+});
+t('focus() and the events', function () { $('i1').focus(); $('i2').focus(); return log.join(); },
+  'focus i1,focusin i1,blur i1,focusout i1,focus i2,focusin i2');
+t('activeElement and :focus', function () { return [document.activeElement.id, $('i2').matches(':focus'), $('i1').matches(':focus')].join(); }, 'i2,true,false');
+t('an element that cannot have the focus keeps it where it is; tabindex -1 and links can have it', function () {
+  $('plain').focus();
+  var a = document.activeElement.id;
+  $('tabbable').focus();
+  var b = document.activeElement.id;
+  $('link').focus();
+  return [a, b, document.activeElement.id].join();
+}, 'i2,tabbable,link');
+t('blur() gives it back to the body', function () { $('link').blur(); return document.activeElement === document.body; }, 'true');
+t('a change of the value by script is no user interaction', function () { $('i1').value = 'ab'; return [$('i1').matches(':invalid'), $('i1').matches(':user-invalid')].join(); }, 'true,false');
+$('i1').value = '';
+log = [];
+var done = false;
+$('i1').addEventListener('change', function () {
+  setTimeout(function () {
+    if (done) return;
+    done = true;
+    t('a click in a field, typing and a click elsewhere: focus, change, blur', function () { return log.join(); }, 'focus i1,focusin i1,change i1,blur i1,focusout i1');
+    t('and now it is :user-invalid', function () { return [$('i1').value, $('i1').matches(':user-invalid'), $('i1').matches(':user-valid')].join(); }, 'ab,true,false');
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  }, 0);
+});
+</script></body></html>

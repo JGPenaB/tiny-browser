@@ -21,6 +21,14 @@ Node* details_of_summary(const Node* n);
 // The form owner of a form-associated element (HTML 4.10.17.3): the form its form attribute names, else its nearest
 // form ancestor
 Node* form_owner(Node* n);
+// A form control's user validity (HTML 4.10.20.1), which :user-valid and :user-invalid look at; and every control
+// of a form at once (a submission it was tried for)
+void set_user_validity(Node* control, bool on);
+void form_user_validity(Node* form);
+// A focusable area (HTML 6.6.2): an element that can have the focus, by a click or a script, and its tabindex
+// (HTML 6.6.3): the value given, else 0 for one focusable by default; INT_MIN for one that is not focusable
+bool focusable(const Node* n);
+int tab_index(const Node* n);
 // A details element without the open attribute: only its summary is rendered (HTML 15.5.4)
 bool closed_details(const Node* n);
 
