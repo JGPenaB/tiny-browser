@@ -138,6 +138,23 @@ Node* details_of_summary(const Node* n) {
         if (k->type == Node::T::Element && k->ns == 0 && k->name == "summary") return k.get() == n ? p : nullptr;
     return nullptr;
 }
+Node* form_owner(Node* n) {
+    if (const std::string* id = n->attr("form"); id && !n->is("form")) {
+        Node* root = n;
+        while (root->parent) root = root->parent;
+        std::vector<Node*> st{root};
+        while (!st.empty()) {
+            Node* e = st.back();
+            st.pop_back();
+            if (e->type == Node::T::Element && e->id == *id) return e->is("form") ? e : nullptr;
+            for (auto it = e->kids.rbegin(); it != e->kids.rend(); ++it) st.push_back(it->get());
+        }
+        return nullptr;
+    }
+    for (Node* p = n->parent; p; p = p->parent)
+        if (p->is("form")) return p;
+    return nullptr;
+}
 bool closed_details(const Node* n) { return n->type == Node::T::Element && n->ns == 0 && n->name == "details" && !n->attr("open"); }
 
 // Ids, classes and child positions for every node under root, template contents and shadow trees included

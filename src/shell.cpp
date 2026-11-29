@@ -351,11 +351,7 @@ static std::string collapse(const std::string& s) {
     return out;
 }
 
-static Node* form_of(Node* n) {
-    for (Node* p = n; p; p = p->parent)
-        if (p->is("form")) return p;
-    return nullptr;
-}
+static Node* form_of(Node* n) { return n->is("form") ? n : form_owner(n); }
 
 // Depth-first, document-order traversal of the element subtree under `root` (excluding root).
 template <class F>
@@ -369,6 +365,15 @@ static void for_each_element(Node* root, F&& fn) {
         if (!fn(n)) return;
         for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
     }
+}
+
+// The elements whose form owner is `form` (HTML 4.10.17.3), in tree order: they may be outside it (the form attribute),
+// and a form nested by script owns its own
+template <class F>
+static void for_each_form_element(Node* form, F&& fn) {
+    Node* root = form;
+    while (root->parent) root = root->parent;
+    for_each_element(root, [&](Node* e) { return form_owner(e) != form || fn(e); });
 }
 
 class App : public WidgetPainter {
@@ -994,6 +999,7 @@ public:
         }
         void setFormChecked(Node* n, bool on) override {
             if (Page* p = page()) {
+                if (on) app.uncheckRadioGroup(*p, n);
                 app.stateOf(*p, n).checked = on;
                 p->formGen++;
             }
@@ -2210,9 +2216,25 @@ public:
         fAnchor = fCaret;
     }
 
+    // Checking a radio button unchecks the others of its group (HTML 4.10.5.1.18): the radio buttons of the same tree,
+    // form owner and name
+    void uncheckRadioGroup(Page& p, Node* radio) {
+        const std::string* name = radio->attr("name");
+        if (!name || name->empty()) return;
+        Node* root = radio;
+        while (root->parent) root = root->parent;
+        Node* form = form_owner(radio);
+        for_each_element(root, [&](Node* e) {
+            if (e != radio && e->is("input") && e->attr("type") && lower(*e->attr("type")) == "radio" && e->attr("name") &&
+                *e->attr("name") == *name && form_owner(e) == form)
+                stateOf(p, e).checked = false;
+            return true;
+        });
+    }
+
     Node* defaultSubmit(Node* form) {
         Node* found = nullptr;
-        for_each_element(form, [&](Node* e) {
+        for_each_form_element(form, [&](Node* e) {
             if (e->attr("disabled")) return true;
             std::string type = e->attr("type") ? lower(*e->attr("type")) : "";
             if ((e->name == "input" && (type == "submit" || type == "image")) || (e->name == "button" && (type.empty() || type == "submit"))) {
@@ -2243,7 +2265,7 @@ public:
             if (!body.empty()) body += '&';
             body += form_encode(name) + "=" + form_encode(value);
         };
-        for_each_element(form, [&](Node* e) {
+        for_each_form_element(form, [&](Node* e) {
             if (e->attr("disabled")) return true;
             const std::string* name = e->attr("name");
             bool named = name && !name->empty();
@@ -2397,7 +2419,7 @@ public:
         if (type == "submit" || type == "image") submitForm(n, n);
         else if (type == "reset") {
             if (Node* form = form_of(n))
-                for_each_element(form, [&](Node* e) {
+                for_each_form_element(form, [&](Node* e) {
                     p.fs.erase(e);
                     return true;
                 });
@@ -2432,13 +2454,7 @@ public:
                 break;
             case WidgetKind::Radio: {
                 focus = n;
-                Node* form = form_of(n);
-                const std::string* name = n->attr("name");
-                if (name)
-                    for (auto& o : p->lo.widgets)
-                        if (o.node != n && widget_kind(o.node) == WidgetKind::Radio && form_of(o.node) == form && o.node->attr("name") &&
-                            *o.node->attr("name") == *name)
-                            stateOf(*p, o.node).checked = false;
+                uncheckRadioGroup(*p, n);
                 stateOf(*p, n).checked = true;
                 p->formGen++;
                 if (Tab* t = cur()) {

@@ -85,7 +85,11 @@ function invokeListeners(target, e, phase) {
 function reportException(err) { if (typeof G.reportError === 'function') G.reportError(err); else console.error(err); }
 // Nodes and the window inherit EventTarget's operations (DOM 2.7) like every other target, but the engine keeps
 // their listeners, since it fires their events: the operations hand those targets over to it.
-var windowProto = Object.create(EventTarget.prototype);
+// Window.prototype, above the window's named properties (WindowProperties, HTML 7.2.2.3), above EventTarget.prototype
+var windowNamesObject = G.__windowNames;
+delete G.__windowNames;
+Object.setPrototypeOf(windowNamesObject, EventTarget.prototype);
+var windowProto = Object.create(windowNamesObject);
 Object.setPrototypeOf(G, windowProto);
 Object.setPrototypeOf(Node.prototype, EventTarget.prototype);
 Object.setPrototypeOf(Node, EventTarget);
@@ -1143,7 +1147,6 @@ document.addEventListener('DOMContentLoaded', function () {
 )JS"
 R"JS(
 var F = HTMLFormElement.prototype;
-prop(HTMLFormElement, 'elements', function () { return this.querySelectorAll('input, select, textarea, button'); });
 prop(HTMLFormElement, 'length', function () { return this.elements.length; });
 
 
@@ -1159,7 +1162,6 @@ F.reset = function () {};
   prop(c, 'selectionStart', function () { return this.value.length; }, function () {});
   prop(c, 'selectionEnd', function () { return this.value.length; }, function () {});
 });
-prop(HTMLSelectElement, 'options', function () { return this.querySelectorAll('option'); });
 prop(HTMLSelectElement, 'length', function () { return this.options.length; });
 prop(HTMLSelectElement, 'selectedIndex', function () { var v = this.value, o = this.options; for (var i = 0; i < o.length; i++) if (o[i].value === v) return i; return o.length ? 0 : -1; }, function (i) { var o = this.options[i]; if (o) this.value = o.value; });
 prop(HTMLSelectElement, 'selectedOptions', function () { var i = this.selectedIndex; return i < 0 ? [] : [this.options[i]]; });

@@ -27,7 +27,7 @@ namespace tb {
 using namespace js;
 
 namespace {
-enum : uint8_t { HK_Node = 1, HK_ClassList, HK_Style, HK_Dataset, HK_Event, HK_Storage, HK_Computed, HK_Observer };
+enum : uint8_t { HK_Node = 1, HK_ClassList, HK_Style, HK_Dataset, HK_Event, HK_Storage, HK_Computed, HK_Observer, HK_Collection, HK_WindowNames };
 
 struct Listener {
     std::string type;
@@ -157,6 +157,13 @@ void removeAttr(Node* n, const std::string& name);
 
 namespace {
 struct WorkerEnv;  // (below: a dedicated worker the page made)
+// The live collections (below): what each kind holds
+enum CollKind : int32_t {
+    CK_ChildNodes, CK_Children, CK_Tag, CK_TagNS, CK_Class, CK_Name, CK_Forms, CK_Images, CK_Links, CK_Scripts, CK_Embeds,
+    CK_Anchors, CK_FormControls, CK_Options, CK_Rows, CK_TBodies, CK_Cells, CK_Areas, CK_FieldsetControls, CK_DatalistOptions,
+    CK_SelectedOptions, CK_Labels, CK_WindowNamed, CK_DocumentNamed
+};
+const HostHooks* nodeHooks(const Node* n);  // the named access of documents and forms (below)
 }
 struct ScriptHost::Impl {
     Document& doc;
@@ -179,7 +186,8 @@ struct ScriptHost::Impl {
     Store localStore, sessionStore;
     JSObject *nodeProto = nullptr, *elementProto = nullptr, *htmlProto = nullptr, *documentProto = nullptr, *charDataProto = nullptr,
              *textProto = nullptr, *commentProto = nullptr, *eventProto = nullptr, *classListProto = nullptr, *styleProto = nullptr,
-             *computedProto = nullptr, *nodeListProto = nullptr, *storageProto = nullptr;
+             *computedProto = nullptr, *nodeListProto = nullptr, *storageProto = nullptr, *collectionProto = nullptr,
+             *radioListProto = nullptr, *formControlsProto = nullptr;
     Value currentScript = Value::null();
     uint64_t taskStart = 0;  // when the outermost Entry began
     // The session history entries that belong to this document (HTML 7.4.1), each with its URL and its classic
@@ -306,6 +314,7 @@ struct ScriptHost::Impl {
         JSHost* h = vm.alloc<JSHost>();
         h->hostKind = HK_Node;
         h->ptr = n;
+        h->hooks = nodeHooks(n);
         if (n->type == Node::T::Element) {
             auto tp = tagProtos.find(n->ns == 1 ? std::string("svg") : n->name);  // SVG elements are SVGElements, MathML ones Elements
             h->proto = n->ns == 2 ? elementProto : tp != tagProtos.end() ? tp->second : n->isShadowRoot() ? shadowProto : isFragment(n) ? fragmentProto : htmlProto;
@@ -314,6 +323,10 @@ struct ScriptHost::Impl {
         wrappers[n] = h;
         return V(h);
     }
+    // The elements that names stand for on the window and on the document (HTML 7.2.2.3, 3.1.6), found again when
+    // the document has changed since (freshNames)
+    std::unordered_map<std::string, std::vector<Node*>> windowNames, documentNames;
+    uint64_t namesVersion = 0;
     Value list(const std::vector<Node*>& nodes) {
         JSArray* a = vm.newArray();
         a->proto = nodeListProto;
@@ -321,8 +334,6 @@ struct ScriptHost::Impl {
         return V(a);
     }
     Node* docNode() { return doc.root.get(); }
-    // A change to the document: `where` is the node it is about (attributes, children or text changed), so that only
-    // the subtree round it is styled again; null for a change no node stands for
     // Whether a subtree holds a <style> or <link> element: one coming or going changes the rules, and with them
     // possibly everything
     static bool holdsSheet(const Node* n) {
@@ -331,7 +342,11 @@ struct ScriptHost::Impl {
             if (holdsSheet(k.get())) return true;
         return false;
     }
+    // A change to the document: `where` is the node it is about (attributes, children or text changed), so that only
+    // the subtree round it is styled again; null for a change no node stands for. Live collections look again.
+    uint64_t domVersion = 1;
     void changed(Node* where = nullptr) {
+        ++domVersion;
         if (where) {
             where->styleDirty = true;
             doc.restyleSome = true;
@@ -1193,6 +1208,7 @@ struct Entry {
 
 Impl& I(Vm& vm) { return *(Impl*)vm.hostData; }
 
+
 // Brings styles and boxes up to date for a script that reads them, with the sheets it changed
 void layoutForScript(Impl& im) {
     if (im.sheetsDirty && im.vm.isCallable(im.sheetHook)) {
@@ -1483,19 +1499,9 @@ JSFN(parentElement) {
     Node* p = n->parent;
     return I(ci.vm).wrap(p && p->type == Node::T::Element && !n->isShadowRoot() && !p->isShadowRoot() && !Impl::isFragment(p) ? p : nullptr);
 }
-JSFN(childNodes) {
-    Node* n = thisNode(ci);
-    std::vector<Node*> out;
-    for (auto& k : n->kids) out.push_back(k.get());
-    return I(ci.vm).list(out);
-}
-JSFN(children) {
-    Node* n = thisNode(ci);
-    std::vector<Node*> out;
-    for (auto& k : n->kids)
-        if (k->type == Node::T::Element) out.push_back(k.get());
-    return I(ci.vm).list(out);
-}
+Value Impl_sameCollection(Vm& vm, Node* n, int kind, bool html);
+JSFN(childNodes) { return Impl_sameCollection(ci.vm, thisNode(ci), 0, false); }  // CK_ChildNodes, a live NodeList
+JSFN(children) { return Impl_sameCollection(ci.vm, thisNode(ci), 1, true); }      // CK_Children, an HTMLCollection
 JSFN(childElementCount) {
     int c = 0;
     for (auto& k : thisNode(ci)->kids)
@@ -1740,19 +1746,10 @@ JSFN(getElementById) {
     });
     return im.wrap(found);
 }
-JSFN(getElementsByTagName) {
-    std::string tag = lower(str8(ci.vm, ci.arg(0)));
-    std::vector<Node*> out;
-    eachElement(thisNode(ci), [&](Node* e) {
-        if (tag == "*" || e->name == tag) out.push_back(e);
-        return true;
-    });
-    return I(ci.vm).list(out);
+Value makeCollection(Impl& im, Node* root, int kind, const std::string& arg, bool html);  // (below)
+JSFN(getElementsByTagName) {  // a live HTMLCollection (DOM 4.2.6, HTML 3.1.5)
+    return makeCollection(I(ci.vm), thisNode(ci), CK_Tag, str8(ci.vm, ci.arg(0)), true);
 }
-// ---- document.all (HTML 2.6.3.1, HTMLAllCollection). It has [[IsHTMLDDA]]: typeof says "undefined" and it counts
-// as false, yet it is an object, and pages tell it from undefined with ===. It can be called like its item().
-// Not done: reading it by index or name as a property (all[0], all.name), and a collection for a name that
-// several elements share: the first of them is returned.
 JSFN(allItem) {  // data: 0 for all(x) and item(x), which also take an index; 1 for namedItem(x)
     Vm& vm = ci.vm;
     Impl& im = I(vm);
@@ -1785,51 +1782,11 @@ JSFN(allLength) {
     return Value::i32(count);
 }
 JSFN(documentAll) { return V(I(ci.vm).allCollection); }
-JSFN(getElementsByClassName) {
-    std::string names = str8(ci.vm, ci.arg(0));
-    std::vector<std::string> want;
-    size_t i = 0;
-    while (i < names.size()) {
-        while (i < names.size() && isws(names[i])) ++i;
-        size_t st = i;
-        while (i < names.size() && !isws(names[i])) ++i;
-        if (i > st) want.push_back(names.substr(st, i - st));
-    }
-    std::vector<Node*> out;
-    eachElement(thisNode(ci), [&](Node* e) {
-        for (auto& w : want)
-            if (std::find(e->classes.begin(), e->classes.end(), w) == e->classes.end()) return true;
-        if (!want.empty()) out.push_back(e);
-        return true;
-    });
-    return I(ci.vm).list(out);
+JSFN(getElementsByClassName) {  // a live HTMLCollection (DOM 4.2.6, HTML 3.1.5)
+    return makeCollection(I(ci.vm), thisNode(ci), CK_Class, str8(ci.vm, ci.arg(0)), true);
 }
-JSFN(getElementsByName) {
-    std::string name = str8(ci.vm, ci.arg(0));
-    std::vector<Node*> out;
-    eachElement(thisNode(ci), [&](Node* e) {
-        const std::string* a = e->attr("name");
-        if (a && *a == name) out.push_back(e);
-        return true;
-    });
-    return I(ci.vm).list(out);
-}
-JSFN(nodeListNamedItem) {
-    if (!ci.thisv.isObject() || ci.thisv.asObject()->cls != Cls::Array) return Value::null();
-    std::string name = str8(ci.vm, ci.arg(0));
-    for (Value v : ((JSArray*)ci.thisv.asObject())->elems) {
-        Node* n = toNode(v);
-        if (!n || n->type != Node::T::Element) continue;
-        const std::string* a = n->attr("name");
-        if (n->id == name || (a && *a == name)) return v;
-    }
-    return Value::null();
-}
-JSFN(nodeListItem) {
-    if (!ci.thisv.isObject() || ci.thisv.asObject()->cls != Cls::Array) return Value::null();
-    JSArray* a = (JSArray*)ci.thisv.asObject();
-    double i = ci.vm.toInteger(ci.arg(0));
-    return i >= 0 && i < (double)a->elems.size() ? a->elems[(size_t)i] : Value::null();
+JSFN(getElementsByName) {  // a live NodeList (DOM 4.2.6, HTML 3.1.5)
+    return makeCollection(I(ci.vm), thisNode(ci), CK_Name, str8(ci.vm, ci.arg(0)), false);
 }
 
 // ---------------------------------------------------------------------------- Element
@@ -2073,11 +2030,7 @@ JSFN(elementBlur) {
     if (im.client.focusedNode() == thisElem(ci)) im.client.focusNode(nullptr);
     return Value::undef();
 }
-Node* formOf(Node* n) {
-    for (Node* p = n; p; p = p->parent)
-        if (p->is("form")) return p;
-    return nullptr;
-}
+Node* formOf(Node* n) { return form_owner(n); }
 bool isSubmitButton(const Node* n) {
     std::string type = n->attr("type") ? lower(*n->attr("type")) : "";
     return (n->name == "button" && (type.empty() || type == "submit")) || (n->name == "input" && (type == "submit" || type == "image"));
@@ -3283,15 +3236,393 @@ JSFN(nodeCtor) {  // data: 0 Text, 1 Comment, 2 DocumentFragment
     if (kind == 2) return im.wrap(im.newElement("#document-fragment"));
     return im.wrap(im.newText(ci.argc > 0 && !ci.arg(0).isUndef() ? str8(ci.vm, ci.arg(0)) : std::string(), kind == 1 ? Node::T::Comment : Node::T::Text));
 }
-JSFN(docCollection) {  // data: 0 forms, 1 images, 2 links, 3 scripts
-    static const char* tags[] = {"form", "img", "a", "script"};
-    const char* tag = tags[ci.callee->data.asInt()];
+// ---------------------------------------------------------------------------- live collections
+// HTMLCollection and NodeList objects that show the tree as it is when they are read (DOM 4.2.10, HTML 2.6.2): each
+// keeps what it found with the document's version then, and looks again once the tree has changed. slotA holds
+// [root, kind, argument, version], slotB the nodes found, as wrappers.
+
+std::vector<Node*> windowNamed(Impl& im, const std::string& name);
+std::vector<Node*> documentNamed(Impl& im, const std::string& name);
+bool isListedControl(const Node* e) {  // HTML 4.10.2: the listed elements, which a form's elements collection holds
+    if (e->ns != 0) return false;
+    if (e->name == "input") return !(e->attr("type") && lower(*e->attr("type")) == "image");
+    return e->name == "button" || e->name == "fieldset" || e->name == "object" || e->name == "output" || e->name == "select" ||
+           e->name == "textarea";
+}
+std::vector<Node*> collect(Impl& im, Node* root, int kind, const std::string& arg) {
     std::vector<Node*> out;
-    eachElement(thisNode(ci), [&](Node* e) {
-        if (e->name == tag && (e->name != "a" || e->attr("href"))) out.push_back(e);
+    auto kids = [&](auto&& keep) {
+        for (auto& k : root->kids)
+            if (keep(k.get())) out.push_back(k.get());
+    };
+    auto tree = [&](Node* from, auto&& keep) {
+        eachElement(from, [&](Node* e) {
+            if (keep(e)) out.push_back(e);
+            return true;
+        });
+    };
+    Node* docRoot = root;
+    while (docRoot->parent) docRoot = docRoot->parent;
+    switch (kind) {
+        case CK_ChildNodes: kids([](Node*) { return true; }); break;
+        case CK_Children: kids([](Node* k) { return k->type == Node::T::Element; }); break;
+        case CK_Tag: {  // qualified names: HTML elements in lower case, others as the DOM spells them (DOM 4.4)
+            std::string low = lower(arg);
+            tree(root, [&](Node* e) {
+                if (arg == "*") return true;
+                return e->ns == 0 ? e->name == low : std::string(foreign_element_name(e->ns, e->name)) == arg;
+            });
+            break;
+        }
+        case CK_TagNS: tree(root, [&](Node* e) { return arg == "*" || e->name == lower(arg); }); break;
+        case CK_Class: {
+            std::vector<std::string> want;
+            for (size_t i = 0; i < arg.size();) {
+                while (i < arg.size() && isws(arg[i])) ++i;
+                size_t st = i;
+                while (i < arg.size() && !isws(arg[i])) ++i;
+                if (i > st) want.push_back(arg.substr(st, i - st));
+            }
+            if (want.empty()) break;
+            bool quirks = im.doc.quirks;
+            tree(root, [&](Node* e) {
+                for (auto& w : want) {
+                    bool has = false;
+                    for (auto& c : e->classes) has = has || (quirks ? lower(c) == lower(w) : c == w);
+                    if (!has) return false;
+                }
+                return true;
+            });
+            break;
+        }
+        case CK_Name: tree(root, [&](Node* e) { return e->ns == 0 && e->attr("name") && *e->attr("name") == arg; }); break;
+        case CK_Forms: tree(root, [](Node* e) { return e->is("form"); }); break;
+        case CK_Images: tree(root, [](Node* e) { return e->is("img"); }); break;
+        case CK_Links: tree(root, [](Node* e) { return (e->is("a") || e->is("area")) && e->attr("href"); }); break;
+        case CK_Scripts: tree(root, [](Node* e) { return e->is("script"); }); break;
+        case CK_Embeds: tree(root, [](Node* e) { return e->is("embed"); }); break;
+        case CK_Anchors: tree(root, [](Node* e) { return e->is("a") && e->attr("name"); }); break;
+        case CK_FormControls: tree(docRoot, [&](Node* e) { return isListedControl(e) && formOf(e) == root; }); break;
+        case CK_FieldsetControls: tree(root, [](Node* e) { return isListedControl(e); }); break;
+        case CK_Options:  // a select's options (HTML 4.10.7): its option children, and those of its optgroup children
+            for (auto& k : root->kids) {
+                if (k->is("option")) out.push_back(k.get());
+                else if (k->is("optgroup"))
+                    for (auto& o : k->kids)
+                        if (o->is("option")) out.push_back(o.get());
+            }
+            break;
+        case CK_SelectedOptions: {
+            std::vector<Node*> all = collect(im, root, CK_Options, arg);
+            for (Node* o : all)
+                if (im.client.formChecked(o)) out.push_back(o);
+            break;
+        }
+        case CK_DatalistOptions: tree(root, [](Node* e) { return e->is("option"); }); break;
+        case CK_Areas: tree(root, [](Node* e) { return e->is("area"); }); break;
+        case CK_TBodies: kids([](Node* k) { return k->is("tbody"); }); break;
+        case CK_Cells: kids([](Node* k) { return k->is("td") || k->is("th"); }); break;
+        case CK_Rows: {  // a table's rows (HTML 4.9.1): its thead's, then its own and its tbodies', then its tfoot's
+            auto rowsOf = [&](Node* section) {
+                for (auto& r : section->kids)
+                    if (r->is("tr")) out.push_back(r.get());
+            };
+            for (auto& k : root->kids)
+                if (k->is("thead")) rowsOf(k.get());
+            for (auto& k : root->kids) {
+                if (k->is("tr")) out.push_back(k.get());
+                else if (k->is("tbody")) rowsOf(k.get());
+            }
+            for (auto& k : root->kids)
+                if (k->is("tfoot")) rowsOf(k.get());
+            break;
+        }
+        case CK_WindowNamed: out = windowNamed(im, arg); break;
+        case CK_DocumentNamed: out = documentNamed(im, arg); break;
+        case CK_Labels:  // a labelable element's labels (HTML 4.10.4): those whose control it is
+            tree(docRoot, [&](Node* e) {
+                if (!e->is("label")) return false;
+                if (const std::string* f = e->attr("for")) return !f->empty() && *f == root->id;
+                Node* inner = nullptr;
+                eachElement(e, [&](Node* d) {
+                    if (d->is("input") || d->is("select") || d->is("textarea") || d->is("button") || d->is("meter") ||
+                        d->is("output") || d->is("progress"))
+                        inner = d;
+                    return !inner;
+                });
+                return inner == root;
+            });
+            break;
+    }
+    return out;
+}
+JSArray* collState(Value v) { return (JSArray*)((JSHost*)v.asObject())->slotA.asObject(); }
+// The nodes a live collection shows now, as wrappers
+JSArray* collFresh(Vm& vm, JSHost* h) {
+    Impl& im = I(vm);
+    JSArray* st = (JSArray*)h->slotA.asObject();
+    if (st->elems[3].isNumber() && st->elems[3].number() == (double)im.domVersion) return (JSArray*)h->slotB.asObject();
+    Node* root = toNode(st->elems[0]);
+    JSArray* list = (JSArray*)h->slotB.asObject();
+    list->elems.clear();
+    if (root)
+        for (Node* n : collect(im, root, st->elems[1].asInt(), str8(vm, st->elems[2]))) list->elems.push_back(im.wrap(n));
+    st->elems[3] = Value::dbl((double)im.domVersion);
+    return list;
+}
+bool collIndex(PropKey k, size_t& i) {
+    if (!k.isIndex()) return false;
+    i = k.asIndex();
+    return true;
+}
+// The element a name stands for in a collection (DOM 4.2.10.2): the first with that id, or an HTML element with
+// that name attribute
+Value collNamed(Vm& vm, JSArray* list, const std::string& name) {
+    if (name.empty()) return Value::undef();
+    for (Value v : list->elems) {
+        Node* n = toNode(v);
+        if (!n || n->type != Node::T::Element) continue;
+        const std::string* a = n->ns == 0 ? n->attr("name") : nullptr;
+        if (n->id == name || (a && *a == name)) return v;
+    }
+    return Value::undef();
+}
+bool onProtoChain(Vm& vm, JSObject* o, PropKey k) {  // the named properties of a collection give way to its members
+    for (JSObject* p = o->proto; p; p = p->proto)
+        if (vm.hasOwn(p, k)) return true;
+    return false;
+}
+Value formControlNamed(Vm& vm, JSArray* list, const std::string& name);  // (below)
+bool collGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
+    JSHost* h = (JSHost*)o;
+    JSArray* list = collFresh(vm, h);
+    size_t i;
+    if (collIndex(k, i)) {
+        if (i >= list->elems.size()) return false;
+        out = list->elems[i];
+        return true;
+    }
+    if (!h->flagA || !k.isString() || onProtoChain(vm, o, k)) return false;  // HTMLCollections have named properties
+    std::string name = utf16to8(k.str()->s);
+    Value v = h->proto == I(vm).formControlsProto ? formControlNamed(vm, list, name) : collNamed(vm, list, name);
+    if (v.isUndef()) return false;
+    out = v;
+    return true;
+}
+bool collHas(Vm& vm, JSObject* o, PropKey k) {
+    Value v;
+    return collGet(vm, o, k, v);
+}
+bool collSet(Vm& vm, JSObject* o, PropKey k, Value) {  // indexed members cannot be set; anything else is an own property
+    size_t i;
+    return collIndex(k, i);
+}
+void collKeys(Vm& vm, JSObject* o, std::vector<PropKey>& out) {
+    JSArray* list = collFresh(vm, (JSHost*)o);
+    for (size_t i = 0; i < list->elems.size(); ++i) out.push_back(PropKey::index((uint32_t)i));
+}
+const HostHooks kCollHooks{collGet, collSet, nullptr, collKeys, PF_E, collHas};
+Value makeCollection(Impl& im, Node* root, int kind, const std::string& arg, bool html) {
+    Vm& vm = im.vm;
+    JSHost* h = vm.alloc<JSHost>();
+    h->hostKind = HK_Collection;
+    h->hooks = &kCollHooks;
+    h->flagA = html;
+    h->proto = kind == CK_FormControls ? im.formControlsProto : html ? im.collectionProto : im.nodeListProto;
+    JSArray* st = vm.newArray();
+    st->elems = {im.wrap(root), Value::i32(kind), val8(vm, arg), Value::dbl(-1)};
+    h->slotA = V(st);
+    h->slotB = V(vm.newArray());
+    return V(h);
+}
+// One collection per node and kind, the same object every time ([SameObject]), kept on the node's wrapper
+Value sameCollection(Impl& im, Node* n, int kind, bool html) {
+    JSHost* w = (JSHost*)im.wrap(n).asObject();
+    if (!w->slotA.isObject()) w->slotA = V(im.vm.newArray());
+    JSArray* kept = (JSArray*)w->slotA.asObject();
+    if (kept->elems.size() <= (size_t)kind) kept->elems.resize((size_t)kind + 1, Value::undef());
+    if (kept->elems[kind].isUndef()) kept->elems[kind] = makeCollection(im, n, kind, "", html);
+    return kept->elems[kind];
+}
+JSHost* thisCollection(CallInfo& ci) {
+    if (ci.thisv.isObject() && ci.thisv.asObject()->cls == Cls::Host && ((JSHost*)ci.thisv.asObject())->hostKind == HK_Collection)
+        return (JSHost*)ci.thisv.asObject();
+    return nullptr;
+}
+JSFN(collLength) {
+    JSHost* h = thisCollection(ci);
+    if (!h) illegal(ci, "a collection");
+    return Value::i32((int32_t)collFresh(ci.vm, h)->elems.size());
+}
+// RadioNodeList.value (HTML 2.6.2.3): the value of its checked radio button; setting it checks the one with that value
+JSFN(radioListValue) {
+    Vm& vm = ci.vm;
+    Impl& im = I(vm);
+    if (!ci.thisv.isObject() || ci.thisv.asObject()->cls != Cls::Array) return V(vm.a.empty);
+    bool set = ci.argc > 0;  // the setter
+    std::string want = set ? str8(vm, ci.arg(0)) : std::string();
+    for (Value v : ((JSArray*)ci.thisv.asObject())->elems) {
+        Node* n = toNode(v);
+        if (!n || !n->is("input") || !n->attr("type") || lower(*n->attr("type")) != "radio") continue;
+        const std::string* value = n->attr("value");
+        std::string mine = value ? *value : "on";
+        if (set) {
+            if (mine == want) {
+                im.client.setFormChecked(n, true);
+                im.changed(n);
+                break;
+            }
+        } else if (im.client.formChecked(n))
+            return val8(vm, mine);
+    }
+    return set ? Value::undef() : V(vm.a.empty);
+}
+// HTMLFormControlsCollection.namedItem (HTML 2.6.2.2): one element, or a RadioNodeList of all that have the name
+Value formControlNamed(Vm& vm, JSArray* list, const std::string& name) {
+    Impl& im = I(vm);
+    if (name.empty()) return Value::null();
+    JSArray* found = vm.newArray();
+    for (Value v : list->elems) {
+        Node* n = toNode(v);
+        const std::string* a = n ? n->attr("name") : nullptr;
+        if (n && (n->id == name || (a && *a == name))) found->elems.push_back(v);
+    }
+    if (found->elems.empty()) return Value::null();
+    if (found->elems.size() == 1) return found->elems[0];
+    found->proto = im.radioListProto;
+    return V(found);
+}
+JSFN(collItem) {  // item(index) and namedItem(name); data 1: namedItem
+    Vm& vm = ci.vm;
+    JSHost* h = thisCollection(ci);
+    if (!h) {  // a static NodeList: an array
+        if (!ci.thisv.isObject() || ci.thisv.asObject()->cls != Cls::Array) illegal(ci, "a collection");
+        JSArray* a = (JSArray*)ci.thisv.asObject();
+        double i = vm.toInteger(ci.arg(0));
+        return i >= 0 && i < (double)a->elems.size() ? a->elems[(size_t)i] : Value::null();
+    }
+    JSArray* list = collFresh(vm, h);
+    if (ci.callee->data.asInt() == 1) {
+        std::string name = str8(vm, ci.arg(0));
+        if (h->proto == I(vm).formControlsProto) return formControlNamed(vm, list, name);
+        Value v = collNamed(vm, list, name);
+        return v.isUndef() ? Value::null() : v;
+    }
+    double at = vm.toInteger(ci.arg(0));
+    return at >= 0 && at < (double)list->elems.size() ? list->elems[(size_t)at] : Value::null();
+}
+Value Impl_sameCollection(Vm& vm, Node* n, int kind, bool html) { return sameCollection(I(vm), n, kind, html); }
+JSFN(sameCollectionFn) {  // data: a CollKind rooted at this node, the same object every time; data2 1 for an HTMLCollection
+    return sameCollection(I(ci.vm), thisNode(ci), ci.callee->data.asInt(), ci.callee->data2.asInt() == 1);
+}
+JSFN(docCollection) {  // data: a CollKind of the document's (forms, images, links, scripts, embeds, anchors)
+    return sameCollection(I(ci.vm), thisNode(ci), ci.callee->data.asInt(), true);
+}
+
+// ---- named access (HTML 7.2.2.3, 3.1.6): names of the window's and the document's
+// The elements a name stands for on the document (HTML 3.1.6): embed, form, iframe, img and object elements by name,
+// object elements and img elements that also have a name by id
+std::vector<Node*> documentNamed(Impl& im, const std::string& name) {
+    std::vector<Node*> out;
+    if (name.empty()) return out;
+    eachElement(im.doc.root.get(), [&](Node* e) {
+        if (e->ns != 0) return true;
+        const std::string* nm = e->attr("name");
+        bool byName = nm && *nm == name && (e->is("embed") || e->is("form") || e->is("iframe") || e->is("img") || e->is("object"));
+        bool byId = e->id == name && (e->is("object") || (e->is("img") && nm && !nm->empty()));
+        if (byName || byId) out.push_back(e);
         return true;
     });
-    return I(ci.vm).list(out);
+    return out;
+}
+// The elements a name stands for on the window (HTML 7.2.2.3): embed, form, img and object elements by name, and any
+// element by id
+std::vector<Node*> windowNamed(Impl& im, const std::string& name) {
+    std::vector<Node*> out;
+    if (name.empty()) return out;
+    eachElement(im.doc.root.get(), [&](Node* e) {
+        const std::string* nm = e->ns == 0 ? e->attr("name") : nullptr;
+        bool byName = nm && *nm == name && (e->is("embed") || e->is("form") || e->is("img") || e->is("object") || e->is("frameset"));
+        if (byName || e->id == name) out.push_back(e);
+        return true;
+    });
+    return out;
+}
+void freshNames(Impl& im) {
+    if (im.namesVersion == im.domVersion) return;
+    im.namesVersion = im.domVersion;
+    auto& windowNames = im.windowNames;
+    auto& documentNames = im.documentNames;
+    windowNames.clear();
+    documentNames.clear();
+    eachElement(im.doc.root.get(), [&](Node* e) {
+        const std::string* nm = e->ns == 0 ? e->attr("name") : nullptr;
+        bool named = nm && !nm->empty();
+        if (!e->id.empty()) windowNames[e->id].push_back(e);
+        if (named && (e->is("embed") || e->is("form") || e->is("img") || e->is("object") || e->is("frameset")) && *nm != e->id)
+            windowNames[*nm].push_back(e);
+        if (named && (e->is("embed") || e->is("form") || e->is("iframe") || e->is("img") || e->is("object"))) documentNames[*nm].push_back(e);
+        if (!e->id.empty() && (e->is("object") || (e->is("img") && named)) && !(named && *nm == e->id)) documentNames[e->id].push_back(e);
+        return true;
+    });
+}
+// What a name stands for in an index: nothing, the one element, or a collection of all of them
+bool namedFrom(Impl& im, std::unordered_map<std::string, std::vector<Node*>>& index, int kind, PropKey k, Value& out) {
+    if (!k.isString()) return false;
+    freshNames(im);
+    std::string name = utf16to8(k.str()->s);
+    auto it = index.find(name);
+    if (it == index.end() || it->second.empty()) return false;
+    out = it->second.size() == 1 ? im.wrap(it->second[0]) : makeCollection(im, im.doc.root.get(), kind, name, true);
+    return true;
+}
+bool windowNamesGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
+    if (!k.isString() || onProtoChain(vm, o, k)) return false;
+    return namedFrom(I(vm), I(vm).windowNames, CK_WindowNamed, k, out);
+}
+bool windowNamesHas(Vm& vm, JSObject* o, PropKey k) {
+    Value v;
+    return windowNamesGet(vm, o, k, v);
+}
+const HostHooks kWindowNamesHooks{windowNamesGet, nullptr, nullptr, nullptr, PF_C | PF_W, windowNamesHas};
+// The document's named properties ([LegacyOverrideBuiltIns], HTML 3.1.6). This engine lets the document's own
+// members win over them, so that a form named "cookie" leaves document.cookie as it is (no "DOM clobbering")
+bool documentGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
+    if (!k.isString() || onProtoChain(vm, o, k)) return false;
+    return namedFrom(I(vm), I(vm).documentNames, CK_DocumentNamed, k, out);
+}
+bool documentHas(Vm& vm, JSObject* o, PropKey k) {
+    Value v;
+    return documentGet(vm, o, k, v);
+}
+const HostHooks kDocumentHooks{documentGet, nullptr, nullptr, nullptr, PF_C | PF_W, documentHas};
+// A form's indexed and named properties (HTML 4.10.3): its controls, by position and by name or id; they come before
+// its other members ([LegacyOverrideBuiltIns])
+bool formGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
+    Impl& im = I(vm);
+    Node* form = (Node*)((JSHost*)o)->ptr;
+    if (k.isSymbol()) return false;
+    JSArray* list = collFresh(vm, (JSHost*)sameCollection(im, form, CK_FormControls, true).asObject());
+    if (k.isIndex()) {
+        if (k.asIndex() >= list->elems.size()) return false;
+        out = list->elems[k.asIndex()];
+        return true;
+    }
+    Value v = formControlNamed(vm, list, utf16to8(k.str()->s));
+    if (v.isNull()) return false;
+    out = v;
+    return true;
+}
+bool formHas(Vm& vm, JSObject* o, PropKey k) {
+    Value v;
+    return formGet(vm, o, k, v);
+}
+bool formSet(Vm&, JSObject*, PropKey k, Value) { return k.isIndex(); }  // its indexed controls cannot be set
+const HostHooks kFormHooks{formGet, formSet, nullptr, nullptr, PF_C | PF_W, formHas};
+const HostHooks* nodeHooks(const Node* n) {
+    if (n->type == Node::T::Document) return &kDocumentHooks;
+    if (n->type == Node::T::Element && n->ns == 0 && n->name == "form") return &kFormHooks;
+    return nullptr;
 }
 JSFN(docWrite) {  // late document.write: the text is parsed and appended to the body
     Impl& im = I(ci.vm);
@@ -3799,7 +4130,7 @@ void ScriptHost::Impl::setup() {
             for (Value v : ob->records) g.mark(v);
         }
         for (JSObject* p : {nodeProto, elementProto, htmlProto, documentProto, charDataProto, textProto, commentProto, eventProto, classListProto, styleProto,
-                            computedProto, nodeListProto, storageProto})
+                            computedProto, nodeListProto, storageProto, collectionProto, radioListProto, formControlsProto})
             g.mark(p);
     });
     JSObject* G = vm.global;
@@ -3869,9 +4200,23 @@ void ScriptHost::Impl::setup() {
                             "PROCESSING_INSTRUCTION_NODE", "COMMENT_NODE", "DOCUMENT_NODE", "DOCUMENT_TYPE_NODE", "DOCUMENT_FRAGMENT_NODE", "NOTATION_NODE"};
     for (int i = 0; i < 12; ++i) vm.def(nodeProto, consts[i], Value::i32(i + 1), PF_E);
 
-    nodeListProto = vm.newObject(vm.arrayProto);
-    method(nodeListProto, "item", nodeListItem, 1);
-    method(nodeListProto, "namedItem", nodeListNamedItem, 1);
+    // NodeList (DOM 4.2.10.1): item, length and the iteration of Array.prototype; querySelectorAll's are static
+    // (arrays), childNodes' are live. HTMLCollection (4.2.10.2): item, namedItem, length. HTMLFormControlsCollection
+    // and RadioNodeList (HTML 2.6.2).
+    nodeListProto = vm.newObject();
+    method(nodeListProto, "item", collItem, 1, 0);
+    getter(nodeListProto, "length", collLength);
+    for (const char* n : {"forEach", "keys", "values", "entries"}) vm.def(nodeListProto, n, vm.get(V(vm.arrayProto), n));
+    vm.defineOwn(nodeListProto, PropKey::of(vm.symIterator), vm.get(V(vm.arrayProto), "values"), PF_W | PF_C);
+    collectionProto = vm.newObject();
+    method(collectionProto, "item", collItem, 1, 0);
+    method(collectionProto, "namedItem", collItem, 1, 1);
+    getter(collectionProto, "length", collLength);
+    vm.defineOwn(collectionProto, PropKey::of(vm.symIterator), vm.get(V(vm.arrayProto), "values"), PF_W | PF_C);
+    formControlsProto = vm.newObject(collectionProto);
+    method(formControlsProto, "namedItem", collItem, 1, 1);
+    radioListProto = vm.newObject(nodeListProto);
+    getter(radioListProto, "value", radioListValue, radioListValue, 0, 0);
 
     // ---- Element
     elementProto = vm.newObject(nodeProto);
@@ -3984,8 +4329,12 @@ void ScriptHost::Impl::setup() {
     getter(documentProto, "domain", docDomain);
     getter(documentProto, "referrer", emptyStringFn);
     getter(documentProto, "cookie", docCookieGet, docCookieSet);
-    const char* colls[] = {"forms", "images", "links", "scripts"};
-    for (int i = 0; i < 4; ++i) getter(documentProto, colls[i], docCollection, nullptr, i);
+    struct {
+        const char* name;
+        int kind;
+    } colls[] = {{"forms", CK_Forms}, {"images", CK_Images}, {"links", CK_Links}, {"scripts", CK_Scripts}, {"embeds", CK_Embeds},
+                 {"plugins", CK_Embeds}, {"anchors", CK_Anchors}};
+    for (auto& c : colls) getter(documentProto, c.name, docCollection, nullptr, c.kind);
     method(documentProto, "createElement", createElement, 1, 0);
     method(documentProto, "createElementNS", createElement, 2, 1);
     method(documentProto, "createTextNode", createTextNode, 1, 0);
@@ -4057,12 +4406,19 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__sheetSource", sheetSourceFn, 1);
     vm.defFn(G, "__sheetsDirty", sheetsDirtyFn, 0);
     vm.defFn(G, "__sheetHook", sheetHookSet, 1);
+    {  // WindowProperties (HTML 7.2.2.3): the window's named properties; the prelude puts it below Window.prototype
+        JSHost* names = vm.alloc<JSHost>();
+        names->hostKind = HK_WindowNames;
+        names->hooks = &kWindowNamesHooks;
+        vm.def(G, "__windowNames", V(names), PF_ALL);
+    }
     struct {
         const char* name;
         JSObject* proto;
     } ctors[] = {{"Node", nodeProto}, {"Element", elementProto}, {"HTMLElement", htmlProto}, {"Document", documentProto},
                  {"HTMLDocument", documentProto}, {"CharacterData", charDataProto}, {"Text", textProto}, {"Comment", commentProto},
-                 {"DocumentFragment", fragmentProto}, {"NodeList", nodeListProto}, {"HTMLCollection", nodeListProto}};
+                 {"DocumentFragment", fragmentProto}, {"NodeList", nodeListProto}, {"HTMLCollection", collectionProto},
+                 {"HTMLFormControlsCollection", formControlsProto}, {"RadioNodeList", radioListProto}};
     for (auto& c : ctors) {
         std::string n = c.name;
         int nodeKind = n == "Text" ? 0 : n == "Comment" ? 1 : n == "DocumentFragment" ? 2 : -1;
@@ -4149,6 +4505,18 @@ void ScriptHost::Impl::setup() {
         {"HTMLOptGroupElement", {"optgroup"}}, {"HTMLMenuElement", {"menu"}}, {"HTMLUnknownElement", {}},
     };
     for (auto& pl : plain) iface(pl.name, htmlProto, pl.tags, {});
+    // the live collections of elements (HTML 4.9.1, 4.10): a form's controls, a select's options, a table's rows...
+    struct {
+        const char* tag;
+        const char* name;
+        int kind;
+    } owned[] = {{"form", "elements", CK_FormControls}, {"select", "options", CK_Options}, {"table", "rows", CK_Rows},
+                 {"table", "tBodies", CK_TBodies}, {"tr", "cells", CK_Cells}, {"map", "areas", CK_Areas},
+                 {"fieldset", "elements", CK_FieldsetControls}, {"datalist", "options", CK_DatalistOptions}};
+    for (auto& o : owned)
+        if (tagProtos.count(o.tag)) getter(tagProtos[o.tag], o.name, sameCollectionFn, nullptr, o.kind, 1);
+    for (const char* tag : {"input", "select", "textarea", "button", "meter", "output", "progress"})
+        if (tagProtos.count(tag)) getter(tagProtos[tag], "labels", sameCollectionFn, nullptr, CK_Labels, 0);
     getter(tagProtos["template"], "content", templateContent);
     getter(tagProtos["img"], "naturalWidth", imageInfo, nullptr, 0);
     getter(tagProtos["img"], "naturalHeight", imageInfo, nullptr, 1);

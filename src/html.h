@@ -18,6 +18,9 @@ void decode_entities(std::string_view s, std::string& out);
 void prepare_subtree(Node* root);
 // The details element whose summary n is (HTML 4.11.2: its parent's first summary child), or null
 Node* details_of_summary(const Node* n);
+// The form owner of a form-associated element (HTML 4.10.17.3): the form its form attribute names, else its nearest
+// form ancestor
+Node* form_owner(Node* n);
 // A details element without the open attribute: only its summary is rendered (HTML 15.5.4)
 bool closed_details(const Node* n);
 void finalize_document(Document& d);

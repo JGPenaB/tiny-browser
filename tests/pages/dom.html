@@ -26,6 +26,13 @@
   <form id="form" action="/nowhere"><input name="q" value="x"><button id="submit">Submit</button></form>
 </div>
 <div id="box" style="width: 120px; height: 40px; background: #dde6f7">box</div>
+<!-- DOM 4.2.10 and HTML 2.6.2: live collections; HTML 3.1.6, 4.10.3 and 7.2.2.3: named access -->
+<form name="named" id="namedForm"><input name="who" value="me"><input id="byId" value="x"><input type="radio" name="pick" value="a"><input type="radio" name="pick" value="b" checked>
+<input name="submit" value="shadows submit()"><fieldset id="fs"><select name="sel"><option>1</option><optgroup><option>2</option></optgroup></select></fieldset></form>
+<input id="outside" form="namedForm" name="far" value="far">
+<img name="namedPic" alt=""><div id="namedDiv"></div>
+<table id="rowsTable"><tfoot><tr><td>f</td></tr></tfoot><tbody><tr><td>b</td><th>h</th></tr></tbody><thead><tr><td>h</td></tr></thead></table>
+<label for="outside" id="farLabel">far</label>
 <div id="resolved" style="position: relative; z-index: 3; top: 5px; box-sizing: border-box; width: 100px; height: 30px; padding: 4px 6px; border: 2px solid red; margin: 1px 0 3px 7px; max-width: 300px; min-height: 12px; overflow: hidden; text-align: center; white-space: nowrap; line-height: 20px; opacity: 0.5; --tone: teal">resolved</div>
 <div id="padded" style="width: 80px; padding: 5px; border: 3px solid">padded <span id="inlineBox" style="width: 50px">inline</span></div>
 <div id="unboxed" class="hidden" style="width: 50px; margin-left: 10%">never shown</div>
@@ -266,6 +273,28 @@
     sib.appendChild(document.createTextNode('>'));
     eq('insertData, replaceData, deleteData, substringData, wholeText; an offset past the end is an IndexSizeError',
        [t.data, t.substringData(0, 5), t.wholeText, ctorError(function () { t.substringData(99, 1); })].join('|'), 'Jello,world|Jello|<Jello,world>|IndexSizeError');
+  })();
+  (function () {
+    var form = document.getElementById('namedForm');
+    var divs = document.getElementsByTagName('div'), kids = document.body.children, nodes = document.body.childNodes, before = divs.length;
+    var extra = document.createElement('div');
+    document.body.appendChild(extra);
+    var live = [divs.length - before, kids[kids.length - 1] === extra, nodes[nodes.length - 1] === extra, kids === document.body.children].join();
+    extra.remove();
+    live += '|' + (divs.length - before);
+    eq('collections are live, and see removals', live, '1,true,true,true|0');
+    eq('HTMLCollection and NodeList', [kids instanceof HTMLCollection, nodes instanceof NodeList, typeof kids.namedItem, typeof nodes.forEach, Array.isArray(kids), typeof kids.map].join(),
+       'true,true,function,function,false,undefined');
+    eq('named properties of a collection', [document.forms.named === form, document.forms.namedItem('namedForm') === form, kids.namedDiv && kids.namedDiv.id, kids.length !== undefined].join(), 'true,true,namedDiv,true');
+    eq('document named properties', [document.named === form, document.namedPic && document.namedPic.tagName].join(), 'true,IMG');
+    eq('window named properties', [window.namedDiv && window.namedDiv.id, typeof namedDiv, window.namedForm === form].join(), 'namedDiv,object,true');
+    eq('a form by index and by name, its own members included', [form[0].name, form.who.value, form.byId.id, form.far && form.far.value, form.submit.value, form.length].join(), 'who,me,byId,far,shadows submit(),8');
+    eq('a RadioNodeList', [form.pick instanceof RadioNodeList, form.pick.length, form.pick.value, form.elements.pick.value].join(), 'true,2,b,b');
+    form.pick.value = 'a';
+    eq('and setting its value checks a radio button', [form.pick[0].checked, form.pick[1].checked].join(), 'true,false');
+    var table = document.getElementById('rowsTable');
+    eq('table rows: thead, then tbody, then tfoot', [table.rows.length, Array.from(table.rows, function (r) { return r.cells[0].textContent; }).join(''), table.tBodies.length, table.rows[1].cells.length].join(), '3,hbf,1,2');
+    eq('select options, fieldset elements and labels', [form.sel.options.length, document.getElementById('fs').elements.length, document.getElementById('outside').labels[0].id].join(), '2,1,farLabel');
   })();
   // HTML 7.2.2: window and top are [LegacyUnforgeable], self is [Replaceable]
   (function () {
