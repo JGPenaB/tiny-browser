@@ -65,81 +65,6 @@ struct Observer {  // a MutationObserver
     std::vector<Value> records;
 };
 
-std::string headerValue(const std::string& raw, const char* lowerName) {
-    size_t i = 0;
-    while (i < raw.size()) {
-        size_t e = raw.find("\r\n", i);
-        if (e == std::string::npos) e = raw.size();
-        std::string_view line(raw.data() + i, e - i);
-        size_t c = line.find(':');
-        if (c != std::string_view::npos && lower(trim(line.substr(0, c))) == lowerName) return std::string(trim(line.substr(c + 1)));
-        i = e + 2;
-    }
-    return "";
-}
-// A request made by script: adds the cross-origin (CORS) checks on top of a plain fetch. Runs on a worker thread.
-FetchResult corsFetch(const std::string& url, FetchOpts o, bool crossOrigin, const std::string& origin, bool credentials) {
-    o.wantHeaders = true;
-    auto refuse = [&](const char* why) {
-        FetchResult bad;
-        bad.error = why;
-        bad.finalUrl = url;
-        return bad;
-    };
-    if (crossOrigin) {
-        o.sendOrigin = true;
-        bool simpleMethod = o.method == "GET" || o.method == "HEAD" || o.method == "POST";
-        std::string custom;
-        for (auto& h : o.headers) {
-            std::string n = lower(h.first);
-            if (n != "accept" && n != "accept-language" && n != "content-language") custom += (custom.empty() ? "" : ",") + n;
-        }
-        std::string ct = lower(o.contentType);
-        if (!(ct.empty() || istarts(ct, "text/plain") || istarts(ct, "application/x-www-form-urlencoded") || istarts(ct, "multipart/form-data")))
-            custom += (custom.empty() ? "" : ",") + std::string("content-type");
-        if (!simpleMethod || !custom.empty()) {  // ask the server first (preflight)
-            FetchOpts pf;
-            pf.purpose = FetchOpts::For::Other;
-            pf.method = "OPTIONS";
-            pf.referrer = o.referrer;
-            pf.firstPartySite = o.firstPartySite;
-            pf.wantHeaders = true;
-            pf.headers.push_back({"Access-Control-Request-Method", o.method});
-            if (!custom.empty()) pf.headers.push_back({"Access-Control-Request-Headers", custom});
-            FetchResult p = fetch(url, pf);
-            std::string allow = headerValue(p.rawHeaders, "access-control-allow-origin");
-            if (!p.error.empty() || p.status < 200 || p.status >= 300 || !(allow == "*" || allow == origin))
-                return refuse("the server did not allow this cross-origin request (CORS preflight)");
-            auto listed = [](const std::string& list, const std::string& item) {
-                size_t i = 0;
-                while (i <= list.size()) {
-                    size_t e = list.find(',', i);
-                    if (e == std::string::npos) e = list.size();
-                    std::string_view one = trim(std::string_view(list).substr(i, e - i));
-                    if (one == "*" || one == item) return true;
-                    i = e + 1;
-                }
-                return false;
-            };
-            std::string methods = lower(headerValue(p.rawHeaders, "access-control-allow-methods"));
-            std::string allowedHeaders = lower(headerValue(p.rawHeaders, "access-control-allow-headers"));
-            if (!simpleMethod && !listed(methods, lower(o.method))) return refuse("the server does not allow this method from other sites (CORS preflight)");
-            size_t at = 0;
-            while (at < custom.size()) {
-                size_t e = custom.find(',', at);
-                if (e == std::string::npos) e = custom.size();
-                if (!listed(allowedHeaders, custom.substr(at, e - at))) return refuse("the server does not allow this request header from other sites (CORS preflight)");
-                at = e + 1;
-            }
-        }
-    }
-    FetchResult r = fetch(url, o);
-    if (crossOrigin && r.error.empty()) {
-        std::string allow = headerValue(r.rawHeaders, "access-control-allow-origin");
-        if (!(allow == origin || (allow == "*" && !credentials))) return refuse("blocked by the same-origin policy: the response has no matching Access-Control-Allow-Origin header");
-    }
-    return r;
-}
 // What a <script> element holds, going by its type attribute; -1 for data blocks the browser does not run.
 int scriptKind(const Node* n) {
     const std::string* type = n->attr("type");
@@ -788,13 +713,13 @@ struct ScriptHost::Impl {
             reportError();
         }
     }
-    int startFetch(const std::string& u, const FetchOpts& opts, bool crossOrigin, const std::string& origin, bool credentials, std::function<void(FetchResult&)> cb) {
+    int startFetch(const std::string& u, const FetchOpts& opts, std::function<void(FetchResult&)> cb) {
         int id = nextNet++;
         netCallbacks[id] = std::move(cb);
         net->inflight++;
         std::shared_ptr<NetShared> sh = net;
-        std::thread([sh, id, u, opts, crossOrigin, origin, credentials] {
-            FetchResult r = corsFetch(u, opts, crossOrigin, origin, credentials);
+        std::thread([sh, id, u, opts] {
+            FetchResult r = fetch(u, opts);
             {
                 std::lock_guard<std::mutex> lk(sh->mu);
                 if (sh->alive) sh->done.push_back({id, std::move(r)});
@@ -850,7 +775,7 @@ struct ScriptHost::Impl {
             o.purpose = FetchOpts::For::Other;
             o.referrer = url;
             o.firstPartySite = firstParty();
-            startFetch(u, o, false, "", false, [this, sc, u](FetchResult& r) {
+            startFetch(u, o, [this, sc, u](FetchResult& r) {
                 if (!r.error.empty() || r.status >= 400) {
                     client.consoleMessage(2, L"Could not load script " + widen(u));
                     fireSimple(sc, "error");
@@ -5114,23 +5039,30 @@ JSFN(docCookieSet) {
 struct NetRequest {
     std::string url, origin, error;
     FetchOpts opts{.purpose = FetchOpts::For::Other};  // fetch() and XMLHttpRequest ask for anything unless the script says otherwise
-    bool crossOrigin = false, credentials = false, binary = false;
+    bool binary = false;
 };
-// arguments: method, url, [[name, value]...], body, flags (1 = send credentials, 2 = binary response)
+// arguments: method, url, [[name, value]...], body, flags (1 = include credentials, 2 = binary response, 4 = omit credentials)
 void buildRequest(CallInfo& ci, NetRequest& rq) {
     Vm& vm = ci.vm;
     Impl& im = I(vm);
     rq.opts.method = upper(str8(vm, ci.arg(0)));
+    auto token = [](const std::string& s) {
+        return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) {
+            return isalnum_(c) || std::string_view("!#$%&'*+-.^_`|~").find(c) != std::string_view::npos;
+        });
+    };
+    if (!token(rq.opts.method) || rq.opts.method == "CONNECT" || rq.opts.method == "TRACE" || rq.opts.method == "TRACK")
+        rq.error = "invalid or forbidden request method";
     rq.url = resolve_url(im.doc.baseUrl, str8(vm, ci.arg(1)));
     Url page = Url::parse(im.url), target = Url::parse(rq.url);
     rq.origin = page.valid && page.hierarchical && !(im.sandbox & SB_Origin) ? page.origin() : "null";
     int flags = vm.toInt32(ci.arg(4));
-    rq.credentials = (flags & 1) != 0;
+    rq.opts.credentials = flags & 4 ? FetchOpts::Credentials::Omit : flags & 1 ? FetchOpts::Credentials::Include : FetchOpts::Credentials::SameOrigin;
     rq.binary = (flags & 2) != 0;
     bool web = target.scheme == "http" || target.scheme == "https";
     if (!target.valid || !(web || target.scheme == "data" || (target.scheme == "file" && page.scheme == "file"))) rq.error = "this kind of address cannot be requested from a page";
     else if (page.scheme == "https" && target.scheme == "http") rq.error = "blocked: an insecure request from a secure page (mixed content)";
-    rq.crossOrigin = web && rq.origin != target.origin();
+    rq.opts.corsOrigin = rq.origin;
     rq.opts.referrer = im.url;
     rq.opts.firstPartySite = im.firstParty();
     Value hs = ci.arg(2);
@@ -5139,6 +5071,10 @@ void buildRequest(CallInfo& ci, NetRequest& rq) {
         for (uint32_t i = 0; i < n; ++i) {
             Value pair = vm.get(hs, PropKey::index(i));
             std::string name = str8(vm, vm.get(pair, PropKey::index(0))), value = str8(vm, vm.get(pair, PropKey::index(1)));
+            if (!token(name) || value.find_first_of("\r\n\0", 0, 3) != std::string::npos) {
+                rq.error = "invalid request header";
+                continue;
+            }
             std::string ln = lower(name);
             static const char* forbidden[] = {"cookie", "cookie2", "host", "origin", "referer", "user-agent", "content-length", "connection", "accept-encoding",
                                               "accept-charset", "date", "expect", "te", "trailer", "transfer-encoding", "upgrade", "via", "keep-alive", "dnt"};
@@ -5190,7 +5126,7 @@ JSFN(netStart) {
     }
     int id = im.nextNet;
     im.netJs[id] = ci.arg(5);
-    im.startFetch(rq.url, rq.opts, rq.crossOrigin, rq.origin, rq.credentials, [self, id, binary](FetchResult& r) { self->finishNet(id, binary, r); });
+    im.startFetch(rq.url, rq.opts, [self, id, binary](FetchResult& r) { self->finishNet(id, binary, r); });
     return Value::i32(id);
 }
 JSFN(netSyncFn) {
@@ -5199,7 +5135,7 @@ JSFN(netSyncFn) {
     buildRequest(ci, rq);
     FetchResult r;
     if (!rq.error.empty()) r.error = rq.error;
-    else r = corsFetch(rq.url, rq.opts, rq.crossOrigin, rq.origin, rq.credentials);
+    else r = fetch(rq.url, rq.opts);
     JSArray* out = vm.newArray(6);
     Value vals[6];
     I(vm).netResult(r, rq.binary, vals);

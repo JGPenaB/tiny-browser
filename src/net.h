@@ -29,6 +29,11 @@ struct FetchOpts {
     std::vector<std::pair<std::string, std::string>> headers;  // extra request headers (script requests)
     bool wantHeaders = false;                                  // fill FetchResult::rawHeaders
     bool sendOrigin = false;                                   // send Origin even for GET (cross-origin script requests)
+    // Script requests carry their origin through every redirect, for CORS and credential checks in the transport.
+    // Empty for resource loads that do not use CORS. "null" is an opaque origin.
+    std::string corsOrigin;
+    enum class Credentials : uint8_t { Omit, SameOrigin, Include };
+    Credentials credentials = Credentials::Include;
     // What the request is for decides its Accept header (Fetch 4.4, step 15): servers answer by it, and some send
     // a page instead of the picture when a picture was not asked for.
     enum class For : uint8_t { Document, Image, Style, Other } purpose = For::Document;

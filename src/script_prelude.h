@@ -359,7 +359,7 @@ function fetch(input, init) {
     var pair = bodyOf(req._b), hs = [], hasType = false;
     req.headers.forEach(function (v, k) { hs.push([k, v]); if (k === 'content-type') hasType = true; });
     if (!hasType && pair[1]) hs.push(['content-type', pair[1]]);
-    var id = net(req.method, req.url, hs, pair[0], (req.credentials === 'include' ? 1 : 0) | 2, function (err, status, statusText, url, raw, data) {
+    var id = net(req.method, req.url, hs, pair[0], (req.credentials === 'omit' ? 4 : req.credentials === 'include' ? 1 : 0) | 2, function (err, status, statusText, url, raw, data) {
       if (sig && sig.aborted) return;
       if (err) { reject(new TypeError('Failed to fetch: ' + err)); return; }
       var r = new Response(data, { status: status, statusText: statusText, headers: parseHeaders(raw), url: url });

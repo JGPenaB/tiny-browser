@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 
 #include <atomic>
+#include <charconv>
 #include <cstring>
 #include <ctime>
 #include <mutex>
@@ -560,6 +561,8 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
     WinHttpSetOption(rq, WINHTTP_OPTION_DISABLE_FEATURE, &dis, sizeof dis);
 
     bool thirdParty = !o.firstPartySite.empty() && site_of(u.host) != o.firstPartySite;
+    bool cookies = !thirdParty && o.credentials != FetchOpts::Credentials::Omit &&
+                   (o.credentials == FetchOpts::Credentials::Include || o.corsOrigin == u.origin());
     bool crossNav = o.topLevel && !o.initiatorSite.empty() && site_of(u.host) != o.initiatorSite;
     static const char* const kAccept[] = {"text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
                                           "image/webp,image/apng,image/*,*/*;q=0.8", "text/css,*/*;q=0.1", "*/*"};
@@ -567,7 +570,7 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
     for (auto& extra : o.headers) ownAccept = ownAccept || lower(extra.first) == "accept";
     std::string hdrs = "Accept-Language: en-US,en;q=0.9\r\n";
     if (!ownAccept) hdrs += std::string("Accept: ") + kAccept[(int)o.purpose] + "\r\n";
-    if (!thirdParty) {
+    if (cookies) {
         std::string ck = CookieJar::get().header(u, crossNav, crossNav && method != "GET");
         if (!ck.empty()) hdrs += "Cookie: " + clean_header(ck) + "\r\n";
     }
@@ -575,9 +578,9 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
     if (!ref.empty()) hdrs += "Referer: " + clean_header(ref) + "\r\n";
     if (method != "GET" || o.sendOrigin) {
         Url ro = Url::parse(o.referrer);
-        hdrs += "Origin: " + (ro.valid && ro.hierarchical ? clean_header(ro.origin()) : std::string("null")) + "\r\n";
-        if (!o.contentType.empty()) hdrs += "Content-Type: " + clean_header(o.contentType) + "\r\n";
+        hdrs += "Origin: " + (!o.corsOrigin.empty() ? o.corsOrigin : ro.valid && ro.hierarchical ? clean_header(ro.origin()) : std::string("null")) + "\r\n";
     }
+    if (!o.contentType.empty()) hdrs += "Content-Type: " + clean_header(o.contentType) + "\r\n";
     for (auto& extra : o.headers) hdrs += clean_header(extra.first) + ": " + clean_header(extra.second) + "\r\n";
     std::wstring wh = widen(hdrs);
     BOOL ok = WinHttpSendRequest(rq, wh.c_str(), (DWORD)wh.size(), body.empty() ? WINHTTP_NO_REQUEST_DATA : (LPVOID)body.data(),
@@ -592,7 +595,7 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
         r.status = (int)status;
         r.contentType = narrow(query_header(rq, WINHTTP_QUERY_CONTENT_TYPE));
         r.location = narrow(query_header(rq, WINHTTP_QUERY_LOCATION));
-        if (!thirdParty) {
+        if (cookies) {
             for (DWORD idx = 0; idx < 64;) {
                 DWORD l2 = 0, i2 = idx;
                 WinHttpQueryHeaders(rq, WINHTTP_QUERY_SET_COOKIE, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &l2, &i2);
@@ -614,12 +617,25 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
             for (;;) {
                 DWORD got = 0;
                 if (!WinHttpReadData(rq, buf.data(), (DWORD)buf.size(), &got)) {
-                    if (r.body.empty()) r.error = net_error(GetLastError());
+                    r.error = net_error(GetLastError());
                     break;
                 }
                 if (got == 0) break;
                 r.body.append(buf.data(), got);
-                if (r.body.size() > 64u * 1024 * 1024) break;
+                if (r.body.size() > 64u * 1024 * 1024) {
+                    r.error = "Response body exceeds the size limit";
+                    break;
+                }
+            }
+            // WinHTTP can report EOF without an error on a short Content-Length response. Compare only identity
+            // bodies: an encoded response's length describes the compressed bytes, before automatic decompression.
+            if (r.error.empty() && method != "HEAD" && status != 204 && status != 304 &&
+                query_header(rq, WINHTTP_QUERY_CONTENT_ENCODING).empty()) {
+                std::string length = narrow(query_header(rq, WINHTTP_QUERY_CONTENT_LENGTH));
+                uint64_t expected = 0;
+                auto parsed = std::from_chars(length.data(), length.data() + length.size(), expected);
+                if (parsed.ec == std::errc() && parsed.ptr == length.data() + length.size() && expected != r.body.size())
+                    r.error = "Incomplete response body";
             }
         }
     }
@@ -628,9 +644,118 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
     return r;
 }
 
+std::string header_value(const std::string& raw, std::string_view name) {
+    std::string out;
+    for (size_t i = 0; i < raw.size();) {
+        size_t e = raw.find("\r\n", i);
+        if (e == npos) e = raw.size();
+        std::string_view line(raw.data() + i, e - i);
+        size_t colon = line.find(':');
+        if (colon != npos && ieq(trim(line.substr(0, colon)), name)) {
+            if (!out.empty()) out += ", ";
+            out += trim(line.substr(colon + 1));
+        }
+        i = e + 2;
+    }
+    return out;
+}
+
+bool header_list_contains(std::string_view list, std::string_view item) {
+    while (!list.empty()) {
+        size_t comma = list.find(',');
+        if (trim(list.substr(0, comma)) == item) return true;
+        if (comma == npos) break;
+        list.remove_prefix(comma + 1);
+    }
+    return false;
+}
+
+bool cors_allowed(const Hop& response, const FetchOpts& o) {
+    std::string allow = header_value(response.rawHeaders, "access-control-allow-origin");
+    bool credentials = o.credentials == FetchOpts::Credentials::Include;
+    return (allow == o.corsOrigin || (allow == "*" && !credentials)) &&
+           (!credentials || header_value(response.rawHeaders, "access-control-allow-credentials") == "true");
+}
+
+// Fetch's CORS-safelisted request headers. Other headers require the server's explicit preflight permission.
+bool cors_safelisted(const std::string& name, const std::string& value) {
+    if (value.size() > 128) return false;
+    if (name == "accept-language" || name == "content-language")
+        return std::all_of(value.begin(), value.end(), [](char c) { return isalnum_(c) || std::string_view(" *,-.;=").find(c) != npos; });
+    if (name == "accept" || name == "content-type") {
+        for (unsigned char c : value)
+            if ((c < 32 && c != 9) || c == 127 || std::string_view("\"():<>?@[\\]{}").find(c) != npos) return false;
+        if (name == "accept") return true;
+        std::string type = lower(trim(std::string_view(value).substr(0, value.find(';'))));
+        return type == "text/plain" || type == "application/x-www-form-urlencoded" || type == "multipart/form-data";
+    }
+    if (name == "range" && value.rfind("bytes=", 0) == 0) {
+        std::string_view range(value.data() + 6, value.size() - 6);
+        size_t dash = range.find('-');
+        return dash != npos && dash != 0 && std::all_of(range.begin(), range.begin() + dash, isdigit_) &&
+               std::all_of(range.begin() + dash + 1, range.end(), isdigit_);
+    }
+    return false;
+}
+
+std::string cors_preflight(const Url& u, const FetchOpts& o) {
+    bool simpleMethod = o.method == "GET" || o.method == "HEAD" || o.method == "POST";
+    std::vector<std::string> unsafe;
+    for (const auto& [name, value] : o.headers)
+        if (!cors_safelisted(lower(name), value)) unsafe.push_back(lower(name));
+    if (!o.contentType.empty() && !cors_safelisted("content-type", o.contentType)) unsafe.push_back("content-type");
+    if (simpleMethod && unsafe.empty()) return {};
+    std::sort(unsafe.begin(), unsafe.end());
+    unsafe.erase(std::unique(unsafe.begin(), unsafe.end()), unsafe.end());
+    FetchOpts pf;
+    pf.method = "OPTIONS";
+    pf.purpose = FetchOpts::For::Other;
+    pf.referrer = o.referrer;
+    pf.corsOrigin = o.corsOrigin;
+    pf.credentials = FetchOpts::Credentials::Omit;  // preflights never send or receive cookies
+    pf.wantHeaders = true;
+    pf.headers.push_back({"Access-Control-Request-Method", o.method});
+    std::string names;
+    for (const auto& name : unsafe) names += (names.empty() ? "" : ",") + name;
+    if (!names.empty()) pf.headers.push_back({"Access-Control-Request-Headers", names});
+    Hop response = http_once(u, pf.method, "", pf);  // a preflight redirect is not followed
+    if (!response.error.empty() || response.status < 200 || response.status >= 300 || !cors_allowed(response, o))
+        return "The server did not allow this cross-origin request (CORS preflight)";
+    bool wildcard = o.credentials != FetchOpts::Credentials::Include;
+    std::string methods = header_value(response.rawHeaders, "access-control-allow-methods");
+    if (!simpleMethod && !header_list_contains(methods, o.method) && !(wildcard && header_list_contains(methods, "*")))
+        return "The server did not allow this method (CORS preflight)";
+    std::string allowed = lower(header_value(response.rawHeaders, "access-control-allow-headers"));
+    for (const auto& name : unsafe)
+        if (!header_list_contains(allowed, name) && !(wildcard && name != "authorization" && header_list_contains(allowed, "*")))
+            return "The server did not allow this header (CORS preflight)";
+    return {};
+}
+
+std::string script_response_headers(const std::string& raw, bool cors, bool credentials) {
+    std::string exposed = lower(header_value(raw, "access-control-expose-headers")), out;
+    bool all = !cors || (!credentials && header_list_contains(exposed, "*"));
+    for (size_t i = 0; i < raw.size();) {
+        size_t e = raw.find("\r\n", i);
+        if (e == npos) e = raw.size();
+        std::string_view line(raw.data() + i, e - i);
+        size_t colon = line.find(':');
+        std::string name = colon == npos ? "" : lower(trim(line.substr(0, colon)));
+        if (i == 0 || (colon != npos && name != "set-cookie" && name != "set-cookie2" &&
+            (all || header_list_contains("cache-control,content-language,content-length,content-type,expires,last-modified,pragma", name) ||
+             header_list_contains(exposed, name)))) {
+            out += line;
+            out += "\r\n";
+        }
+        i = e + 2;
+    }
+    return out;
+}
+
 }  // namespace
 
-FetchResult fetch(const std::string& url, const FetchOpts& o) {
+FetchResult fetch(const std::string& url, const FetchOpts& opts) {
+    FetchOpts o = opts;  // redirects change the request's method, headers and serialized origin
     double t0 = now_ms();
     FetchResult r;
     r.finalUrl = url;
@@ -639,9 +764,9 @@ FetchResult fetch(const std::string& url, const FetchOpts& o) {
         r.ms = now_ms() - t0;
         return r;
     }
-    std::string cur = url, method = o.method.empty() ? "GET" : o.method, body = o.body;
-    Url first = Url::parse(url);
-    bool done = false;
+    std::string cur = url;
+    if (o.method.empty()) o.method = "GET";
+    bool done = false, cors = false;
     for (int hop = 0; hop < 20 && !done; ++hop) {
         Url u = Url::parse(cur);
         if (!u.valid) {
@@ -661,32 +786,65 @@ FetchResult fetch(const std::string& url, const FetchOpts& o) {
             r.error = "Unsupported URL scheme: " + u.scheme;
             break;
         }
-        Hop h = http_once(u, method, body, o);
-        if (!h.error.empty() && method == "GET" &&
+        if (!o.corsOrigin.empty()) {
+            if (Url::parse(o.referrer).scheme == "https" && u.scheme == "http") {
+                r.error = "Blocked insecure request from a secure page (mixed content)";
+                break;
+            }
+            cors = cors || u.origin() != o.corsOrigin;
+            o.wantHeaders = true;
+            o.sendOrigin = cors;
+            if (cors) {
+                r.error = cors_preflight(u, o);
+                if (!r.error.empty()) break;
+            }
+        }
+        Hop h = http_once(u, o.method, o.body, o);
+        if (!h.error.empty() && o.method == "GET" &&
             (h.error == net_error(ERROR_WINHTTP_CONNECTION_ERROR) || h.error == net_error(ERROR_WINHTTP_SECURE_FAILURE)))
-            h = http_once(u, method, body, o);  // one retry for transient resets
+            h = http_once(u, o.method, o.body, o);  // one retry for transient resets
         r.finalUrl = cur;
         if (!h.error.empty()) {
             r.error = h.error;
             break;
         }
+        if (cors && !cors_allowed(h, o)) {
+            r.error = "Blocked by the same-origin policy (CORS)";
+            break;
+        }
         bool redirect = (h.status == 301 || h.status == 302 || h.status == 303 || h.status == 307 || h.status == 308) && !h.location.empty();
         if (redirect) {
-            if (h.status == 303 || ((h.status == 301 || h.status == 302) && method != "GET")) {
-                method = "GET";
-                body.clear();
+            Url next = Url::parse(resolve_url(cur, h.location));
+            if (!next.valid) {
+                r.error = "Invalid redirect URL";
+                break;
             }
-            cur = resolve_url(cur, h.location);
+            if ((h.status == 303 && o.method != "GET" && o.method != "HEAD") ||
+                ((h.status == 301 || h.status == 302) && o.method == "POST")) {
+                o.method = "GET";
+                o.body.clear();
+                o.contentType.clear();
+                std::erase_if(o.headers, [](const auto& h) {
+                    std::string name = lower(h.first);
+                    return name == "content-type" || name == "content-language" || name == "content-encoding" || name == "content-location";
+                });
+            }
+            if (u.origin() != next.origin()) {
+                std::erase_if(o.headers, [](const auto& h) { return ieq(h.first, "authorization"); });
+                if (!o.corsOrigin.empty() && u.origin() != o.corsOrigin) o.corsOrigin = "null";
+            }
+            if (!next.hasFragment && u.hasFragment) next.fragment = u.fragment, next.hasFragment = true;
+            cur = next.str();
             if (hop == 19) r.error = "Too many redirects";
             continue;
         }
         r.status = h.status;
         r.body = std::move(h.body);
         r.contentType = std::move(h.contentType);
-        r.rawHeaders = std::move(h.rawHeaders);
+        r.rawHeaders = o.corsOrigin.empty() ? std::move(h.rawHeaders) :
+                       script_response_headers(h.rawHeaders, cors, o.credentials == FetchOpts::Credentials::Include);
         done = true;
     }
-    if (first.valid && first.hasFragment && r.finalUrl.find('#') == std::string::npos) r.finalUrl += "#" + first.fragment;
     r.ms = now_ms() - t0;
     return r;
 }
