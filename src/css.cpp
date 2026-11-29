@@ -480,6 +480,31 @@ bool parse_math_len(std::string_view v, float fs, Len& out) {
     return true;
 }
 
+// Container query length units (CSS Contain 3, 7): the element whose styles are being computed starts the search for
+// the nearest query container (its parent; for a pseudo-element, its originating element), and the sizes looked at
+// are recorded, so that a container laid out at another size gets its contents styled again
+static const Node* g_cqFrom = nullptr;
+static std::unordered_map<const Node*, std::pair<float, float>>* g_cqUsed = nullptr;
+// One cq unit along an axis ('w' width or inline, 'h' height or block): 1% of the nearest container's content box
+// that can be queried in that axis, else of the small viewport
+static float container_unit(char axis) {
+    for (const Node* a = g_cqFrom; a; a = a->parent) {
+        if (a->type != Node::T::Element || !a->style) continue;
+        const std::string& type = *style_keyword(*a->style, "container-type");
+        if (type != "size" && (type != "inline-size" || axis != 'w')) continue;
+        if (!a->hasBox) {  // not laid out yet: the viewport's for now, and styled again once it is
+            if (g_cqUsed) (*g_cqUsed)[a] = {-1.f, -1.f};
+            break;
+        }
+        const Style& s = *a->style;
+        float w = a->bw - s.border[1] - s.border[3] - s.padding[1].resolve(a->bw) - s.padding[3].resolve(a->bw);
+        float h = a->bh - s.border[0] - s.border[2] - s.padding[0].resolve(a->bw) - s.padding[2].resolve(a->bw);
+        if (g_cqUsed) (*g_cqUsed)[a] = {w, h};
+        return std::max(0.f, axis == 'w' ? w : h) / 100.f;
+    }
+    return (axis == 'w' ? g_vw : g_vh) / 100.f;
+}
+
 namespace {
 
 bool parse_len(std::string_view sv, float fs, Len& out, bool allowAuto) {
@@ -532,6 +557,14 @@ bool parse_len(std::string_view sv, float fs, Len& out, bool allowAuto) {
         out = {Len::Px, v * std::min(g_vw, g_vh) / 100.f};
     else if (u == "vmax")
         out = {Len::Px, v * std::max(g_vw, g_vh) / 100.f};
+    else if (u == "cqw" || u == "cqi")
+        out = {Len::Px, v * container_unit('w')};
+    else if (u == "cqh" || u == "cqb")
+        out = {Len::Px, v * container_unit('h')};
+    else if (u == "cqmin" || u == "cqmax") {
+        float w = container_unit('w'), h = container_unit('h');
+        out = {Len::Px, v * (u == "cqmin" ? std::min(w, h) : std::max(w, h))};
+    }
     else if (u == "ex" || u == "ch")
         out = {Len::Px, v * fs * 0.5f};
     else if (u == "q")
@@ -5146,6 +5179,8 @@ void StyleEngine::compute(Document& d, float vw, float vh) {
     counters_.clear();
     depth_ = 0;
     if (d.html) computeTree(d.html, root);
+    g_cqFrom = nullptr;  // (lengths parsed outside styling have no container)
+    g_cqUsed = nullptr;
 }
 
 bool StyleEngine::computeSubtrees(Document& d, const std::vector<Node*>& roots) {
@@ -5170,6 +5205,8 @@ bool StyleEngine::computeSubtrees(Document& d, const std::vector<Node*>& roots) 
     counters_.clear();
     depth_ = 0;
     renumber(d.html);
+    g_cqFrom = nullptr;
+    g_cqUsed = nullptr;
     return true;
 }
 
@@ -5360,6 +5397,8 @@ uint16_t own_line_props(const std::vector<std::pair<uint64_t, const Decl*>>& L) 
 void StyleEngine::computeElem(Node* e, const Style& parent) {
     auto s = std::make_unique<Style>();
     inherit(*s, parent);
+    g_cqFrom = e->parent;
+    g_cqUsed = &containersUsed_;
 
     // A sheet of a shadow tree styles the elements of that tree, its host (:host) and the host's children
     // (::slotted()); the document's sheets style everything else. User-agent rules apply everywhere.
@@ -5485,6 +5524,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         else if (s->display == Display::InlineGrid) s->display = Display::Grid;
     }
     e->style = std::move(s);
+    g_cqFrom = e;  // (its pseudo-elements' container may be the element itself)
     if (e->style->display != Display::None && noneDepth_ == 0) applyCounters(*e->style, e->style->display == Display::ListItem, depth_);
 
     // The pseudo-elements (CSS Pseudo 4): ::marker of a list item (CSS Lists 3, 3.1), ::before and ::after (CSS 2

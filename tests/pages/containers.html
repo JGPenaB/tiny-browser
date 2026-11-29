@@ -12,6 +12,11 @@ body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight
 .size{container-type:size;width:100px;height:40px}
 @container (orientation: landscape) and (height <= 40px) { .size i{font-style:normal} }
 .plain p{color:rgb(1,2,3)}
+#cqbox{container-type:inline-size;width:400px}
+#cqw{width:50cqw;height:10px}
+#cqsize{container-type:size;width:300px;height:80px}
+#cqh{width:calc(10cqh + 1px);height:25cqmin}
+#cqnone{width:10cqw}
 @container (width > 0px) { .plain p{color:rgb(9,9,9)} }
 </style></head>
 <body><h1>Container queries</h1>
@@ -21,6 +26,9 @@ body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight
 <div class="named" style="width:150px"><span id="ns">hidden in a narrow sidebar</span></div>
 <div class="size"><i id="si">landscape</i></div>
 <div class="plain"><p id="pp">no container</p></div>
+<div id="cqbox"><div id="cqw"></div></div>
+<div id="cqsize"><div id="cqh"></div></div>
+<div id="cqnone"></div>
 <div id="results"></div>
 <script>
 // CSS Conditional 5, @container: size queries against the nearest container, named containers, the container
@@ -42,6 +50,8 @@ t('min-width', [cs('hp').fontWeight, cs('wp').fontWeight].join(), '700,400');
 t('a named container and inline-size', [cs('ns').display, cs('ns').textDecorationLine].join(), 'none,none');
 t('size containers, orientation and height', cs('si').fontStyle, 'normal');
 t('no container: the rule does not apply', cs('pp').color, 'rgb(1, 2, 3)');
+t('container query units: cqw of an inline-size container, cqh and cqmin of a size one, in calc() too', [document.getElementById('cqw').offsetWidth, document.getElementById('cqh').offsetWidth, document.getElementById('cqh').offsetHeight].join(), '200,9,20');
+t('with no container the viewport gives them', document.getElementById('cqnone').offsetWidth, Math.round(innerWidth / 10));
 document.getElementById('narrow').style.width = '350px';
 t('resizing the container changes what matches', cs('np').color, 'rgb(0, 128, 0)');
 console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
