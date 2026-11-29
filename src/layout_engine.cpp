@@ -1597,6 +1597,10 @@ void emitText(Ctx& c, float x, float y, float w, float h, const Style& st, const
     d.w = w;
     d.h = h;
     d.c = faded(st.color, st);
+    if (st.selStyled) {  // ::selection (CSS Pseudo 4, 3.6): what it does not give is the text's own colour, no background
+        d.selFg = st.selColor.a >= 0 ? st.selColor : st.color;
+        d.selBg = st.selBg.a >= 0 ? st.selBg : Color{0, 0, 0, 0};
+    }
     d.tl = c.in.ts->layout(st, txt, st.underline, st.strike);
     if (d.tl && pieces && !pieces->empty()) {  // (and after them one for where the text ends)
         d.pieceFirst = (uint32_t)c.out.textPieces.size();

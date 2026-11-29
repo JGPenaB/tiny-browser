@@ -209,6 +209,11 @@ struct Style {
     // which of the LineProp properties the element's own rules set (not to inherit or unset): what it keeps on a
     // first line, where it takes the others from the line (not inherited)
     uint16_t ownLine = 0;
+    // ::selection (CSS Pseudo 4, 3): its color and background-color (alpha < 0: not given), and whether its rules
+    // gave either, here or on an ancestor (highlight inheritance, 3.5): then what is not given is the text's own
+    // colour and no background; else the selection is drawn in the system's Highlight colours
+    Color selColor{0, 0, 0, -1}, selBg{0, 0, 0, -1};
+    bool selStyled = false;
     Color color{0, 0, 0, 1};
     Color bg{};
     std::shared_ptr<const Background> bgImages;  // null: no background-image
@@ -380,8 +385,8 @@ struct Compound {
     std::vector<AttrSel> attrs;
     std::vector<Pseudo> pseudos;
     bool never = false;
-    // ::before 1, ::after 2, ::backdrop 3, ::placeholder 4, ::marker 5, ::first-letter 6, ::first-line 7 (CSS
-    // Pseudo-Elements 4): only on the last compound of a selector
+    // ::before 1, ::after 2, ::backdrop 3, ::placeholder 4, ::marker 5, ::first-letter 6, ::first-line 7, ::selection 8
+    // (CSS Pseudo-Elements 4): only on the last compound of a selector
     uint8_t pseudoElement = 0;
 };
 struct Selector {

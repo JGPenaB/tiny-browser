@@ -1361,7 +1361,13 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 spec += 1;
                 continue;
             }
-            if (elem && (in(name, {"selection", "file-selector-button"}) || istarts(name, "-webkit-"))) {
+            if (name == "selection" && elem && !functional) {  // CSS Pseudo 4, 3.1
+                if (c.pseudoElement) c.never = true;
+                c.pseudoElement = 8;
+                spec += 1;
+                continue;
+            }
+            if (elem && (in(name, {"file-selector-button"}) || istarts(name, "-webkit-"))) {
                 c.never = true;
                 continue;
             }
@@ -3055,6 +3061,9 @@ void inherit(Style& s, const Style& p) {
     s.noPointer = p.noPointer;
     s.vars = p.vars;
     s.inheritedKw = p.inheritedKw;
+    s.selColor = p.selColor;
+    s.selBg = p.selBg;
+    s.selStyled = p.selStyled;
 }
 
 namespace {
@@ -5486,7 +5495,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     bool topLayer = (e->overlay & TL_InTopLayer) && e->style->display != Display::None;  // it has a ::backdrop
     bool listItem = rendered && e->style->display == Display::ListItem && !replaced_like(e);
     bool placeholder = rendered && e->ns == 0 && (e->name == "input" || e->name == "textarea") && e->attr("placeholder");
-    Cascade P[8];
+    Cascade P[9];
     if (!rendered && !topLayer) return;
     cand_.clear();
     if (++stamp_ == 0) {
@@ -5569,6 +5578,22 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         }
     }
     if (rendered) firstLineStyles(e, P[7]);
+    if (!P[8].empty()) {  // ::selection: its colour and background, over what the parent's passes down
+        std::stable_sort(P[8].begin(), P[8].end(), [](auto& a, auto& b) { return a.first < b.first; });
+        Style hl = *e->style;
+        hl.bg = Color{};
+        bool color = false, bg = false;
+        for (auto& p : P[8]) {
+            const std::string& pr = p.second->prop;
+            if (pr == "color") color = true;
+            else if (pr == "background-color" || pr == "background") bg = true;
+            else continue;
+            apply(hl, *e->style, pr, p.second->val);
+        }
+        if (color) e->style->selColor = hl.color;
+        if (bg) e->style->selBg = hl.bg;
+        e->style->selStyled = e->style->selStyled || color || bg;
+    }
 }
 
 namespace {

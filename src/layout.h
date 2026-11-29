@@ -71,6 +71,8 @@ struct DItem {
     uint8_t objectFit = 0;    // Image: Style::objectFit, with objectPos where the picture goes in the box
     Len objectPos[2];
     const Node* node = nullptr;  // Frame: the iframe element
+    // Text: when selected, drawn in selFg on selBg (alpha < 0: the system's Highlight colours)
+    Color selFg{0, 0, 0, -1}, selBg{0, 0, 0, -1};
     // Text: where its characters come from, LayoutOut::textPieces[pieceFirst, + pieceCount), the last one's `at` its end
     uint32_t pieceFirst = 0, pieceCount = 0;
     int img = -1;  // image index, or widget index for K::Widget; for K::Image -1 is a picture that did not come (a grey
