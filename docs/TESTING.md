@@ -20,8 +20,9 @@ Opened as `file:` URLs: `dom.html`, `components.html`, `layout.html`, `svg.html`
 
 Served by the test server (`python tests/server.py`, then `http://localhost:8765/pages/...`): `net.html`,
 `modules.html`, `late.html`, `history.html`, `svgimg.html`, `masks.html`, `navigation.html` (the Navigation API),
-`indexeddb.html`, `workers.html`, `toplayer.html` (dialogs, popovers, `::backdrop`) and `pseudo.html` (`:valid`,
-`:invalid`, `:in-range`, `:indeterminate`, `:dir()`, `:scope`, `::marker`).
+`indexeddb.html`, `workers.html`, `toplayer.html` (dialogs, popovers, `::backdrop`), `pseudo.html` (`:valid`,
+`:invalid`, `:in-range`, `:indeterminate`, `:dir()`, `:scope`, `::marker`), `frames.html` (nested browsing contexts and
+messages between windows), `frames-input.html` (input into a frame) and `ports.html` (ports sent to workers and frames).
 
 Some want scripted input with `--do`:
 
@@ -35,6 +36,8 @@ Some want scripted input with `--do`:
 | `masks.html` | `wait:1000` |
 | `indexeddb.html` | `wait:1500` |
 | `workers.html` | `wait:3000` |
+| `frames.html`, `ports.html` | `wait:3000` |
+| `frames-input.html` | `wait:1500;click:150,234;type:abc;click:140,274;wheel:200,350,-120;wait:500` |
 | `video.html` | `wait:14000` |
 
 `--do` coordinates are in the window, so a page point is about 112 px lower with the default rows. In `layout.html`

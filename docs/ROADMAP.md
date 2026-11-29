@@ -204,12 +204,28 @@ and the new pages pass in a reference browser too.
 - **UA style sheet.** HTML's rendering rules for `[hidden]`, `slot`, quotes, links, focus outlines, lists, tables and
   form controls, where the sheet had guesses.
 
+## Milestone 4: frames (November 2026)
+
+- **Iframes are nested browsing contexts** (HTML 4.8.5, 7.3): each loads its `src`, `srcdoc` or `about:blank`, runs
+  its scripts, is laid out in the iframe's content box and painted there, clipped and scrolled, nested as deep as
+  pages make them. The iframe's `load` event fires when its document is in.
+- **Windows talk across frames**: proxies with what HTML lets any origin use (7.2.3.1), `postMessage` with
+  structured clones, target origins and transferred `MessagePort`s (also to workers), `parent`, `top`, `frames`,
+  `length`, child windows by index and by name, `closed`, and `location.href` and `replace()`.
+- **Input goes into frames**: clicks, pointer moves, the wheel and typing reach the frame under the pointer or with
+  the focus.
+- **Google's reCAPTCHA** widget renders and runs in its frames (the demo at google.com/recaptcha/api2/demo).
+- On the way: `border-spacing` as a real property, tables that give rows their extra height, and opacity 0 kept
+  invisible under animations of other properties.
+
 ## Known gaps
 
 What the audit found still missing or approximate, roughly by how often pages meet it.
 
-- **Frames.** An `iframe` is an empty box, not a nested browsing context, so embedded content (reCAPTCHA, video
-  players, ads) never loads. Google's "unusual traffic" page needs it for its captcha.
+- **Frames.** Each frame runs in a script environment of its own, so a same-origin frame's document is not
+  reachable through `contentDocument`, and an about:blank frame's window has its built-ins but no document yet.
+  `sandbox`, `allow` and lazy loading are not applied, and `<object>`/`<embed>` documents are not loaded.
+  reCAPTCHA still reports some script errors in its challenge frame.
 - **Pseudo-elements.** `::first-line`, `::first-letter`, `::selection` and `::file-selector-button` are not styled.
 - **Pseudo-classes.** `:user-valid` and `:user-invalid` never match (no record of user interaction yet), and
   `:playing`, `:paused` and the other media states are unknown.

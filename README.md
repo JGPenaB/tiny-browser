@@ -16,6 +16,7 @@ JavaScript engine. The only dependencies are Windows system APIs:
 | Networking | WinHTTP transport (HTTPS via SChannel, HTTP/2, gzip/deflate/brotli); our own redirect handling, GET/POST, Referer/Origin policy; plus `file:` and `data:` (`src/http.cpp`) |
 | Cookies | Own cookie jar: third-party cookies blocked, SameSite enforced, persistent cookies DPAPI-encrypted on disk (`src/http.cpp`) |
 | Forms | Text fields, passwords, checkboxes, radios, dropdowns, textareas, buttons, with their state on the element; constraint validation; GET, POST and dialog submission; `<meta refresh>` (`src/html.cpp`, `src/shell.cpp`) |
+| Frames | Each iframe a nested page with its own scripts, laid out and painted in its box, with messages, ports and input between windows (`src/shell.cpp`, `src/script.cpp`) |
 | Top layer | Modal dialogs and popovers over the page with their `::backdrop`, Esc and light dismiss (`src/layout_engine.cpp`, `src/script_prelude.h`) |
 | Images | Windows Imaging Component: PNG, JPEG, GIF, BMP, ICO, WebP (`src/http.cpp`); SVG files are parsed, styled with their own style sheets and drawn by the SVG painter at their natural size (`src/shell.cpp`, `tests/pages/svgimg.html`) |
 | Passwords | Save prompt after sign-in, autofill on return; DPAPI-encrypted vault that is only decrypted while in use (`src/storage.cpp`, `src/shell.cpp`) |
