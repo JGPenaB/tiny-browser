@@ -1,3 +1,7 @@
 <!doctype html><html><body><script>
 addEventListener('message', function (e) { var p = e.ports[0]; p.onmessage = function (m) { p.postMessage('frame got ' + m.data); }; });
+// and a port of its own, sent to its parent (of this origin, so reached as itself), with a buffer moved along
+var ch = new MessageChannel(), bytes = new Uint8Array([1, 2, 3]);
+ch.port1.onmessage = function (m) { ch.port1.postMessage('frame heard ' + m.data + ', its buffer ' + bytes.byteLength); };
+parent.postMessage({ kind: 'port from frame', bytes: bytes }, '*', [ch.port2, bytes.buffer]);
 </script></body></html>

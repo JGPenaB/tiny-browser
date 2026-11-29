@@ -301,6 +301,7 @@ struct ScriptHost::Impl {
     Value validityHook;  // the prelude's: interactively validates a form's controls (HTML 4.10.20.2), true when all are valid
     Value overlayHooks;  // the prelude's dialogs and popovers: {closeRequest(), activated(button), closeDialog(dialog, result)}
     Value framesHook;    // the prelude's windows of other tabs: {proxy(id), message(data, origin, source)}
+    Value engineShared;  // of the page whose engine this is: what the preludes of all its windows share
     Value portsHook;     // the prelude's: (id, side, data) a message for a port entangled across environments
     // The window of an iframe whose document is about:blank, of this document's origin: a realm of this engine with
     // its own built-ins (its document is not reachable from here yet)
@@ -3554,6 +3555,13 @@ JSFN(framesOp) {  // data: 0 self, 1 parent, 2 top, 3 children, 4 ofElement(el),
             return V(g);
         }
         case 8: im.framesHook = ci.arg(0); return Value::undef();
+        case 18: {  // shared(): one object for the preludes of all the windows of this engine, kept by its page
+            Impl* owner = &im;
+            for (uint16_t r = 0; r < vm.realms.size(); ++r)
+                if (Impl* h = (Impl*)vm.fieldsOf(r).hostData; h && h->ownedVm) owner = h;
+            if (!owner->engineShared.isObject()) owner->engineShared = V(vm.newObject());
+            return owner->engineShared;
+        }
         default: return Value::undef();
     }
 }
@@ -5064,6 +5072,7 @@ void ScriptHost::Impl::setup() {
         g.mark(validityHook);
         g.mark(overlayHooks);
         g.mark(framesHook);
+        g.mark(engineShared);
         g.mark(portsHook);
         g.mark(fullscreenGoneFn);
         g.mark(workerHooks);
@@ -5617,8 +5626,8 @@ void ScriptHost::Impl::setup() {
     {
         JSObject* f = vm.newObject();
         const char* ops[] = {"self", "parent", "top", "children", "ofElement", "alive", "post", "navigate", "hook", "parentOf", "lengthOf",
-                             "blankWindow", "childOf", "windowOf", "frameWindow", "frameDocument", "frameElement", "incumbent"};
-        for (int i = 0; i < 18; ++i) {
+                             "blankWindow", "childOf", "windowOf", "frameWindow", "frameDocument", "frameElement", "incumbent", "shared"};
+        for (int i = 0; i < 19; ++i) {
             JSNative* fn = vm.newNative(framesOp, ops[i], 1);
             fn->data = Value::i32(i);
             vm.def(f, ops[i], V(fn), PF_ALL);

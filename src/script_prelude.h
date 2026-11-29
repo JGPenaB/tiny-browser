@@ -3796,13 +3796,16 @@ G.postMessage = function postMessage(message, targetOrigin, transfer) {
   var list;
   if (targetOrigin && typeof targetOrigin === 'object') { list = transferList(targetOrigin); targetOrigin = targetOrigin.targetOrigin === undefined ? '/' : targetOrigin.targetOrigin; }
   else { if (targetOrigin === undefined) throw new TypeError("Failed to execute 'postMessage' on 'Window': 2 arguments required."); list = transferList(transfer); }
+  var callerId = framesNative ? framesNative.incumbent() : 0, postFrom;
+  if (callerId && callerId !== framesNative.self() && (postFrom = engineShared.postFrom.get(framesNative.windowOf(callerId))))
+    return void postFrom(framesNative.self(), message, targetOrigin, list);  // called by another window of this engine
   targetOrigin = String(targetOrigin);
   if (targetOrigin === '/') targetOrigin = G.origin;
   else if (targetOrigin !== '*') {
     try { targetOrigin = new URL(targetOrigin).origin; } catch (e) { throw new DOMException("Invalid target origin '" + targetOrigin + "' in a call to 'postMessage'.", 'SyntaxError'); }
   }
   var ports = list.filter(function (p) { return p instanceof MessagePort; });
-  var caller = framesNative ? proxyFor(framesNative.incumbent()) || G : G, origin = caller.origin;
+  var caller = framesNative ? proxyFor(callerId) || G : G, origin = caller.origin;
   var data = structuredCopy(message, list), moved = ports.map(movePort);
   setTimeout(function () {
     if (targetOrigin !== '*' && targetOrigin !== G.origin) return;
@@ -6508,7 +6511,6 @@ function wireDecode(text) {
   }
   return dec(JSON.parse(text));
 }
-function transferList(options) { return Array.isArray(options) ? options : options && options.transfer ? Array.from(options.transfer) : []; }
 
 // ---- dedicated workers (HTML 10.2): a Worker here runs its script in a global scope of its own, which this page's
 // event loop serves; they talk by posting serialized messages
@@ -6604,6 +6606,14 @@ function proxyFor(id) {
   proxies.set(id, p);
   return p;
 }
+// A script of another window of this engine that calls this window's own postMessage (a top-level window is reached
+// as itself) posts as it would through a proxy: serialized from its own window, so that what it moves (ports,
+// buffers) is moved from there
+var engineShared = framesNative.shared();
+if (!engineShared.postFrom) engineShared.postFrom = new WeakMap();
+engineShared.postFrom.set(G, function (id, message, targetOrigin, list) {
+  framesNative.post(id, wireEncode(message, list), checkTargetOrigin(targetOrigin));
+});
 function checkTargetOrigin(targetOrigin) {
   targetOrigin = String(targetOrigin);
   if (targetOrigin === '/') return G.origin;
