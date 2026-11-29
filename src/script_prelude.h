@@ -2345,9 +2345,9 @@ G.Animation = Animation; G.AnimationEffect = AnimationEffect; G.KeyframeEffect =
 G.AnimationTimeline = AnimationTimeline; G.DocumentTimeline = DocumentTimeline; G.AnimationPlaybackEvent = AnimationPlaybackEvent;
 )JS"
 R"JS(
-// ---- crypto.subtle (W3C Web Cryptography API): digests, HMAC, AES-GCM, AES-CBC, AES-CTR, PBKDF2 and HKDF with
-// secret keys, and the public-key algorithms after them; the primitives are Windows' (__subtle). Ed25519, X25519
-// and AES-KW are not here: NotSupportedError.
+// ---- crypto.subtle (W3C Web Cryptography API): digests, HMAC, AES-GCM, AES-CBC, AES-CTR, AES-KW, PBKDF2 and HKDF
+// with secret keys, and the public-key algorithms after them; the primitives are Windows' (__subtle). Ed25519 and
+// X25519 are not here: NotSupportedError.
 var subtleNative = G.__subtle;
 delete G.__subtle;
 var cryptoKeyKey = {}, keyBytes = new WeakMap();
@@ -2378,7 +2378,8 @@ class CryptoKey {
 }
 Object.defineProperty(CryptoKey.prototype, Symbol.toStringTag, { value: 'CryptoKey', configurable: true });
 var allowedUsages = { HMAC: ['sign', 'verify'], 'AES-GCM': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'], 'AES-CBC': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'],
-  'AES-CTR': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'], PBKDF2: ['deriveBits', 'deriveKey'], HKDF: ['deriveBits', 'deriveKey'] };
+  'AES-CTR': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'], 'AES-KW': ['wrapKey', 'unwrapKey'], PBKDF2: ['deriveBits', 'deriveKey'],
+  HKDF: ['deriveBits', 'deriveKey'] };
 function makeKey(alg, bytes, extractable, usages) {
   var allowed = allowedUsages[alg.name];
   if (!allowed) throw cryptoError('NotSupportedError', 'Algorithm: ' + alg.name + ' keys are not supported here');
@@ -2411,6 +2412,29 @@ function aesCtr(key, counter, bits, data) {  // CTR mode from the block function
   }
   return out.buffer;
 }
+// AES key wrap (RFC 3394, 2.2), from the block function: the data in 64-bit blocks, six rounds over them, and the
+// integrity check value A6A6A6A6A6A6A6A6 at the front
+function aesKw(key, data, wrap) {
+  if (data.length % 8 || data.length < (wrap ? 16 : 24)) throw cryptoError('OperationError', 'The data must be a multiple of 8 bytes, of 2 blocks or more');
+  var n = data.length / 8 - (wrap ? 0 : 1), a = wrap ? new Uint8Array(8).fill(0xa6) : data.slice(0, 8), r = [];
+  for (var i = 0; i < n; i++) r.push(data.slice((i + (wrap ? 0 : 1)) * 8, (i + (wrap ? 1 : 2)) * 8));
+  var xorT = function (t) { for (var k = 7; k >= 0 && t; k--, t = Math.floor(t / 256)) a[k] ^= t & 255; };
+  var block = new Uint8Array(16);
+  for (var j = wrap ? 0 : 5; wrap ? j <= 5 : j >= 0; j += wrap ? 1 : -1)
+    for (var s = wrap ? 1 : n; wrap ? s <= n : s >= 1; s += wrap ? 1 : -1) {
+      if (!wrap) xorT(n * j + s);
+      block.set(a); block.set(r[s - 1], 8);
+      var b = new Uint8Array(subtleNative.aes('ECB', wrap, key, new Uint8Array(0), block, 0, new Uint8Array(0)));
+      a = b.slice(0, 8);
+      r[s - 1] = b.slice(8, 16);
+      if (wrap) xorT(n * j + s);
+    }
+  if (!wrap) {
+    for (var q = 0; q < 8; q++) if (a[q] !== 0xa6) throw cryptoError('OperationError', 'The wrapped key failed its integrity check');
+    return concatBytes(r).buffer;
+  }
+  return concatBytes([a].concat(r)).buffer;
+}
 function hkdf(hash, ikm, salt, info, bytes) {  // RFC 5869
   var n = hashBytes[hash];
   if (bytes > 255 * n) throw cryptoError('OperationError', 'The length is too long');
@@ -2424,6 +2448,8 @@ function hkdf(hash, ikm, salt, info, bytes) {  // RFC 5869
   }
   return out.buffer;
 }
+)JS"
+R"JS(
 class SubtleCrypto {
   constructor(key) { if (key !== cryptoKeyKey) throw new TypeError('Illegal constructor'); }
   digest(algorithm, data) {
@@ -2438,7 +2464,7 @@ class SubtleCrypto {
       var alg = normalizeAlg(algorithm), bytes;
       if (pkAlgs[alg.name]) return resolve(pkGenerate(alg, extractable, usages));
       if (alg.name === 'HMAC') bytes = new Uint8Array((alg.length || blockBits[needHash(alg)]) / 8);
-      else if (/^AES-(GCM|CBC|CTR)$/.test(alg.name)) {
+      else if (/^AES-(GCM|CBC|CTR|KW)$/.test(alg.name)) {
         if ([128, 192, 256].indexOf(alg.length) < 0) throw cryptoError('OperationError', 'AES key length must be 128, 192 or 256 bits');
         bytes = new Uint8Array(alg.length / 8);
       } else throw cryptoError('NotSupportedError', 'Algorithm: ' + alg.name + ' keys are not supported here');
@@ -2453,8 +2479,17 @@ class SubtleCrypto {
       if (alg.name === 'HMAC') needHash(alg);
       if (format === 'raw') bytes = bytesOf(keyData, 'importKey');
       else if (format === 'jwk') {
-        if (!keyData || keyData.kty !== 'oct' || typeof keyData.k !== 'string') throw cryptoError('DataError', 'The JWK is not a secret key');
+        if (!keyData || typeof keyData !== 'object') throw new TypeError("Failed to execute 'importKey' on 'SubtleCrypto': The provided value is not of type 'JsonWebKey'.");
+        if (keyData.kty !== 'oct' || typeof keyData.k !== 'string') throw cryptoError('DataError', 'The JWK is not a secret key');
         bytes = fromB64url(keyData.k);
+        // its use, key_ops and ext must allow what is asked, and its alg must name this algorithm and length
+        var aes = /^AES/.test(alg.name);
+        if (keyData.use !== undefined && keyData.use !== (aes ? 'enc' : 'sig')) throw cryptoError('DataError', 'The JWK "use" member is not valid for this key');
+        if (keyData.key_ops !== undefined)
+          for (var u of Array.from(usages || [])) if (Array.from(keyData.key_ops).indexOf(String(u)) < 0) throw cryptoError('DataError', 'The JWK "key_ops" member does not allow the usages');
+        if (keyData.ext === false && extractable) throw cryptoError('DataError', 'The JWK "ext" member says the key is not extractable');
+        var want = aes ? 'A' + bytes.length * 8 + alg.name.slice(4) : 'HS' + (alg.hash ? alg.hash.name.slice(4) : '');
+        if (keyData.alg !== undefined && (aes || alg.name === 'HMAC') && keyData.alg !== want) throw cryptoError('DataError', 'The JWK "alg" member was inconsistent with the algorithm');
       } else throw cryptoError('NotSupportedError', 'The key format ' + format + ' is not supported here');
       if (/^AES/.test(alg.name) && [16, 24, 32].indexOf(bytes.length) < 0) throw cryptoError('DataError', 'AES key data must be 128, 192 or 256 bits');
       if ((alg.name === 'PBKDF2' || alg.name === 'HKDF') && (extractable || format !== 'raw')) throw cryptoError('SyntaxError', 'Key derivation keys are raw and not extractable');
@@ -2521,12 +2556,54 @@ class SubtleCrypto {
       resolve(self.deriveBits(alg, k2, bits).then(function (raw) { return self.importKey('raw', raw, target, extractable, usages); }));
     });
   }
-  wrapKey() { return Promise.reject(cryptoError('NotSupportedError', 'wrapKey is not supported here')); }
-  unwrapKey() { return Promise.reject(cryptoError('NotSupportedError', 'unwrapKey is not supported here')); }
+  // 14.3.11: the key exported (a JWK as its JSON text in UTF-8), then wrapped by AES-KW or encrypted
+  wrapKey(format, key, wrappingKey, wrapAlgorithm) {
+    var self = this;
+    return new Promise(function (resolve) {
+      var alg = cipherAlg(wrapAlgorithm, 'AES-KW');
+      if (!(key instanceof CryptoKey)) throw new TypeError("Failed to execute 'wrapKey' on 'SubtleCrypto': parameter 2 is not of type 'CryptoKey'.");
+      var wk = checkKey(wrappingKey, alg, 'wrapKey');
+      if (key._algorithm.name === 'PBKDF2' || key._algorithm.name === 'HKDF') throw cryptoError('NotSupportedError', key._algorithm.name + ' keys cannot be exported');
+      if (!key._extractable) throw cryptoError('InvalidAccessError', 'key is not extractable');
+      resolve(subtleExportKey.call(self, format, key).then(function (exported) {
+        var bytes = format === 'jwk' ? new TextEncoder().encode(JSON.stringify(exported)) : new Uint8Array(exported);
+        if (alg.name === 'AES-KW') return aesKw(wk, bytes, true);
+        return aesOp(alg, wrappingKey, bytes, true, 'wrapKey');
+      }));
+    });
+  }
+  // 14.3.12: the bytes unwrapped by AES-KW or decrypted (a JWK parsed from them), then imported
+  unwrapKey(format, wrappedKey, unwrappingKey, unwrapAlgorithm, unwrappedKeyAlgorithm, extractable, usages) {
+    var self = this;
+    return new Promise(function (resolve) {
+      var alg = cipherAlg(unwrapAlgorithm, 'AES-KW'), wrapped = bytesOf(wrappedKey, 'unwrapKey');
+      normalizeAlg(unwrappedKeyAlgorithm);
+      var uk = checkKey(unwrappingKey, alg, 'unwrapKey');
+      var unwrapped = alg.name === 'AES-KW' ? Promise.resolve(aesKw(uk, wrapped, false)) : aesOp(alg, unwrappingKey, wrapped, false, 'unwrapKey');
+      resolve(unwrapped.then(function (bytes) {
+        var keyData = bytes;
+        if (format === 'jwk') {
+          try { keyData = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch (e) { throw cryptoError('DataError', 'The unwrapped key is not a JWK'); }
+        }
+        return subtleImportKey.call(self, format, keyData, unwrappedKeyAlgorithm, extractable, usages);
+      }));
+    });
+  }
 }
-function aesOp(algorithm, key, data, encrypt) {
+var subtleExportKey = SubtleCrypto.prototype.exportKey, subtleImportKey = SubtleCrypto.prototype.importKey;
+// The algorithms with encrypt and decrypt operations (18.4: another one is NotSupportedError, before the key is looked at)
+function cipherAlg(algorithm, also) {
+  var alg = normalizeAlg(algorithm);
+  if (['AES-GCM', 'AES-CBC', 'AES-CTR', 'RSA-OAEP', also].indexOf(alg.name) < 0) throw cryptoError('NotSupportedError', 'Algorithm: ' + alg.name + ' does not encrypt');
+  // (the parameters' dictionaries, converted as the algorithm is normalized: a required member missing is a TypeError)
+  var required = { 'AES-GCM': ['AesGcmParams', 'iv'], 'AES-CBC': ['AesCbcParams', 'iv'], 'AES-CTR': ['AesCtrParams', 'counter', 'length'] }[alg.name] || [];
+  for (var i = 1; i < required.length; i++)
+    if (alg[required[i]] === undefined) throw new TypeError("Failed to read the '" + required[i] + "' property from '" + required[0] + "': Required member is undefined.");
+  return alg;
+}
+function aesOp(algorithm, key, data, encrypt, usage) {  // (usage: the one the key must allow, when not encrypt or decrypt)
   return new Promise(function (resolve) {
-    var alg = normalizeAlg(algorithm), what = encrypt ? 'encrypt' : 'decrypt', d = bytesOf(data, what), k = checkKey(key, alg, what), r;
+    var alg = cipherAlg(algorithm), what = encrypt ? 'encrypt' : 'decrypt', d = bytesOf(data, what), k = checkKey(key, alg, usage || what), r;
     if (alg.name === 'AES-GCM') {
       var iv = bytesOf(alg.iv, what), tag = alg.tagLength === undefined ? 128 : alg.tagLength;
       if ([32, 64, 96, 104, 112, 120, 128].indexOf(tag) < 0) throw cryptoError('OperationError', 'The tag length is not supported');

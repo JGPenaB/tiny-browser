@@ -292,6 +292,9 @@ and the new pages pass in a reference browser too.
   the syntaxes' data types, lists and keywords; a registered property's value is checked and computed (lengths in
   px, colours as `rgb()`), is inherited or not as registered, and falls back to its initial value. Not yet:
   `CSSPropertyRule` in `cssRules`, and animating them.
+- **crypto.subtle**: AES-KW (RFC 3394) and `wrapKey`/`unwrapKey` with it, AES-GCM, AES-CBC, AES-CTR and RSA-OAEP
+  (they always failed); errors in the standard's order; JWK imports of secret keys check `use`, `key_ops`, `ext`
+  and `alg`.
 
 ## Known gaps
 
@@ -310,7 +313,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.
-- **APIs not there yet.** Ed25519, X25519 and AES-KW in `crypto.subtle` (not in Windows' CNG), CSS animations as
+- **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), CSS animations as
   `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
   `createImageBitmap`, `FontFace`, XPath
   `document.evaluate`, `ElementInternals`, the Reporting API, `URLPattern`.

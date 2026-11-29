@@ -102,6 +102,40 @@ var enc = new TextEncoder(), s = crypto.subtle;
     row('errors: unknown algorithm, wrong usage, not extractable',
         [await s.digest('MD5', new Uint8Array(1)).catch(function (e) { return e.name; }), await s.sign('HMAC', ak, new Uint8Array(1)).catch(function (e) { return e.name; }), await s.exportKey('raw', ck).catch(function (e) { return e.name; })].join(),
         'NotSupportedError,InvalidAccessError,InvalidAccessError');
+    // AES-KW (RFC 3394, test vectors 4.1 and 4.6), wrapKey and unwrapKey (14.3.11-12)
+    var kek = await s.importKey('raw', bytes('000102030405060708090a0b0c0d0e0f'), 'AES-KW', true, ['wrapKey', 'unwrapKey']);
+    var inner = await s.importKey('raw', bytes('00112233445566778899aabbccddeeff'), 'AES-GCM', true, ['encrypt']);
+    var wrapped = await s.wrapKey('raw', inner, kek, 'AES-KW');
+    row('AES-KW: 128-bit key data under a 128-bit KEK (RFC 3394 4.1)', hex(wrapped), '1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5');
+    var kek256 = await s.importKey('raw', bytes('000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'), 'AES-KW', false, ['wrapKey']);
+    var inner256 = await s.importKey('raw', bytes('00112233445566778899aabbccddeeff000102030405060708090a0b0c0d0e0f'), 'AES-CBC', true, ['encrypt']);
+    row('AES-KW: 256-bit key data under a 256-bit KEK (RFC 3394 4.6)', hex(await s.wrapKey('raw', inner256, kek256, { name: 'AES-KW' })),
+        '28c9f404c4b810f4cbccb35cfb87f8263f5786e2d80ed326cbc7f0e71a99f43bfb988b9b7a02dd21');
+    var back = await s.unwrapKey('raw', wrapped, kek, 'AES-KW', 'AES-GCM', true, ['encrypt', 'decrypt']);
+    row('unwrapKey gives the key back', [hex(await s.exportKey('raw', back)), back.algorithm.name, back.usages.join('+')].join(), '00112233445566778899aabbccddeeff,AES-GCM,encrypt+decrypt');
+    var tampered = new Uint8Array(wrapped); tampered[3] ^= 1;
+    row('a tampered wrapped key fails its check', await s.unwrapKey('raw', tampered, kek, 'AES-KW', 'AES-GCM', true, ['encrypt']).catch(function (e) { return e.name; }), 'OperationError');
+    var gcmWrap = await s.wrapKey('jwk', hk, ak2 = await s.importKey('raw', bytes('000102030405060708090a0b0c0d0e0f'), 'AES-GCM', false, ['wrapKey', 'unwrapKey']), { name: 'AES-GCM', iv: iv });
+    var hk2 = await s.unwrapKey('jwk', gcmWrap, ak2, { name: 'AES-GCM', iv: iv }, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);
+    row('a JWK wrapped by AES-GCM, unwrapped', [hex(await s.exportKey('raw', hk2)), hk2.algorithm.hash.name].join(), '4a656665,SHA-256');
+    // (256 bits: the reference browser makes no 192-bit AES keys, which the standard allows)
+    var kwg = await s.generateKey({ name: 'AES-KW', length: 256 }, true, ['wrapKey']);
+    row('an AES-KW key: generated, as JWK', [kwg.algorithm.length, (await s.exportKey('jwk', kwg)).alg].join(), '256,A256KW');
+    row('wrapKey errors: a key that does not export, parameters missing, wrong algorithm, AES-KW encrypt, data not a multiple of 8',
+        [await s.wrapKey('raw', pb, kek, 'AES-KW').catch(function (e) { return e.name; }), await s.wrapKey('raw', inner, kek256, 'AES-GCM').catch(function (e) { return e.name; }),
+         await s.wrapKey('raw', inner, ak, { name: 'AES-GCM', iv: iv }).catch(function (e) { return e.name; }), await s.encrypt('AES-KW', kek, new Uint8Array(16)).catch(function (e) { return e.name; }),
+         await s.wrapKey('raw', await s.importKey('raw', enc.encode('Jefe'), { name: 'HMAC', hash: 'SHA-256' }, true, ['sign']), kek, 'AES-KW').catch(function (e) { return e.name; })].join(),
+        'NotSupportedError,TypeError,InvalidAccessError,NotSupportedError,OperationError');
+    var ne = await s.importKey('raw', bytes('000102030405060708090a0b0c0d0e0f'), 'AES-CBC', false, ['encrypt']);
+    row('wrapKey: a key that is not extractable', await s.wrapKey('raw', ne, kek, 'AES-KW').catch(function (e) { return e.name; }), 'InvalidAccessError');
+    row('JWK import checks use, key_ops, ext and alg',
+        [await s.importKey('jwk', { kty: 'oct', k: 'AAAAAAAAAAAAAAAAAAAAAA', use: 'sig' }, 'AES-GCM', true, ['encrypt']).catch(function (e) { return e.name; }),
+         await s.importKey('jwk', { kty: 'oct', k: 'AAAAAAAAAAAAAAAAAAAAAA', key_ops: ['decrypt'] }, 'AES-GCM', true, ['encrypt']).catch(function (e) { return e.name; }),
+         await s.importKey('jwk', { kty: 'oct', k: 'AAAAAAAAAAAAAAAAAAAAAA', ext: false }, 'AES-GCM', true, ['encrypt']).catch(function (e) { return e.name; }),
+         await s.importKey('jwk', { kty: 'oct', k: 'AAAAAAAAAAAAAAAAAAAAAA', alg: 'A256GCM' }, 'AES-GCM', true, ['encrypt']).catch(function (e) { return e.name; }),
+         await s.importKey('jwk', { kty: 'oct', k: 'SmVmZQ', alg: 'HS384' }, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign']).catch(function (e) { return e.name; }),
+         (await s.importKey('jwk', { kty: 'oct', k: 'AAAAAAAAAAAAAAAAAAAAAA', alg: 'A128GCM', use: 'enc', key_ops: ['encrypt', 'decrypt'], ext: false }, 'AES-GCM', false, ['encrypt'])).type].join(),
+        'DataError,DataError,DataError,DataError,DataError,secret');
   } catch (e) { row('no exception', String(e), ''); }
   console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
 })();
