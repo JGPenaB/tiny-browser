@@ -972,7 +972,10 @@ public:
         updateTitle();
         invalidate();
         // the iframe load event steps (HTML 4.8.5): the frame's document is there
-        if (t.parent && t.frameElement && t.parent->page && t.parent->page->script) fireEvent(*t.parent, t.frameElement, "load", false, false);
+        if (t.parent && t.frameElement && t.parent->page && t.parent->page->script) {  // (a task: this may run inside a script)
+            t.parent->page->lateEvents.push_back({t.frameElement, true});
+            scheduleScript(*t.parent, 0);
+        }
     }
 
     // The frame of an iframe of t's page: made when first asked for (HTML 4.8.5: when it is inserted), and loading
@@ -1070,6 +1073,7 @@ public:
             tab.navRequest = url;
             tab.navReplace = replace;
             tab.navPending = true;
+            app.scheduleScript(tab, 0);  // (also when another window's script asked, which no afterScript of this tab follows)
         }
         void submitForm(Node* form, Node* submitter) override {
             tab.submitForm = form;
@@ -1085,6 +1089,15 @@ public:
         }
         void ensureLayout() override { app.ensureLayout(tab); }
         int windowId() override { return tab.id; }
+        ScriptHost* frameHost(Node* n, bool create) override {
+            if (!tab.page || !tab.page->doc || !n->is("iframe") || app.pageOf(n) != tab.page.get()) return nullptr;
+            return app.sharedFrameHost(app.frameFor(tab, n), create);
+        }
+        ScriptHost* windowHost(int id) override {
+            Tab* t = app.findTab(id);
+            return t && t->page ? t->page->script.get() : nullptr;
+        }
+        Node* frameElementNode() override { return tab.frameElement; }
         std::string windowName() override { return tab.windowName; }
         void setWindowName(const std::string& name) override { tab.windowName = name; }
         int windowParent() override { return tab.parent ? tab.parent->id : 0; }
@@ -1311,11 +1324,41 @@ public:
         }
         return false;
     }
+    // A document's origin (HTML 7.1.1), as a string to compare: an about:blank or srcdoc frame has its parent's
+    std::string originOf(const Tab& t) {
+        std::string url = t.page ? t.page->url : t.frameSrc;
+        if (istarts(url, "about:") && t.parent) return originOf(*t.parent);
+        Url u = Url::parse(url);
+        if (!u.valid) return "null:" + url;
+        return u.scheme + "://" + u.host + ":" + u.port;
+    }
+    // The script host of a frame: in its parent's engine when they are of the same origin (and the parent has one)
+    void makeHost(Tab& t) {
+        Page& p = *t.page;
+        p.sclient = std::make_unique<PageClient>(*this, t);
+        if (t.parent && t.parent->page && t.parent->page->script && originOf(t) == originOf(*t.parent))
+            p.script = std::make_unique<ScriptHost>(*p.doc, p.url, *p.sclient, *t.parent->page->script);
+        else
+            p.script = std::make_unique<ScriptHost>(*p.doc, p.url, *p.sclient);
+    }
+    // The host of a frame's window, when it shares its parent's engine; an about:blank frame that has no document
+    // yet gets its initial one at once (HTML 7.3.1: an iframe's browsing context starts with about:blank)
+    ScriptHost* sharedFrameHost(Tab& f, bool create) {
+        if (!f.page && create && f.frameSrc == "about:blank" && f.frameLoadPending) {
+            f.frameLoadPending = false;
+            std::string html = "<!DOCTYPE html><html><head></head><body></body></html>";
+            installPage(f, load_page("about:blank", &html, nullptr));
+        }
+        if (!f.page || !f.page->doc || !f.parent || !f.parent->page || !f.parent->page->script) return nullptr;
+        if (originOf(f) != originOf(*f.parent)) return nullptr;
+        if (!f.page->script && create) makeHost(f);  // a document without scripts gets a window when it is reached
+        return f.page->script.get();
+    }
+
     void startScripts(Tab& t, const std::vector<ScriptSource>& scripts) {
         if (!t.page || !t.page->doc || (scripts.empty() && !hasHandlerAttributes(t.page->doc->root.get()) && !getenv("TB_INJECT_JS"))) return;
         Page& p = *t.page;
-        p.sclient = std::make_unique<PageClient>(*this, t);
-        p.script = std::make_unique<ScriptHost>(*p.doc, p.url, *p.sclient);
+        makeHost(t);
         if (const char* inject = getenv("TB_INJECT_JS")) {  // debugging aid: a script to run before the page's own
             std::vector<ScriptSource> all{{nullptr, inject, "injected"}};
             all.insert(all.end(), scripts.begin(), scripts.end());

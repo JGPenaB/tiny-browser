@@ -146,4 +146,40 @@ std::string takeSamples() {
     return std::to_string(n) + " samples; own time:" + top(self, 30) + "\nwith what they call:" + top(total, 40);
 }
 
+// TB_CRASH_FILE (a debugging aid): a crash writes the faulting thread's call stack, with source lines, to that file
+namespace {
+LONG WINAPI writeCrash(EXCEPTION_POINTERS* ep) {
+    const char* path = getenv("TB_CRASH_FILE");
+    FILE* f = path ? fopen(path, "w") : nullptr;
+    if (!f) return EXCEPTION_CONTINUE_SEARCH;
+    fprintf(f, "exception %08lx at %p\n", ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress);
+    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
+    SymInitialize(GetCurrentProcess(), nullptr, TRUE);
+    CONTEXT ctx = *ep->ContextRecord;
+    for (int i = 0; i < 64 && ctx.Rip; ++i) {
+        char buf[sizeof(SYMBOL_INFO) + 512] = {};
+        SYMBOL_INFO* sym = (SYMBOL_INFO*)buf;
+        sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+        sym->MaxNameLen = 511;
+        DWORD64 disp = 0;
+        IMAGEHLP_LINE64 line = {sizeof(line)};
+        DWORD ldisp = 0;
+        bool named = SymFromAddr(GetCurrentProcess(), ctx.Rip, &disp, sym);
+        bool lined = SymGetLineFromAddr64(GetCurrentProcess(), ctx.Rip, &ldisp, &line);
+        fprintf(f, "%s %s:%lu\n", named ? sym->Name : "?", lined ? line.FileName : "", lined ? line.LineNumber : 0);
+        DWORD64 base = 0;
+        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(ctx.Rip, &base, nullptr);
+        if (!fn) break;
+        void* handler = nullptr;
+        DWORD64 frame = 0;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, fn, &ctx, &handler, &frame, nullptr);
+    }
+    fclose(f);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+}  // namespace
+void crash_report_install() {
+    if (getenv("TB_CRASH_FILE")) SetUnhandledExceptionFilter(writeCrash);
+}
+
 }  // namespace tb

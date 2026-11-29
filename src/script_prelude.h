@@ -3798,10 +3798,11 @@ G.postMessage = function postMessage(message, targetOrigin, transfer) {
     try { targetOrigin = new URL(targetOrigin).origin; } catch (e) { throw new DOMException("Invalid target origin '" + targetOrigin + "' in a call to 'postMessage'.", 'SyntaxError'); }
   }
   var ports = list.filter(function (p) { return p instanceof MessagePort; });
-  var data = structuredCopy(message, list), moved = ports.map(movePort), origin = location.origin;
+  var caller = framesNative ? proxyFor(framesNative.incumbent()) || G : G, origin = caller.origin;
+  var data = structuredCopy(message, list), moved = ports.map(movePort);
   setTimeout(function () {
     if (targetOrigin !== '*' && targetOrigin !== location.origin) return;
-    G.dispatchEvent(messageEvent({ data: data, origin: origin, source: G, ports: moved }));
+    G.dispatchEvent(messageEvent({ data: data, origin: origin, source: caller, ports: moved }));
   }, 0);
 };
 
@@ -6551,24 +6552,52 @@ R"JS(
 var framesNative = G.__frames;
 delete G.__frames;
 var proxies = new Map();
+// The WindowProxy of window `id` as this window sees it (HTML 7.2.3): one object for the life of its browsing
+// context, whatever document it shows. Behind it is the window itself when it is of this origin and in this engine,
+// else what any origin may use (RemoteWindow). A top-level window of this engine is its own global object.
+var boundNatives = new WeakMap();  // a window's own functions, bound to it: called through the proxy they still act on it
 function proxyFor(id) {
   if (!id) return null;
   if (id === framesNative.self()) return G;
   var p = proxies.get(id);
-  if (!p) {  // its child windows by index and by name, as on any WindowProxy (HTML 7.2.3.3)
-    var target = new RemoteWindow(proxyKey, id);
-    p = new Proxy(target, {
-      get: function (t, key) {
-        if (typeof key === 'string' && !(key in t)) {
-          var index = /^(0|[1-9][0-9]*)$/.test(key) ? +key : key, child = framesNative.childOf(id, index);
-          if (child) return proxyFor(child);
-        }
-        return Reflect.get(t, key, t);
+  if (p) return p;
+  if (!framesNative.parentOf(id)) { var top = framesNative.windowOf(id); if (top) return top; }
+  var remote = new RemoteWindow(proxyKey, id);
+  var current = function () { return framesNative.windowOf(id) || remote; };
+  var child = function (key) {  // its child windows by index and by name (HTML 7.2.3.3)
+    if (typeof key !== 'string') return undefined;
+    var c = framesNative.childOf(id, /^(0|[1-9][0-9]*)$/.test(key) ? +key : key);
+    return c ? proxyFor(c) : undefined;
+  };
+  p = new Proxy({}, {
+    get: function (t, key) {
+      var w = current();
+      if (key === 'postMessage') return remote.postMessage;  // (messages are always serialized, ports bridged, from here)
+      if (w === remote) { if (!(key in remote)) { var c = child(key); if (c) return c; } return Reflect.get(remote, key, remote); }
+      if (typeof key === 'string' && !(key in w)) { var c2 = child(key); if (c2) return c2; }
+      var v = w[key];
+      if (typeof v === 'function' && /^[a-z]/.test(v.name || '') && /\{\s*\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(v))) {
+        var forWindow = boundNatives.get(w);
+        if (!forWindow) boundNatives.set(w, forWindow = new Map());
+        if (!forWindow.has(v)) forWindow.set(v, v.bind(w));
+        return forWindow.get(v);
       }
-    });
-    remoteIds.set(p, id);
-    proxies.set(id, p);
-  }
+      return v;
+    },
+    set: function (t, key, v) { var w = current(); if (w === remote) return Reflect.set(remote, key, v, remote); w[key] = v; return true; },
+    has: function (t, key) { return key in current() || child(key) !== undefined; },
+    deleteProperty: function (t, key) { var w = current(); return w === remote ? false : delete w[key]; },
+    ownKeys: function () { var w = current(); return w === remote ? [] : Reflect.ownKeys(w); },
+    getOwnPropertyDescriptor: function (t, key) {  // (7.2.3.5: every property shows as configurable)
+      var w = current(), d = w === remote ? undefined : Reflect.getOwnPropertyDescriptor(w, key);
+      if (d) d.configurable = true;
+      return d;
+    },
+    defineProperty: function (t, key, d) { var w = current(); if (w === remote) return false; Object.defineProperty(w, key, d); return true; },
+    getPrototypeOf: function () { var w = current(); return w === remote ? RemoteWindow.prototype : Object.getPrototypeOf(w); }
+  });
+  remoteIds.set(p, id);
+  proxies.set(id, p);
   return p;
 }
 function checkTargetOrigin(targetOrigin) {
@@ -6625,13 +6654,14 @@ function blankFrame(el) {
 prop(HTMLIFrameElement, 'contentWindow', function () {
   if (!this.isConnected) return null;
   var id = framesNative.ofElement(this);
-  if (!blankFrame(this)) return proxyFor(id);
-  var w = framesNative.blankWindow(this);
-  if (!w.postMessage) Object.defineProperty(w, 'postMessage', { value: function () { var p = proxyFor(id); return p.postMessage.apply(p, arguments); }, writable: true, configurable: true });
-  return w;
+  if (blankFrame(this)) framesNative.frameWindow(this, true);  // an about:blank frame has its document at once
+  return proxyFor(id);
 });
 // a window of another origin has no document to give (the windows here are always in environments of their own)
-prop(HTMLIFrameElement, 'contentDocument', function () { return null; });
+prop(HTMLIFrameElement, 'contentDocument', function () { return this.isConnected ? framesNative.frameDocument(this) : null; });
+Object.defineProperty(G, 'frameElement', { get: function () { return framesNative.frameElement(); }, enumerable: true, configurable: true });
+// a window whose document went away (its iframe was removed) is closed (HTML 7.2.2.1)
+Object.defineProperty(G, 'closed', { get: function () { try { return !framesNative.alive(framesNative.self()); } catch (e) { return true; } }, enumerable: true, configurable: true });
 HTMLIFrameElement.prototype.getSVGDocument = function () { return null; };
 framesNative.hook({
   proxy: proxyFor,

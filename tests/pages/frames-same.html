@@ -1,0 +1,53 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Same-origin frames test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:240px;height:60px}</style></head>
+<body><h1>Same-origin frames</h1>
+<iframe id="blank"></iframe>
+<iframe id="child" src="frames/child.html"></iframe>
+<div id="results"></div>
+<script>
+// HTML 7.2.3: a frame of the same origin is reached as itself: its window, its document, its functions, and it
+// reaches its parent the same way; a frame of another origin stays behind a proxy (tests/pages/frames.html)
+var pass = 0, fail = 0, done = false;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function finish() { if (!done) { done = true; console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed'); } }
+var blank = document.getElementById('blank'), bw = blank.contentWindow, bd = blank.contentDocument;
+t('an about:blank frame: its window and document at once', function () {
+  return [bw !== window, bw.document === bd, bd.body.localName, bw.parent === window, bw.top === window, bw.frameElement === blank, frames[0] === bw].join();
+}, 'true,true,body,true,true,true,true');
+t('its document can be written into', function () {
+  bd.body.innerHTML = '<p id="made">made by the parent</p>';
+  return [bd.getElementById('made').textContent, bd.getElementById('made').ownerDocument === bd, document.getElementById('made') === null].join();
+}, 'made by the parent,true,true');
+t('its built-ins are its own', function () {
+  var el = bd.createElement('div');
+  return [bw.Array !== Array, Array.isArray(new bw.Array(1)), el instanceof bw.HTMLElement, el instanceof HTMLElement, bw.JSON.parse('[1]')[0]].join();
+}, 'true,true,true,false,1');
+var child = document.getElementById('child'), got = [];
+addEventListener('message', function (e) {
+  if (e.data && e.data.kind === 'hello') got.push(e.source === child.contentWindow);
+});
+child.addEventListener('load', function () {
+  var cw = child.contentWindow, cd = child.contentDocument;
+  t('a frame loaded from a URL of this origin: its document and its functions', function () {
+    return [cd.title, cd.getElementById('t').textContent, cw.childFn('x'), cw.parentTitle, cw.document === cd].join();
+  }, 'child,Child document,child got x,Same-origin frames test,true');
+  setTimeout(function () {
+    t('its messages come from its window', function () { return got.join(); }, 'true');
+    child.remove();
+    t('a removed frame: no window, and its old window is closed', function () { return [child.contentWindow === null, cw.closed].join(); }, 'true,true');
+    finish();
+  }, 100);
+});
+setTimeout(finish, 5000);
+</script></body></html>

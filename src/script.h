@@ -89,15 +89,21 @@ public:
         // a message to window `target`, which gets it in a task of its own if its origin is targetOrigin ("*": any)
         virtual void windowPost(int target, const std::string& data, const std::string& origin, const std::string& targetOrigin) {}
         virtual void windowNavigate(int target, const std::string& url, bool replace) {}
+        // The script host of an iframe's window when it shares this page's engine (a frame of the same origin), made
+        // at once for an about:blank frame when `create`; of window `id`; the iframe of this frame's window
+        virtual ScriptHost* frameHost(Node* iframe, bool create) { return nullptr; }
+        virtual ScriptHost* windowHost(int id) { return nullptr; }
+        virtual Node* frameElementNode() { return nullptr; }
     };
 
     ScriptHost(Document& doc, const std::string& url, Client& client);
     // The window of a frame whose document has the same origin as `sameOrigin`'s: a realm of that page's engine, so
     // that each reaches the other's objects (HTML 7.2.3)
     ScriptHost(Document& doc, const std::string& url, Client& client, ScriptHost& sameOrigin);
+    struct Impl;
+    Impl* impl() const { return impl_.get(); }
     // A dedicated worker's script host (HTML 10.2): its scripts see a worker global, without window or document.
     // `parent` is the host of the page that made it, which pumps it and gets what it posts.
-    struct Impl;
     struct WorkerLink {
         Impl* parent;
         int id;

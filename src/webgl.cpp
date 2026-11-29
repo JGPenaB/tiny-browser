@@ -11,6 +11,7 @@
 #include <memory>
 #include <regex>
 #include <string>
+#include <map>
 #include <unordered_map>
 
 #include "common.h"
@@ -221,8 +222,8 @@ struct VmContexts {
              *shaderPrecisionProto = nullptr, *vaoProto = nullptr;
     std::vector<std::unique_ptr<GLContext>> contexts;
 };
-static std::unordered_map<Vm*, VmContexts>& registry() {
-    static std::unordered_map<Vm*, VmContexts> r;
+static std::map<std::pair<Vm*, uint16_t>, VmContexts>& registry() {
+    static std::map<std::pair<Vm*, uint16_t>, VmContexts> r;
     return r;
 }
 static HGLRC g_current = nullptr;
@@ -362,7 +363,7 @@ static std::string translateShader(const std::string& src) {
 }
 
 // ---------------------------------------------------------------- bindings
-static VmContexts& vmc(Vm& vm) { return registry()[&vm]; }
+static VmContexts& vmc(Vm& vm) { return registry()[{&vm, vm.currentRealm}]; }
 static GLContext& ctxOf(CallInfo& ci) {
     if (ci.thisv.isObject() && ci.thisv.asObject()->cls == Cls::Host) {
         JSHost* h = (JSHost*)ci.thisv.asObject();
@@ -1623,8 +1624,8 @@ void webgl_install(Vm& vm, JSObject* G, CanvasHost& host) {
     VmContexts& v = vmc(vm);
     v.host = &host;
     // what the contexts keep alive: their own objects, the objects bound to them and the extension objects
-    vm.rootTracers.push_back([&vm](Gc& g) {
-        auto it = registry().find(&vm);
+    vm.rootTracers.push_back([&vm, realm = vm.currentRealm](Gc& g) {
+        auto it = registry().find({&vm, realm});
         if (it == registry().end()) return;
         VmContexts& v = it->second;
         for (JSObject* p : {v.ctxProto, v.bufferProto, v.textureProto, v.programProto, v.shaderProto, v.framebufferProto,
@@ -1724,7 +1725,7 @@ void webgl_install(Vm& vm, JSObject* G, CanvasHost& host) {
 }
 
 void webgl_present(Vm& vm) {
-    auto it = registry().find(&vm);
+    auto it = registry().find({&vm, vm.currentRealm});
     if (it == registry().end() || !it->second.host) return;
     for (auto& c : it->second.contexts) {
         if (!c->dirty) continue;
@@ -1752,7 +1753,7 @@ void webgl_present(Vm& vm) {
 }
 
 bool webgl_canvas_pixels(Vm& vm, Node* canvas, int& w, int& h, std::vector<uint8_t>& rgba) {
-    auto it = registry().find(&vm);
+    auto it = registry().find({&vm, vm.currentRealm});
     if (it == registry().end()) return false;
     for (auto& c : it->second.contexts) {
         if (c->canvas != canvas) continue;
@@ -1776,7 +1777,7 @@ bool webgl_canvas_pixels(Vm& vm, Node* canvas, int& w, int& h, std::vector<uint8
 }
 
 void webgl_release(Vm& vm) {
-    auto it = registry().find(&vm);
+    auto it = registry().find({&vm, vm.currentRealm});
     if (it == registry().end()) return;
     for (auto& c : it->second.contexts) {
         if (g_current == c->rc) {

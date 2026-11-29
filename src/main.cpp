@@ -1,3 +1,4 @@
+#include "profiler.h"
 #include <windows.h>
 #include <objbase.h>
 #include <shellapi.h>
@@ -31,6 +32,7 @@ int run_html5lib_token_batch(const std::wstring& in, const std::wstring& out);  
 }
 
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
+    tb::crash_report_install();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int argc = 0;

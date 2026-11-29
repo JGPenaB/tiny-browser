@@ -23,6 +23,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <map>
 #include <unordered_map>
 
 #include "css.h"
@@ -265,11 +266,11 @@ struct VmCanvases {
     std::vector<std::unique_ptr<Ctx2D>> contexts;
     std::unordered_map<int, ComPtr<ID2D1Bitmap1>> pictures;  // the page's pictures as bitmaps, by the host's id
 };
-std::unordered_map<Vm*, VmCanvases>& registry() {
-    static std::unordered_map<Vm*, VmCanvases> r;
+std::map<std::pair<Vm*, uint16_t>, VmCanvases>& registry() {
+    static std::map<std::pair<Vm*, uint16_t>, VmCanvases> r;
     return r;
 }
-VmCanvases& vmc(Vm& vm) { return registry()[&vm]; }
+VmCanvases& vmc(Vm& vm) { return registry()[{&vm, vm.currentRealm}]; }
 Ctx2D* g_open = nullptr;  // the canvas the device context draws on now, between BeginDraw and EndDraw
 
 void endDraw() {
@@ -1796,8 +1797,8 @@ JSFN(canvasDataURL) {
 void canvas2d_install(Vm& vm, JSObject* G, CanvasHost& host) {
     VmCanvases& v = vmc(vm);
     v.host = &host;
-    vm.rootTracers.push_back([&vm](Gc& g) {
-        auto it = registry().find(&vm);
+    vm.rootTracers.push_back([&vm, realm = vm.currentRealm](Gc& g) {
+        auto it = registry().find({&vm, realm});
         if (it == registry().end()) return;
         VmCanvases& v = it->second;
         for (JSObject* p : {v.ctxProto, v.gradientProto, v.patternProto, v.pathProto, v.metricsProto})
@@ -1868,7 +1869,7 @@ void canvas2d_install(Vm& vm, JSObject* G, CanvasHost& host) {
 }
 
 void canvas2d_present(Vm& vm) {
-    auto it = registry().find(&vm);
+    auto it = registry().find({&vm, vm.currentRealm});
     if (it == registry().end() || !it->second.host) return;
     for (auto& c : it->second.contexts) {
         if (!c->dirty) continue;
@@ -1902,7 +1903,7 @@ bool canvas2d_pixels(Vm& vm, Node* canvas, int& w, int& h, std::vector<uint8_t>&
 }
 
 void canvas2d_release(Vm& vm) {
-    auto it = registry().find(&vm);
+    auto it = registry().find({&vm, vm.currentRealm});
     if (it == registry().end()) return;
     for (auto& c : it->second.contexts)
         if (g_open == c.get()) endDraw();

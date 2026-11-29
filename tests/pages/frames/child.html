@@ -1,6 +1,8 @@
 <!doctype html><html><head><title>child</title><style>body{margin:4px;background:#e8f0fe;font:14px sans-serif}</style></head>
 <body><p id="t">Child document</p>
 <script>
+window.childFn = function (x) { return 'child got ' + x; };
+try { window.parentTitle = parent.document.title; } catch (e) { window.parentTitle = e.name; }
 // tells the parent what it sees of the windows around it, and echoes what the parent sends
 parent.postMessage({ kind: 'hello', sameParent: parent === top, notSelf: parent !== window, frames: length, name: location.pathname }, '*');
 addEventListener('message', function (e) {

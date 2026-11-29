@@ -3456,6 +3456,11 @@ JSFN(windowTopFn) {
     Value fn = ci.vm.get(im.framesHook, "proxy"), arg = Value::i32(top);
     return ci.vm.isCallable(fn) ? ci.vm.call(fn, Value::undef(), &arg, 1) : V(ci.vm.global);
 }
+// A window of another page in this engine (a frame of the same origin, or the parent of one): its global object
+Value sharedWindow(Impl& im, ScriptHost* h) {
+    if (!h || !h->impl() || &h->impl()->vm != &im.vm || h->impl()->dead) return Value::null();
+    return V(im.vm.fieldsOf(h->impl()->realm).global);
+}
 // __frames: the windows around this one, for the prelude's window proxies
 JSFN(framesOp) {  // data: 0 self, 1 parent, 2 top, 3 children, 4 ofElement(el), 5 alive(id), 6 post(id, data, targetOrigin),
                   // 7 navigate(id, url, replace), 8 hook(object), 9 parentOf(id), 10 lengthOf(id)
@@ -3479,6 +3484,34 @@ JSFN(framesOp) {  // data: 0 self, 1 parent, 2 top, 3 children, 4 ofElement(el),
         case 7: im.client.windowNavigate(vm.toInt32(ci.arg(0)), str8(vm, ci.arg(1)), vm.toBool(ci.arg(2))); return Value::undef();
         case 9: return Value::i32(im.client.windowParentOf(vm.toInt32(ci.arg(0))));
         case 10: return Value::i32(im.client.windowFrameCount(vm.toInt32(ci.arg(0))));
+        case 13: {  // windowOf(id): the window itself when it is in this engine, else null
+            ScriptHost* h = im.client.windowHost(vm.toInt32(ci.arg(0)));
+            return sharedWindow(im, h);
+        }
+        case 14: {  // frameWindow(iframe, create): an iframe's window when it is in this engine
+            Node* n = toNode(ci.arg(0));
+            return n ? sharedWindow(im, im.client.frameHost(n, vm.toBool(ci.arg(1)))) : Value::null();
+        }
+        case 15: {  // frameDocument(iframe): its document, when its window is in this engine (HTML 4.8.5 contentDocument)
+            Node* n = toNode(ci.arg(0));
+            ScriptHost* h = n ? im.client.frameHost(n, true) : nullptr;
+            if (sharedWindow(im, h).isNull()) return Value::null();
+            Impl& other = *h->impl();
+            RealmScope there(vm, other.realm);  // its wrappers are made in its realm
+            return other.wrap(other.doc.root.get());
+        }
+        case 16: {  // frameElement(): this window's iframe, when the parent's window is in this engine
+            Node* el = im.client.frameElementNode();
+            ScriptHost* parent = im.client.windowHost(im.client.windowParent());
+            if (!el || sharedWindow(im, parent).isNull()) return Value::null();
+            Impl& other = *parent->impl();
+            RealmScope there(vm, other.realm);
+            return other.wrap(el);
+        }
+        case 17: {  // incumbent(): the window id of the realm that called into this one (HTML 8.1.3.5)
+            Impl* caller = (Impl*)vm.fieldsOf(vm.incumbentRealm()).hostData;
+            return Value::i32(caller ? caller->client.windowId() : im.client.windowId());
+        }
         case 12: {  // childOf(id, index or name)
             int id = vm.toInt32(ci.arg(0));
             Value key = ci.arg(1);
@@ -3623,7 +3656,19 @@ JSFN(locationSet) {  // href, hash, search, pathname assignments and assign()/re
     int which = ci.callee->data.asInt();
     if (which == 7 && !v.empty() && v[0] != '#') v = "#" + v;
     if (which == 6 && !v.empty() && v[0] != '?') v = "?" + v;
-    im.client.navigate(resolve_url(im.url, v), ci.callee->data2.asInt() == 1);
+    // a whole URL is parsed against the document of the script that started this task (HTML 7.2.4: the entry
+    // settings object), which for a frame's location set by its parent is the parent's
+    std::string base = im.url;
+    if (which == 0) {
+        uint16_t entry = vm.currentRealm;
+        for (size_t k = vm.realmCallers.size(); k-- > 0;)
+            if (vm.realmCallers[k] == Vm::kHostEntry) {
+                if (k + 1 < vm.realmCallers.size()) entry = vm.realmCallers[k + 1];
+                break;
+            }
+        if (Impl* e = (Impl*)vm.fieldsOf(entry).hostData) base = e->doc.baseUrl.empty() ? e->url : e->doc.baseUrl;
+    }
+    im.client.navigate(resolve_url(base, v), ci.callee->data2.asInt() == 1);
     return Value::undef();
 }
 JSFN(locationReload) {
@@ -5537,8 +5582,9 @@ void ScriptHost::Impl::setup() {
     vm.defineAccessor(G, PropKey::of(vm.atom("top")), V(vm.newNative(windowTopFn, "top", 0)), Value::undef(), PF_E | (workerParent ? PF_C : 0));
     {
         JSObject* f = vm.newObject();
-        const char* ops[] = {"self", "parent", "top", "children", "ofElement", "alive", "post", "navigate", "hook", "parentOf", "lengthOf", "blankWindow", "childOf"};
-        for (int i = 0; i < 13; ++i) {
+        const char* ops[] = {"self", "parent", "top", "children", "ofElement", "alive", "post", "navigate", "hook", "parentOf", "lengthOf",
+                             "blankWindow", "childOf", "windowOf", "frameWindow", "frameDocument", "frameElement", "incumbent"};
+        for (int i = 0; i < 18; ++i) {
             JSNative* fn = vm.newNative(framesOp, ops[i], 1);
             fn->data = Value::i32(i);
             vm.def(f, ops[i], V(fn), PF_ALL);
@@ -5814,6 +5860,12 @@ ScriptHost::~ScriptHost() {
         for (auto& e : ends)
             if (e.owner == impl_.get()) e.owner = nullptr;
     Impl& im = *impl_;
+    {
+        RealmScope inRealm(im.vm, im.realm, true);
+        webgl_release(im.vm);  // what this window's canvases and players hold (their registries are per realm)
+        canvas2d_release(im.vm);
+        media_release(im.vm);
+    }
     if (!im.ownedVm) {
         // a realm in another page's engine: its window outlives it there, without a document, and what it keeps goes
         im.vm.rootTracers[im.tracerIndex] = nullptr;
@@ -5821,10 +5873,6 @@ ScriptHost::~ScriptHost() {
         fields.hostData = nullptr;
         fields.detached = true;
         for (auto& [node, wrapper] : im.wrappers) wrapper->ptr = nullptr;
-    } else {
-        webgl_release(im.vm);
-        canvas2d_release(im.vm);
-        media_release(im.vm);
     }
     std::lock_guard<std::mutex> lk(impl_->net->mu);
     impl_->net->alive = false;  // results still on their way are dropped

@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <map>
 #include <unordered_map>
 
 #include "dom.h"
@@ -117,11 +118,11 @@ struct VmMedia {
     Value hooks = Value::undef();
     int next = 0;
 };
-std::unordered_map<Vm*, VmMedia>& registry() {
-    static std::unordered_map<Vm*, VmMedia> r;
+std::map<std::pair<Vm*, uint16_t>, VmMedia>& registry() {
+    static std::map<std::pair<Vm*, uint16_t>, VmMedia> r;
     return r;
 }
-VmMedia& vmm(Vm& vm) { return registry()[&vm]; }
+VmMedia& vmm(Vm& vm) { return registry()[{&vm, vm.currentRealm}]; }
 
 // Media Foundation, and one Direct3D device that decodes video and holds the frames copied out
 struct Platform {
@@ -473,8 +474,8 @@ void media_install(Vm& vm, JSObject* G, MediaHost& host) {
     VmMedia& m = vmm(vm);
     m.host = &host;
     m.shared->wake = host.threadWake();
-    vm.rootTracers.push_back([&vm](Gc& g) {
-        auto it = registry().find(&vm);
+    vm.rootTracers.push_back([&vm, realm = vm.currentRealm](Gc& g) {
+        auto it = registry().find({&vm, realm});
         if (it != registry().end()) g.mark(it->second.hooks);
     });
     JSObject* o = vm.newObject();
@@ -494,7 +495,7 @@ void media_install(Vm& vm, JSObject* G, MediaHost& host) {
 }
 
 void media_pump(Vm& vm) {
-    auto it = registry().find(&vm);
+    auto it = registry().find({&vm, vm.currentRealm});
     if (it == registry().end()) return;
     VmMedia& m = it->second;
     std::vector<Reported> events;
@@ -521,7 +522,7 @@ void media_pump(Vm& vm) {
 }
 
 void media_release(Vm& vm) {
-    auto it = registry().find(&vm);
+    auto it = registry().find({&vm, vm.currentRealm});
     if (it == registry().end()) return;
     for (auto& [id, p] : it->second.players)
         if (p.engine) p.engine->Shutdown();
