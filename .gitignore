@@ -31,7 +31,7 @@ sites.tsv
 *.pfx
 
 # Test and screenshot artifacts
-tests/pages/media/
+tests/pages/media/*.mp4
 *.png
 *.png.txt
 selftest.txt
