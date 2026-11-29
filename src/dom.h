@@ -44,6 +44,9 @@ struct Node {
     std::unique_ptr<ControlState> control;  // an input, textarea or option the user or a script changed (html.cpp)
     // In the top layer (CSS Position 4, 5): shown over the page with its ::backdrop under it (TL_ bits below)
     uint8_t overlay = 0;
+    // What the Web Animations of scripts make its properties now (Web Animations 1, 5.4): the animation origin of the
+    // cascade, over author rules and the style attribute and under !important
+    std::vector<std::pair<std::string, std::string>> animated;
     std::unique_ptr<Node> backdrop;  // its ::backdrop box while it is in the top layer, made with its style
     // An input's or textarea's ::placeholder (CSS Pseudo 4, 4.3): the style its placeholder text is drawn with
     std::unique_ptr<Node> placeholder;

@@ -3227,6 +3227,21 @@ JSFN(viewportGet) {  // data: 0 innerWidth, 1 innerHeight, 2 scrollY, 3 scrollX
     return Value::num(std::round(which == 0 ? w : which == 1 ? h : which == 2 ? sy : 0));
 }
 JSFN(windowSelfFn) { return V(ci.vm.global); }
+// __animStyle(element, [[property, value], ...] or null): what script animations make an element's properties now
+JSFN(animStyleFn) {
+    Impl& im = I(ci.vm);
+    Node* n = toNode(ci.arg(0));
+    if (!n || n->type != Node::T::Element) return Value::undef();
+    std::vector<std::pair<std::string, std::string>> values;
+    if (ci.arg(1).isObject() && ci.arg(1).asObject()->cls == Cls::Array)
+        for (Value pair : ((JSArray*)ci.arg(1).asObject())->elems)
+            if (pair.isObject() && pair.asObject()->cls == Cls::Array && ((JSArray*)pair.asObject())->elems.size() == 2)
+                values.emplace_back(str8(ci.vm, ((JSArray*)pair.asObject())->elems[0]), str8(ci.vm, ((JSArray*)pair.asObject())->elems[1]));
+    if (values == n->animated) return Value::undef();
+    n->animated = std::move(values);
+    im.changed(n);
+    return Value::undef();
+}
 JSFN(windowNameGet) { return val8(ci.vm, I(ci.vm).client.windowName()); }
 JSFN(windowNameSet) {
     I(ci.vm).client.setWindowName(str8(ci.vm, ci.arg(0)));
@@ -5330,6 +5345,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__overlayHooks", overlayHooksSet, 1);
     vm.defFn(G, "__validity", validityFn, 2);
     vm.defFn(G, "__topLayer", topLayerFn, 2);
+    vm.defFn(G, "__animStyle", animStyleFn, 2);
     vm.defFn(G, "__elementsAt", elementsAtFn, 2);
     {
         JSObject* w = vm.newObject();

@@ -5208,6 +5208,9 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         IL = parse_decls(*st);
         for (auto& d : IL) L.push_back({key(d.important ? 4 : 2, 0, 0), &d});
     }
+    std::vector<Decl> AL;  // the animation origin: after the style attribute's normal declarations
+    for (auto& [prop, val] : e->animated) AL.push_back({prop, val, false});
+    for (auto& d : AL) L.push_back({key(2, 0xFFFFFF, 0xFFFFFF), &d});
     std::stable_sort(L.begin(), L.end(), [](auto& a, auto& b) { return a.first < b.first; });
 
     // Pass 0: custom properties.
