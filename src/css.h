@@ -459,6 +459,7 @@ struct Sheet {
     std::vector<Rule> rules;
     std::vector<std::pair<std::string, std::shared_ptr<const Keyframes>>> keyframes;  // @keyframes, in sheet order
     std::vector<FontFace> fontFaces;
+    std::vector<PropertyRegistration> properties;  // its valid @property rules, in order
     std::vector<MediaQuery> media;
     std::vector<std::string> layers;  // the layer names, dotted from the outermost, in the order they first appear
     std::vector<SheetImport> imports;
@@ -493,6 +494,11 @@ Color color_filtered(const std::array<float, 20>& m, const Color& c);
 bool parse_font(std::string_view value, const Style& parent, Style& out);
 // Whether a <supports-condition> holds, as @supports and CSS.supports() ask (CSS Conditional Rules 3, 2.1)
 bool css_supports(std::string_view condition);
+// CSS.registerProperty() (CSS Properties and Values API 1, 3.1): 0 when registered, 1 for a SyntaxError (a bad name,
+// syntax or initial value), 2 for an InvalidModificationError (registered already)
+int register_property(Document& d, const std::string& name, const std::string& syntax, bool inherits, const std::string* initial);
+// A custom property's value on an element: its own or inherited one, else a registered property's initial value
+const std::string* custom_property(const Document& d, const Style& s, const std::string& name);
 // Whether a value fits a property's grammar, as far as this engine checks it (true for a property it does not check)
 bool css_value_valid(std::string_view prop, std::string_view value);
 const char* display_name(Display d);
@@ -567,6 +573,7 @@ private:
     void firstLineStyles(Node* e, Cascade& L);
     void makeMarker(Node* e, Cascade& L);
     void resolveAnimations(Node* e, Style& s);
+    void computeRegistered(Style& s, const Style& parent, const std::unordered_map<std::string, std::string>& declared);
     std::unordered_map<std::string, std::shared_ptr<const Keyframes>> keyframes_;
     // CSS Lists 3, 4.5: the counters in scope where styling has got to in tree order, innermost last. A counter lives
     // while styling is inside the parent of the element that made it; `depth` is that element's depth.

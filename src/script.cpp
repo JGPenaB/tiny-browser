@@ -2495,6 +2495,17 @@ JSFN(checkedSet) {
     im.changed(n);
     return Value::undef();
 }
+JSFN(registerPropertyFn) {  // __registerProperty(name, syntax, inherits, initialValue or null): 0, 1 SyntaxError, 2 taken
+    Impl& im = I(ci.vm);
+    std::string initial = ci.arg(3).isNullish() ? std::string() : str8(ci.vm, ci.arg(3));
+    int r = register_property(im.doc, str8(ci.vm, ci.arg(0)), str8(ci.vm, ci.arg(1)), ci.vm.toBool(ci.arg(2)),
+                              ci.arg(3).isNullish() ? nullptr : &initial);
+    if (r == 0) {
+        im.doc.restyleAll = true;  // (every element may take its initial value)
+        im.client.domChanged();
+    }
+    return Value::i32(r);
+}
 JSFN(mediaPseudoFn) {  // __mediaPseudo(element, MS_ bits): a media element's states now; restyled when they change
     Node* n = toNode(ci.arg(0));
     uint8_t bits = (uint8_t)ci.vm.toInt32(ci.arg(1));
@@ -2783,11 +2794,6 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     };
     auto oneOf = [](size_t i, std::initializer_list<const char*> keywords) { return std::string(i < keywords.size() ? keywords.begin()[i] : ""); };
 
-    if (name.rfind("--", 0) == 0) {  // a custom property
-        if (s.vars)
-            if (const std::string* found = s.vars->find(name)) return *found;
-        return {};
-    }
     static const char* sides[] = {"top", "right", "bottom", "left"};
     for (int i = 0; i < 4; ++i) {
         if (name == sides[i]) return usedInset(n, s, i, length(s.inset[i], "auto"));
@@ -3024,7 +3030,13 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
 bool computedHookGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
     if (ownsKey(o, k)) return false;
     Node* n = (Node*)((JSHost*)o)->ptr;
-    out = val8(vm, n->style ? resolvedValue(n, *n->style, cssName(k.str()->s)) : std::string());
+    std::string name = cssName(k.str()->s);
+    if (n->style && name.rfind("--", 0) == 0) {  // a custom property: its value, or a registered one's initial value
+        const std::string* v = custom_property(I(vm).doc, *n->style, name);
+        out = val8(vm, v ? std::string(trim(*v)) : std::string());
+        return true;
+    }
+    out = val8(vm, n->style ? resolvedValue(n, *n->style, name) : std::string());
     return true;
 }
 const HostHooks kComputedHooks{computedHookGet, nullptr, nullptr, nullptr};
@@ -5823,6 +5835,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__overlayHooks", overlayHooksSet, 1);
     vm.defFn(G, "__validity", validityFn, 2);
     vm.defFn(G, "__mediaPseudo", mediaPseudoFn, 2);
+    vm.defFn(G, "__registerProperty", registerPropertyFn, 4);
     vm.defFn(G, "__topLayer", topLayerFn, 2);
     vm.defFn(G, "__animStyle", animStyleFn, 2);
     {

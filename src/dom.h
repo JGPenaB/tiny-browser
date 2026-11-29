@@ -1,4 +1,6 @@
 #pragma once
+#include <unordered_map>
+
 #include "common.h"
 
 namespace tb {
@@ -98,6 +100,13 @@ struct Node {
     }
 };
 
+// A registered custom property (CSS Properties and Values API 1): by an @property rule or CSS.registerProperty()
+struct PropertyRegistration {
+    std::string name, syntax;  // syntax: "*" for the universal one
+    bool inherits = true;
+    std::string initial;       // the initial value, computed; empty for none (the universal syntax only)
+};
+
 struct Document {
     std::unique_ptr<Node> root;
     std::string url, title, baseUrl;
@@ -110,6 +119,10 @@ struct Document {
     std::string doctypeName, doctypePublic, doctypeSystem;
     size_t doctypeIndex = 0;
     bool quirks = false;  // no doctype: legacy rendering quirks apply
+    // The custom properties scripts registered (CSS.registerProperty()), in order; and all the registered ones as the
+    // last styling had them, @property rules included (a script's registration wins)
+    std::vector<PropertyRegistration> scriptProperties;
+    std::unordered_map<std::string, PropertyRegistration> properties;
     Node* fullscreen = nullptr;  // the fullscreen element (WHATWG Fullscreen): the page shows it alone
     std::vector<Node*> topLayer;  // the top layer (CSS Position 4, 5): modal dialogs and popovers, last on top
     // what the next restyle has to do: everything (a change no element stands for), or the subtrees of the elements

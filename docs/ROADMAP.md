@@ -288,6 +288,10 @@ and the new pages pass in a reference browser too.
   changes size (it was never fired), then at `window.visualViewport`. The root's metrics are the viewport's and the
   body is measured like any element (it reported the viewport's size); `offsetLeft` of the body is 0. Event handler
   attributes of interfaces made in script run in their place among the listeners (HTML 8.1.8.1).
+- **Registered custom properties** (CSS Properties and Values API 1): `@property` and `CSS.registerProperty()`, with
+  the syntaxes' data types, lists and keywords; a registered property's value is checked and computed (lengths in
+  px, colours as `rgb()`), is inherited or not as registered, and falls back to its initial value. Not yet:
+  `CSSPropertyRule` in `cssRules`, and animating them.
 
 ## Known gaps
 
@@ -308,7 +312,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.
 - **APIs not there yet.** Ed25519, X25519 and AES-KW in `crypto.subtle` (not in Windows' CNG), CSS animations as
   `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
-  `createImageBitmap`, `FontFace`, `CSS.registerProperty` and `@property`, XPath
+  `createImageBitmap`, `FontFace`, XPath
   `document.evaluate`, `ElementInternals`, the Reporting API, `URLPattern`.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child, `@scope`, subgrid, SVG filters
   through `filter: url()` (a reference to a `<filter>` element is passed over), writing modes other than horizontal

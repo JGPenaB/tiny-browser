@@ -4394,7 +4394,24 @@ class BroadcastChannel extends EventTarget {
 
 // ---- CSS (CSSOM 9.1, Conditional Rules 3, 8.1): supports() asks the style engine; escape() serialises an identifier
 var cssSupports = G.__cssSupports; delete G.__cssSupports;
+var registerNative = G.__registerProperty; delete G.__registerProperty;
 G.CSS = {
+  // CSS Properties and Values API 1, 3.1. The PropertyDefinition dictionary's members are read in order (inherits,
+  // initialValue, name, syntax), name and inherits being required
+  registerProperty: function (definition) {
+    if (definition !== undefined && definition !== null && typeof definition !== 'object' && typeof definition !== 'function')
+      throw new TypeError("Failed to execute 'registerProperty' on 'CSS': The provided value is not of type 'PropertyDefinition'.");
+    var d = definition || {}, inherits = d.inherits, initialValue = d.initialValue, name = d.name, syntax = d.syntax;
+    if (inherits === undefined) throw new TypeError("Failed to execute 'registerProperty' on 'CSS': Failed to read the 'inherits' property from 'PropertyDefinition': Required member is undefined.");
+    inherits = !!inherits;
+    initialValue = initialValue === undefined ? null : String(initialValue);
+    if (name === undefined) throw new TypeError("Failed to execute 'registerProperty' on 'CSS': Failed to read the 'name' property from 'PropertyDefinition': Required member is undefined.");
+    name = String(name);
+    syntax = syntax === undefined ? '*' : String(syntax);
+    var r = registerNative(name, syntax, inherits, initialValue);
+    if (r === 1) throw new DOMException("Failed to execute 'registerProperty' on 'CSS': The name, syntax or initial value is not valid.", 'SyntaxError');
+    if (r === 2) throw new DOMException("Failed to execute 'registerProperty' on 'CSS': The name provided has already been registered.", 'InvalidModificationError');
+  },
   supports: function (a, b) {
     if (arguments.length >= 2) {
       var prop = String(a).trim();

@@ -1,0 +1,66 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Registered custom properties test</title>
+<style>
+.ok{color:#080}.bad{color:#c00;font-weight:bold}
+@property --size { syntax: '<length>'; inherits: false; initial-value: 4px; }
+@property --tint { syntax: '<color>'; inherits: true; initial-value: red; }
+@property --bad-one { syntax: '<length>'; inherits: false; initial-value: 2em; }
+@property --no-inherits { syntax: '<length>'; initial-value: 1px; }
+@property --list { syntax: '<length>+'; inherits: false; initial-value: 1px 2px; }
+@property --any { syntax: '*'; inherits: true; }
+#outer{--size:2em;--tint:blue;font-size:10px;--list:1em 3px}
+#inner{--size:nonsense}
+#sized{width:var(--size)}
+#late{--late:1em}
+</style></head>
+<body>
+<div id="outer"><div id="inner"><div id="sized"></div></div></div><div id="plain"></div><div id="late"></div>
+<div id="results"></div>
+<script>
+// CSS Properties and Values API 1: @property (3.2), CSS.registerProperty() (3.1), and what a registration does to
+// a custom property's value: its syntax checked, its value computed, its inheritance and initial value (2, 6).
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function $(id) { return document.getElementById(id); }
+function v(id, name) { return getComputedStyle($(id)).getPropertyValue(name); }
+function err(f) { try { f(); return 'ok'; } catch (e) { return e.name; } }
+t('computed against the element\'s font, colours canonical, lists item by item', function () { return [v('outer', '--size'), v('outer', '--tint'), v('outer', '--list')].join(' | '); },
+  '20px | rgb(0, 0, 255) | 10px 3px');
+t('not inherited: the initial value; inherited: the parent\'s', function () { return [v('sized', '--size'), v('sized', '--tint'), v('plain', '--size'), v('plain', '--tint')].join(' | '); },
+  '4px | rgb(0, 0, 255) | 4px | rgb(255, 0, 0)');
+t('a value that does not fit is invalid at computed-value time: the initial value', function () { return v('inner', '--size'); }, '4px');
+t('var() takes the computed value', function () { return getComputedStyle($('sized')).width; }, '4px');
+t('invalid rules register nothing', function () { $('plain').style.setProperty('--bad-one', 'x'); $('plain').style.setProperty('--no-inherits', 'y'); return [v('plain', '--bad-one'), v('plain', '--no-inherits')].join(','); }, 'x,y');
+t('the universal syntax with no initial value', function () { return '[' + v('plain', '--any') + ']'; }, '[]');
+t('registerProperty: bad input', function () {
+  return [err(function () { CSS.registerProperty(); }), err(function () { CSS.registerProperty({ name: '--a' }); }), err(function () { CSS.registerProperty({ inherits: false }); }),
+    err(function () { CSS.registerProperty({ name: 'a', inherits: false }); }), err(function () { CSS.registerProperty({ name: '--a', syntax: '<length', inherits: false, initialValue: '1px' }); }),
+    err(function () { CSS.registerProperty({ name: '--a', syntax: '<length>', inherits: false }); }), err(function () { CSS.registerProperty({ name: '--a', syntax: '<length>', inherits: false, initialValue: '1em' }); }),
+    err(function () { CSS.registerProperty({ name: '--a', syntax: '<length>', inherits: false, initialValue: 'red' }); }), err(function () { CSS.registerProperty({ name: '--a', syntax: '<nonsense>', inherits: false, initialValue: '1px' }); }),
+    err(function () { CSS.registerProperty({ name: '--a', syntax: 'inherit', inherits: false, initialValue: 'inherit' }); })].join();
+}, 'TypeError,TypeError,TypeError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError');
+t('registerProperty: once a name', function () {
+  CSS.registerProperty({ name: '--late', syntax: '<length> | auto', inherits: false, initialValue: 'auto' });
+  return [err(function () { CSS.registerProperty({ name: '--late', syntax: '*', inherits: true }); }), v('late', '--late'), v('plain', '--late')].join();
+}, 'InvalidModificationError,16px,auto');
+t('more syntaxes', function () {
+  CSS.registerProperty({ name: '--n', syntax: '<number>', inherits: false, initialValue: '1.50' });
+  CSS.registerProperty({ name: '--i', syntax: '<integer>#', inherits: false, initialValue: '1, 2,3' });
+  CSS.registerProperty({ name: '--a', syntax: '<angle>', inherits: false, initialValue: '0.5turn' });
+  CSS.registerProperty({ name: '--t', syntax: '<time>', inherits: false, initialValue: '250ms' });
+  CSS.registerProperty({ name: '--p', syntax: '<length-percentage>', inherits: false, initialValue: '10%' });
+  CSS.registerProperty({ name: '--k', syntax: 'small | big', inherits: false, initialValue: 'big' });
+  return ['--n', '--i', '--a', '--t', '--p', '--k'].map(function (n) { return v('plain', n); }).join(' | ');
+}, '1.5 | 1, 2, 3 | 180deg | 0.25s | 10% | big');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

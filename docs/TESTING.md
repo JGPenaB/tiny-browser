@@ -34,7 +34,8 @@ Served by the test server (`python tests/server.py`, then `http://localhost:8765
 messages between windows), `frames-same.html` (same-origin frames reached as themselves), `frames-input.html` (input into a frame), `ports.html` (ports sent to workers and frames),
 `sandbox.html` (sandboxed frames, link targets), `windows.html` (window.open and javascript: URLs; the reference
 browser's pane does not block popups, so its first check differs there), `webcrypto.html` (crypto.subtle with the standard test vectors, and
-public keys, signatures and ciphertexts a reference browser made), `compression.html` and `filter-syntax.html` (the
+public keys, signatures and ciphertexts a reference browser made), `properties.html` (`@property` and
+`CSS.registerProperty()`), `compression.html` and `filter-syntax.html` (the
 `filter` and `backdrop-filter` grammar, their computed values, and the containing block they make; `filters.html`
 beside it shows them painted and is checked by eye).
 

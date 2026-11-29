@@ -1598,6 +1598,215 @@ bool parse_display(const std::string& v, Display& d);
 bool parse_filter(std::string_view v, float fs, std::shared_ptr<const FilterOps>& out);
 bool parse_shadows(std::string_view v, float fs, bool box, std::shared_ptr<const Shadows>& out);
 
+// ---- registered custom properties (CSS Properties and Values API 1)
+// The document's registered properties while it is styled
+const std::unordered_map<std::string, PropertyRegistration>* g_properties = nullptr;
+
+// One component of a <syntax> (5.1): a data type name or an identifier, maybe with + (a list separated by spaces)
+// or # (by commas)
+struct SyntaxPart {
+    std::string type;  // the data type, or the identifier
+    bool ident = false;
+    char mult = 0;
+};
+// A <syntax> string: '*' (an empty list), or components joined by |. False when it is malformed.
+bool parse_syntax(std::string_view text, std::vector<SyntaxPart>& out) {
+    out.clear();
+    std::string_view s = trim(text);
+    if (s == "*") return true;
+    static const char* const types[] = {"length", "number", "percentage", "length-percentage", "color", "image", "url", "integer",
+                                        "angle", "time", "resolution", "transform-function", "custom-ident", "transform-list", "string"};
+    for (auto piece : split_top(s, '|')) {
+        std::string_view c = trim(piece);
+        if (c.empty()) return false;
+        SyntaxPart part;
+        if (c.back() == '+' || c.back() == '#') {
+            part.mult = c.back();
+            c.remove_suffix(1);
+        }
+        if (c.size() > 2 && c.front() == '<' && c.back() == '>') {
+            part.type = std::string(c.substr(1, c.size() - 2));
+            if (std::find_if(std::begin(types), std::end(types), [&](const char* k) { return part.type == k; }) == std::end(types)) return false;
+            if (part.mult && part.type == "transform-list") return false;  // (a list already)
+        } else {
+            // an identifier, not a CSS-wide keyword nor "default"
+            bool ok = !c.empty() && (isalpha((unsigned char)c[0]) || c[0] == '_' || c[0] == '-' || (unsigned char)c[0] >= 0x80);
+            for (char ch : c) ok = ok && (isalnum((unsigned char)ch) || ch == '-' || ch == '_' || (unsigned char)ch >= 0x80);
+            std::string l = lower(c);
+            if (!ok || in(l, {"inherit", "initial", "unset", "revert", "revert-layer", "default"})) return false;
+            part.type = std::string(c);
+            part.ident = true;
+        }
+        out.push_back(std::move(part));
+    }
+    return !out.empty();
+}
+std::string number_text(double v) {  // a number as CSSOM writes one: six decimals at most, no trailing zeros
+    char buf[64];
+    snprintf(buf, sizeof buf, "%.6f", v);
+    std::string out = buf;
+    out.erase(out.find_last_not_of('0') + 1);
+    if (out.back() == '.') out.pop_back();
+    return out == "-0" ? "0" : out;
+}
+std::string color_text(const Color& c) {  // rgb() or rgba(), as CSSOM serializes a computed colour
+    char buf[64];
+    int r = (int)std::lround(c.r * 255), g = (int)std::lround(c.g * 255), b = (int)std::lround(c.b * 255);
+    if (c.a >= 1) snprintf(buf, sizeof buf, "rgb(%d, %d, %d)", r, g, b);
+    else snprintf(buf, sizeof buf, "rgba(%d, %d, %d, %s)", r, g, b, number_text(std::round(c.a * 1000) / 1000).c_str());
+    return buf;
+}
+// One value of a data type, computed (6.2): lengths absolute against the font size, numbers and colours canonical,
+// the others as written. False when it is not of that type.
+bool type_compute(const SyntaxPart& part, std::string_view raw, float fs, std::string& out) {
+    std::string v(trim(raw)), l = lower(v);
+    if (v.empty()) return false;
+    if (part.ident) {
+        out = v;
+        return v == part.type;
+    }
+    const std::string& t = part.type;
+    float n;
+    std::string_view u;
+    if (t == "length" || t == "length-percentage" || t == "percentage") {
+        Len len;
+        if (!parse_len(l, fs, len, false)) return false;
+        if (len.u == Len::Px && t != "percentage") out = number_text(len.v) + "px";
+        else if (len.u == Len::Pct && len.off == 0 && t != "length") out = number_text(len.v) + "%";
+        else if (len.u == Len::Pct && t == "length-percentage") out = "calc(" + number_text(len.v) + "% + " + number_text(len.off) + "px)";
+        else return false;
+        return true;
+    }
+    if (t == "number" || t == "integer") {
+        if (!parse_num(l, n, u) || !u.empty()) return false;
+        if (t == "integer" && l.find_first_of(".e") != std::string::npos) return false;
+        out = number_text(n);
+        return true;
+    }
+    if (t == "angle") {
+        double rad;
+        if (!parse_angle(l, rad)) return false;
+        out = number_text(rad * 180 / 3.14159265358979323846) + "deg";
+        return true;
+    }
+    if (t == "time") {
+        if (!parse_num(l, n, u) || (u != "s" && u != "ms")) return false;
+        out = number_text(u == "ms" ? n / 1000 : n) + "s";
+        return true;
+    }
+    if (t == "resolution") {
+        if (!parse_num(l, n, u) || n < 0) return false;
+        double dppx = u == "dppx" || u == "x" ? n : u == "dpi" ? n / 96 : u == "dpcm" ? n * 2.54 / 96 : -1;
+        if (dppx < 0) return false;
+        out = number_text(dppx) + "dppx";
+        return true;
+    }
+    if (t == "color") {
+        Color c;
+        if (l == "currentcolor") out = "currentcolor";
+        else if (parse_color(l, c)) out = color_text(c);
+        else return false;
+        return true;
+    }
+    out = v;
+    if (t == "custom-ident")
+        return !in(l, {"inherit", "initial", "unset", "revert", "revert-layer", "default"}) && v.find_first_of(" (),'\"") == std::string::npos &&
+               !isdigit((unsigned char)v[0]);
+    if (t == "string") return v.size() >= 2 && (v[0] == '"' || v[0] == '\'') && v.back() == v[0];
+    if (t == "url") return istarts(l, "url(") && l.back() == ')';
+    if (t == "image") return (istarts(l, "url(") || l.find("gradient(") != std::string::npos) && l.back() == ')';
+    if (t == "transform-function" || t == "transform-list") {
+        TransformList list;
+        return parse_transform(l, fs, list) && (t == "transform-list" || list.size() == 1);
+    }
+    return false;
+}
+// A value against a syntax (5.2): the first component it fits gives its computed value
+bool syntax_compute(const std::vector<SyntaxPart>& syntax, std::string_view value, float fs, std::string& out) {
+    for (const SyntaxPart& part : syntax) {
+        if (!part.mult) {
+            if (type_compute(part, value, fs, out)) return true;
+            continue;
+        }
+        std::vector<std::string> items;
+        if (part.mult == '+')
+            items = tokens(value);
+        else
+            for (auto item : split_top(value, ',')) items.emplace_back(trim(item));
+        std::string joined, one;
+        bool ok = !items.empty();
+        for (size_t i = 0; ok && i < items.size(); ++i) {
+            ok = type_compute(part, items[i], fs, one);
+            joined += (i ? (part.mult == '+' ? " " : ", ") : "") + one;
+        }
+        if (ok) {
+            out = joined;
+            return true;
+        }
+    }
+    return false;
+}
+const std::vector<SyntaxPart>& syntax_of(const std::string& text) {  // (parsed once for each syntax string)
+    static std::unordered_map<std::string, std::vector<SyntaxPart>> parsed;
+    auto it = parsed.find(text);
+    if (it == parsed.end()) {
+        std::vector<SyntaxPart> parts;
+        parse_syntax(text, parts);
+        it = parsed.emplace(text, std::move(parts)).first;
+    }
+    return it->second;
+}
+// Whether a value computes alone (3.1): no var(), and no length relative to the font or the viewport
+bool computationally_independent(std::string_view v) {
+    std::string l = lower(v);
+    if (l.find("var(") != std::string::npos || l.find("env(") != std::string::npos) return false;
+    for (size_t i = 0; i < l.size(); ++i) {
+        if (!isdigit((unsigned char)l[i])) continue;
+        size_t j = i;
+        while (j < l.size() && (isdigit((unsigned char)l[j]) || l[j] == '.')) ++j;
+        size_t k = j;
+        while (k < l.size() && isalpha((unsigned char)l[k])) ++k;
+        std::string unit = l.substr(j, k - j);
+        if (in(unit, {"em", "ex", "ch", "ic", "cap", "rem", "rex", "rch", "ric", "rcap", "lh", "rlh", "vw", "vh", "vi", "vb", "vmin", "vmax",
+                      "svw", "svh", "lvw", "lvh", "dvw", "dvh", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"}))
+            return false;
+        i = k;
+    }
+    return true;
+}
+// A registration from its parts, as @property and CSS.registerProperty() take them: false when the name is not a
+// custom property's, the syntax is malformed, or the initial value is missing, does not fit or does not compute alone
+bool make_registration(const std::string& name, const std::string& syntax, bool inherits, const std::string* initial, PropertyRegistration& out) {
+    std::vector<SyntaxPart> parts;
+    if (name.size() < 3 || name.compare(0, 2, "--") != 0 || !parse_syntax(syntax, parts)) return false;
+    out.name = name;
+    out.syntax = std::string(trim(syntax));
+    out.inherits = inherits;
+    out.initial.clear();
+    if (parts.empty()) {  // the universal syntax: any initial value, or none
+        if (initial) out.initial = std::string(trim(*initial));
+        return true;
+    }
+    return initial && computationally_independent(*initial) && syntax_compute(parts, *initial, 16, out.initial);
+}
+// @property <custom-property-name> { syntax; inherits; initial-value } (CSS Properties and Values API 1, 3.2)
+void parse_property_rule(std::string_view prelude, std::string_view body, Sheet& sh) {
+    std::string name(trim(prelude)), syntax;
+    const std::string* initial = nullptr;
+    std::string initialValue;
+    int inherits = -1;
+    for (const Decl& d : parse_decls(body)) {
+        std::string v(trim(d.val));
+        if (d.prop == "syntax" && v.size() >= 2 && (v[0] == '"' || v[0] == '\'') && v.back() == v[0]) syntax = v.substr(1, v.size() - 2);
+        else if (d.prop == "inherits") inherits = lower(v) == "true" ? 1 : lower(v) == "false" ? 0 : inherits;
+        else if (d.prop == "initial-value") initialValue = v, initial = &initialValue;
+    }
+    PropertyRegistration r;
+    if (syntax.empty() || inherits < 0 || !make_registration(name, syntax, inherits == 1, initial, r)) return;  // (an invalid rule does nothing)
+    sh.properties.push_back(std::move(r));
+}
+
+
 // Whether a value fits its property's grammar, for the properties checked here; the others' values are taken as they
 // come, each parser keeping what it understands. The value is trimmed, in lower case, with var() substituted and no
 // CSS-wide keyword. Style sheets, style attributes, CSS.supports() and script setters all ask this.
@@ -2208,6 +2417,8 @@ void parse_block(std::string_view s, int media, Sheet& sh, int depth, const std:
                     parse_block(inner, media, sh, depth + 1, layer);
                 else if (kw == "font-face")
                     parse_font_face(inner, sh);
+                else if (kw == "property")
+                    parse_property_rule(prelude, inner, sh);
                 else if (kw == "keyframes" || kw == "-webkit-keyframes")
                     parse_keyframes(prelude, inner, sh);
             }
@@ -3122,6 +3333,8 @@ bool subst_into(std::string_view v, const Style& s, std::vector<std::string>& ch
             return false;
         }
         const std::string* found = s.vars ? s.vars->find(name) : nullptr;
+        if (!found && g_properties)  // (a registered property nothing set has its initial value)
+            if (auto r = g_properties->find(name); r != g_properties->end() && !r->second.initial.empty()) found = &r->second.initial;
         std::string value;
         bool valid = false;
         if (found && chain.size() < 32) {
@@ -5473,6 +5686,12 @@ void StyleEngine::compute(Document& d, float vw, float vh) {
         builtW_ = vw;
         builtH_ = vh;
     }
+    // the registered custom properties: the @property rules in sheet order, then the scripts' (which win)
+    d.properties.clear();
+    for (auto& a : sheets_)
+        for (const PropertyRegistration& r : a.sheet->properties) d.properties[r.name] = r;
+    for (const PropertyRegistration& r : d.scriptProperties) d.properties[r.name] = r;
+    g_properties = &d.properties;
     Style root;
     root.family = resolve_family("serif");
     counters_.clear();
@@ -5480,10 +5699,15 @@ void StyleEngine::compute(Document& d, float vw, float vh) {
     if (d.html) computeTree(d.html, root);
     g_cqFrom = nullptr;  // (lengths parsed outside styling have no container)
     g_cqUsed = nullptr;
+    g_properties = nullptr;
 }
 
 bool StyleEngine::computeSubtrees(Document& d, const std::vector<Node*>& roots) {
     if (needsFull_ || builtW_ < 0 || !d.html || !d.html->style) return false;
+    g_properties = &d.properties;
+    struct Done {
+        ~Done() { g_properties = nullptr; }
+    } done;
     for (Node* r : roots) {
         Node* parent = flat_parent(r);
         if (!parent || parent->type != Node::T::Element || !parent->style) return false;
@@ -5693,6 +5917,32 @@ uint16_t own_line_props(const std::vector<std::pair<uint64_t, const Decl*>>& L) 
 }
 }  // namespace
 
+// The registered custom properties of an element (CSS Properties and Values API 1, 2): a value it declares that fits
+// the syntax computes (lengths in px with its font size); one that does not, after var() is substituted, is invalid
+// at computed-value time, as is a cycle: an inherited property then takes the parent's value, another its initial
+// value. A property that is not inherited and that the element does not set has its initial value, not the parent's.
+void StyleEngine::computeRegistered(Style& s, const Style& parent, const std::unordered_map<std::string, std::string>& declared) {
+    if (!g_properties || g_properties->empty()) return;
+    std::unordered_map<std::string, std::string> computed;
+    for (auto& [name, r] : *g_properties) {
+        auto it = declared.find(name);
+        if (it == declared.end()) {
+            if (!r.inherits) computed[name] = r.initial;
+            continue;
+        }
+        const std::string* inheritedValue = parent.vars ? parent.vars->find(name) : nullptr;
+        std::string fromParent = inheritedValue ? *inheritedValue : r.initial;
+        std::string v = subst_vars(it->second, s, 0), kw = lower(trim(v)), out;
+        if (kw == "initial" || (kw == "unset" && !r.inherits)) out = r.initial;
+        else if (kw == "inherit" || (kw == "unset" && r.inherits)) out = fromParent;
+        else if (trim(v).empty()) out = r.inherits ? fromParent : r.initial;
+        else if (r.syntax == "*") out = std::string(trim(v));
+        else if (!syntax_compute(syntax_of(r.syntax), v, s.fontSize, out)) out = r.inherits ? fromParent : r.initial;
+        computed[name] = out;
+    }
+    if (!computed.empty()) s.vars = VarMap::over(s.vars, std::move(computed));
+}
+
 void StyleEngine::computeElem(Node* e, const Style& parent) {
     auto s = std::make_unique<Style>();
     inherit(*s, parent);
@@ -5770,10 +6020,14 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     bool anyVar = false;
     for (auto& p : L)
         if (p.second->prop.size() > 2 && p.second->prop[0] == '-' && p.second->prop[1] == '-') anyVar = true;
+    std::unordered_map<std::string, std::string> declared;  // (the registered ones this element sets)
     if (anyVar) {
         std::unordered_map<std::string, std::string> set;
         for (auto& p : L)
             if (p.second->prop.size() > 2 && p.second->prop[0] == '-' && p.second->prop[1] == '-') set[p.second->prop] = p.second->val;
+        if (g_properties)
+            for (auto& [name, value] : set)
+                if (g_properties->count(name)) declared[name] = value;
         s->vars = VarMap::over(s->vars, std::move(set));
     }
     s->ownLine = own_line_props(L);
@@ -5781,6 +6035,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     for (auto& p : L)
         if (istarts(p.second->prop, "font")) apply(*s, parent, p.second->prop, p.second->val);
     resolve_keyword_font_size(*s);
+    computeRegistered(*s, parent, declared);
     for (auto& p : L) {
         const std::string& pr = p.second->prop;
         if (!istarts(pr, "font") && !(pr.size() > 1 && pr[0] == '-' && pr[1] == '-')) apply(*s, parent, pr, p.second->val);
@@ -6333,6 +6588,19 @@ bool parse_font(std::string_view value, const Style& parent, Style& out) {
 }
 
 bool css_supports(std::string_view condition) { return supports_condition(condition); }
+int register_property(Document& d, const std::string& name, const std::string& syntax, bool inherits, const std::string* initial) {
+    PropertyRegistration r;
+    if (!make_registration(name, syntax, inherits, initial, r)) return 1;
+    for (const PropertyRegistration& had : d.scriptProperties)
+        if (had.name == name) return 2;
+    d.scriptProperties.push_back(std::move(r));
+    return 0;
+}
+const std::string* custom_property(const Document& d, const Style& s, const std::string& name) {
+    if (const std::string* v = s.vars ? s.vars->find(name) : nullptr) return v;
+    auto r = d.properties.find(name);
+    return r != d.properties.end() && !r->second.initial.empty() ? &r->second.initial : nullptr;
+}
 bool css_value_valid(std::string_view prop, std::string_view value) {
     std::string v = lower(trim(value));
     if (v.find("var(") != npos || in(v, {"inherit", "initial", "unset", "revert", "revert-layer"})) return true;
