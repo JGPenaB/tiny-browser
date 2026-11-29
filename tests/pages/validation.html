@@ -6,9 +6,13 @@ body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight
 #a{width:50px;width:-10px;padding-top:4px;padding-top:-1px;max-width:80px;max-width:auto;top:3px;top:none;margin-left:2px;margin-left:none;
    row-gap:5px;row-gap:-1px;flex-basis:7px;flex-basis:none;color:rgb(1, 2, 3);color:notacolor;border-top-color:red;border-top-color:red blue;
    display:block;display:bogus;position:relative;position:-webkit-sticky;min-height:6px;min-height:none;width:calc(10px - 20px)}
+#c{float:left;float:center;visibility:hidden;visibility:none;z-index:4;z-index:1.5;opacity:0.5;opacity:1px;overflow:overlay hidden;
+   font-weight:300;font-weight:0;flex-direction:column;flex-direction:bogus;line-height:2;line-height:-1;text-align:right;
+   text-align:bogus;outline:2px solid red;outline:solid solid;box-sizing:border-box;box-sizing:padding-box;text-indent:5px;text-indent:5px 6px;
+   white-space:pre;white-space:bogus;font-size:20px;position:relative}
 </style></head>
 <body>
-<div id="a"></div><div id="b"></div>
+<div id="a"></div><div id="b"></div><div id="c"></div>
 <div id="results"></div>
 <script>
 // What a property's grammar takes, as CSS.supports() (CSS Conditional 3, 8.1), style sheets (CSS 2, 4.2) and script
@@ -48,6 +52,38 @@ t('display and position', function () {
   return [supported('display', ['block', 'inline flow-root', 'grid', 'contents', 'bogus', 'block flex', 'list-item', 'flow', 'table-cell', '-webkit-box', '-webkit-flex', '-ms-flexbox', 'none']),
     supported('position', ['sticky', '-webkit-sticky', 'static', 'fixed', 'bogus'])].join(' ');
 }, '1111011111101 10110');
+t('keywords and numbers', function () {
+  return [supported('visibility', ['visible', 'hidden', 'collapse', 'bogus', 'none']), supported('float', ['left', 'right', 'none', 'inline-start', 'inline-end', 'center', 'both']),
+    supported('clear', ['none', 'both', 'inline-end', 'all']), supported('box-sizing', ['content-box', 'border-box', 'padding-box']),
+    supported('overflow', ['visible', 'hidden', 'clip', 'scroll', 'auto', 'hidden auto', 'overlay', 'bogus', 'auto auto auto']),
+    supported('opacity', ['0', '0.5', '50%', '1.5', '-1', 'bogus', '1px']), supported('z-index', ['auto', '0', '-5', '1.5', '10px', '+3']),
+    supported('font-weight', ['normal', 'bolder', '100', '950', '1000', '1001', '0', '1.5', '-1', 'bold 100']),
+    supported('font-style', ['italic', 'oblique', 'oblique 10deg', 'oblique -90deg', 'oblique 91deg', 'italic 10deg']),
+    supported('flex-direction', ['row', 'column-reverse', 'bogus']), supported('flex-wrap', ['wrap-reverse', 'bogus']), supported('flex-grow', ['0', '1.5', '-1', '1px']),
+    supported('text-transform', ['none', 'capitalize', 'uppercase', 'lowercase', 'bogus']), supported('pointer-events', ['auto', 'none', 'visiblePainted', 'all', 'bogus']),
+    supported('line-height', ['normal', '1.5', '-1', '20px', '-2px', '150%', 'bogus', '0']), supported('white-space', ['normal', 'pre', 'nowrap', 'pre-wrap', 'pre-line', 'break-spaces', 'bogus']),
+    supported('text-align', ['left', 'right', 'center', 'justify', 'start', 'end', '-webkit-center', 'bogus', 'justify-all'])].join(' ');
+}, '11100 1111100 1110 110 111111100 1111100 111001 1111100100 111100 110 10 1100 11110 11110 11010101 1111110 111111100');
+// (CSS UI 4 lets outline-color be auto, and CSS Text 4 lets word-spacing be a percentage: the reference browser
+// takes the second and not the first, this engine the first and not the second, so neither is asked)
+t('more properties', function () {
+  return [supported('aspect-ratio', ['auto', '1', '16/9', '16 / 9', 'auto 1/2', '1/2 auto', '0', '-1', 'bogus', '1/0', '1px']),
+    supported('text-overflow', ['clip', 'ellipsis', 'bogus', 'ellipsis clip']), supported('word-break', ['normal', 'break-all', 'keep-all', 'break-word', 'bogus']),
+    supported('overflow-wrap', ['normal', 'break-word', 'anywhere', 'bogus']), supported('object-fit', ['fill', 'contain', 'cover', 'none', 'scale-down', 'bogus']),
+    supported('letter-spacing', ['normal', '1px', '-1px', '10%', 'bogus', '0']), supported('word-spacing', ['normal', '1px', '-1px', 'bogus']),
+    supported('text-indent', ['1px', '-1px', '10%', 'bogus', '1px hanging', 'each-line 1px']),
+    supported('outline-style', ['auto', 'none', 'solid', 'double', 'outset', 'hidden', 'bogus']), supported('outline-width', ['thin', 'thick', '1px', '-1px', '10%']),
+    supported('outline-offset', ['1px', '-1px', '10%', 'auto']), supported('outline-color', ['red', 'invert', 'currentcolor', 'bogus']),
+    supported('outline', ['red solid 2px', 'solid solid', 'auto', '2px', 'bogus']), supported('border-spacing', ['1px', '1px 2px', '-1px', '1px 2px 3px', '10%']),
+    supported('box-shadow', ['none', '1px 1px red', 'bogus', 'inset 1px 1px', '1px']), supported('text-shadow', ['none', '1px 1px red', 'inset 1px 1px', '1px 1px 1px 1px']),
+    supported('container-name', ['none', 'foo', 'foo bar', 'none foo', 'and']), supported('container', ['foo', 'foo / size', 'none', 'foo / bogus']),
+    supported('border-collapse', ['separate', 'collapse', 'bogus'])].join(' ');
+}, '11111110010 1100 11110 1110 111110 111101 1110 111011 1111100 11100 1100 1010 10110 11000 11010 1100 11100 1110 110');
+t('a style sheet\'s invalid keywords and numbers are ignored', function () {
+  var s = getComputedStyle($('c'));
+  return [s.float, s.visibility, s.zIndex, s.opacity, s.overflowX, s.overflowY, s.fontWeight, s.flexDirection, s.lineHeight, s.textAlign, s.outlineStyle,
+    s.outlineWidth, s.boxSizing, s.textIndent, s.whiteSpace].join(' ');
+}, 'left hidden 4 0.5 auto hidden 300 column 40px right solid 2px border-box 5px pre');
 t('a style sheet\'s invalid declarations are ignored', function () {
   var s = getComputedStyle($('a'));
   return [s.width, s.paddingTop, s.maxWidth, s.top, s.marginLeft, s.rowGap, s.flexBasis, s.color, s.borderTopColor, s.display, s.position, s.minHeight].join(' ');

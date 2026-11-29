@@ -1589,6 +1589,7 @@ int parse_media(std::string_view prelude, Sheet& sh) {
 
 bool parse_display(const std::string& v, Display& d);
 bool parse_filter(std::string_view v, float fs, std::shared_ptr<const FilterOps>& out);
+bool parse_shadows(std::string_view v, float fs, bool box, std::shared_ptr<const Shadows>& out);
 
 // Whether a value fits its property's grammar, for the properties checked here; the others' values are taken as they
 // come, each parser keeping what it understands. The value is trimmed, in lower case, with var() substituted and no
@@ -1634,6 +1635,144 @@ bool value_valid(std::string_view prop, const std::string& v) {
         std::shared_ptr<const FilterOps> list;
         return parse_filter(v, 16, list);
     }
+    // the properties that take one keyword of a list (each property's own specification)
+    static const struct {
+        const char* prop;
+        std::initializer_list<const char*> keywords;
+    } keywordProps[] = {
+        {"visibility", {"visible", "hidden", "collapse"}},
+        {"float", {"left", "right", "none", "inline-start", "inline-end"}},
+        {"clear", {"none", "left", "right", "both", "inline-start", "inline-end"}},
+        {"box-sizing", {"content-box", "border-box"}},
+        {"overflow-x", {"visible", "hidden", "clip", "scroll", "auto", "overlay"}},  // (overlay: a legacy alias of auto)
+        {"overflow-y", {"visible", "hidden", "clip", "scroll", "auto", "overlay"}},
+        {"flex-direction", {"row", "row-reverse", "column", "column-reverse"}},
+        {"flex-wrap", {"nowrap", "wrap", "wrap-reverse"}},
+        {"text-transform", {"none", "capitalize", "uppercase", "lowercase"}},
+        {"direction", {"ltr", "rtl"}},
+        {"table-layout", {"auto", "fixed"}},
+        {"border-collapse", {"separate", "collapse"}},
+        {"list-style-position", {"inside", "outside"}},
+        {"isolation", {"auto", "isolate"}},
+        {"user-select", {"auto", "text", "none", "contain", "all"}},
+        {"white-space", {"normal", "pre", "nowrap", "pre-wrap", "pre-line", "break-spaces"}},
+        // (the -webkit- forms are what HTML's rendering of align and <center> uses)
+        {"text-align", {"start", "end", "left", "right", "center", "justify", "-webkit-left", "-webkit-right", "-webkit-center"}},
+        // (with SVG 1.1's values, which CSS Writing Modes 4, appendix C, keeps)
+        {"writing-mode", {"horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr", "lr", "lr-tb", "rl", "rl-tb", "tb", "tb-rl"}},
+        {"container-type", {"normal", "size", "inline-size"}},
+        {"mix-blend-mode", {"normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light",
+                            "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity", "plus-lighter"}},
+        {"pointer-events", {"auto", "none", "visiblepainted", "visiblefill", "visiblestroke", "visible", "painted", "fill", "stroke", "all",
+                            "bounding-box"}},
+        {"text-overflow", {"clip", "ellipsis"}},
+        {"word-break", {"normal", "break-all", "keep-all", "break-word", "auto-phrase"}},
+        {"overflow-wrap", {"normal", "break-word", "anywhere"}},
+        {"word-wrap", {"normal", "break-word", "anywhere"}},
+        {"object-fit", {"fill", "contain", "cover", "none", "scale-down"}},
+        {"outline-style", {"auto", "none", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"}},
+    };
+    for (const auto& k : keywordProps)
+        if (prop == k.prop) return std::find_if(k.keywords.begin(), k.keywords.end(), [&](const char* w) { return v == w; }) != k.keywords.end();
+    if (prop == "overflow") {  // one or two of overflow-x's
+        auto parts = tokens(v);
+        return !parts.empty() && parts.size() <= 2 && value_valid("overflow-x", parts[0]) && value_valid("overflow-y", parts.back());
+    }
+    float n;
+    std::string_view u;
+    bool number = parse_num(v, n, u) && u.empty(), integer = number && v.find_first_of(".eE") == npos;
+    if (prop == "opacity") return parse_num(v, n, u) && (u.empty() || u == "%");  // (clamped when computed)
+    if (prop == "z-index") return v == "auto" || integer;
+    if (prop == "order") return integer;
+    if (prop == "flex-grow" || prop == "flex-shrink") return number && n >= 0;
+    if (prop == "font-weight") return in(v, {"normal", "bold", "bolder", "lighter"}) || (number && n >= 1 && n <= 1000);
+    if (prop == "font-style") {  // normal | italic | oblique <angle [-90deg,90deg]>?
+        if (in(v, {"normal", "italic", "oblique"})) return true;
+        double rad;
+        return v.rfind("oblique ", 0) == 0 && parse_angle(trim(std::string_view(v).substr(8)), rad) && std::fabs(rad) <= 3.14159265358979323846 / 2 + 1e-9;
+    }
+    if (prop == "line-height") return v == "normal" || (number && n >= 0) || length(false);
+    auto pxLength = [&](const std::string& part, bool negative) {  // a <length>, no percentage
+        Len l;
+        return parse_len(part, 16, l, false) && l.u == Len::Px && (negative || l.v >= 0 || part.find('(') != npos);
+    };
+    if (prop == "letter-spacing") return v == "normal" || length(true);
+    if (prop == "word-spacing") return v == "normal" || pxLength(v, true);
+    if (prop == "outline-offset") return pxLength(v, true);
+    if (prop == "outline-width") return in(v, {"thin", "medium", "thick"}) || pxLength(v, false);
+    if (prop == "outline-color") return v == "auto" || v == "currentcolor" || parse_color(v, c);
+    if (prop == "outline") {  // its style, width and colour, each at most once, in any order
+        bool style = false, width = false, colour = false;
+        for (auto& part : tokens(v)) {
+            bool* seen = value_valid("outline-style", part) ? &style : value_valid("outline-width", part) ? &width
+                         : value_valid("outline-color", part) ? &colour : nullptr;
+            if (!seen || *seen) return false;
+            *seen = true;
+        }
+        return style || width || colour;
+    }
+    if (prop == "border-spacing") {  // one or two lengths, not negative
+        auto parts = tokens(v);
+        return !parts.empty() && parts.size() <= 2 && pxLength(parts[0], false) && pxLength(parts.back(), false);
+    }
+    if (prop == "text-indent") {  // <length-percentage> && hanging? && each-line?
+        bool len = false, hanging = false, eachLine = false;
+        for (auto& part : tokens(v)) {
+            Len l;
+            bool* seen = part == "hanging" ? &hanging : part == "each-line" ? &eachLine
+                         : (parse_len(part, 16, l, false) && (l.u == Len::Px || l.u == Len::Pct)) ? &len : nullptr;
+            if (!seen || *seen) return false;
+            *seen = true;
+        }
+        return len;
+    }
+    if (prop == "aspect-ratio") {  // auto || <ratio>: a number not negative, and another after a slash
+        std::string ratio;
+        bool autoSeen = false;
+        for (auto& part : tokens(v)) {
+            if (part == "auto" && !autoSeen && (ratio.empty() || ratio.back() != '/')) autoSeen = true;
+            else ratio += part;
+        }
+        if (ratio.empty()) return autoSeen;
+        size_t slash = ratio.find('/');
+        auto positive = [&](const std::string& s) { return parse_num(s, n, u) && u.empty() && n >= 0; };
+        return slash == npos ? positive(ratio) : positive(ratio.substr(0, slash)) && positive(ratio.substr(slash + 1));
+    }
+    if (prop == "box-shadow" || prop == "text-shadow") {
+        std::shared_ptr<const Shadows> list;
+        return parse_shadows(v, 16, prop == "box-shadow", list);
+    }
+    // container-name: none | <custom-ident>+, not none, and, not or or; container: <container-name> [/ <container-type>]?
+    auto ident = [](const std::string& s) {
+        return !s.empty() && (isalpha((unsigned char)s[0]) || s[0] == '_' || (s[0] == '-' && s.size() > 1 && !isdigit((unsigned char)s[1]))) &&
+               s.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") == std::string::npos;
+    };
+    if (prop == "container-name") {
+        if (v == "none") return true;
+        auto parts = tokens(v);
+        for (auto& part : parts)
+            if (!ident(part) || in(part, {"none", "and", "not", "or", "default"})) return false;
+        return !parts.empty();
+    }
+    if (prop == "container") {
+        size_t slash = v.find('/');
+        std::string name(trim(std::string_view(v).substr(0, slash)));
+        return value_valid("container-name", name) && (slash == npos || value_valid("container-type", std::string(trim(std::string_view(v).substr(slash + 1)))));
+    }
+    if (prop == "cursor") {  // [<url> [<x> <y>]?,]* <keyword> (CSS UI 4, 6.1)
+        auto images = split_top(v, ',');
+        for (size_t i = 0; i + 1 < images.size(); ++i) {
+            auto parts = tokens(images[i]);
+            if ((parts.size() != 1 && parts.size() != 3) || parts[0].rfind("url(", 0) != 0 || parts[0].back() != ')') return false;
+            for (size_t k = 1; k < parts.size(); ++k)
+                if (!parse_num(parts[k], n, u) || !u.empty()) return false;
+        }
+        return in(std::string(trim(images.back())),
+                  {"auto", "default", "none", "context-menu", "help", "pointer", "progress", "wait", "cell", "crosshair", "text", "vertical-text",
+                   "alias", "copy", "move", "no-drop", "not-allowed", "grab", "grabbing", "e-resize", "n-resize", "ne-resize", "nw-resize",
+                   "s-resize", "se-resize", "sw-resize", "w-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "col-resize",
+                   "row-resize", "all-scroll", "zoom-in", "zoom-out"});
+    }
     return true;
 }
 
@@ -1675,7 +1814,15 @@ bool supports_declaration(std::string_view decl) {
         "min-inline-size", "max-inline-size", "min-block-size", "max-block-size",
         // the Compatibility Standard's -webkit-box mappings, and CSS Overflow 4's legacy line clamp
         "-webkit-box-orient", "-webkit-box-align", "-webkit-box-pack", "-webkit-box-flex", "-webkit-line-clamp",
-        "filter", "-webkit-filter", "backdrop-filter"};
+        "filter", "-webkit-filter", "backdrop-filter",
+        // and the others this engine applies
+        "animation-delay", "animation-direction", "animation-duration", "animation-fill-mode", "animation-iteration-count",
+        "animation-play-state", "animation-timing-function", "transition", "transition-delay", "transition-duration",
+        "transition-property", "transition-timing-function", "aspect-ratio", "border-spacing", "border-collapse", "box-shadow",
+        "text-shadow", "container", "container-type", "container-name", "grid-gap", "grid-row-gap", "grid-column-gap",
+        "letter-spacing", "word-spacing", "text-indent", "text-overflow", "overflow-wrap", "word-wrap", "word-break",
+        "object-fit", "object-position", "outline", "outline-color", "outline-offset", "outline-style", "outline-width",
+        "list-style-position"};
     bool isKnown = false;
     for (const char* k : known) isKnown = isKnown || prop == k;
     if (!isKnown) return false;
@@ -4098,6 +4245,7 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
             set_keyword(s, *k, nullptr);
         else {
             std::string v = k->name == std::string_view("font-family") ? family_list(val) : lv;
+            if (v == "overlay" && (k->name == std::string_view("overflow-x") || k->name == std::string_view("overflow-y"))) v = "auto";
             set_keyword(s, *k, &v);
         }
         if (k->name == std::string_view("overflow-x") || k->name == std::string_view("overflow-y")) s.overflow = overflow_of(s);
@@ -4265,13 +4413,14 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         Len len;
         float px = 0;
         if (lv != "normal") {
-            if (!parse_len(lv, fs, len, false) || len.u != Len::Px) return;
-            px = len.v;
+            if (!parse_len(lv, fs, len, false) || (len.u != Len::Px && len.u != Len::Pct)) return;
+            px = len.u == Len::Pct ? len.v * fs / 100 + len.off : len.v;  // (letter-spacing's percentage is of the font size)
         }
         (prop == "letter-spacing" ? s.letterSpacing : s.wordSpacing) = px;
     } else if (prop == "text-indent") {
         Len len;
-        if (!T.empty() && parse_len(T[0], fs, len, false)) s.textIndent = len;
+        for (auto& t : T)  // (hanging and each-line are taken, not applied)
+            if (t != "hanging" && t != "each-line" && parse_len(t, fs, len, false)) s.textIndent = len;
     } else if (prop == "overflow-wrap" || prop == "word-wrap") {
         s.overflowWrap = lv == "break-word" ? 1 : lv == "anywhere" ? 2 : 0;
     } else if (prop == "word-break") {
@@ -4371,6 +4520,8 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         }
     } else if (prop == "overflow") {  // overflow-x, then overflow-y, which is the same when not given
         if (T.empty() || T.size() > 2) return;
+        for (auto& t : T)
+            if (t == "overlay") t = "auto";  // (a legacy alias: CSS Overflow 3, 3.1)
         set_keyword(s, *kept_keyword("overflow-x"), &T[0]);
         set_keyword(s, *kept_keyword("overflow-y"), &T[T.size() - 1]);
         s.overflow = overflow_of(s);

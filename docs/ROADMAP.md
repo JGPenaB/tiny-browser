@@ -267,9 +267,15 @@ and the new pages pass in a reference browser too.
 - **backdrop-filter** (Filter Effects 2): what lies behind the box, from its backdrop root (the document or a
   filtered ancestor), painted again, its edges mirrored, filtered and shown in the box with its rounded corners.
 - **Declarations checked against their property's grammar**: sizes, margins, paddings, insets, gaps, `flex-basis`,
-  colours, `display`, `position` and the filters. An invalid value is ignored in style sheets and `style` attributes
-  (CSS 2, 4.2), refused by `CSS.supports()`, and dropped by `el.style.x = ...` and `setProperty()` (CSSOM 6.7.3), so
-  negative paddings and widths, `width: none` or `max-width: auto` no longer take effect.
+  colours, `display`, `position`, the filters, the keyword properties (`visibility`, `float`, `clear`, `overflow`,
+  `box-sizing`, `white-space`, `text-align`, `flex-direction`...), `opacity`, `z-index`, `order`, `font-weight`,
+  `font-style`, `line-height`, `outline` and its longhands, `aspect-ratio`, the shadows, `letter-spacing`,
+  `text-indent`, `border-spacing`, `cursor` and the container properties. An invalid value is ignored in style
+  sheets and `style` attributes (CSS 2, 4.2), refused by `CSS.supports()`, and dropped by `el.style.x = ...` and
+  `setProperty()` (CSSOM 6.7.3), so negative paddings and widths, `width: none`, `float: center` or `z-index: 1.5`
+  no longer take effect. `CSS.supports()` and `@supports` now know every property this engine applies (container
+  queries, `aspect-ratio`, the shadows and outlines were missing). `overflow: overlay` computes to `auto`, and
+  `letter-spacing` takes a percentage of the font size.
 
 ## Known gaps
 
