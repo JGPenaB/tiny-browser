@@ -244,21 +244,28 @@ and the new pages pass in a reference browser too.
   raw, SPKI, PKCS #8 and JWK keys.
 - **Multi-column layout**: `column-count`, `column-width`, `columns`, `column-gap`, `column-rule` and `column-fill`;
   content is broken between lines and balanced.
+- **Animated GIFs** play (frames composed per their disposal, with their delays and loop count).
+- **Pictures, videos and audio opened as pages** get documents of their own, centred on a dark page; media elements
+  with `controls` get a control bar (play/pause, time, seeking), and videos play on pages without scripts.
+- **window.open** (named windows; new ones only for a user action), `opener`, `close()`, and **javascript: URLs**.
+- **Text selection**: drag, double and triple click, Ctrl+A and Ctrl+C, painted in the system highlight colours, and
+  a real `getSelection()` (Selection API) with `selectionchange`.
+- `normalize()` and `isEqualNode()` as DOM 4.4 says; `vh` units and `innerHeight` in frames are the frame's.
 
 ## Known gaps
 
 What the audit found still missing or approximate, roughly by how often pages meet it.
 
 - **Frames.** `allow` and lazy loading are not applied, and `<object>`/`<embed>` documents are not loaded. A removed
-  same-origin frame's document can no longer be reached from its old window (browsers keep it). `window.open` does
-  not exist yet, and `javascript:` URLs are not run.
+  same-origin frame's document can no longer be reached from its old window (browsers keep it). A window opened by
+  `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
 - **Pseudo-elements.** `::selection` and `::file-selector-button` are not styled, and `::first-letter` is not found
   inside a child element.
 - **Pseudo-classes.** `:user-valid` and `:user-invalid` never match (no record of user interaction yet), and
   `:playing`, `:paused` and the other media states are unknown.
-- **DOM.** Ranges are not live (a change to the tree does not move them); `Selection` and `getSelection()` are
-  stubs, and there is no text selection; `document.doctype` and `Attr` nodes are approximations; namespaced
-  attribute methods ignore the namespace; `normalize()` does nothing.
+- **DOM.** Ranges are not live (a change to the tree does not move them), nor is the selection's (a change before it
+  can shift it); selection keyboard extension (Shift+arrows) and `Selection.modify()` are not there;
+  `document.doctype` and `Attr` nodes are approximations; namespaced attribute methods ignore the namespace.
 - **Editing.** `contenteditable` and `designMode` are reported but not editable.
 - **Forms.** Text selection APIs (`selectionStart`, `setRangeText`) are stubs; no file picker; date and color
   inputs are plain text fields; `:user-invalid` styling never shows.
