@@ -1,0 +1,46 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Multi-column test</title>
+<style>
+body{font:16px/20px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.mc{width:620px;margin:10px 0;background:#f4f4f4}
+#three{column-count:3;column-gap:10px;column-rule:2px solid rgb(200,0,0)}
+#wide{columns:200px;column-gap:20px}
+#fixed{column-count:2;column-gap:20px;height:60px;column-fill:auto}
+#both{columns:4 250px;column-gap:20px}
+#three p{margin:0}
+.line{display:block;height:20px}
+</style></head>
+<body><h1>Multi-column layout</h1>
+<div class="mc" id="three"><span class="line" id="l1">one</span><span class="line">two</span><span class="line">three</span><span class="line" id="l4">four</span><span class="line">five</span><span class="line">six</span><span class="line" id="l7">seven</span><span class="line">eight</span><span class="line" id="l9">nine</span></div>
+<div class="mc" id="wide"><span class="line" id="w1">a</span><span class="line" id="w2">b</span><span class="line" id="w3">c</span><span class="line" id="w4">d</span><span class="line" id="w5">e</span><span class="line" id="w6">f</span></div>
+<div class="mc" id="fixed"><span class="line" id="f1">1</span><span class="line">2</span><span class="line" id="f3">3</span><span class="line" id="f4">4</span><span class="line">5</span><span class="line">6</span><span class="line" id="f7">7</span></div>
+<div class="mc" id="both"><span class="line" id="b1">x</span><span class="line" id="b2">y</span></div>
+<div class="mc" id="text" style="column-count:2;column-gap:20px">Words that make lines of text in two columns, which are balanced so that the first column and the second have
+  about as many lines, and no line is cut in two where one column ends and the next one begins.</div>
+<div id="results"></div>
+<script>
+// CSS Multicol 1: column-count and column-width make columns as wide as 3.4 says; content goes from one column to
+// the next, balanced (column-fill: balance) or filling a column as high as the container first (auto)
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function r(id) { return document.getElementById(id).getBoundingClientRect(); }
+function at(id, box) { var a = r(id), b = r(box); return Math.round(a.left - b.left) + ':' + Math.round(a.top - b.top) + ':' + Math.round(a.width); }
+t('column-count: three balanced columns, as wide as the count and the gap make them', function () { return [at('l1', 'three'), at('l4', 'three'), at('l7', 'three'), at('l9', 'three')].join(' '); }, '0:0:200 210:0:200 420:0:200 420:40:200');
+t('and the container is as tall as a column', function () { return r('three').height; }, '60');
+t('column-width: as many columns as fit, widened to fill', function () { return [at('w1', 'wide'), at('w3', 'wide'), at('w4', 'wide'), r('wide').height].join(' '); }, '0:0:300 0:40:300 320:0:300 60');
+t('column-fill: auto in a fixed height: a column is filled first, then more columns go beyond', function () { return [at('f1', 'fixed'), at('f3', 'fixed'), at('f4', 'fixed'), at('f7', 'fixed')].join(' '); }, '0:0:300 0:40:300 320:0:300 640:0:300');
+t('both: the count is a most, the width a least', function () { return [at('b1', 'both'), at('b2', 'both')].join(' '); }, '0:0:300 320:0:300');
+t('computed values', function () { var s = getComputedStyle(document.getElementById('three')); return [s.columnCount, s.columnGap, s.columnRuleWidth, s.columnRuleStyle, getComputedStyle(document.getElementById('wide')).columnWidth, getComputedStyle(document.getElementById('fixed')).columnFill].join(); }, '3,10px,2px,solid,200px,auto');
+t('text: two columns of whole lines', function () { var h = r('text').height; return [h % 20 === 0, h > 20, h < 120].join(); }, 'true,true,true');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

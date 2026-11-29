@@ -2758,6 +2758,121 @@ void placeFloat(Ctx& c, Box& k, float ix, float contentW, float top) {
     if (c.floats) c.floats->push_back({ks->floatSide, x, x + outer, top, k.y + k.h + k.m[2]});
 }
 
+// Multi-column layout (CSS Multicol 1). The content of a multi-column container is laid out as one column, a strip
+// as wide as a column; this then breaks the strip into columns (CSS Fragmentation 3): each takes as much of it as
+// fits in the column height, ending before a line box or a picture that would be cut (unless one alone is taller
+// than a column). The height is the least that fits the content in the columns there are (column-fill: balance)
+// or the container's own (auto). Column k shows its part of the strip moved beside the first: the first column is
+// the strip itself, clipped, and each other one a copy of it, clipped and moved, so that boxes that go on from one
+// column to the next are sliced between them. Element boxes, links and controls go where their top went.
+// Returns the height of the columns.
+float fragmentColumns(Ctx& c, Box& b, const Mark& from, size_t clipIdx, float ix, float iy, float colW, float gap, int count, float stripH, float definiteH) {
+    const Style& s = *b.st;
+    std::vector<std::pair<float, float>> mono;  // what must not be cut: line boxes and pictures, top and bottom
+    for (size_t i = from.d; i < c.out.items.size(); ++i) {
+        const DItem& d = c.out.items[i];
+        if (d.k == DItem::K::Text) {
+            float t = d.lineHeight > 0 ? d.y + d.lineTop : d.y, h = d.lineHeight > 0 ? d.lineHeight : d.h;
+            mono.push_back({t, t + h});
+        } else if (d.k == DItem::K::Image || d.k == DItem::K::Svg || d.k == DItem::K::Widget || d.k == DItem::K::Frame)
+            mono.push_back({d.y, d.y + d.h});
+    }
+    std::sort(mono.begin(), mono.end());
+    mono.erase(std::unique(mono.begin(), mono.end()), mono.end());
+    const float top = iy, bottom = iy + stripH;
+    std::vector<float> at;  // where each column starts in the strip, and where the last one ends
+    auto breakAt = [&](float h) {
+        at.assign(1, top);
+        for (float pos = top; at.size() < 1000;) {
+            float cut = pos + std::max(h, 1.f);
+            if (cut >= bottom - 0.5f) break;
+            bool forced = false;  // a line or a picture taller than the column: it goes in whole
+            for (int guard = 0; guard < 64; ++guard) {
+                bool moved = false;
+                for (auto& [r0, r1] : mono) {
+                    if (r0 >= cut - 0.01f) break;
+                    if (r1 <= cut + 0.01f) continue;
+                    cut = !forced && r0 > pos + 0.01f ? r0 : r1;
+                    forced = forced || cut == r1;
+                    moved = true;
+                }
+                if (!moved) break;
+            }
+            at.push_back(cut);
+            pos = cut;
+        }
+        at.push_back(bottom);
+        return (int)at.size() - 1;
+    };
+    float h = stripH;
+    if (definiteH >= 0 && s.columnFillAuto) h = definiteH;
+    else {  // the least height that fits the content in `count` columns, found by halving
+        float lo = stripH / count, hi = stripH;
+        for (int i = 0; i < 24 && hi - lo > 0.25f; ++i) {
+            float mid = (lo + hi) / 2;
+            if (breakAt(mid) <= count) hi = mid;
+            else lo = mid;
+        }
+        h = definiteH >= 0 ? std::min(hi, definiteH) : hi;
+    }
+    int cols = breakAt(h);
+    float colH = 0;
+    for (int k = 0; k < cols; ++k) colH = std::max(colH, at[k + 1] - at[k]);
+    if (definiteH >= 0) colH = definiteH;
+    const float step = colW + gap, outside = 1e6f;
+    auto clipFor = [&](int k, DItem& d) {  // column k's box, open to the outside on the first and the last column's far sides
+        d.x = k == 0 ? ix - outside : ix + k * step - gap / 2;
+        d.w = (k == cols - 1 ? ix + outside : ix + k * step + colW + gap / 2) - d.x;
+        d.y = k == 0 ? iy - outside : iy;
+        d.h = (k == cols - 1 ? iy + outside : iy + at[k + 1] - at[k]) - d.y;
+    };
+    clipFor(0, c.out.items[clipIdx]);
+    std::vector<DItem> strip(c.out.items.begin() + (ptrdiff_t)from.d, c.out.items.end());
+    DItem pop;
+    pop.k = DItem::K::PopClip;
+    push(c, DItem(pop));
+    for (int k = 1; k < cols; ++k) {
+        DItem clip, move, back;
+        clip.k = DItem::K::PushClip;
+        clipFor(k, clip);
+        push(c, std::move(clip));
+        move.k = DItem::K::PushTransform;
+        move.bw[0] = move.bw[3] = 1;
+        move.w = k * step;
+        move.h = iy - at[k];
+        push(c, std::move(move));
+        for (const DItem& d : strip) c.out.items.push_back(d);
+        back.k = DItem::K::PopTransform;
+        push(c, std::move(back));
+        push(c, DItem(pop));
+    }
+    // what the content's elements, links and controls are found by: in the column their top went to
+    auto columnOf = [&](float y) {
+        int k = 0;
+        while (k + 1 < cols && y >= at[k + 1] - 0.01f) ++k;
+        return k;
+    };
+    for (size_t i = from.l; i < c.out.links.size(); ++i)
+        if (int k = columnOf(c.out.links[i].y)) c.out.links[i].x += k * step, c.out.links[i].y += iy - at[k];
+    for (size_t i = from.w; i < c.out.widgets.size(); ++i)
+        if (int k = columnOf(c.out.widgets[i].y)) c.out.widgets[i].x += k * step, c.out.widgets[i].y += iy - at[k];
+    for (size_t i = from.b; i < c.boxed.size(); ++i)
+        if (int k = columnOf(c.boxed[i]->by)) c.boxed[i]->bx += k * step, c.boxed[i]->by += iy - at[k];
+    // column-rule (4.1): in the middle of each gap between two columns with content
+    if (s.columnRuleStyle && s.columnRuleWidth > 0 && !s.hidden)
+        for (int k = 0; k + 1 < cols; ++k) {
+            DItem rule;
+            rule.k = DItem::K::Rect;
+            rule.x = ix + (k + 1) * step - gap / 2 - s.columnRuleWidth / 2;
+            rule.y = iy;
+            rule.w = s.columnRuleWidth;
+            rule.h = colH;
+            rule.c = faded(s.columnRuleColor.a < 0 ? s.color : s.columnRuleColor, s);
+            push(c, std::move(rule));
+        }
+    return colH;
+}
+
 void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
     edges(b, cw);
     const Style* s = b.st;
@@ -2819,7 +2934,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
     std::vector<Ctx::Float>* outerFloats = c.floats;
     bool bfcRoot = &b == c.root || b.forcedW >= 0 ||
                    (own && (b.oof || b.kind == BK::Cell || b.kind == BK::Table || b.kind == BK::Flex || b.kind == BK::Grid || b.replaced || s->floatSide ||
-                            s->scrollContainer() || s->flowRoot || s->display == Display::InlineBlock));
+                            s->scrollContainer() || s->flowRoot || s->display == Display::InlineBlock || s->multicol()));
     if (bfcRoot) c.floats = &ownFloats;
     bool autoW = true;
     float contentW;
@@ -3026,9 +3141,30 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
             contentH = layoutGrid(c, b, ix, iy, contentW, defH >= 0 ? bounded(defH) : -1.f, minH, maxH);
             break;
         default: {
+            // a multi-column container (CSS Multicol 1, 3.4): its content is laid out as wide as a column, then
+            // put in columns (fragmentColumns)
+            bool multicol = own && s->multicol() && b.kind == BK::Block && !b.replaced;
+            float colGap = s && s->columnGapNormal ? s->fontSize : s ? s->gapCol : 0, flowW = contentW;
+            int columns = 1;
+            size_t columnClip = SIZE_MAX;
+            Mark columnsFrom;
+            if (multicol) {
+                int n = s->columnCount;
+                float w = s->columnWidth;
+                if (w >= 0) {
+                    int fit = std::max(1, (int)std::floor((contentW + colGap) / (w + colGap)));
+                    n = n > 0 ? std::min(n, fit) : fit;
+                }
+                columns = std::max(1, n);
+                flowW = std::max(0.f, (contentW + colGap) / columns - colGap);
+                DItem clip;
+                clip.k = DItem::K::PushClip;
+                columnClip = push(c, std::move(clip));
+                columnsFrom = mark(c);
+            }
             float y = iy, pend = 0;
             bool firstKid = true;
-            c.lineBlockH = defH >= 0 ? bounded(defH) : -1;
+            c.lineBlockH = defH >= 0 && !multicol ? bounded(defH) : -1;
             for (auto& k : b.kids) {
                 if (k->kind == BK::Marker) {
                     if (k->target) {
@@ -3037,23 +3173,23 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
                     }
                     continue;
                 }
-                edges(*k, contentW);
+                edges(*k, flowW);
                 const Style* ks = k->node && k->node->style ? k->node->style.get() : nullptr;
                 if (ks && ks->floatSide && k->kind != BK::Anon) {
-                    placeFloat(c, *k, ix, contentW, firstKid ? y : y + pend);
+                    placeFloat(c, *k, ix, flowW, firstKid ? y : y + pend);
                     continue;
                 }
                 float mt = k->m[0];
                 bool through;  // the child's top margin and its first child's adjoin: they are one margin, outside it
-                float inner = absorbedTop(*k, contentW, through);
-                edges(*k, contentW);
+                float inner = absorbedTop(*k, flowW, through);
+                edges(*k, flowW);
                 if (through) {
                     mt = collapse(mt, inner);
                     k->topAbsorbed = true;
                 }
                 // the first child's margin went out through this box's top when this box absorbed it
                 float gap = firstKid ? (b.topAbsorbed ? 0 : mt) : collapse(pend, mt);
-                float top = y + gap, kx = ix, kw = contentW;
+                float top = y + gap, kx = ix, kw = flowW;
                 if (ks && ks->clear && k->kind != BK::Anon) {  // clearance (CSS 2 9.5.2): the border edge below the floats
                     float below = clearBelow(c, ks->clear);
                     if (below > top) top = below;
@@ -3063,14 +3199,14 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
                                                       (ks && (ks->scrollContainer() || ks->flowRoot)));
                 if (avoids && c.floats && !c.floats->empty()) {
                     for (int guard = 0; guard < 100; ++guard) {
-                        auto [L, R] = floatBand(c, top, 1, ix, ix + contentW);
-                        float need = ks && ks->width.definite() ? ks->width.resolve(contentW) + (ks->borderBox ? 0 : hpbOf(*k)) + k->m[1] + k->m[3] : 0;
-                        if (R - L >= need || (L == ix && R == ix + contentW)) {
+                        auto [L, R] = floatBand(c, top, 1, ix, ix + flowW);
+                        float need = ks && ks->width.definite() ? ks->width.resolve(flowW) + (ks->borderBox ? 0 : hpbOf(*k)) + k->m[1] + k->m[3] : 0;
+                        if (R - L >= need || (L == ix && R == ix + flowW)) {
                             kx = L;
                             kw = R - L;
                             break;
                         }
-                        float next = nextFloatBottom(c, top, ix, ix + contentW);
+                        float next = nextFloatBottom(c, top, ix, ix + flowW);
                         if (!std::isfinite(next)) break;
                         top = next;
                     }
@@ -3087,6 +3223,11 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
             if (!firstKid && defH < 0 && minH <= 0 && !bfcRoot && collapsesWithKids(b, 2)) {
                 contentH = std::max(0.f, y - iy);
                 b.m[2] = collapse(b.m[2], pend);
+            }
+            if (multicol) {
+                for (const auto& f : ownFloats) contentH = std::max(contentH, f.y1 - iy);  // (the floats are in the strip too)
+                contentH = fragmentColumns(c, b, columnsFrom, columnClip, ix, iy, flowW, colGap, columns, contentH, defH >= 0 ? bounded(defH) : -1);
+                ownFloats.clear();
             }
         }
     }

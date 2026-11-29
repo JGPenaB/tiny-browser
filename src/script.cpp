@@ -2987,7 +2987,13 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     if (name == "align-items") return oneOf(s.alignItems, {"normal", "flex-start", "center", "flex-end"});
     if (name == "align-self") return s.alignSelf == 255 ? "auto" : oneOf(s.alignSelf, {"stretch", "flex-start", "center", "flex-end"});
     if (name == "row-gap") return s.gapRow == 0 ? "normal" : number(s.gapRow, "px");
-    if (name == "column-gap") return s.gapCol == 0 ? "normal" : number(s.gapCol, "px");
+    if (name == "column-gap") return s.columnGapNormal ? "normal" : number(s.gapCol, "px");
+    if (name == "column-count") return s.columnCount ? std::to_string(s.columnCount) : "auto";
+    if (name == "column-width") return s.columnWidth >= 0 ? number(s.columnWidth, "px") : "auto";
+    if (name == "column-fill") return s.columnFillAuto ? "auto" : "balance";
+    if (name == "column-rule-style") return s.columnRuleStyle ? "solid" : "none";
+    if (name == "column-rule-width") return s.columnRuleStyle ? number(s.columnRuleWidth, "px") : "0px";
+    if (name == "column-rule-color") return rgb(s.columnRuleColor.a < 0 ? s.color : s.columnRuleColor);
     if (name == "gap") return resolvedValue(n, s, "row-gap") == resolvedValue(n, s, "column-gap") ? resolvedValue(n, s, "row-gap") : resolvedValue(n, s, "row-gap") + " " + resolvedValue(n, s, "column-gap");
     if ((name == "grid-template-columns" || name == "grid-template-rows") && !s.grid) return "none";
     if (name == "box-shadow" || name == "text-shadow") {  // CSS Backgrounds 3: color, offsets, blur, spread, inset

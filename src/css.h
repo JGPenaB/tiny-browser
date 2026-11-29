@@ -322,6 +322,17 @@ struct Style {
     Color outlineColor{0, 0, 0, -1};  // alpha < 0: currentcolor
     GridLine gridRow[2], gridCol[2];           // grid-row-start / -end, grid-column-start / -end
     float gapRow = 0, gapCol = 0;
+    // Multi-column layout (CSS Multicol 1): column-count (0 auto) and column-width (< 0 auto), either of which makes
+    // a block container a multi-column container; whether column-gap is normal (1em there, 0 in flex and grid);
+    // column-rule (style 0 none, 1 drawn; colour alpha < 0 currentcolor); column-fill: auto (else balance)
+    uint16_t columnCount = 0;
+    float columnWidth = -1;
+    bool columnGapNormal = true;
+    float columnRuleWidth = 3;
+    uint8_t columnRuleStyle = 0;
+    Color columnRuleColor{0, 0, 0, -1};
+    bool columnFillAuto = false;
+    bool multicol() const { return columnCount > 0 || columnWidth >= 0; }
     // Flex item
     float flexGrow = 0, flexShrink = 1;
     Len flexBasis;

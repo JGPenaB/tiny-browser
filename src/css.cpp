@@ -1517,7 +1517,8 @@ bool supports_declaration(std::string_view decl) {
         "border-bottom-style", "border-bottom-width", "border-color", "border-left", "border-left-color", "border-left-style",
         "border-left-width", "border-radius", "border-right", "border-right-color", "border-right-style", "border-right-width",
         "border-style", "border-top", "border-top-color", "border-top-style", "border-top-width", "border-width", "bottom",
-        "box-sizing", "clear", "clip-path", "color", "column-gap", "content", "counter-increment", "counter-reset",
+        "box-sizing", "clear", "clip-path", "color", "column-count", "column-fill", "column-gap", "column-rule", "column-rule-color",
+        "column-rule-style", "column-rule-width", "column-width", "columns", "content", "counter-increment", "counter-reset",
         "counter-set", "display", "fill", "fill-opacity", "fill-rule", "flex", "flex-basis", "flex-direction", "flex-flow",
         "flex-grow", "flex-shrink", "flex-wrap", "float", "font", "font-family", "font-size", "font-style", "font-weight", "gap",
         "grid", "grid-area", "grid-auto-columns", "grid-auto-flow", "grid-auto-rows", "grid-column", "grid-column-end",
@@ -2966,9 +2967,17 @@ void copy_prop(Style& d, const Style& s, std::string_view p) {
         std::copy(s.gridRow, s.gridRow + 2, d.gridRow);
         std::copy(s.gridCol, s.gridCol + 2, d.gridCol);
     } else if (istarts(p, "grid")) d.grid = s.grid;
-    else if (p == "gap") {
+    else if (p == "gap" || p == "row-gap" || p == "column-gap") {
         d.gapRow = s.gapRow;
         d.gapCol = s.gapCol;
+        d.columnGapNormal = s.columnGapNormal;
+    } else if (istarts(p, "column") || p == "columns") {
+        d.columnCount = s.columnCount;
+        d.columnWidth = s.columnWidth;
+        d.columnRuleWidth = s.columnRuleWidth;
+        d.columnRuleStyle = s.columnRuleStyle;
+        d.columnRuleColor = s.columnRuleColor;
+        d.columnFillAuto = s.columnFillAuto;
     }
 }
 
@@ -3020,7 +3029,7 @@ const KeptKeyword kKeptKeywords[] = {
     {"font-family", true, ""}, {"cursor", true, "auto"}, {"direction", true, "ltr"}, {"writing-mode", true, "horizontal-tb"},
     {"list-style-position", true, "outside"}, {"border-collapse", true, "separate"}, {"user-select", false, "auto"},
     {"table-layout", false, "auto"}, {"isolation", false, "auto"}, {"mix-blend-mode", false, "normal"}, {"order", false, "0"},
-    {"column-count", false, "auto"}, {"overflow-x", false, "visible"}, {"overflow-y", false, "visible"},
+    {"overflow-x", false, "visible"}, {"overflow-y", false, "visible"},
     {"container-type", false, "normal"}, {"container-name", false, "none"}};
 const KeptKeyword* kept_keyword(std::string_view prop) {
     for (const KeptKeyword& k : kKeptKeywords)
@@ -4405,10 +4414,55 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         if (!T.empty() && parse_len(T[0], fs, a, false)) {
             s.gapRow = s.gapCol = a.u == Len::Px ? a.v : 0;
             if (T.size() > 1 && parse_len(T[1], fs, b, false)) s.gapCol = b.u == Len::Px ? b.v : 0;
+            s.columnGapNormal = false;
+        } else if (lv == "normal") {
+            s.gapRow = s.gapCol = 0;
+            s.columnGapNormal = true;
         }
     } else if (prop == "row-gap" || prop == "column-gap" || prop == "grid-row-gap" || prop == "grid-column-gap") {
         Len a;
-        if (parse_len(lv, fs, a, false)) (contains(prop, "row") ? s.gapRow : s.gapCol) = a.u == Len::Px ? a.v : 0;
+        bool row = contains(prop, "row");
+        if (parse_len(lv, fs, a, false)) {
+            (row ? s.gapRow : s.gapCol) = a.u == Len::Px ? a.v : 0;
+            if (!row) s.columnGapNormal = false;
+        } else if (lv == "normal") {
+            (row ? s.gapRow : s.gapCol) = 0;
+            if (!row) s.columnGapNormal = true;
+        }
+    } else if (prop == "column-count" || prop == "column-width" || prop == "columns") {
+        // CSS Multicol 1, 3.1-3.3: auto, a count above 0, a width not below 0; the shorthand takes either or both
+        if (prop == "columns") s.columnCount = 0, s.columnWidth = -1;  // (what the shorthand leaves out is auto)
+        for (auto& t : T) {
+            float v;
+            std::string_view u;
+            Len len;
+            if (t == "auto") {
+                if (prop == "column-count") s.columnCount = 0;
+                else if (prop == "column-width") s.columnWidth = -1;
+            } else if (prop != "column-width" && parse_num(t, v, u) && u.empty() && v >= 1 && v == std::floor(v))
+                s.columnCount = (uint16_t)std::min(v, 1000.f);
+            else if (prop != "column-count" && parse_len(t, fs, len, false) && len.u == Len::Px && len.v >= 0)
+                s.columnWidth = len.v;
+        }
+    } else if (prop == "column-rule" || prop == "column-rule-width" || prop == "column-rule-style" || prop == "column-rule-color") {
+        // 4.2-4.5: as border-top's
+        for (auto& t : T) {
+            Len len;
+            Color c;
+            if (prop != "column-rule-width" && prop != "column-rule-color" &&
+                in(t, {"none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"}))
+                s.columnRuleStyle = t == "none" || t == "hidden" ? 0 : 1;
+            else if (prop != "column-rule-style" && prop != "column-rule-color" && (t == "thin" || t == "medium" || t == "thick"))
+                s.columnRuleWidth = t == "thin" ? 1.f : t == "medium" ? 3.f : 5.f;
+            else if (prop != "column-rule-style" && prop != "column-rule-color" && parse_len(t, fs, len, false) && len.u == Len::Px)
+                s.columnRuleWidth = std::max(0.f, len.v);
+            else if (prop != "column-rule-style" && prop != "column-rule-width" && t == "currentcolor")
+                s.columnRuleColor = Color{0, 0, 0, -1};
+            else if (prop != "column-rule-style" && prop != "column-rule-width" && parse_color(t, c))
+                s.columnRuleColor = c;
+        }
+    } else if (prop == "column-fill") {
+        s.columnFillAuto = lv == "auto";
     } else if (prop == "flex-grow" || prop == "flex-shrink" || prop == "-webkit-box-flex") {
         float v;
         std::string_view u;
