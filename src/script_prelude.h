@@ -2874,8 +2874,44 @@ E.getElementsByTagNameNS = function (ns, n) { return this.getElementsByTagName(n
 E.scrollIntoViewIfNeeded = E.scrollIntoView;
 Object.defineProperty(E, 'prefix', { get: function () { return null; }, configurable: true });
 Node.prototype.isSameNode = function (o) { return this === o; };
-Node.prototype.isEqualNode = function (o) { return !!o && (this === o || (this.nodeType === o.nodeType && (this.nodeType === 1 ? this.outerHTML === o.outerHTML : this.nodeValue === o.nodeValue))); };
-Node.prototype.normalize = function () {};
+// DOM 4.4: equal nodes have the same type, names, attributes (in any order), data, and equal children in order
+Node.prototype.isEqualNode = function isEqualNode(o) {
+  var a = this;
+  if (!o || a.nodeType !== o.nodeType) return false;
+  switch (a.nodeType) {
+    case 10: if (a.name !== o.name || a.publicId !== o.publicId || a.systemId !== o.systemId) return false; break;
+    case 1:
+      if (a.namespaceURI !== o.namespaceURI || a.prefix !== o.prefix || a.localName !== o.localName || a.attributes.length !== o.attributes.length) return false;
+      for (var i = 0; i < a.attributes.length; i++) {
+        var at = a.attributes[i];
+        if (!o.hasAttributeNS(at.namespaceURI, at.localName) || o.getAttributeNS(at.namespaceURI, at.localName) !== at.value) return false;
+      }
+      break;
+    case 7: if (a.target !== o.target || a.data !== o.data) return false; break;
+    case 3: case 4: case 8: if (a.data !== o.data) return false; break;
+  }
+  var x = a.childNodes, y = o.childNodes;
+  if (x.length !== y.length) return false;
+  for (var k = 0; k < x.length; k++) if (!x[k].isEqualNode(y[k])) return false;
+  return true;
+};
+// DOM 4.4: empty Text descendants go, and each run of adjacent Text nodes becomes its first, with all their data
+Node.prototype.normalize = function normalize() {
+  var root = this;
+  function following(n) {  // the next node in tree order inside root
+    if (n.firstChild) return n.firstChild;
+    for (; n && n !== root; n = n.parentNode) if (n.nextSibling) return n.nextSibling;
+    return null;
+  }
+  for (var node = root.firstChild; node; ) {
+    if (node.nodeType !== 3) { node = following(node); continue; }
+    if (node.data.length === 0) { var after = following(node); node.remove(); node = after; continue; }
+    var data = node.data, sib = node.nextSibling;
+    while (sib && sib.nodeType === 3) { data += sib.data; var nx = sib.nextSibling; sib.remove(); sib = nx; }
+    if (data !== node.data) node.data = data;
+    node = following(node);
+  }
+};
 Node.prototype.lookupNamespaceURI = function () { return null; };
 Node.prototype.isDefaultNamespace = function () { return true; };
 Document.prototype.getElementsByTagNameNS = function (ns, n) { return this.getElementsByTagName(n); };

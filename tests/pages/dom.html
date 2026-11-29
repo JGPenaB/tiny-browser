@@ -174,6 +174,17 @@
   eq('preventDefault result', holder.dispatchEvent(new Event('z', { cancelable: true })), true);
   holder.addEventListener('z', function (e) { e.preventDefault(); });
   eq('preventDefault cancels', holder.dispatchEvent(new Event('z', { cancelable: true })), false);
+  // DOM 4.4: normalize() and isEqualNode()
+  var nm = document.createElement('div');
+  nm.append('a', '', 'b', document.createElement('i'), '', 'c', 'd');
+  nm.querySelector('i').append('x', 'y');
+  nm.normalize();
+  eq('normalize merges adjacent text and drops empty text, in every descendant', [nm.childNodes.length, nm.firstChild.data, nm.lastChild.data, nm.querySelector('i').childNodes.length].join(), '3,ab,cd,1');
+  var e1 = document.createElement('p'), e2 = document.createElement('p');
+  e1.setAttribute('a', '1'); e1.setAttribute('b', '2'); e1.textContent = 't';
+  e2.setAttribute('b', '2'); e2.setAttribute('a', '1'); e2.textContent = 't';
+  var e3 = e2.cloneNode(true); e3.firstChild.data = 'u';
+  eq('isEqualNode: attributes in any order, children compared', [e1.isEqualNode(e2), e1.isEqualNode(e3), e1.isEqualNode(null)].join(), 'true,false,false');
   document.getElementById('link').addEventListener('click', function (e) { e.preventDefault(); this.textContent = 'link click was cancelled'; log('link click cancelled', true); });
   document.getElementById('field').addEventListener('input', function () { document.getElementById('echo').textContent = 'typed: ' + this.value; });
   document.getElementById('check').addEventListener('change', function () { log('checkbox change', this.checked === true); });
