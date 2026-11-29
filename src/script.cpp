@@ -291,6 +291,7 @@ struct ScriptHost::Impl {
     Value fullscreenGoneFn;
     Value detailsHook;  // the prelude's: called with a details element and whether it was open, when that changes
     Value validityHook;  // the prelude's: interactively validates a form's controls (HTML 4.10.20.2), true when all are valid
+    Value overlayHooks;  // the prelude's dialogs and popovers: {closeRequest(), activated(button), closeDialog(dialog, result)}
     // Dedicated workers (HTML 10.2) this page made: each a script host of its own, pumped with this one; and what
     // they posted, as message (kind 0) and error (kind 1) events for their Worker objects
     std::map<int, std::unique_ptr<WorkerEnv>> workers;
@@ -506,6 +507,7 @@ struct ScriptHost::Impl {
         bool wasConnected = connected(n);
         std::unique_ptr<Node> u = take(n);
         if (u) orphans[n] = std::move(u);
+        leaveTopLayer(n);
         changed(holdsSheet(n) ? nullptr : parent);
         record("childList", parent, nullptr, n, nullptr);
         if (wasConnected) noteTree(n, false);
@@ -552,6 +554,23 @@ struct ScriptHost::Impl {
     }
     // A subtree has entered or left the document: its custom elements hear of it, and on the way in those that
     // may be waiting for a definition are looked at.
+    // The top layer loses the elements of a subtree that left the document: a removed modal dialog is no longer
+    // modal, a removed popover is hidden (their removing steps, HTML 4.11.4 and 6.12)
+    void leaveTopLayer(Node* root) {
+        auto& L = doc.topLayer;
+        size_t before = L.size();
+        L.erase(std::remove_if(L.begin(), L.end(), [&](Node* e) {
+                    for (Node* a = e; a; a = a->parent)
+                        if (a == root) {
+                            e->overlay = 0;
+                            e->backdrop.reset();
+                            return true;
+                        }
+                    return false;
+                }),
+                L.end());
+        if (L.size() != before) changed();
+    }
     void noteTree(Node* root, bool entering) {
         if (!ceHook.isObject()) return;
         std::vector<Node*> st{root};
@@ -1002,7 +1021,21 @@ struct ScriptHost::Impl {
             Value arg = wrap(form);
             if (!vm.toBool(vm.call(validityHook, Value::undef(), &arg, 1))) return false;
         }
-        return fire(form, submitEvent(submitter));
+        if (!fire(form, submitEvent(submitter))) return false;
+        // the dialog method: the form's dialog closes with the submitter's value, and nothing is submitted
+        const std::string* method = submitter && submitter->attr("formmethod") ? submitter->attr("formmethod") : form->attr("method");
+        if (method && lower(*method) == "dialog") {
+            Node* dialog = form->parent;
+            while (dialog && !dialog->is("dialog")) dialog = dialog->parent;
+            Value hook = overlayHooks.isObject() ? vm.get(overlayHooks, "closeDialog") : Value::undef();
+            if (dialog && vm.isCallable(hook)) {
+                const std::string* v = submitter && !(submitter->is("input") && input_type(submitter) == "image") ? submitter->attr("value") : nullptr;
+                Value args[2] = {wrap(dialog), v ? val8(*v) : Value::null()};
+                vm.call(hook, Value::undef(), args, 2);
+            }
+            return false;
+        }
+        return true;
     }
     Value submitEvent(Node* submitter) {  // a SubmitEvent for `submit`, with the button that submitted, or null
         Value ev = makeEvent("submit", true, true);
@@ -2393,10 +2426,12 @@ JSFN(elementClick) {
             return Value::undef();
         }
     }
-    if (isSubmitButton(n)) {
-        if (Node* form = formOf(n)) {
-            if (im.submitSteps(form, n)) im.client.submitForm(form, n);
-        }
+    if (isSubmitButton(n) && formOf(n)) {
+        if (im.submitSteps(formOf(n), n)) im.client.submitForm(formOf(n), n);
+    } else if ((n->is("button") || (n->is("input") && (input_type(n) == "button" || input_type(n) == "reset" || input_type(n) == "submit"))) &&
+               im.overlayHooks.isObject()) {
+        Value hook = im.vm.get(im.overlayHooks, "activated"), arg = im.wrap(n);  // a reset, or a popovertarget
+        if (im.vm.isCallable(hook)) im.vm.call(hook, Value::undef(), &arg, 1);
     } else if (n->is("input") && (input_type(n) == "checkbox" || input_type(n) == "radio") && Impl::connected(n)) {
         bool radio = input_type(n) == "radio";
         if (radio) uncheck_radio_group(n);
@@ -4331,6 +4366,29 @@ JSFN(elementsAtFn) {  // __elementsAt(x, y): the elements at a viewport point, t
     for (Node* n : im.client.elementsAt((float)ci.vm.toNumber(ci.arg(0)), (float)ci.vm.toNumber(ci.arg(1)))) a->elems.push_back(im.wrap(n));
     return V(a);
 }
+JSFN(overlayHooksSet) {
+    I(ci.vm).overlayHooks = ci.arg(0);
+    return Value::undef();
+}
+// __topLayer(element[, flags]): reads an element's TL_ bits, or sets them, which adds it to the top of the top layer
+// or takes it out (CSS Position 4, 5)
+JSFN(topLayerFn) {
+    Impl& im = I(ci.vm);
+    Node* n = toNode(ci.arg(0));
+    if (!n || n->type != Node::T::Element) ci.vm.throwError(Err::TypeError, "__topLayer: not an element");
+    if (ci.argc < 2) return Value::i32(n->overlay);
+    uint8_t flags = (uint8_t)ci.vm.toInt32(ci.arg(1));
+    auto& L = im.doc.topLayer;
+    bool was = n->overlay & TL_InTopLayer, now = flags & TL_InTopLayer;
+    if (was && !now) {
+        L.erase(std::remove(L.begin(), L.end(), n), L.end());
+        n->backdrop.reset();
+    } else if (now && !was)
+        L.push_back(n);
+    n->overlay = flags;
+    im.changed();
+    return Value::undef();
+}
 JSFN(validityHookSet) {
     I(ci.vm).validityHook = ci.arg(0);
     return Value::undef();
@@ -4590,6 +4648,7 @@ void ScriptHost::Impl::setup() {
         g.mark(sheetHook);
         g.mark(detailsHook);
         g.mark(validityHook);
+        g.mark(overlayHooks);
         g.mark(fullscreenGoneFn);
         g.mark(workerHooks);
         g.mark(workerHook);
@@ -5092,6 +5151,8 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__fullscreenHook", fullscreenHookSet, 1);
     vm.defFn(G, "__detailsHook", detailsHookSet, 1);
     vm.defFn(G, "__validityHook", validityHookSet, 1);
+    vm.defFn(G, "__overlayHooks", overlayHooksSet, 1);
+    vm.defFn(G, "__topLayer", topLayerFn, 2);
     vm.defFn(G, "__elementsAt", elementsAtFn, 2);
     {
         JSObject* w = vm.newObject();
@@ -5565,6 +5626,30 @@ void ScriptHost::animationEvent(Node* target, const std::string& type, const std
     }
 }
 
+bool ScriptHost::closeRequest() {
+    Impl& im = *impl_;
+    if (im.dead || !im.overlayHooks.isObject()) return false;
+    Entry entry(im);
+    try {
+        Value hook = im.vm.get(im.overlayHooks, "closeRequest");
+        return im.vm.isCallable(hook) && im.vm.toBool(im.vm.call(hook, Value::undef(), nullptr, 0));
+    } catch (JSThrow&) {
+        im.reportError();
+        return true;
+    }
+}
+void ScriptHost::buttonActivated(Node* button) {
+    Impl& im = *impl_;
+    if (im.dead || !im.overlayHooks.isObject()) return;
+    Entry entry(im);
+    try {
+        Value hook = im.vm.get(im.overlayHooks, "activated");
+        Value arg = im.wrap(button);
+        if (im.vm.isCallable(hook)) im.vm.call(hook, Value::undef(), &arg, 1);
+    } catch (JSThrow&) {
+        im.reportError();
+    }
+}
 bool ScriptHost::submitEvent(Node* form, Node* submitter) {
     Impl& im = *impl_;
     if (im.dead) return true;

@@ -1317,7 +1317,13 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 spec += 1;
                 continue;
             }
-            if (elem || in(name, {"first-line", "first-letter", "selection", "placeholder", "marker", "backdrop", "file-selector-button"})) {
+            if (name == "backdrop" && elem && arg.empty()) {  // CSS Position 4, 5.2: under an element of the top layer
+                if (c.pseudoElement) c.never = true;
+                c.pseudoElement = 3;
+                spec += 1;
+                continue;
+            }
+            if (elem || in(name, {"first-line", "first-letter", "selection", "placeholder", "marker", "file-selector-button"})) {
                 c.never = true;
                 continue;
             }
@@ -1430,8 +1436,14 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 continue;
             } else if (name == "fullscreen") {
                 p.k = Pseudo::Fullscreen;
-            } else if (in(name, {"visited", "indeterminate", "invalid", "out-of-range", "modal", "popover-open", "playing",
-                                 "paused", "autofill", "user-invalid", "picture-in-picture", "open", "closed"})) {
+            } else if (name == "modal") {
+                p.k = Pseudo::Modal;
+            } else if (name == "popover-open") {
+                p.k = Pseudo::PopoverOpen;
+            } else if (name == "open") {
+                p.k = Pseudo::Open;
+            } else if (in(name, {"visited", "indeterminate", "invalid", "out-of-range", "playing",
+                                 "paused", "autofill", "user-invalid", "picture-in-picture", "closed"})) {
                 p.k = Pseudo::Never;  // states that never hold here (a link is never reported as visited: Selectors 4, 8.1)
             } else {
                 c.never = true;  // vendor and unknown pseudo-classes make the whole rule invalid
@@ -2621,6 +2633,15 @@ bool match_compound(const Compound& c, const Node* e) {
             case Pseudo::Fullscreen:
                 if (!g_userState.fullscreen || g_userState.fullscreen != e) return false;
                 break;
+            case Pseudo::Modal:  // a modal dialog, or the fullscreen element (Selectors 4, 9.5)
+                if (!(e->overlay & TL_Modal) && g_userState.fullscreen != e) return false;
+                break;
+            case Pseudo::PopoverOpen:
+                if (!(e->overlay & TL_PopoverOpen)) return false;
+                break;
+            case Pseudo::Open:  // a details or dialog element that is open (Selectors 4, 13.1)
+                if (e->ns != 0 || (e->name != "details" && e->name != "dialog") || !e->attr("open")) return false;
+                break;
             case Pseudo::Lang: {  // the nearest lang attribute, matched as a language range prefix (Selectors 4, 7.2)
                 std::string lang;
                 for (const Node* n = e; n; n = n->parent)
@@ -2811,8 +2832,8 @@ void copy_prop(Style& d, const Style& s, std::string_view p) {
         std::copy(s.border, s.border + 4, d.border);
         std::copy(s.borderStyle, s.borderStyle + 4, d.borderStyle);
         std::copy(s.borderColor, s.borderColor + 4, d.borderColor);
-    } else if (p == "width") d.width = s.width;
-    else if (p == "height") d.height = s.height;
+    } else if (p == "width") d.width = s.width, d.widthKw = s.widthKw;
+    else if (p == "height") d.height = s.height, d.heightKw = s.heightKw;
     else if (p == "min-width") d.minWidth = s.minWidth;
     else if (p == "max-width") d.maxWidth = s.maxWidth;
     else if (p == "min-height") d.minHeight = s.minHeight;
@@ -3995,10 +4016,12 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         }
         int i = side_of(side);
         if (i >= 0 && parse_len(lv, fs, l, m)) arr[i] = l;
-    } else if (prop == "width" || prop == "inline-size") {
-        parse_len(lv, fs, s.width, true);
-    } else if (prop == "height" || prop == "block-size") {
-        parse_len(lv, fs, s.height, true);
+    } else if (prop == "width" || prop == "inline-size" || prop == "height" || prop == "block-size") {
+        bool w = prop == "width" || prop == "inline-size";
+        if (parse_len(lv, fs, w ? s.width : s.height, true)) {
+            std::string k = lower(trim(lv));
+            (w ? s.widthKw : s.heightKw) = k == "min-content" ? 1 : k == "max-content" ? 2 : k == "fit-content" ? 3 : 0;
+        }
     } else if (prop == "min-width" || prop == "min-height") {
         Len l;
         if (parse_len(lv, fs, l, true)) (prop == "min-width" ? s.minWidth : s.minHeight) = l;
@@ -5160,6 +5183,8 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         else if (s->display == Display::InlineFlex) s->display = Display::Flex;
         else if (s->display == Display::InlineGrid) s->display = Display::Grid;
     }
+    // An element in the top layer is absolutely positioned when it is not fixed (CSS Position 4, 5.1)
+    if ((e->overlay & TL_InTopLayer) && s->position != 2 && s->position != 3) s->position = 2;
     // Out-of-flow boxes are blockified (CSS 2 9.7); an absolutely positioned box does not float.
     if (s->position == 2 || s->position == 3) s->floatSide = 0;
     if (s->position == 2 || s->position == 3 || s->floatSide) {
@@ -5196,7 +5221,9 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     // ::before and ::after (CSS 2 12.1): their rules cascade like the element's own, over its style
     e->before.reset();
     e->after.reset();
-    if (e->style->display == Display::None || noneDepth_ > 0 || replaced_like(e)) return;
+    e->backdrop.reset();
+    bool topLayer = (e->overlay & TL_InTopLayer) && e->style->display != Display::None;  // it has a ::backdrop
+    if ((e->style->display == Display::None || noneDepth_ > 0 || replaced_like(e)) && !topLayer) return;
     cand_.clear();
     if (++stamp_ == 0) {
         std::fill(seen_.begin(), seen_.end(), 0);
@@ -5213,7 +5240,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         addList(b.pseudoUni);
     }
     if (cand_.empty()) return;
-    Cascade P[3];
+    Cascade P[4];
     for (uint32_t idx : cand_) {
         const IR& ir = all_[idx];
         int role = ir.ua || ir.scope == own ? 0 : asHost && ir.scope == asHost ? 1 : asSlotted && ir.scope == asSlotted ? 2 : -1;
@@ -5230,8 +5257,10 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
                 {key(lvl, role ? 0 : ir.r->sel.spec, role ? 0 : ir.order, role ? 0 : ir.layerRank), &d});
         }
     }
+    bool generated = e->style->display != Display::None && noneDepth_ == 0 && !replaced_like(e);
     for (uint8_t kind = 1; kind <= 2; ++kind)
-        if (!P[kind].empty()) computePseudo(e, kind, P[kind]);
+        if (generated && !P[kind].empty()) computePseudo(e, kind, P[kind]);
+    if (topLayer && !P[3].empty()) computePseudo(e, 3, P[3]);
 }
 
 namespace {
@@ -5332,6 +5361,16 @@ void StyleEngine::computePseudo(Node* e, uint8_t kind, Cascade& L) {
         if (s->display == Display::Inline || s->display == Display::InlineBlock) s->display = Display::Block;
         else if (s->display == Display::InlineFlex) s->display = Display::Flex;
         else if (s->display == Display::InlineGrid) s->display = Display::Grid;
+    }
+    if (kind == 3) {  // ::backdrop: a box of its own, which content does not apply to
+        if (s->display == Display::None) return;
+        auto box = std::make_unique<Node>();
+        box->type = Node::T::Element;
+        box->name = "::backdrop";
+        box->parent = e;
+        box->style = std::move(s);
+        e->backdrop = std::move(box);
+        return;
     }
     std::string content = lower(trim(s->content));
     if (s->display == Display::None || content.empty() || content == "none" || content == "normal") return;

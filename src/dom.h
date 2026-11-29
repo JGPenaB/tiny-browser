@@ -14,6 +14,9 @@ struct ControlState {
     bool dirtyValue = false, checked = false, dirtyChecked = false, selected = false, dirtySelected = false;
 };
 
+// Node::overlay: in the top layer; a modal dialog (:modal); a popover that is showing (:popover-open)
+enum : uint8_t { TL_InTopLayer = 1, TL_Modal = 2, TL_PopoverOpen = 4 };
+
 struct Node {
     enum class T : uint8_t { Document, Element, Text, Comment };
     T type = T::Element;
@@ -37,6 +40,9 @@ struct Node {
     std::unique_ptr<Node> before, after;
     std::unique_ptr<Node> marker;  // an inside list marker, "::marker" (CSS Lists 3, 3.1), listed before ::before
     std::unique_ptr<ControlState> control;  // an input, textarea or option the user or a script changed (html.cpp)
+    // In the top layer (CSS Position 4, 5): shown over the page with its ::backdrop under it (TL_ bits below)
+    uint8_t overlay = 0;
+    std::unique_ptr<Node> backdrop;  // its ::backdrop box while it is in the top layer, made with its style
     uint32_t elemIndex = 0, elemCount = 1;
     // Border box from the last layout (document coordinates), used by devtools.
     float bx = 0, by = 0, bw = 0, bh = 0;
@@ -76,6 +82,7 @@ struct Document {
     size_t doctypeIndex = 0;
     bool quirks = false;  // no doctype: legacy rendering quirks apply
     Node* fullscreen = nullptr;  // the fullscreen element (WHATWG Fullscreen): the page shows it alone
+    std::vector<Node*> topLayer;  // the top layer (CSS Position 4, 5): modal dialogs and popovers, last on top
     // what the next restyle has to do: everything (a change no element stands for), or the subtrees of the elements
     // marked styleDirty
     bool restyleAll = false, restyleSome = false;

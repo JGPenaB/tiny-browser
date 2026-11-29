@@ -1,0 +1,70 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Top layer test</title>
+<style>
+body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#clip{overflow:hidden;height:20px;position:relative;z-index:1;transform:translateX(0)}
+#cover{position:fixed;left:0;top:0;width:100%;height:100%;z-index:2147483647;pointer-events:none;background:rgba(0,0,255,.05)}
+dialog::backdrop{background:rgba(200,0,0,.25)}
+#tip{width:120px}
+</style></head>
+<body><h1>Top layer</h1>
+<div id="clip"><dialog id="d"><p id="inside">Hello from a modal dialog</p><form method="dialog"><button id="ok" value="yes">OK</button></form></dialog></div>
+<div id="pop" popover>A popover</div>
+<button id="opener" popovertarget="pop">toggle</button>
+<div id="tip" popover="manual">fit</div>
+<div id="cover"></div>
+<div id="results"></div>
+<script>
+// HTML 4.11.4 dialogs, 6.12 popovers, CSS Position 4 top layer, Selectors 4 :modal, :popover-open, :open
+var pass = 0, fail = 0, pending = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function done() { if (--pending === 0) console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed'); }
+var d = document.getElementById('d'), pop = document.getElementById('pop'), tip = document.getElementById('tip');
+t('a closed dialog is not rendered', function () { return getComputedStyle(d).display; }, 'none');
+d.showModal();
+t('showModal opens it as modal', function () { return [d.open, d.matches(':modal'), d.matches(':open'), getComputedStyle(d).position].join(); }, 'true,true,true,fixed');
+t('again is fine, show() is not', function () { d.showModal(); try { d.show(); } catch (e) { return e.name; } }, 'InvalidStateError');
+t('in the top layer: not clipped by its ancestor, centered, above every z-index', function () {
+  var r = d.getBoundingClientRect(), at = document.elementFromPoint(r.left + r.width / 2, r.top + 10);
+  return [r.height > 20, Math.abs(r.left + r.width / 2 - innerWidth / 2) < 2, Math.abs(r.top + r.height / 2 - innerHeight / 2) < 2, d.contains(at)].join();
+}, 'true,true,true,true');
+t('its ::backdrop covers the page and stands for it', function () { return document.elementFromPoint(5, 5) === d; }, 'true');
+pending++;
+d.addEventListener('close', function () {
+  t('the dialog method closes it with the button value; close fires in a task', function () { return [d.open, d.returnValue, d.matches(':modal')].join(); }, 'false,yes,false');
+  done();
+});
+document.getElementById('ok').click();
+t('closed at once', function () { return d.open; }, 'false');
+// popovers
+var events = [];
+pop.addEventListener('beforetoggle', function (e) { events.push('before:' + e.newState); });
+pop.addEventListener('toggle', function (e) { events.push('toggle:' + e.newState); });
+t('a popover is hidden until shown', function () { return [getComputedStyle(pop).display, pop.popover, tip.popover].join(); }, 'none,auto,manual');
+document.getElementById('opener').click();
+t('popovertarget shows it', function () { return [pop.matches(':popover-open'), getComputedStyle(pop).display !== 'none', document.getElementById('opener').popoverTargetElement === pop].join(); }, 'true,true,true');
+tip.showPopover();
+t('two kinds at once; width: fit-content and margin: auto center it', function () {
+  var r = tip.getBoundingClientRect();
+  return [pop.matches(':popover-open'), tip.matches(':popover-open'), Math.round(r.width), Math.abs(r.left + r.width / 2 - innerWidth / 2) < 2].join();
+}, 'true,true,' + Math.round(120 + 2 * 3 + 2 * parseFloat(getComputedStyle(tip).paddingLeft)) + ',true');
+t('togglePopover hides it and says so', function () { return tip.togglePopover(); }, 'false');
+t('showPopover on a non-popover', function () { try { document.body.showPopover(); } catch (e) { return e.name; } }, 'NotSupportedError');
+pending++;
+setTimeout(function () {
+  t('beforetoggle at once, toggle in a task', function () { return events.join(); }, 'before:open,toggle:open');
+  pop.hidePopover();
+  t('hidePopover', function () { return pop.matches(':popover-open'); }, 'false');
+  done();
+}, 50);
+</script></body></html>

@@ -1820,6 +1820,176 @@ G.AbstractRange = AbstractRange; G.StaticRange = StaticRange; G.Range = Range;
 Document.prototype.createRange = function () { return new Range(); };
 )JS"
 R"JS(
+// ---- dialogs (HTML 4.11.4) and popovers (6.12): the top layer is native (__topLayer: TL_ bits 1 in it, 2 modal,
+// 4 a popover showing); the rest is here
+var topLayer = G.__topLayer, TL_IN = 1, TL_MODAL = 2, TL_POPOVER = 4;
+delete G.__topLayer;
+var returnValues = new WeakMap(), dialogOpeners = new WeakMap();
+function flagsOf(el) { return topLayer(el); }
+function setFlags(el, f) { topLayer(el, f); }
+prop(HTMLDialogElement, 'returnValue', function () { return returnValues.get(this) || ''; }, function (v) { returnValues.set(this, String(v)); });
+function focusDialog(d) {  // the dialog focusing steps: its autofocus element, else the dialog
+  var target = d.querySelector('[autofocus]') || d;
+  dialogOpeners.set(d, document.activeElement);
+  try { target.focus(); } catch (e) {}
+}
+HTMLDialogElement.prototype.show = function () {
+  if (this.hasAttribute('open')) {
+    if (!(flagsOf(this) & TL_MODAL)) return;
+    throw domError('InvalidStateError', "The dialog is already open as a modal dialog.");
+  }
+  if (flagsOf(this) & TL_POPOVER) throw domError('InvalidStateError', 'The dialog is already open as a popover.');
+  this.setAttribute('open', '');
+  focusDialog(this);
+};
+HTMLDialogElement.prototype.showModal = function () {
+  if (this.hasAttribute('open')) {
+    if (flagsOf(this) & TL_MODAL) return;
+    throw domError('InvalidStateError', 'The dialog is already open as a non-modal dialog.');
+  }
+  if (!this.isConnected) throw domError('InvalidStateError', 'The dialog is not in a document.');
+  if (flagsOf(this) & TL_POPOVER) throw domError('InvalidStateError', 'The dialog is already open as a popover.');
+  this.setAttribute('open', '');
+  setFlags(this, TL_IN | TL_MODAL);
+  focusDialog(this);
+};
+function closeDialog(d, result) {  // close the dialog (4.11.4): the close event follows in a task
+  if (!d.hasAttribute('open')) return;
+  d.removeAttribute('open');
+  if (flagsOf(d) & TL_MODAL) setFlags(d, flagsOf(d) & ~(TL_IN | TL_MODAL));
+  if (result !== undefined && result !== null) returnValues.set(d, String(result));
+  var opener = dialogOpeners.get(d);
+  dialogOpeners.delete(d);
+  if (opener && opener.isConnected && d.contains(document.activeElement)) try { opener.focus(); } catch (e) {}
+  setTimeout(function () { d.dispatchEvent(new Event('close')); }, 0);
+}
+HTMLDialogElement.prototype.close = function (result) { closeDialog(this, result); };
+HTMLDialogElement.prototype.requestClose = function (result) {
+  if (!this.hasAttribute('open')) return;
+  if (this.dispatchEvent(new Event('cancel', { cancelable: true }))) closeDialog(this, result);
+};
+// popovers: the attribute's state (auto, manual, hint), and the ones showing, the auto ones in a stack
+function popoverState(el) {
+  var v = el.getAttribute('popover');
+  if (v === null) return null;
+  v = v.toLowerCase();
+  return v === '' || v === 'auto' ? 'auto' : v === 'hint' ? 'hint' : 'manual';
+}
+prop(HTMLElement, 'popover', function () { return popoverState(this); }, function (v) { if (v === null) this.removeAttribute('popover'); else this.setAttribute('popover', v); });
+var autoPopovers = [];  // showing, in the order they were shown
+function checkPopover(el, showing) {  // check popover validity (6.12.1): false when it is already as wanted
+  if (popoverState(el) === null) throw domError('NotSupportedError', 'The element is not a popover.');
+  if (!!(flagsOf(el) & TL_POPOVER) === showing) return false;
+  if (!el.isConnected) throw domError('InvalidStateError', 'The popover is not in a document.');
+  if (el instanceof HTMLDialogElement && el.hasAttribute('open') && !(flagsOf(el) & TL_POPOVER)) throw domError('InvalidStateError', 'The popover is an open dialog.');
+  if (document.fullscreenElement === el) throw domError('InvalidStateError', 'The popover is fullscreen.');
+  return true;
+}
+function toggleEvent(type, el, oldState, newState, cancelable) {
+  var e = new Event(type, { cancelable: !!cancelable });
+  Object.defineProperty(e, 'oldState', { value: oldState, enumerable: true });
+  Object.defineProperty(e, 'newState', { value: newState, enumerable: true });
+  Object.setPrototypeOf(e, ToggleEvent.prototype);
+  return el.dispatchEvent(e);
+}
+var toggleTasks = new WeakMap();  // a pending toggle event, which a quick change back coalesces with (6.12.1)
+function queueToggle(el, oldState, newState) {
+  var pending = toggleTasks.get(el);
+  if (pending) { pending.newState = newState; return; }
+  var task = { oldState: oldState, newState: newState };
+  toggleTasks.set(el, task);
+  setTimeout(function () { toggleTasks.delete(el); if (task.oldState !== task.newState) toggleEvent('toggle', el, task.oldState, task.newState, false); }, 0);
+}
+// the popover an element sits in, or the one it invokes from (its nearest inclusive ancestor that is a showing popover)
+function popoverOf(node) {
+  for (var n = node; n; n = n.parentNode || n.host) if (n.nodeType === 1 && (flagsOf(n) & TL_POPOVER)) return n;
+  return null;
+}
+function hideAbove(keep) {  // hide all popovers until: those over `keep`, or every auto popover when it is null
+  for (var i = autoPopovers.length - 1; i >= 0; i--) {
+    var p = autoPopovers[i];
+    if (p === keep) break;
+    if (keep && p.contains(keep)) break;
+    hidePopover(p, true);
+  }
+}
+function showPopover(el, source) {
+  if (!checkPopover(el, true)) return;
+  if (!toggleEvent('beforetoggle', el, 'closed', 'open', true)) return;
+  if (!checkPopover(el, true)) return;
+  if (popoverState(el) !== 'manual') {
+    hideAbove(popoverOf(source) || popoverOf(el.parentNode));
+    autoPopovers.push(el);
+  }
+  setFlags(el, flagsOf(el) | TL_IN | TL_POPOVER);
+  queueToggle(el, 'closed', 'open');
+}
+function hidePopover(el, fireEvents) {
+  if (!(flagsOf(el) & TL_POPOVER)) return;
+  var i = autoPopovers.indexOf(el);
+  if (i >= 0) { hideAbove(el); autoPopovers.splice(autoPopovers.indexOf(el), 1); }
+  if (fireEvents) toggleEvent('beforetoggle', el, 'open', 'closed', false);
+  setFlags(el, flagsOf(el) & ~(TL_IN | TL_POPOVER));
+  if (fireEvents) queueToggle(el, 'open', 'closed');
+}
+HTMLElement.prototype.showPopover = function (options) { showPopover(this, options && options.source); };
+HTMLElement.prototype.hidePopover = function () { if (checkPopover(this, false)) hidePopover(this, true); };
+HTMLElement.prototype.togglePopover = function (options) {
+  var force = typeof options === 'boolean' ? options : options && 'force' in options ? !!options.force : undefined;
+  var showing = !!(flagsOf(this) & TL_POPOVER);
+  if (showing && force !== true) this.hidePopover();
+  else if (!showing && force !== false) showPopover(this, options && options.source);
+  else checkPopover(this, showing);
+  return !!(flagsOf(this) & TL_POPOVER);
+};
+// popovertarget (6.12.3): the element it names, which its activation shows, hides or toggles
+var explicitTargets = new WeakMap();  // a popoverTargetElement set by a script (an attr-associated element, 2.6.1)
+[HTMLButtonElement, HTMLInputElement].forEach(function (c) {
+  prop(c, 'popoverTargetElement', function () {
+    var set = explicitTargets.get(this);
+    if (set && set.isConnected && set.getRootNode() === this.getRootNode()) return set;
+    var id = this.getAttribute('popovertarget');
+    if (!id) return null;
+    for (var e of this.getRootNode().querySelectorAll('*')) if (e.id === id) return popoverState(e) !== null ? e : null;
+    return null;
+  }, function (el) {
+    if (el === null) { explicitTargets.delete(this); this.removeAttribute('popovertarget'); return; }
+    if (!(el instanceof Element)) throw new TypeError("Failed to set the 'popoverTargetElement' property: The value is not an Element.");
+    explicitTargets.set(this, el);
+    this.setAttribute('popovertarget', '');
+  });
+  prop(c, 'popoverTargetAction', function () { var a = (this.getAttribute('popovertargetaction') || '').toLowerCase(); return a === 'show' || a === 'hide' ? a : 'toggle'; },
+    function (v) { this.setAttribute('popovertargetaction', v); });
+});
+// close requests (6.8.2), light dismiss (6.12.2), the dialog method and button activation: what the browser asks for
+G.__overlayHooks({
+  closeRequest: function () {  // Esc: the topmost of the top layer that a close request closes
+    var top = autoPopovers[autoPopovers.length - 1];
+    if (top) { hidePopover(top, true); return true; }
+    var modal = Array.prototype.filter.call(document.querySelectorAll('dialog'), function (d) { return flagsOf(d) & TL_MODAL; }).pop();
+    if (modal) { modal.requestClose(); return true; }
+    return false;
+  },
+  activated: function (button) {
+    var type = button.type;
+    if (button.disabled) return;
+    if (type === 'reset') { if (button.form) button.form.reset(); return; }
+    var target = button.popoverTargetElement;
+    if (!target || (button.form && type === 'submit')) return;
+    var action = button.popoverTargetAction, showing = !!(flagsOf(target) & TL_POPOVER);
+    if (showing && action !== 'show') target.hidePopover();
+    else if (!showing && action !== 'hide') showPopover(target, button);
+  },
+  closeDialog: function (dialog, result) { closeDialog(dialog, result === null ? undefined : result); }
+});
+delete G.__overlayHooks;
+addEventListener('pointerdown', function (e) {  // a press outside the auto popovers closes those it is not in
+  if (!autoPopovers.length) return;
+  var t = e.target, invoked = t && t.closest && t.closest('[popovertarget]');
+  hideAbove(popoverOf(t) || (invoked && invoked.popoverTargetElement && (flagsOf(invoked.popoverTargetElement) & TL_POPOVER) ? invoked.popoverTargetElement : null));
+}, true);
+)JS"
+R"JS(
 
 [HTMLInputElement, HTMLTextAreaElement].forEach(function (c) {
   c.prototype.select = c.prototype.setSelectionRange = c.prototype.setRangeText = function () {};

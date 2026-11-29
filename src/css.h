@@ -240,6 +240,9 @@ struct Style {
     Len margin[4] = {{Len::Px, 0}, {Len::Px, 0}, {Len::Px, 0}, {Len::Px, 0}};
     Len padding[4] = {{Len::Px, 0}, {Len::Px, 0}, {Len::Px, 0}, {Len::Px, 0}};
     Len width, height, minWidth, minHeight;
+    // width and height given as min-content (1), max-content (2) or fit-content (3) (CSS Sizing 3, 3.2), which the
+    // Lens above hold as auto
+    uint8_t widthKw = 0, heightKw = 0;
     Len maxWidth{Len::None, 0}, maxHeight{Len::None, 0};
     float border[4] = {3, 3, 3, 3};
     uint8_t borderStyle[4] = {0, 0, 0, 0};
@@ -339,7 +342,8 @@ struct Pseudo {
         FirstChild, LastChild, OnlyChild, Root, Link, Empty, NthChild, NthLastChild, FirstOfType, LastOfType, Not, Defined, Host, Slotted,
         // Selectors 4: of-type counting (14.4), selector lists (4), user actions (10), input states (13), the target (9.2)
         NthOfType, NthLastOfType, OnlyOfType, Is, Has, Hover, Active, Focus, FocusWithin, FocusVisible, Checked, Disabled, Enabled,
-        Required, Optional, ReadOnly, ReadWrite, PlaceholderShown, Target, Fullscreen, Lang, Never, HasAnchor
+        Required, Optional, ReadOnly, ReadWrite, PlaceholderShown, Target, Fullscreen, Lang, Never, HasAnchor, Modal, PopoverOpen,
+        Open
     };
     K k = FirstChild;
     int a = 0, b = 0;

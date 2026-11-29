@@ -223,9 +223,28 @@ void rollback(Ctx& c, const Mark& m) {
 }
 
 size_t push(Ctx& c, DItem&& d) {
-    d.layer = (int16_t)std::clamp(c.layer, -30000, 30000);
+    d.layer = (int16_t)std::clamp(c.layer, -30000, 32000);
     c.out.items.push_back(std::move(d));
     return c.out.items.size() - 1;
+}
+
+// The top layer of the document being laid out (CSS Position 4, 5): its elements are laid out as the root's last
+// children, each over its ::backdrop, and not where they are in the tree
+const std::vector<Node*>* g_topLayer = nullptr;
+const Node* g_layoutRoot = nullptr;
+// Where an element (or its ::backdrop) is in the top layer: the paint layer above everything else the page has
+int topLayerRank(const Node* n) {
+    if (!g_topLayer) return -1;
+    bool backdrop = n->name == "::backdrop";
+    const Node* e = backdrop ? n->parent : n;
+    for (size_t i = 0; i < g_topLayer->size(); ++i)
+        if ((*g_topLayer)[i] == e) return 31000 + (int)i * 2 + (backdrop ? 0 : 1);
+    return -1;
+}
+bool renderedAncestors(const Node* e) {  // an element of the top layer is rendered only when its ancestors are
+    for (const Node* a = e->parent; a && a->type == Node::T::Element; a = a->parent)
+        if (!a->style || a->style->display == Display::None) return false;
+    return e->style && e->style->display != Display::None;
 }
 
 // The nodes an element's child boxes are made for (CSS Display 3, 2.5): its flat-tree children, where an element with
@@ -237,14 +256,28 @@ public:
             for (Node* k : flat_)
                 if (k->name == "::before" || k->name == "::after" || details_of_summary(k)) list_.push_back(k);
             useList_ = true;
-            return;
-        }
-        for (Node* k : flat_)
-            if (isContents(k)) {
-                expand(n, 0);
-                useList_ = true;
-                break;
+        } else
+            for (Node* k : flat_)
+                if (isContents(k)) {
+                    expand(n, 0);
+                    useList_ = true;
+                    break;
+                }
+        // the top layer's elements leave their place; the root takes them, last
+        bool root = n == g_layoutRoot && g_topLayer && !g_topLayer->empty(), overlaid = false;
+        for (size_t i = 0; i < size() && !overlaid; ++i) overlaid = (*this)[i]->overlay & TL_InTopLayer;
+        if (!root && !overlaid) return;
+        std::vector<Node*> kept;
+        for (size_t i = 0; i < size(); ++i)
+            if (!((*this)[i]->overlay & TL_InTopLayer)) kept.push_back((*this)[i]);
+        if (root)
+            for (Node* e : *g_topLayer) {
+                if (!renderedAncestors(e)) continue;
+                if (e->backdrop) kept.push_back(e->backdrop.get());
+                kept.push_back(e);
             }
+        list_ = std::move(kept);
+        useList_ = true;
     }
     size_t size() const { return useList_ ? list_.size() : flat_.size(); }
     Node* operator[](size_t i) const { return useList_ ? list_[i] : flat_[i]; }
@@ -539,7 +572,7 @@ void setBox(Ctx& c, Node* n, float x, float y, float w, float h) {
     n->by = y;
     n->bw = w;
     n->bh = h;
-    n->layer = (int16_t)std::clamp(c.layer, -30000, 30000);
+    n->layer = (int16_t)std::clamp(c.layer, -30000, 32000);
 }
 
 void unionBox(Ctx& c, Node* n, float x, float y, float w, float h) {
@@ -2548,19 +2581,20 @@ void layoutAbs(Ctx& c, Box& cbBox, Box& A) {
     A.oof = true;
     float hm = A.m[1] + A.m[3], hpb = hpbOf(A);
     if (!s->width.definite() || A.replaced) {
-        if (L && R && !A.replaced) {
+        if (L && R && !A.replaced && !s->widthKw) {  // stretched between its insets (CSS 2 10.3.7)
             A.forcedW = std::max(0.f, pw - l - r - hm);
-        } else {
+        } else {  // shrink-to-fit, or the intrinsic width its keyword names
             intrinsic(c, A);
             edges(A, pw);
             hm = A.m[1] + A.m[3];
             float avail = std::max(0.f, pw - (L ? l : 0) - (R ? r : 0));
-            A.forcedW = std::max(0.f, std::min(std::max(A.minW, avail), A.maxW) - hm);
+            float fit = s->widthKw == 1 ? A.minW : s->widthKw == 2 ? A.maxW : std::min(std::max(A.minW, avail), A.maxW);
+            A.forcedW = std::max(0.f, fit - hm);
         }
         if (s->maxWidth.definite()) A.forcedW = std::min(A.forcedW, s->maxWidth.resolve(pw) + (s->borderBox ? 0 : hpb));
         if (s->minWidth.definite()) A.forcedW = std::max(A.forcedW, s->minWidth.resolve(pw) + (s->borderBox ? 0 : hpb));
     }
-    if (!s->height.definite() && T && Bm && !A.replaced) A.forcedH = std::max(0.f, ph - t - bo - A.m[0] - A.m[2]);
+    if (!s->height.definite() && T && Bm && !A.replaced && !s->heightKw) A.forcedH = std::max(0.f, ph - t - bo - A.m[0] - A.m[2]);
     else if (s->height.u == Len::Pct && !A.replaced) A.forcedH = std::max(0.f, s->height.resolve(ph) + (s->borderBox ? 0 : vpbOf(A)));
     float bw = A.forcedW >= 0 ? A.forcedW : s->width.resolve(pw) + (s->borderBox ? 0 : hpb);
     float cx = L ? px + l : R ? px + pw - r - bw - hm : A.staticX;
@@ -2569,7 +2603,7 @@ void layoutAbs(Ctx& c, Box& cbBox, Box& A) {
     Mark a0 = mark(c);
     layoutBox(c, A, cx, topY, pw);
     if (!T && Bm) moveBox(c, A, a0, mark(c), 0, (py + ph - bo - A.m[2] - A.h) - A.y);
-    else if (T && Bm && s->height.definite() && s->margin[0].u == Len::Auto && s->margin[2].u == Len::Auto)
+    else if (T && Bm && (s->height.definite() || s->heightKw) && s->margin[0].u == Len::Auto && s->margin[2].u == Len::Auto)
         moveBox(c, A, a0, mark(c), 0, std::max(0.f, (ph - t - bo - A.h) / 2));
     if (!s->hidden && A.x + A.w > 0 && A.x < c.in.vw && A.w > 0 && A.h > 0 && !A.fixed) c.maxBottom = std::max(c.maxBottom, A.y + A.h);
 }
@@ -2652,8 +2686,12 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
     // A transformed box is painted like a positioned one with z-index auto (CSS Transforms 1, section 2).
     bool transformed = own && s->transform && !(animated && s->animTransform) && &b != c.root;
     if (own && (s->position != 0 || transformed || animated) && &b != c.root) {
-        int L = s->position == 0 || s->zAuto ? 1 : (s->zIndex >= 0 ? s->zIndex + 1 : s->zIndex);
+        int L = s->position == 0 || s->zAuto ? 1 : std::clamp(s->zIndex >= 0 ? s->zIndex + 1 : s->zIndex, -30000, 30000);
         c.layer = L < 0 ? L : std::max(c.layer, L);
+    }
+    if (own && b.node && b.node->type == Node::T::Element && (b.node->overlay || b.node->name == "::backdrop")) {
+        int rank = topLayerRank(b.node);  // over all the page's z-indexes
+        if (rank >= 0) c.layer = rank;
     }
     bool filtered = own && s->filter && &b != c.root;
     if (filtered) {  // a filter makes a stacking context (Filter Effects 1, 4)
@@ -2706,6 +2744,13 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
     } else if (own && s->width.definite() && !b.replaced) {
         contentW = s->width.resolve(cw);
         if (s->borderBox) contentW -= hpb;
+        autoW = false;
+    } else if (own && s->widthKw && !b.replaced && b.kind != BK::Cell) {
+        intrinsic(c, b);
+        edges(b, cw);
+        float ownW = hpb + b.m[1] + b.m[3];
+        float fit = s->widthKw == 1 ? b.minW : s->widthKw == 2 ? b.maxW : std::min(std::max(b.minW, cw), b.maxW);
+        contentW = fit - ownW;
         autoW = false;
     } else {
         contentW = cw - b.m[1] - b.m[3] - hpb;
@@ -3187,6 +3232,8 @@ LayoutOut layout_document(const LayoutInput& in) {
     }
     Ctx c{in, out};
     Node* html = in.doc->html;
+    g_topLayer = &in.doc->topLayer;
+    g_layoutRoot = html;
     // Fullscreen 4: a fullscreen element is the top layer over its black ::backdrop, covering the viewport, so it is
     // laid out as the page's root and nothing else shows
     Node* top = nullptr;

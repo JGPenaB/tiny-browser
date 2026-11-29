@@ -39,6 +39,14 @@ html,address,blockquote,body,dd,div,dl,dt,fieldset,form,frame,frameset,h1,h2,h3,
 article,aside,footer,header,hgroup,main,nav,section,figure,figcaption,details,summary,legend,search,dialog,optgroup,address,listing,xmp,plaintext{display:block}
 head,script,style,title,meta,link,template,base,datalist,param,noembed,area,map,source,track,option,math,col,colgroup{display:none}
 dialog:not([open]),audio:not([controls]),input[type=hidden]{display:none}
+dialog{position:absolute;inset-inline-start:0;inset-inline-end:0;width:fit-content;height:fit-content;margin:auto;border:solid;padding:1em;background-color:Canvas;color:CanvasText}
+dialog:modal{position:fixed;overflow:auto;inset-block:0;max-width:calc(100% - 6px - 2em);max-height:calc(100% - 6px - 2em)}
+dialog::backdrop{background:rgba(0,0,0,.1)}
+[popover]:not(:popover-open):not(dialog[open]){display:none}
+dialog:popover-open{display:block}
+[popover]{position:fixed;inset:0;width:fit-content;height:fit-content;margin:auto;border:solid;padding:.25em;overflow:auto;color:CanvasText;background-color:Canvas}
+::backdrop{position:fixed;inset:0}
+:popover-open::backdrop{position:fixed;inset:0;pointer-events:none!important;background-color:transparent}
 video{object-fit:contain}
 :not(:root):fullscreen{position:fixed!important;inset:0!important;margin:0!important;box-sizing:border-box!important;min-width:0!important;max-width:none!important;min-height:0!important;max-height:none!important;width:100%!important;height:100%!important;transform:none!important;object-fit:contain}
 iframe:fullscreen{border:none!important;padding:0!important}
@@ -1305,6 +1313,9 @@ public:
             st.pop_back();
             bool inside = n->type == Node::T::Element && n->hasBox && dx >= n->bx && dx < n->bx + n->bw && dy >= n->by && dy < n->by + n->bh && hitTarget(n);
             if (inside && n->layer >= best->layer && visibleAt(p, n, dx, dy)) best = n;
+            if (Node* b = n->backdrop.get(); b && b->hasBox && hitTarget(b) && b->layer >= best->layer && dx >= b->bx && dx < b->bx + b->bw &&
+                                             dy >= b->by && dy < b->by + b->bh)
+                best = n;  // its ::backdrop: a part of it
             for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
             if (n->shadow) st.push_back(n->shadow.get());
         }
@@ -1321,6 +1332,8 @@ public:
             st.pop_back();
             ++order;
             if (n->type == Node::T::Element && n->hasBox && hitTarget(n) && dx >= n->bx && dx < n->bx + n->bw && dy >= n->by && dy < n->by + n->bh && visibleAt(p, n, dx, dy))
+                hits.push_back({n, order});
+            else if (Node* b = n->backdrop.get(); b && b->hasBox && hitTarget(b) && dx >= b->bx && dx < b->bx + b->bw && dy >= b->by && dy < b->by + b->bh)
                 hits.push_back({n, order});
             for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
             if (n->shadow) st.push_back(n->shadow.get());
@@ -2335,8 +2348,11 @@ public:
         focus = n;
         std::string type = n->attr("type") ? lower(*n->attr("type")) : (n->name == "button" ? "submit" : "");
         if (n->name == "button" && type != "reset" && type != "button") type = "submit";  // an invalid type means submit
-        if (type == "submit" || type == "image") submitForm(n, n);
-        else if (type == "reset") {
+        if ((type == "submit" || type == "image") && form_of(n)) submitForm(n, n);
+        else if (Tab* t = cur(); t && t->page && t->page->script) {  // a reset (with its event) or a popovertarget
+            t->page->script->buttonActivated(n);
+            afterScript(*t);
+        } else if (type == "reset") {
             if (Node* form = form_of(n))
                 for_each_form_element(form, [&](Node* e) {
                     reset_control(e);
@@ -3881,6 +3897,10 @@ public:
     bool onKey(WPARAM vk, bool alt) {
         bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
         Tab* t = cur();
+        if (vk == VK_ESCAPE && !pageFullscreen && t && t->page && t->page->script && t->page->script->closeRequest()) {
+            afterScript(*t);
+            return true;
+        }
         if (vk == VK_ESCAPE && pageFullscreen) {
             if (t && t->page && t->page->script) t->page->script->exitFullscreen();
             setPageFullscreen(false);
