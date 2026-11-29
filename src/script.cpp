@@ -2918,6 +2918,7 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     if (name == "column-count") return s.columnCount ? std::to_string(s.columnCount) : "auto";
     if (name == "column-width") return s.columnWidth >= 0 ? number(s.columnWidth, "px") : "auto";
     if (name == "column-fill") return s.columnFillAuto ? "auto" : "balance";
+    if (name == "column-span") return s.columnSpanAll ? "all" : "none";
     if (name == "column-rule-style") return s.columnRuleStyle ? "solid" : "none";
     if (name == "column-rule-width") return s.columnRuleStyle ? number(s.columnRuleWidth, "px") : "0px";
     if (name == "column-rule-color") return rgb(s.columnRuleColor.a < 0 ? s.color : s.columnRuleColor);

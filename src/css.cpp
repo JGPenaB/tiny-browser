@@ -1588,7 +1588,7 @@ bool supports_declaration(std::string_view decl) {
         "border-left-width", "border-radius", "border-right", "border-right-color", "border-right-style", "border-right-width",
         "border-style", "border-top", "border-top-color", "border-top-style", "border-top-width", "border-width", "bottom",
         "box-sizing", "clear", "clip-path", "color", "column-count", "column-fill", "column-gap", "column-rule", "column-rule-color",
-        "column-rule-style", "column-rule-width", "column-width", "columns", "content", "counter-increment", "counter-reset",
+        "column-rule-style", "column-rule-width", "column-span", "column-width", "columns", "content", "counter-increment", "counter-reset",
         "counter-set", "display", "fill", "fill-opacity", "fill-rule", "flex", "flex-basis", "flex-direction", "flex-flow",
         "flex-grow", "flex-shrink", "flex-wrap", "float", "font", "font-family", "font-size", "font-style", "font-weight", "gap",
         "grid", "grid-area", "grid-auto-columns", "grid-auto-flow", "grid-auto-rows", "grid-column", "grid-column-end",
@@ -3063,6 +3063,7 @@ void copy_prop(Style& d, const Style& s, std::string_view p) {
         d.columnRuleStyle = s.columnRuleStyle;
         d.columnRuleColor = s.columnRuleColor;
         d.columnFillAuto = s.columnFillAuto;
+        d.columnSpanAll = s.columnSpanAll;
     }
 }
 
@@ -4551,6 +4552,8 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         }
     } else if (prop == "column-fill") {
         s.columnFillAuto = lv == "auto";
+    } else if (prop == "column-span") {
+        if (lv == "all" || lv == "none") s.columnSpanAll = lv == "all";
     } else if (prop == "flex-grow" || prop == "flex-shrink" || prop == "-webkit-box-flex") {
         float v;
         std::string_view u;

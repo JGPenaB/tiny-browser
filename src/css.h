@@ -337,6 +337,7 @@ struct Style {
     uint8_t columnRuleStyle = 0;
     Color columnRuleColor{0, 0, 0, -1};
     bool columnFillAuto = false;
+    bool columnSpanAll = false;  // column-span: all (CSS Multicol 6): a box of a multi-column container's across its columns
     bool multicol() const { return columnCount > 0 || columnWidth >= 0; }
     // Flex item
     float flexGrow = 0, flexShrink = 1;

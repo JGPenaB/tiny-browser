@@ -3215,6 +3215,9 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
             }
             float y = iy, pend = 0;
             bool firstKid = true;
+            // (multi-column) where the column set being filled begins, and whether a spanner just ended the one before
+            float segTop = iy;
+            bool spanners = false, afterSpanner = false;
             c.lineBlockH = defH >= 0 && !multicol ? bounded(defH) : -1;
             for (auto& k : b.kids) {
                 if (k->kind == BK::Marker) {
@@ -3230,6 +3233,27 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
                     placeFloat(c, *k, ix, flowW, firstKid ? y : y + pend);
                     continue;
                 }
+                if (multicol && ks && ks->columnSpanAll && k->kind != BK::Anon && !isAbs(ks)) {
+                    // a spanner (CSS Multicol 6): what came before it goes into columns above it, as tall as they
+                    // need; it goes across them all; what follows goes into a new set of columns below it
+                    spanners = true;
+                    float stripH = firstKid || afterSpanner ? 0 : std::max(0.f, y + pend - segTop);
+                    for (const auto& f : ownFloats) stripH = std::max(stripH, f.y1 - segTop);
+                    float colH = fragmentColumns(c, b, columnsFrom, columnClip, ix, segTop, flowW, colGap, columns, stripH, -1);
+                    ownFloats.clear();
+                    edges(*k, contentW);
+                    layoutBox(c, *k, ix, segTop + colH + k->m[0], contentW, s && s->centerBlocks);
+                    if (b.firstBaseline < 0 && k->firstBaseline >= 0) b.firstBaseline = k->firstBaseline;
+                    y = segTop = k->y + k->h + k->m[2];
+                    pend = 0;
+                    firstKid = false;
+                    afterSpanner = true;
+                    DItem clip;
+                    clip.k = DItem::K::PushClip;
+                    columnClip = push(c, std::move(clip));
+                    columnsFrom = mark(c);
+                    continue;
+                }
                 float mt = k->m[0];
                 bool through;  // the child's top margin and its first child's adjoin: they are one margin, outside it
                 float inner = absorbedTop(*k, flowW, through);
@@ -3239,7 +3263,8 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
                     k->topAbsorbed = true;
                 }
                 // the first child's margin went out through this box's top when this box absorbed it
-                float gap = firstKid ? (b.topAbsorbed ? 0 : mt) : collapse(pend, mt);
+                float gap = firstKid ? (b.topAbsorbed ? 0 : mt) : afterSpanner ? mt : collapse(pend, mt);
+                afterSpanner = false;
                 float top = y + gap, kx = ix, kw = flowW;
                 if (ks && ks->clear && k->kind != BK::Anon) {  // clearance (CSS 2 9.5.2): the border edge below the floats
                     float below = clearBelow(c, ks->clear);
@@ -3276,8 +3301,10 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
                 b.m[2] = collapse(b.m[2], pend);
             }
             if (multicol) {
-                for (const auto& f : ownFloats) contentH = std::max(contentH, f.y1 - iy);  // (the floats are in the strip too)
-                contentH = fragmentColumns(c, b, columnsFrom, columnClip, ix, iy, flowW, colGap, columns, contentH, defH >= 0 ? bounded(defH) : -1);
+                float stripH = std::max(0.f, contentH - (segTop - iy));
+                for (const auto& f : ownFloats) stripH = std::max(stripH, f.y1 - segTop);  // (the floats are in the strip too)
+                contentH = segTop - iy +
+                           fragmentColumns(c, b, columnsFrom, columnClip, ix, segTop, flowW, colGap, columns, stripH, defH >= 0 && !spanners ? bounded(defH) : -1);
                 ownFloats.clear();
             }
         }

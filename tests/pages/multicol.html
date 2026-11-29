@@ -8,6 +8,8 @@ body{font:16px/20px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-w
 #fixed{column-count:2;column-gap:20px;height:60px;column-fill:auto}
 #both{columns:4 250px;column-gap:20px}
 #three p{margin:0}
+#spanned{column-count:2;column-gap:20px}
+#span{column-span:all;height:30px;margin:0;background:#ddd}
 .line{display:block;height:20px}
 </style></head>
 <body><h1>Multi-column layout</h1>
@@ -15,6 +17,7 @@ body{font:16px/20px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-w
 <div class="mc" id="wide"><span class="line" id="w1">a</span><span class="line" id="w2">b</span><span class="line" id="w3">c</span><span class="line" id="w4">d</span><span class="line" id="w5">e</span><span class="line" id="w6">f</span></div>
 <div class="mc" id="fixed"><span class="line" id="f1">1</span><span class="line">2</span><span class="line" id="f3">3</span><span class="line" id="f4">4</span><span class="line">5</span><span class="line">6</span><span class="line" id="f7">7</span></div>
 <div class="mc" id="both"><span class="line" id="b1">x</span><span class="line" id="b2">y</span></div>
+<div class="mc" id="spanned"><span class="line" id="s1">1</span><span class="line">2</span><span class="line" id="s3">3</span><span class="line">4</span><h2 id="span">across</h2><span class="line" id="s5">5</span><span class="line" id="s6">6</span></div>
 <div class="mc" id="text" style="column-count:2;column-gap:20px">Words that make lines of text in two columns, which are balanced so that the first column and the second have
   about as many lines, and no line is cut in two where one column ends and the next one begins.</div>
 <div id="results"></div>
@@ -40,6 +43,7 @@ t('and the container is as tall as a column', function () { return r('three').he
 t('column-width: as many columns as fit, widened to fill', function () { return [at('w1', 'wide'), at('w3', 'wide'), at('w4', 'wide'), r('wide').height].join(' '); }, '0:0:300 0:40:300 320:0:300 60');
 t('column-fill: auto in a fixed height: a column is filled first, then more columns go beyond', function () { return [at('f1', 'fixed'), at('f3', 'fixed'), at('f4', 'fixed'), at('f7', 'fixed')].join(' '); }, '0:0:300 0:40:300 320:0:300 640:0:300');
 t('both: the count is a most, the width a least', function () { return [at('b1', 'both'), at('b2', 'both')].join(' '); }, '0:0:300 320:0:300');
+t('column-span: all goes across the columns, between two sets of them', function () { return [at('s1', 'spanned'), at('s3', 'spanned'), at('span', 'spanned'), at('s5', 'spanned'), at('s6', 'spanned'), r('spanned').height].join(' '); }, '0:0:300 320:0:300 0:40:620 0:70:300 320:70:300 90');
 t('computed values', function () { var s = getComputedStyle(document.getElementById('three')); return [s.columnCount, s.columnGap, s.columnRuleWidth, s.columnRuleStyle, getComputedStyle(document.getElementById('wide')).columnWidth, getComputedStyle(document.getElementById('fixed')).columnFill].join(); }, '3,10px,2px,solid,200px,auto');
 t('text: two columns of whole lines', function () { var h = r('text').height; return [h % 20 === 0, h > 20, h < 120].join(); }, 'true,true,true');
 console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
