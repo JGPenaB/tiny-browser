@@ -1465,8 +1465,8 @@ bool bytesOf(Value v, const uint8_t*& p, size_t& n) {
     }
     if (o->cls == Cls::TypedArray || o->cls == Cls::DataView) {
         JSTypedArray* t = (JSTypedArray*)o;
-        p = t->buffer->data() + t->offset;
         n = (size_t)typedLength(t) * sizeOf(t->type);
+        p = n ? t->buffer->data() + t->offset : nullptr;
         return true;
     }
     return false;
@@ -1612,6 +1612,8 @@ JSFN(textDecode) {
     size_t n = 0;
     if (!ci.arg(0).isUndef() && !bytesOf(ci.arg(0), p, n)) vm.throwError(Err::TypeError, "Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
     bool stream = ci.arg(1).isObject() && vm.toBool(vm.get(ci.arg(1), "stream"));
+    // The options getter can detach or resize the input buffer; reacquire its current bytes.
+    if (!ci.arg(0).isUndef()) bytesOf(ci.arg(0), p, n);
     std::string in = d->pending;
     if (n) in.append((const char*)p, n);
     d->pending.clear();
@@ -1656,7 +1658,16 @@ JSFN(textDecode) {
     } else {  // the legacy encodings, through the Windows code page of the same table
         UINT cp = d->enc->codepage;
         size_t use = in.size();
-        if (stream && use && IsDBCSLeadByteEx(cp, (BYTE)in.back())) --use;  // a double-byte character cut in two
+        if (stream) {
+            for (size_t i = 0; i < use; ++i) {
+                if (!IsDBCSLeadByteEx(cp, (BYTE)in[i])) continue;
+                if (i + 1 == use) {
+                    --use;  // an unmatched lead byte waits for the next chunk
+                    break;
+                }
+                ++i;  // skip the trail byte, even if it is also in the lead-byte range
+            }
+        }
         if (use) {
             int m = MultiByteToWideChar(cp, d->fatal ? MB_ERR_INVALID_CHARS : 0, in.data(), (int)use, nullptr, 0);
             if (m <= 0 && d->fatal) vm.throwError(Err::TypeError, "Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid.");

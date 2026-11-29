@@ -40,7 +40,7 @@ struct BitReader {
 struct Huffman {
     std::array<uint16_t, 16> counts{};
     std::vector<uint16_t> symbols;
-    bool build(const uint8_t* lengths, int n) {
+    bool build(const uint8_t* lengths, int n, bool codeLengths = false) {
         counts.fill(0);
         for (int i = 0; i < n; ++i) counts[lengths[i]]++;
         counts[0] = 0;
@@ -50,6 +50,10 @@ struct Huffman {
             left -= counts[len];
             if (left < 0) return false;  // over-subscribed
         }
+        // Only a one-bit single symbol (or an unused distance tree) may be incomplete.
+        int total = 0;
+        for (int len = 1; len < 16; ++len) total += counts[len];
+        if (left && (codeLengths || total > 1 || counts[1] != total)) return false;
         std::array<uint16_t, 16> offs{};
         for (int len = 1; len < 15; ++len) offs[len + 1] = offs[len] + counts[len];
         symbols.assign(n, 0);
@@ -84,9 +88,9 @@ bool inflateBlocks(BitReader& br, std::vector<uint8_t>& out) {
         uint8_t l[288];
         for (int i = 0; i < 288; ++i) l[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
         fixedLit.build(l, 288);
-        uint8_t d[30];
+        uint8_t d[32];
         std::memset(d, 5, sizeof d);
-        fixedDist.build(d, 30);
+        fixedDist.build(d, 32);
     }
     for (;;) {
         uint32_t last = br.get(1), type = br.get(2);
@@ -104,11 +108,12 @@ bool inflateBlocks(BitReader& br, std::vector<uint8_t>& out) {
             const Huffman *lit = &fixedLit, *dist = &fixedDist;
             if (type == 2) {
                 int hlit = (int)br.get(5) + 257, hdist = (int)br.get(5) + 1, hclen = (int)br.get(4) + 4;
+                if (br.fail || hlit > 286) return false;
                 static const uint8_t order[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
                 uint8_t cl[19] = {};
                 for (int i = 0; i < hclen; ++i) cl[order[i]] = (uint8_t)br.get(3);
                 Huffman clh;
-                if (br.fail || !clh.build(cl, 19)) return false;
+                if (br.fail || !clh.build(cl, 19, true)) return false;
                 uint8_t lengths[320] = {};
                 for (int i = 0; i < hlit + hdist;) {
                     int sym = clh.decode(br);
@@ -128,7 +133,7 @@ bool inflateBlocks(BitReader& br, std::vector<uint8_t>& out) {
                         while (repeat--) lengths[i++] = (uint8_t)value;
                     }
                 }
-                if (!dynLit.build(lengths, hlit) || !dynDist.build(lengths + hlit, hdist)) return false;
+                if (br.fail || !lengths[256] || !dynLit.build(lengths, hlit) || !dynDist.build(lengths + hlit, hdist)) return false;
                 lit = &dynLit;
                 dist = &dynDist;
             }
@@ -165,16 +170,15 @@ uint32_t adler32(const uint8_t* p, size_t n) {
     return b << 16 | a;
 }
 uint32_t crc32(const uint8_t* p, size_t n) {
-    static uint32_t table[256];
-    static bool made = false;
-    if (!made) {
+    static const auto table = [] {
+        std::array<uint32_t, 256> values{};
         for (uint32_t i = 0; i < 256; ++i) {
             uint32_t c = i;
             for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            table[i] = c;
+            values[i] = c;
         }
-        made = true;
-    }
+        return values;
+    }();
     uint32_t c = 0xFFFFFFFFu;
     for (size_t i = 0; i < n; ++i) c = table[(c ^ p[i]) & 255] ^ (c >> 8);
     return c ^ 0xFFFFFFFFu;
@@ -262,11 +266,12 @@ bool inflate_data(const uint8_t* p, size_t n, int format, std::vector<uint8_t>& 
     out.clear();
     size_t start = 0;
     if (format == kDeflate) {
-        if (n < 2 || (p[0] & 15) != 8 || ((p[0] << 8) | p[1]) % 31 || (p[1] & 32)) return false;
+        if (n < 2 || (p[0] & 15) != 8 || (p[0] >> 4) > 7 || ((p[0] << 8) | p[1]) % 31 || (p[1] & 32)) return false;
         start = 2;
     } else if (format == kGzip) {
         if (n < 18 || p[0] != 0x1f || p[1] != 0x8b || p[2] != 8) return false;
         uint8_t flags = p[3];
+        if (flags & 0xe0) return false;
         start = 10;
         if (flags & 4) {
             if (start + 2 > n) return false;
@@ -277,7 +282,10 @@ bool inflate_data(const uint8_t* p, size_t n, int format, std::vector<uint8_t>& 
                 while (start < n && p[start]) ++start;
                 ++start;
             }
-        if (flags & 2) start += 2;
+        if (flags & 2) {
+            if (start + 2 > n || (crc32(p, start) & 0xffff) != (uint32_t)(p[start] | p[start + 1] << 8)) return false;
+            start += 2;
+        }
         if (start > n) return false;
     }
     BitReader br{p + start, n - start};

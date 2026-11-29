@@ -484,6 +484,7 @@ FetchResult fetch_data(const std::string& url) {
     FetchResult r;
     r.finalUrl = url;
     std::string_view s = std::string_view(url).substr(5);
+    s = s.substr(0, s.find('#'));
     size_t comma = s.find(',');
     if (comma == npos) {
         r.error = "Malformed data: URL";

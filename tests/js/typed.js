@@ -40,6 +40,24 @@ test("text encoding and random values", function () {
   const r = crypto.getRandomValues(new Uint8Array(32)); ok(r.some(x => x !== 0)); ok(crypto.getRandomValues(new Uint32Array(4)).join() !== crypto.getRandomValues(new Uint32Array(4)).join());
   ok(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID()));
 });
+test("TextDecoder reads bytes after converting options", function () {
+  const buffer = new ArrayBuffer(2, { maxByteLength: 4 });
+  new Uint8Array(buffer).set([65, 66]);
+  eq(new TextDecoder().decode(buffer, { get stream() { buffer.resize(1); return false; } }), "A");
+  const viewBuffer = new ArrayBuffer(4, { maxByteLength: 8 });
+  const view = new Uint8Array(viewBuffer, 2);
+  view.set([67, 68]);
+  eq(new TextDecoder().decode(view, { get stream() { viewBuffer.resize(3); return false; } }), "C");
+  const detached = new ArrayBuffer(1);
+  eq(new TextDecoder().decode(detached, { get stream() { detached.transfer(); return false; } }), "");
+});
+test("TextDecoder keeps complete double-byte characters in streaming chunks", function () {
+  const decoder = new TextDecoder("shift_jis");
+  eq(decoder.decode(new Uint8Array([0x82, 0x81]), { stream: true }), "\uff41");
+  eq(decoder.decode(), "");
+  eq(decoder.decode(new Uint8Array([0x82]), { stream: true }), "");
+  eq(decoder.decode(new Uint8Array([0x81])), "\uff41");
+});
 test("the shared TypedArray intrinsic", function () {
   const TA = Object.getPrototypeOf(Int8Array);
   eq([TA.name, Object.getPrototypeOf(Uint8Array) === TA, Object.getPrototypeOf(Int8Array.prototype) === TA.prototype, TA.prototype.toString === Array.prototype.toString, TA.prototype[Symbol.iterator] === TA.prototype.values], ["TypedArray", true, true, true, true]);

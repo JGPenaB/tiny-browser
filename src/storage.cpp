@@ -40,15 +40,20 @@ void secure_wipe(std::string& s) {
 }
 
 bool read_file(const std::wstring& p, std::string& out) {
+    out.clear();
     HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER sz{};
-    GetFileSizeEx(h, &sz);
-    out.resize((size_t)std::min<LONGLONG>(sz.QuadPart, 64ll << 20));
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || sz.QuadPart > (64ll << 20)) {
+        CloseHandle(h);
+        return false;
+    }
+    out.resize((size_t)sz.QuadPart);
     DWORD got = 0;
     BOOL ok = out.empty() || ReadFile(h, out.data(), (DWORD)out.size(), &got, nullptr);
-    out.resize(got);
+    ok = ok && got == out.size();
     CloseHandle(h);
+    if (!ok) out.clear();
     return ok != FALSE;
 }
 
@@ -142,7 +147,11 @@ bool PasswordVault::load() {
     for (auto& c : items_) wipe(c.pass);
     items_.clear();
     std::string blob;
-    if (!read_file(path_, blob)) return true;  // no vault yet
+    if (!read_file(path_, blob)) {
+        if (GetFileAttributesW(path_.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
+        DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;  // no vault yet
+    }
     if (blob.empty()) return true;
     DATA_BLOB in{(DWORD)blob.size(), (BYTE*)blob.data()}, out{}, ent{(DWORD)sizeof(kEntropy) - 1, (BYTE*)kEntropy};
     if (!CryptUnprotectData(&in, nullptr, &ent, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return false;
@@ -176,7 +185,9 @@ bool PasswordVault::load() {
             }
         }
     }
+    ok = ok && p == plain.size();
     wipe(plain);
+    if (!ok) lock();
     return ok;
 }
 

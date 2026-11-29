@@ -5,6 +5,7 @@
 #include <string>
 
 #include "css.h"
+#include "deflate.h"
 #include "layout.h"
 #include "net.h"
 #include "html.h"
@@ -58,6 +59,76 @@ int run_selftest(const std::wstring& outPath) {
     t.check(Url::parse("ws://a:80/").port.empty() && Url::parse("wss://a:443/").port.empty() &&
             Url::parse("ftp://a:21/").port.empty(), "default ports of all network schemes");
     t.check(form_encode("a b*~+") == "a+b*%7E%2B", "form URL encoding preserves star and escapes tilde");
+    t.check(resolve_url("app://host", "child") == "app://host/child", "relative URL against an empty authority path");
+    t.check(!Url::parse(resolve_url(base, "https://host:65536/path")).valid, "invalid absolute URL stays invalid");
+    t.check(!Url::parse(resolve_url(base, "//host:65536/path")).valid, "invalid authority reference stays invalid");
+    t.check(fetch("data:text/plain,hello%23world#fragment").body == "hello#world", "data URL excludes fragment from payload");
+    t.check(fetch("data:text/plain;base64,QQ==#AAAA").body == "A", "base64 data URL excludes fragment from payload");
+
+    // Compression wrappers must validate header fields as well as payload checksums.
+    {
+        std::vector<uint8_t> out;
+        auto unpack = [&](const std::vector<uint8_t>& bytes, int format) {
+            return inflate_data(bytes.data(), bytes.size(), format, out);
+        };
+        const uint8_t text[] = {'h', 'e', 'l', 'l', 'o'};
+        for (int format : {kDeflateRaw, kDeflate, kGzip}) {
+            auto packed = deflate_data(text, sizeof text, format);
+            t.check(unpack(packed, format) && out == std::vector<uint8_t>(text, text + sizeof text), "compression round trip " + std::to_string(format));
+            packed.pop_back();
+            t.check(!unpack(packed, format), "reject truncated compressed stream " + std::to_string(format));
+        }
+        auto zlib = deflate_data(text, sizeof text, kDeflate);
+        zlib[0] = 0x88;  // CINFO=8 advertises a window larger than DEFLATE permits.
+        zlib[1] = (uint8_t)((31 - ((unsigned)zlib[0] << 8) % 31) % 31);
+        t.check(!unpack(zlib, kDeflate), "reject invalid zlib window size");
+        auto gzip = deflate_data(text, sizeof text, kGzip);
+        for (uint8_t flag : {0x20, 0x40, 0x80}) {
+            gzip[3] = flag;
+            t.check(!unpack(gzip, kGzip), "reject reserved gzip flag " + std::to_string(flag));
+        }
+        gzip[3] = 2;
+        gzip.insert(gzip.begin() + 10, {0, 0});
+        t.check(!unpack(gzip, kGzip), "reject incorrect gzip header CRC");
+        // CRC32 of 1f8b08020000000000ff, truncated to its low 16 bits.
+        gzip[10] = 0x90;
+        gzip[11] = 0xc9;
+        t.check(unpack(gzip, kGzip), "accept valid gzip header CRC");
+        const char* malformed[] = {
+            // Incomplete code lengths, reserved HLIT, incomplete literal tree, incomplete distance tree.
+            "05e0010800000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000028",
+            "fde00104000000001000000000000000000000000000000000000000000000000000000000000000000400000000",
+            "05e001040000004000000000000000000000000000000000000000000000000000000000000000000004",
+            "05e1010400000080200000000000000000000000000000000000000000000000000000000000000000f400"
+        };
+        auto unhex = [](const char* hex) {
+            std::vector<uint8_t> bytes;
+            for (size_t i = 0; hex[i]; i += 2) bytes.push_back((uint8_t)std::stoi(std::string(hex + i, 2), nullptr, 16));
+            return bytes;
+        };
+        for (const char* hex : malformed)
+            t.check(!unpack(unhex(hex), kDeflateRaw), "reject invalid dynamic Huffman tree " + std::string(hex, 8));
+        t.check(unpack(unhex("05e001040000000010000000000000000000000000000000000000000000000000000000000000000004"), kDeflateRaw) && out.empty(),
+                "accept single end-of-block code with no distances");
+    }
+
+    // Script-supplied tabindex cannot make disabled or hidden controls focusable.
+    {
+        auto d = parse_html("<input disabled tabindex=0><input type=hidden tabindex=0>"
+                            "<fieldset disabled><button tabindex=0>x</button></fieldset><input tabindex=0>", "about:test");
+        StyleEngine se;
+        se.compute(*d, 800, 600);
+        t.check(!focusable(find(d->root.get(), "input", 0)), "disabled input with tabindex is not focusable");
+        t.check(!focusable(find(d->root.get(), "input", 1)), "hidden input with tabindex is not focusable");
+        t.check(!focusable(find(d->root.get(), "button")), "disabled fieldset control with tabindex is not focusable");
+        t.check(focusable(find(d->root.get(), "input", 2)), "enabled input with tabindex remains focusable");
+        auto n = parse_html("<input type=number value=1e999><input type=range min=1e999 max=1e999>"
+                            "<input type=range min=-1e308 max=1e308>", "about:test");
+        Node* number = find(n->root.get(), "input");
+        t.check(control_value(number).empty() && std::isnan(input_number(number, "1e999")), "non-finite input numbers are invalid");
+        t.check(control_value(find(n->root.get(), "input", 1)) == L"50", "invalid range bounds use defaults");
+        t.check(control_value(find(n->root.get(), "input", 2)) == L"0", "range midpoint does not overflow for finite bounds");
+    }
 
     // HTML tree construction.
     {
@@ -142,6 +213,48 @@ int run_selftest(const std::wstring& outPath) {
         jar.store(secure, "age=gone; Expires=Thu, 01 Jan 1970 00:00:01 GMT; Max-Age=10x");
         t.check(jar.count() == 0, "invalid Max-Age does not override Expires");
         jar.clear();
+    }
+
+    // File reads fail instead of silently returning a prefix; malformed vaults expose no partial entries.
+    {
+        wchar_t tmp[MAX_PATH], name[MAX_PATH];
+        GetTempPathW(MAX_PATH, tmp);
+        bool made = GetTempFileNameW(tmp, L"tba", 0, name) != 0;
+        t.check(made, "create isolated storage fixture");
+        if (made) {
+            std::wstring path(name);
+            std::string bytes = "old";
+            t.check(read_file(path, bytes) && bytes.empty(), "read empty file");
+            HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            t.check(h != INVALID_HANDLE_VALUE, "open oversized file fixture");
+            if (h != INVALID_HANDLE_VALUE) {
+                PasswordVault locked(path);
+                t.check(!locked.load() && locked.all().empty(), "unreadable vault is an error, not a missing vault");
+                LARGE_INTEGER size;
+                size.QuadPart = (64ll << 20) + 1;
+                bool sized = SetFilePointerEx(h, size, nullptr, FILE_BEGIN) && SetEndOfFile(h);
+                CloseHandle(h);
+                t.check(sized, "set oversized file fixture length");
+                if (sized) t.check(!read_file(path, bytes) && bytes.empty(), "oversized file read fails without partial data");
+            }
+            // A valid encrypted envelope containing one complete entry and a truncated second one.
+            std::string plain("TBV1", 4), blob;
+            auto put32 = [&](uint32_t n) { plain.append((const char*)&n, sizeof n); };
+            auto putString = [&](const std::string& s) { put32((uint32_t)s.size()); plain += s; };
+            put32(2);
+            putString("https://example.com"); putString("test-user"); putString("test-password");
+            bool written = dpapi_protect(plain, blob, "TinyBrowser.vault.v1") && write_file_atomic(path, blob.data(), blob.size());
+            t.check(written, "write truncated vault fixture");
+            PasswordVault vault(path);
+            if (written) t.check(!vault.load() && vault.all().empty(), "failed vault load discards partial credentials");
+            plain[4] = 1;
+            plain += 'x';
+            written = dpapi_protect(plain, blob, "TinyBrowser.vault.v1") && write_file_atomic(path, blob.data(), blob.size());
+            t.check(written, "write vault with trailing data");
+            if (written) t.check(!vault.load() && vault.all().empty(), "vault rejects trailing data");
+            secure_wipe(plain);
+            DeleteFileW(path.c_str());
+        }
     }
 
     // DPAPI password vault round trip.

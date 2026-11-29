@@ -152,7 +152,7 @@ std::string resolve_url(const std::string& base, std::string_view rel) {
         if (ok) {
             if (istarts(r, "data:") || istarts(r, "javascript:") || istarts(r, "mailto:")) return std::string(r);
             Url u = Url::parse(r);
-            if (u.valid) return u.str();
+            return u.valid ? u.str() : std::string(r);
         }
     }
     Url b = Url::parse(base);
@@ -161,7 +161,11 @@ std::string resolve_url(const std::string& base, std::string_view rel) {
         b.hasFragment = false;
         return b.str();
     }
-    if (r.substr(0, 2) == "//") return Url::parse(b.scheme + ":" + std::string(r)).str();
+    if (r.substr(0, 2) == "//") {
+        std::string absolute = b.scheme + ":" + std::string(r);
+        Url u = Url::parse(absolute);
+        return u.valid ? u.str() : absolute;
+    }
     std::string prefix = b.scheme + ":" + (b.hierarchical || b.hasAuthority ? "//" + b.hostport() : std::string());
     std::string out;
     if (r[0] == '#') {
@@ -174,7 +178,7 @@ std::string resolve_url(const std::string& base, std::string_view rel) {
     else if (r[0] == '/')
         out = prefix + std::string(r);
     else
-        out = prefix + b.path.substr(0, b.path.rfind('/') + 1) + std::string(r);
+        out = prefix + (b.hasAuthority && b.path.empty() ? "/" : b.path.substr(0, b.path.rfind('/') + 1)) + std::string(r);
     Url u = Url::parse(out);
     return u.valid ? u.str() : out;
 }

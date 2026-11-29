@@ -5,6 +5,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <cmath>
+#include <numeric>
 #include <regex>
 #include <unordered_set>
 
@@ -240,7 +241,7 @@ bool valid_float(const std::string& s) {  // a valid floating-point number (HTML
         while (i < s.size() && isdigit((unsigned char)s[i])) ++i;
         if (i == e) return false;
     }
-    return i == s.size();
+    return i == s.size() && std::isfinite(strtod(s.c_str(), nullptr));
 }
 // The value sanitization algorithm of an input's type (HTML 4.10.5.1)
 std::string sanitize(const Node* input, std::string v) {
@@ -265,7 +266,7 @@ std::string sanitize(const Node* input, std::string v) {
         double lo = num("min", 0), hi = std::max(num("max", 100), lo);
         if (!valid_float(v)) {
             char buf[32];
-            snprintf(buf, sizeof buf, "%.15g", lo + (hi - lo) / 2);
+            snprintf(buf, sizeof buf, "%.15g", std::midpoint(lo, hi));
             v = buf;
         } else {
             double x = std::clamp(strtod(v.c_str(), nullptr), lo, hi);
@@ -434,6 +435,8 @@ int tab_index(const Node* n) {
 }
 bool focusable(const Node* n) {
     if (tab_index(n) == INT_MIN || !n->style || n->style->display == Display::None || n->style->invisible) return false;
+    if ((n->is("input") && input_type(n) == "hidden") ||
+        ((n->is("input") || n->is("button") || n->is("select") || n->is("textarea")) && actually_disabled(n))) return false;
     for (const Node* p = n->parent; p; p = p->parent)  // (not inside a display: none subtree)
         if (p->type == Node::T::Element && p->style && p->style->display == Display::None) return false;
     return true;

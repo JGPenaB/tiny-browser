@@ -4,6 +4,7 @@
 namespace tb {
 
 std::wstring app_data_dir();  // %APPDATA%\TinyBrowser (created on demand)
+// Reads a complete file up to 64 MiB; clears out and returns false on failure or an oversized file.
 bool read_file(const std::wstring& p, std::string& out);
 bool write_file_atomic(const std::wstring& p, const void* data, size_t n);
 // Windows DPAPI: encrypts for the current Windows user. `tag` is mixed in as extra entropy.
