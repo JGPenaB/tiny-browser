@@ -1,0 +1,58 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>OffscreenCanvas test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><canvas id="shown" width="4" height="2"></canvas><div id="results"></div>
+<script>
+// OffscreenCanvas (HTML 4.12.5.3): the constructor and its size, contexts, the 2D context's own interface,
+// transferToImageBitmap (which leaves a blank bitmap), convertToBlob, drawing one into a canvas, and
+// transferControlToOffscreen (drawing shows in the placeholder, which gives no context and keeps its size).
+// Values a reference browser gives.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function e(f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } }
+function px(ctx, x, y) { return ctx.getImageData(x, y, 1, 1).data.join(' '); }
+(async function () {
+  var o = new OffscreenCanvas(4, 3), ctx = o.getContext('2d');
+  t('the interface', [String(o), String(ctx), ctx.canvas === o, ctx instanceof CanvasRenderingContext2D, ctx instanceof OffscreenCanvasRenderingContext2D, o.width, o.height,
+                      o.getContext('2d') === ctx, o.getContext('webgl'), 'drawFocusIfNeeded' in ctx, typeof ctx.measureText('abc').width, o instanceof EventTarget, 'oncontextlost' in o].join(),
+    '[object OffscreenCanvas],[object OffscreenCanvasRenderingContext2D],true,false,true,4,3,true,,false,number,true,true');
+  t('wrong arguments', [e(function () { o.getContext('bogus'); }), e(function () { new OffscreenCanvas(-1, 2); }), e(function () { new OffscreenCanvas(1); }), e(function () { new OffscreenCanvas(NaN, 1); }),
+                        e(function () { new OffscreenCanvas(2, 2).transferToImageBitmap(); }), e(function () { new OffscreenCanvasRenderingContext2D(); })].join(),
+    'TypeError,TypeError,TypeError,TypeError,InvalidStateError,TypeError');
+  ctx.fillStyle = '#f00'; ctx.fillRect(0, 0, 4, 3); ctx.fillStyle = '#00f'; ctx.fillRect(2, 0, 2, 3);
+  var bm = o.transferToImageBitmap();
+  var shown = document.createElement('canvas'); shown.width = 4; shown.height = 3;
+  var sc = shown.getContext('2d'); sc.drawImage(bm, 0, 0);
+  t('transferToImageBitmap: the bitmap, and a blank one left', [bm.width + 'x' + bm.height, px(sc, 0, 0), px(sc, 3, 2), px(ctx, 0, 0)].join(' | '), '4x3 | 255 0 0 255 | 0 0 255 255 | 0 0 0 0');
+  ctx.fillStyle = '#0f0'; ctx.fillRect(0, 0, 1, 1);
+  sc.clearRect(0, 0, 4, 3); sc.drawImage(o, 0, 0);
+  var copy = await createImageBitmap(o);
+  t('drawing it, and a bitmap of it', [px(sc, 0, 0), px(sc, 1, 0), copy.width].join(' | '), '0 255 0 255 | 0 0 0 0 | 4');
+  o.width = 8;
+  t('a new size starts the bitmap afresh', [o.width, px(ctx, 0, 0)].join(' | '), '8 | 0 0 0 0');
+  var blob = await o.convertToBlob(), jpeg = await o.convertToBlob({ type: 'image/jpeg', quality: 0.5 });
+  var zero = await new OffscreenCanvas(0, 4).convertToBlob().then(function () { return 'ok'; }, function (x) { return x.name; });
+  t('convertToBlob', [blob instanceof Blob, blob.type, blob.size > 0, jpeg.type, zero].join(), 'true,image/png,true,image/jpeg,IndexSizeError');
+  var el = document.getElementById('shown'), off = el.transferControlToOffscreen(), octx = off.getContext('2d');
+  octx.fillStyle = '#00f'; octx.fillRect(0, 0, 2, 2);
+  // (what is drawn reaches the placeholder when the rendering is next updated: two frames on, it is there. A page
+  // that is not shown has no frames, so a moment does instead; the reference browser commits nothing to a hidden
+  // page's placeholder, so the pixels here are the standard's settled state, checked against it only when shown.)
+  await new Promise(function (r) { requestAnimationFrame(function () { requestAnimationFrame(r); }); setTimeout(r, 300); });
+  var probe = document.createElement('canvas'); probe.width = 4; probe.height = 2;
+  var pc = probe.getContext('2d'); pc.drawImage(el, 0, 0);
+  t('transferControlToOffscreen', [off.width + 'x' + off.height, e(function () { el.getContext('2d'); }), e(function () { el.width = 5; }), e(function () { el.transferControlToOffscreen(); }),
+                                   el.width, px(pc, 0, 0), px(pc, 3, 0)].join(' | '),
+    '4x2 | InvalidStateError | InvalidStateError | InvalidStateError | 4 | 0 0 255 255 | 0 0 0 0');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'OffscreenCanvas test: ' + pass + ' passed, ' + fail + ' failed';
+})();
+</script></body></html>

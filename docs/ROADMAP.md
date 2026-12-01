@@ -333,6 +333,10 @@ and the new pages pass in a reference browser too.
 - **ImageBitmap** (HTML 8.10.6): `createImageBitmap()` from a canvas, image, video, ImageData, Blob or another
   bitmap, with a source rectangle (past the edges, negative sizes), resizing (`pixelated` or smooth), `flipY`, and
   `close()`; `drawImage`, `createPattern` and WebGL's `texImage2D`/`texSubImage2D` take a bitmap. Failures reject.
+- **OffscreenCanvas** (HTML 4.12.5.3), in windows: 2D and WebGL contexts (the 2D one an
+  `OffscreenCanvasRenderingContext2D` of its own), `transferToImageBitmap()`, `convertToBlob()`, drawing one, and
+  `transferControlToOffscreen()` (the placeholder shows what is drawn at once, where browsers wait for the next
+  frame). Not in workers yet: they have no canvas.
 - **URLPattern** (URL Pattern Standard): constructor strings and `URLPatternInit` with a base URL, each component
   normalized the way the URL parser would, named and regexp groups, wildcards and modifiers, `exec()` and `test()`,
   `ignoreCase`, `hasRegExpGroups`.
@@ -367,8 +371,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), CSS animations as
-  `Animation` objects in `getAnimations()`, service and shared workers, `AudioContext`, `OffscreenCanvas`, the
-  Reporting API.
+  `Animation` objects in `getAnimations()`, service and shared workers, `AudioContext`, `OffscreenCanvas` in
+  workers, the Reporting API.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child, subgrid, SVG filters
   through `filter: url()` (a reference to a `<filter>` element is passed over), writing modes other than horizontal
   left to right. Opacity and masks are not backdrop roots yet (what lies behind them shows in a backdrop filter).

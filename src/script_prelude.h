@@ -805,8 +805,8 @@ class ImageBitmap {
   close() { this._c = null; }
 }
 Object.defineProperty(ImageBitmap.prototype, Symbol.toStringTag, { value: 'ImageBitmap', configurable: true });
-function bitmapCanvas(v, what) {
-  if (!(v instanceof ImageBitmap)) return v;
+function bitmapCanvas(v, what) {  // (an ImageBitmap or an OffscreenCanvas: the canvas that holds its bitmap)
+  if (!(v instanceof ImageBitmap) && !(typeof OffscreenCanvas === 'function' && v instanceof OffscreenCanvas)) return v;
   if (!v._c) throw new DOMException('Failed to execute ' + what + ': The image source is detached.', 'InvalidStateError');
   return v._c;
 }
@@ -827,6 +827,8 @@ function takesBitmaps(proto, iface, names, at) {
 takesBitmaps(CanvasRenderingContext2D.prototype, 'CanvasRenderingContext2D', ['drawImage', 'createPattern'], function () { return 0; });
 if (typeof WebGLRenderingContext === 'function')  // (the source of texImage2D's 6-argument form and texSubImage2D's 7)
   takesBitmaps(WebGLRenderingContext.prototype, 'WebGLRenderingContext', ['texImage2D', 'texSubImage2D'], function (name, n) { return name === 'texImage2D' ? (n === 6 ? 5 : -1) : (n === 7 ? 6 : -1); });
+)JS"
+R"JS(
 function createImageBitmap(image, sx, sy, sw, sh, options) {
   var fail = function (name, message) { return Promise.reject(name === 'TypeError' ? new TypeError(message) : name === 'RangeError' ? new RangeError(message) : new DOMException(message, name)); };
   var what = "Failed to execute 'createImageBitmap' on 'Window': ";
@@ -878,8 +880,9 @@ function createImageBitmap(image, sx, sy, sw, sh, options) {
       if (image.readyState < 2) return bad('The provided element has not retrieved data.');
       return Promise.resolve(made(image, image.videoWidth, image.videoHeight));
     }
-    if (image instanceof ImageBitmap) {
+    if (image instanceof ImageBitmap || image instanceof OffscreenCanvas) {
       if (!image._c) return bad('The image source is detached.');
+      if (!image.width || !image.height) return bad('The image source has a width or height of 0.');
       return Promise.resolve(made(image._c, image.width, image.height));
     }
     if (image instanceof ImageData) {
@@ -903,6 +906,97 @@ function createImageBitmap(image, sx, sy, sw, sh, options) {
   } catch (e) { return Promise.reject(e); }
   return fail('TypeError', what + "The provided value is not of type '(Blob or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or ImageData)'.");
 }
+)JS"
+R"JS(
+// OffscreenCanvas (HTML 4.12.5.3), in a window: a canvas in no document, whose bitmap is that of a canvas element no
+// document holds, or after transferControlToOffscreen() the placeholder element's own (what is drawn shows there).
+// Its 2D context has a prototype of its own with the 2D methods but no focus or scrolling ones, so it is no
+// CanvasRenderingContext2D.
+var offscreenPlaceholders = new WeakSet(), elementGetContext = HTMLCanvasElement.prototype.getContext;
+function OffscreenCanvasRenderingContext2D() { throw new TypeError('Illegal constructor'); }
+(function () {
+  var from = CanvasRenderingContext2D.prototype, to = OffscreenCanvasRenderingContext2D.prototype;
+  Object.getOwnPropertyNames(from).forEach(function (name) {
+    if (['constructor', 'canvas', 'drawFocusIfNeeded', 'scrollPathIntoView'].indexOf(name) < 0) Object.defineProperty(to, name, Object.getOwnPropertyDescriptor(from, name));
+  });
+  Object.defineProperty(to, 'canvas', { get: function () { return this._offscreen; }, enumerable: true, configurable: true });
+  Object.defineProperty(to, Symbol.toStringTag, { value: 'OffscreenCanvasRenderingContext2D', configurable: true });
+})();
+function enforceSize(v, what) {  // ([EnforceRange] unsigned long long)
+  var n = Number(v);
+  if (!isFinite(n) || Math.trunc(n) < 0 || Math.trunc(n) > Number.MAX_SAFE_INTEGER) throw new TypeError("Failed to construct 'OffscreenCanvas': Value is outside the 'unsigned long long' value range.");
+  return Math.trunc(n);
+}
+class OffscreenCanvas extends EventTarget {
+  constructor(width, height) {
+    if (arguments.length < 2) throw new TypeError("Failed to construct 'OffscreenCanvas': 2 arguments required, but only " + arguments.length + ' present.');
+    width = enforceSize(width); height = enforceSize(height);
+    super();
+    var c = document.createElement('canvas');
+    c.width = width; c.height = height;
+    Object.defineProperties(this, { _c: { value: c, writable: true }, _mode: { value: null, writable: true } });
+  }
+  get width() { return this._c ? this._c.width : 0; }
+  set width(v) { if (this._c) this._c.width = v; }
+  get height() { return this._c ? this._c.height : 0; }
+  set height(v) { if (this._c) this._c.height = v; }
+  getContext(type, options) {
+    if (arguments.length < 1) throw new TypeError("Failed to execute 'getContext' on 'OffscreenCanvas': 1 argument required, but only 0 present.");
+    type = String(type);
+    if (['2d', 'webgl', 'webgl2', 'bitmaprenderer'].indexOf(type) < 0) throw new TypeError("Failed to execute 'getContext' on 'OffscreenCanvas': The provided value '" + type + "' is not a valid enum value of type OffscreenRenderingContextId.");
+    if (!this._c) throw new DOMException("Failed to execute 'getContext' on 'OffscreenCanvas': OffscreenCanvas object is detached", 'InvalidStateError');
+    if (this._mode !== null && this._mode !== type) return null;
+    var ctx = type === '2d' || type === 'webgl' ? Reflect.apply(elementGetContext, this._c, [type, options]) : null;
+    if (!ctx) return null;
+    if (this._mode === null) {
+      this._mode = type;
+      Object.defineProperty(ctx, '_offscreen', { value: this });
+      if (type === '2d') Object.setPrototypeOf(ctx, OffscreenCanvasRenderingContext2D.prototype);
+      else Object.defineProperty(ctx, 'canvas', { get: function () { return this._offscreen; }, configurable: true });
+    }
+    return ctx;
+  }
+  // its bitmap as an ImageBitmap, and a new blank one in its place
+  transferToImageBitmap() {
+    if (!this._c || this._mode === null) throw new DOMException("Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': Cannot transfer an ImageBitmap from an OffscreenCanvas with no context", 'InvalidStateError');
+    var copy = document.createElement('canvas');
+    copy.width = this._c.width; copy.height = this._c.height;
+    if (copy.width && copy.height) copy.getContext('2d').drawImage(this._c, 0, 0);
+    var bitmap = new ImageBitmap(bitmapKey);
+    bitmap._c = copy;
+    if (this._mode === '2d') { var ctx = Reflect.apply(elementGetContext, this._c, ['2d']); ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, this._c.width, this._c.height); ctx.restore(); }
+    return bitmap;
+  }
+  convertToBlob(options) {
+    var c = this._c, type = options && options.type !== undefined ? String(options.type) : 'image/png', quality = options ? options.quality : undefined;
+    if (!c) return Promise.reject(new DOMException("Failed to execute 'convertToBlob' on 'OffscreenCanvas': OffscreenCanvas object is detached.", 'InvalidStateError'));
+    if (!c.width || !c.height) return Promise.reject(new DOMException("Failed to execute 'convertToBlob' on 'OffscreenCanvas': The size of the OffscreenCanvas is zero.", 'IndexSizeError'));
+    return new Promise(function (resolve) { c.toBlob(resolve, type, quality); });
+  }
+}
+['oncontextlost', 'oncontextrestored'].forEach(function (name) { eventHandler(OffscreenCanvas.prototype, name); });
+Object.defineProperty(OffscreenCanvas.prototype, Symbol.toStringTag, { value: 'OffscreenCanvas', configurable: true });
+// a canvas element that hands its bitmap to an OffscreenCanvas: what is drawn there shows here, and this element
+// gives no context and keeps its size
+HTMLCanvasElement.prototype.transferControlToOffscreen = function () {
+  if (canvasKinds.get(this) || offscreenPlaceholders.has(this)) throw new DOMException("Failed to execute 'transferControlToOffscreen' on 'HTMLCanvasElement': Cannot transfer control from a canvas that has a rendering context.", 'InvalidStateError');
+  var off = new OffscreenCanvas(0, 0);
+  off._c = this;
+  offscreenPlaceholders.add(this);
+  return off;
+};
+HTMLCanvasElement.prototype.getContext = function getContext(type, attributes) {
+  if (offscreenPlaceholders.has(this)) throw new DOMException("Failed to execute 'getContext' on 'HTMLCanvasElement': Cannot get context from a canvas that has transferred its control to offscreen.", 'InvalidStateError');
+  return Reflect.apply(elementGetContext, this, arguments);
+};
+['width', 'height'].forEach(function (name) {
+  var d = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, name), set = d.set;
+  d.set = function (v) {
+    if (offscreenPlaceholders.has(this)) throw new DOMException("Failed to set the '" + name + "' property on 'HTMLCanvasElement': Cannot resize canvas after call to transferControlToOffscreen().", 'InvalidStateError');
+    Reflect.apply(set, this, [v]);
+  };
+  Object.defineProperty(HTMLCanvasElement.prototype, name, d);
+});
 // DOMMatrix (Geometry Interfaces 1, 6), the 2D part a canvas uses: a b c d e f, also named m11 m12 m21 m22 m41 m42
 class DOMMatrixReadOnly {
   constructor(init) {
@@ -3718,7 +3812,8 @@ class WebSocket extends EventTarget {
 WebSocket.CONNECTING = 0; WebSocket.OPEN = 1; WebSocket.CLOSING = 2; WebSocket.CLOSED = 3;
 class Notification { constructor() { throw new TypeError('Notifications are not supported'); } static requestPermission() { return Promise.resolve('denied'); } }
 Notification.permission = 'denied';
-var more = { ImageData: ImageData, ImageBitmap: ImageBitmap, createImageBitmap: createImageBitmap, DOMRect: DOMRect, DOMRectReadOnly: DOMRect, DOMPoint: DOMPoint, FileReader: FileReader, WebSocket: WebSocket, Notification: Notification };
+var more = { ImageData: ImageData, ImageBitmap: ImageBitmap, createImageBitmap: createImageBitmap, OffscreenCanvas: OffscreenCanvas,
+             OffscreenCanvasRenderingContext2D: OffscreenCanvasRenderingContext2D, DOMRect: DOMRect, DOMRectReadOnly: DOMRect, DOMPoint: DOMPoint, FileReader: FileReader, WebSocket: WebSocket, Notification: Notification };
 for (var key of Object.keys(more)) Object.defineProperty(G, key, { value: more[key], writable: true, configurable: true });
 
 )JS"
