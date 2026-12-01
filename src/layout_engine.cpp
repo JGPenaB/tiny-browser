@@ -2361,7 +2361,11 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
             }
             if (!it.st->hidden) emitText(c, fx, ty, wsum, a + de, *it.st, txt, y, lineH, &srcs, rtlRun);
             if (it.link) addLink(c, fx, ty, wsum, a + de, it.link);
-            for (Node* p = it.inl; p && p != b.node; p = p->parent) unionBox(c, p, fx, ty, wsum, a + de);
+            for (Node* p = it.inl; p && p != b.node; p = p->parent) {  // (an enclosing inline is as tall as its own font)
+                float pa = a, pd = de;
+                if (p != it.inl && p->style) c.in.ts->metrics(*p->style, pa, pd);
+                unionBox(c, p, fx, ty + a - pa, wsum, pa + pd);
+            }
             i = j;
         }
         if (first) {

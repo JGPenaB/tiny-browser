@@ -1,0 +1,41 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>::first-letter test</title>
+<style>body{font:16px Arial;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.fl::first-letter{font-size:40px;color:#c00}.flt::first-letter{float:left;font-size:40px}
+div,p{margin:0 0 6px;width:400px}</style></head>
+<body>
+<p class="fl"><b id="a">Hello</b> world</p>
+<div class="fl"><p><span id="b">Hello</span></p></div>
+<div class="fl"><p><img src="tile.png" width="10" height="10"><span id="c">Hello</span></p></div>
+<p class="fl"><span> <i><span id="d">"Quote"</span></i></span></p>
+<p class="flt" id="e">Floated letter</p>
+<p><span id="ref">Hello</span></p>
+<div id="results"></div>
+<script>
+// ::first-letter (CSS Pseudo 4, 2.2): the letter is the first in the first line, also inside the element's inline
+// children and its block children (an inline-block or a picture first: no letter), with the punctuation before and
+// after it; it takes the styles round the letter (bold in a b) with its own over them, and can float. The boxes of
+// the elements holding it grow with it, as in a reference browser.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+// (widths: an inline's height is its font's, which the reference browser rounds a pixel differently)
+function size(id) { var r = document.getElementById(id).getBoundingClientRect(); return Math.round(r.width); }
+window.addEventListener('load', function () {
+  t('in an inline child', size('a'), '56');
+  t('in a block child', size('b'), '54');
+  t('after a picture: none', size('c'), '36');
+  t('punctuation and nesting', size('d'), '82');
+  t('a floated letter: its block no taller than a line', document.getElementById('e').getBoundingClientRect().height === document.getElementById('ref').parentNode.getBoundingClientRect().height, true);
+  t('without one', size('ref'), '36');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = '::first-letter test: ' + pass + ' passed, ' + fail + ' failed';
+});
+</script></body></html>

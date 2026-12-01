@@ -635,7 +635,13 @@ private:
     void computeTree(Node* e, const Style& parent);
     void computeElem(Node* e, const Style& parent);
     using Cascade = std::vector<std::pair<uint64_t, const Decl*>>;
-    void computePseudo(Node* e, uint8_t kind, Cascade& L);
+    // (in: for a ::first-letter in a descendant's text, that descendant, which holds it and whose style it inherits)
+    void computePseudo(Node* e, uint8_t kind, Cascade& L, Node* in = nullptr);
+    // A ::first-letter of `origin` in `text`, a child of `holder`: the punctuation before the first letter, the
+    // letter and what closes it (CSS Pseudo 4, 2.2.1)
+    void letterInto(Node* origin, Node* holder, const Node* text, Cascade& L);
+    std::unordered_map<Node*, Cascade> letterRules_;  // (the ::first-letter rules of elements whose first text is a descendant's)
+    uint32_t pass_ = 0;
     void firstLineStyles(Node* e, Cascade& L);
     void makeMarker(Node* e, Cascade& L);
     void resolveAnimations(Node* e, Style& s, const Style& parent);

@@ -388,6 +388,10 @@ and the new pages pass in a reference browser too.
   draws its picture in its box as `preserveAspectRatio` says. The font, `text-anchor` and `dominant-baseline`
   presentation attributes count, and a unitless `font-size` is in px. Boxes match Chrome's within a pixel (Chrome
   rounds the font's ascent and descent).
+- **::first-letter in descendants** (CSS Pseudo 4, 2.2): the letter is also found in the element's inline children and
+  block children, taking the styles of the element round it with its own over them; an inline-block, a picture or
+  generated content first means none. An inline element's box is now as tall as its own font, not its larger
+  descendants', as in Chrome.
 - **Time inputs** (HTML 4.10.5.1.10): a clock picker (the Windows time picker) from the field's end or `showPicker()`;
   Enter chooses, and the value has seconds when the step is not whole minutes. Date, month, week, time and local
   date-time values are now sanitized as their types say (invalid ones become empty, local date-times normalized), as
@@ -456,8 +460,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Frames.** `allow` and lazy loading are not applied, and `<object>`/`<embed>` documents are not loaded. A removed
   same-origin frame's document can no longer be reached from its old window (browsers keep it). A window opened by
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
-- **Pseudo-elements.** `::file-selector-button` is not styled, `::first-letter` is not found inside a child
-  element, and other highlight pseudo-elements (`::target-text`, `::spelling-error`, `::highlight()`) are not there.
+- **Pseudo-elements.** `::file-selector-button` is not styled, other highlight pseudo-elements (`::target-text`, `::spelling-error`, `::highlight()`) are not there.
 - **DOM.** `Selection.modify()` is not there, and the Range `getRangeAt()` gives is a new one after the tree changes;
   `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML).
 - **Editing.** No formatting commands (`execCommand`, Ctrl+B and the like), no cut and paste into editable content,

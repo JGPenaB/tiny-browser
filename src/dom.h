@@ -103,6 +103,10 @@ struct Node {
     std::unique_ptr<CustomInternals> custom;  // a custom element's internals, once it has some
     std::unique_ptr<NamespaceInfo> nsInfo;    // (createElementNS and setAttributeNS: see NamespaceInfo)
     const Node* firstLetterOf = nullptr;
+    // When the ::first-letter it holds is an ancestor's, whose first letter is in this element's text: that ancestor;
+    // and the styling pass that styled this element last (it keeps such a letter when restyled without its ancestor)
+    const Node* firstLetterOrigin = nullptr;
+    uint32_t styledPass = 0;
     // Its style on the first formatted line of its block (CSS Pseudo 4, 2.1), when ::first-line styles that line: a
     // block container's is the line's own; an inline box's is its own style on that line
     std::unique_ptr<Style> firstLine;

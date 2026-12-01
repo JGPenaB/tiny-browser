@@ -5889,6 +5889,8 @@ void StyleEngine::compute(Document& d, float vw, float vh) {
     root.family = resolve_family("serif");
     counters_.clear();
     depth_ = 0;
+    ++pass_;
+    letterRules_.clear();
     if (d.html) computeTree(d.html, root);
     g_cqFrom = nullptr;  // (lengths parsed outside styling have no container)
     g_cqUsed = nullptr;
@@ -5908,6 +5910,8 @@ bool StyleEngine::computeSubtrees(Document& d, const std::vector<Node*>& roots) 
     g_vw = builtW_;
     g_vh = builtH_;
     g_rootFont = d.html->style->fontSize;
+    ++pass_;
+    letterRules_.clear();
     for (Node* r : roots) {
         Node* parent = flat_parent(r);
         noneDepth_ = 0;  // inside a display: none element there are no counters or generated content
@@ -5962,6 +5966,32 @@ void StyleEngine::computeTree(Node* e, const Style& parent) {
     for (Node* k : FlatKids(e))
         if (k->type == Node::T::Element && k != e->before.get() && k != e->after.get() && k != e->marker.get() && k != e->firstLetter.get())
             computeTree(k, *e->style);
+    if (auto it = letterRules_.find(e); it != letterRules_.end()) {
+        // ::first-letter whose letter is in a descendant (2.2.1): the first text in flow, through inline elements
+        // and block containers; none when something else comes first (a picture, an inline-block, generated content)
+        Cascade L = std::move(it->second);
+        letterRules_.erase(it);
+        Node* holder = nullptr;
+        const Node* text = nullptr;
+        std::function<bool(Node*)> find = [&](Node* n) {
+            for (Node* k : FlatKids(n)) {
+                if (k->type == Node::T::Text) {
+                    if (k->text.find_first_not_of(" \t\n\r\f") == std::string::npos) continue;
+                    holder = n, text = k;
+                    return true;
+                }
+                if (k->type != Node::T::Element || !k->style || k->style->display == Display::None || k == n->marker.get()) continue;
+                const Style& ks = *k->style;
+                if (ks.floatSide || ks.position == 2 || ks.position == 3) continue;  // (out of flow)
+                if (replaced_like(k) || k->before || !(ks.display == Display::Inline || ks.display == Display::Block || ks.display == Display::ListItem))
+                    return true;
+                if (find(k)) return true;
+            }
+            return false;
+        };
+        find(e);
+        if (holder && text && holder != e) letterInto(e, holder, text, L);
+    }
     if (e->after) {  // ::after comes after the children in tree order, so its counters are known only now
         applyCounters(*e->after->style, false, depth_);
         std::string text;
@@ -6286,9 +6316,20 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     e->after.reset();
     e->backdrop.reset();
     e->placeholder.reset();
-    e->firstLetter.reset();
-    e->firstLetterRest.reset();
-    e->firstLetterOf = nullptr;
+    bool keepLetter = false;  // (an ancestor's, when that ancestor is not restyled in this pass)
+    if (e->firstLetterOrigin)
+        for (const Node* a = e->parent; a; a = a->parent)
+            if (a == e->firstLetterOrigin) {
+                keepLetter = a->styledPass != pass_;
+                break;
+            }
+    if (!keepLetter) {
+        e->firstLetter.reset();
+        e->firstLetterRest.reset();
+        e->firstLetterOf = nullptr;
+        e->firstLetterOrigin = nullptr;
+    }
+    e->styledPass = pass_;
     e->firstLine.reset();
     bool rendered = e->style->display != Display::None && noneDepth_ == 0;
     bool topLayer = (e->overlay & TL_InTopLayer) && e->style->display != Display::None;  // it has a ::backdrop
@@ -6349,33 +6390,9 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
             }
             break;  // (an element first: its own first letter, which is not looked for here)
         }
-        if (container && text && d != Display::Flex && d != Display::Grid) {
-            const std::string& s = text->text;
-            size_t i = s.find_first_not_of(" \t\n\r\f"), j = i;
-            auto cp = [&](size_t at) {  // the length of the UTF-8 sequence at `at`
-                unsigned char c = (unsigned char)s[at];
-                return c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
-            };
-            while (j < s.size() && strchr("\"'([{<\xab-", s[j]) && s[j]) ++j;  // opening punctuation goes with the letter
-            if (j < s.size()) {
-                j = std::min(s.size(), j + cp(j));
-                while (j < s.size() && strchr(".,;:!?)]}>\"'", s[j]) && s[j]) ++j;  // and what closes it
-                computePseudo(e, 6, P[6]);
-                if (e->firstLetter) {
-                    auto letter = std::make_unique<Node>();
-                    letter->type = Node::T::Text;
-                    letter->text = s.substr(i, j - i);
-                    letter->parent = e->firstLetter.get();
-                    e->firstLetter->kids.push_back(std::move(letter));
-                    if (j < s.size()) {
-                        e->firstLetterRest = std::make_unique<Node>();
-                        e->firstLetterRest->type = Node::T::Text;
-                        e->firstLetterRest->text = s.substr(j);
-                        e->firstLetterRest->parent = e;
-                    }
-                    e->firstLetterOf = text;
-                }
-            }
+        if (container && d != Display::Flex && d != Display::Grid) {
+            if (text) letterInto(e, e, text, P[6]);
+            else letterRules_[e] = P[6];  // (its first text is a descendant's: found once they are styled)
         }
     }
     if (rendered) firstLineStyles(e, P[7]);
@@ -6581,9 +6598,39 @@ bool generated_text(const Node* e, std::string_view v, const std::function<std::
 }
 }  // namespace
 
-void StyleEngine::computePseudo(Node* e, uint8_t kind, Cascade& L) {
+void StyleEngine::letterInto(Node* origin, Node* holder, const Node* text, Cascade& L) {
+    const std::string& s = text->text;
+    size_t i = s.find_first_not_of(" \t\n\r\f"), j = i;
+    auto cp = [&](size_t at) {  // the length of the UTF-8 sequence at `at`
+        unsigned char c = (unsigned char)s[at];
+        return c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+    };
+    while (j < s.size() && strchr("\"'([{<\xab-", s[j]) && s[j]) ++j;  // opening punctuation goes with the letter
+    if (j >= s.size()) return;
+    j = std::min(s.size(), j + cp(j));
+    while (j < s.size() && strchr(".,;:!?)]}>\"'", s[j]) && s[j]) ++j;  // and what closes it
+    holder->firstLetter.reset();
+    holder->firstLetterRest.reset();
+    computePseudo(origin, 6, L, holder == origin ? nullptr : holder);
+    if (!holder->firstLetter) return;
+    auto letter = std::make_unique<Node>();
+    letter->type = Node::T::Text;
+    letter->text = s.substr(i, j - i);
+    letter->parent = holder->firstLetter.get();
+    holder->firstLetter->kids.push_back(std::move(letter));
+    if (j < s.size()) {
+        holder->firstLetterRest = std::make_unique<Node>();
+        holder->firstLetterRest->type = Node::T::Text;
+        holder->firstLetterRest->text = s.substr(j);
+        holder->firstLetterRest->parent = holder;
+    }
+    holder->firstLetterOf = text;
+    holder->firstLetterOrigin = holder == origin ? nullptr : origin;
+}
+
+void StyleEngine::computePseudo(Node* e, uint8_t kind, Cascade& L, Node* in) {
     std::stable_sort(L.begin(), L.end(), [](auto& a, auto& b) { return a.first < b.first; });
-    const Style& parent = *e->style;
+    const Style& parent = in ? *in->style : *e->style;
     auto s = std::make_unique<Style>();
     inherit(*s, parent);
     std::unordered_map<std::string, std::string> set;
@@ -6616,9 +6663,10 @@ void StyleEngine::computePseudo(Node* e, uint8_t kind, Cascade& L) {
         auto box = std::make_unique<Node>();
         box->type = Node::T::Element;
         box->name = kind == 3 ? "::backdrop" : kind == 4 ? "::placeholder" : "::first-letter";
-        box->parent = e;
+        Node* holder = in ? in : e;
+        box->parent = holder;
         box->style = std::move(s);
-        (kind == 3 ? e->backdrop : kind == 4 ? e->placeholder : e->firstLetter) = std::move(box);
+        (kind == 3 ? holder->backdrop : kind == 4 ? holder->placeholder : holder->firstLetter) = std::move(box);
         return;
     }
     std::string content = lower(trim(s->content));
