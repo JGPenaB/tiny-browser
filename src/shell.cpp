@@ -1035,8 +1035,8 @@ public:
             if (const std::string* name = n->attr("name")) slot->windowName = *name;
         }
         Tab& f = *slot;
-        const std::string* srcdoc = n->attr("srcdoc");
-        const std::string* src = n->attr("src");
+        const std::string* srcdoc = n->is("iframe") ? n->attr("srcdoc") : nullptr;
+        const std::string* src = frame_source(n);
         std::string url = srcdoc ? "about:srcdoc" : src && !trim(*src).empty() ? resolve_url(t.page->doc->baseUrl, *src) : "about:blank";
         if (url.empty()) url = "about:blank";
         if (url != f.frameSrc || (srcdoc && *srcdoc != f.srcdoc)) {
@@ -1056,7 +1056,7 @@ public:
             Node* n = st.back();
             st.pop_back();
             for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
-            if (n->type == Node::T::Element && n->ns == 0 && n->name == "iframe") out.push_back(frameFor(t, n).id);
+            if (frame_host(n)) out.push_back(frameFor(t, n).id);
         }
         return out;
     }
@@ -1080,7 +1080,7 @@ public:
             st.pop_back();
             for (auto& k : n->kids) st.push_back(k.get());
             if (n->shadow) st.push_back(n->shadow.get());
-            if (n->type != Node::T::Element || n->ns != 0 || n->name != "iframe") continue;
+            if (!frame_host(n)) continue;
             if (!t.frames.count(n) && lazyFar(*t.page, n)) {  // (a lazy frame far from the view: not loaded yet)
                 t.lazyFrames = true;
                 continue;

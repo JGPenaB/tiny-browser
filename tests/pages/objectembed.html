@@ -1,0 +1,34 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>object and embed test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body>
+<object id="o1" data="allow-child.html?object"><span id="fb1">fallback</span></object>
+<embed id="e1" src="allow-child.html?embed" width="120" height="40">
+<object id="o2"><span id="fb2">fallback shown</span></object>
+<div id="results"></div>
+<script>
+// object and embed (HTML 4.8.6, 4.8.7): an object with data and an embed with src show the document they name in a
+// nested browsing context (300 by 150 unless sized), whose scripts run; an object's children are its fallback, shown
+// only when it has no data. As in a reference browser.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var got = [];
+addEventListener('message', function (e) { got.push(String(e.data).split(':')[0]); });
+function size(id) { var r = document.getElementById(id).getBoundingClientRect(); return Math.round(r.width) + 'x' + Math.round(r.height); }
+setTimeout(function () {
+  t('their documents ran', got.sort().join(' '), 'embed object');
+  t('sizes', [size('o1'), size('e1')].join(' '), '300x150 120x40');
+  t('fallback', [document.getElementById('fb1').getClientRects().length, document.getElementById('fb2').getClientRects().length].join(' '), '0 1');
+  t('window.length', window.length, '2');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'object and embed test: ' + pass + ' passed, ' + fail + ' failed';
+}, 2000);
+</script></body></html>

@@ -391,6 +391,9 @@ and the new pages pass in a reference browser too.
 - **iframe allow** (Permissions Policy, 9.8): a frame's document may use fullscreen only when its frames' container
   policies allow its origin. The default is 'self'; `allow` can say '*', 'src', 'self', 'none' or origins, and
   `allowfullscreen` counts too. `document.fullscreenEnabled` and `requestFullscreen()` follow it, as in Chrome.
+- **object and embed documents** (HTML 4.8.6, 4.8.7): an object with `data` and an embed with `src` show their
+  document in a nested browsing context (300 by 150 unless sized), and its scripts run. An object without data shows
+  its fallback children. They count in `window.length`, as in Chrome.
 - **Lazy loading** (HTML 2.5.7): with scripting on, a picture or frame with `loading=lazy` is fetched only within
   1250px of the view. It is checked again when the page is scrolled or laid out, and it doesn't hold up the
   window's load event.
@@ -463,7 +466,7 @@ and the new pages pass in a reference browser too.
 
 What the audit found still missing or approximate, roughly by how often pages meet it.
 
-- **Frames.** `<object>`/`<embed>` documents are not loaded. Of the permissions policy only fullscreen is applied. A removed
+- **Frames.** Of the permissions policy only fullscreen is applied; an object's `contentDocument` is not there. A removed
   same-origin frame's document can no longer be reached from its old window (browsers keep it). A window opened by
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
 - **Pseudo-elements.** `::file-selector-button` is not styled, other highlight pseudo-elements (`::target-text`, `::spelling-error`, `::highlight()`) are not there.

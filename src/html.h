@@ -54,6 +54,10 @@ bool focusable(const Node* n);
 int tab_index(const Node* n);
 // A details element without the open attribute: only its summary is rendered (HTML 15.5.4)
 bool closed_details(const Node* n);
+// An element that shows a nested document (HTML 4.8.5-4.8.7): an iframe, an object with data, an embed with src;
+// and the URL attribute it is loaded from (null: none, an iframe's about:blank or srcdoc)
+bool frame_host(const Node* n);
+const std::string* frame_source(const Node* n);
 
 // The sandboxing flags of a document (HTML 7.1.5) that this browser acts on: each one set takes that ability away.
 // An iframe's sandbox attribute sets all of them but the ones its allow- keywords lift, and a frame's document also

@@ -852,6 +852,16 @@ bool rtl_directionality(const Node* e) {
     return false;
 }
 bool closed_details(const Node* n) { return n->type == Node::T::Element && n->ns == 0 && n->name == "details" && !n->attr("open"); }
+const std::string* frame_source(const Node* n) {
+    if (n->type != Node::T::Element || n->ns != 0) return nullptr;
+    return n->name == "iframe" || n->name == "embed" ? n->attr("src") : n->name == "object" ? n->attr("data") : nullptr;
+}
+bool frame_host(const Node* n) {
+    if (n->type != Node::T::Element || n->ns != 0) return false;
+    if (n->name == "iframe") return true;
+    const std::string* src = frame_source(n);
+    return (n->name == "object" || n->name == "embed") && src && !trim(*src).empty();
+}
 
 // Parse a sandboxing directive (HTML 7.1.5): its tokens, split on ASCII whitespace and compared ASCII
 // case-insensitively, lift flags; unknown tokens are ignored
