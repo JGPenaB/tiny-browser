@@ -949,7 +949,7 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
         it.k = Item::Image;
         it.img = -2;
         it.svg = (int)c.out.svgs.size();
-        c.out.svgs.push_back(svg_build(n, c.in.doc, c.out.svgShapes));
+        c.out.svgs.push_back(svg_build(n, c.in.doc, c.out.svgShapes, c.in.imgNode));
         it.aspect = svg_aspect(n);
         // an auto width with a fixed height follows the viewBox's ratio (CSS 2 10.3.2), also where no line settles it
         // (as a flex or grid item)
@@ -3433,20 +3433,21 @@ float fragmentColumns(Ctx& c, Box& b, const Mark& from, size_t clipIdx, float ix
     return colH;
 }
 
-// The SVG <filter> element a filter's url() refers to: the first element of the document with the id of its fragment,
-// when it is one. A reference into another document is not followed.
-const Node* filterElement(Ctx& c, const std::string& ref) {
+// The SVG element of a kind (its name in lower case, as the engine keeps it) a url() refers to: the first element of
+// the document with the id of its fragment, when it is one. A reference into another document is not followed.
+const Node* svgReference(Ctx& c, const std::string& ref, const char* kind) {
     if (ref.size() < 2 || ref[0] != '#') return nullptr;
     std::string id = ref.substr(1);
     std::vector<Node*> st{c.in.doc->root.get()};
     while (!st.empty()) {
         Node* n = st.back();
         st.pop_back();
-        if (n->type == Node::T::Element && n->id == id) return n->ns == 1 && n->name == "filter" ? n : nullptr;
+        if (n->type == Node::T::Element && n->id == id) return n->ns == 1 && n->name == kind ? n : nullptr;
         for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
     }
     return nullptr;
 }
+const Node* filterElement(Ctx& c, const std::string& ref) { return svgReference(c, ref, "filter"); }
 // An SVG filter as its <filter> element and the primitive elements in it give it (Filter Effects 1, 9-15): attributes
 // as written, with the declarations of the presentation properties in their style attributes over them
 std::shared_ptr<const SvgFilter> svgFilter(const Node* f) {
@@ -3656,7 +3657,17 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         DItem d;
         d.k = DItem::K::PushClip;
         d.shape = s->clipPath;
-        shapeIdx = push(c, std::move(d));
+        if (d.shape->k == ClipShape::Url) {  // (a url(): the shapes of the clipPath it refers to; to none, no clip at all)
+            const Node* cp = svgReference(c, d.shape->ref, "clippath");
+            if (cp) {
+                auto shape = std::make_shared<ClipShape>(*d.shape);
+                svg_clip_outlines(cp, c.in.doc, *shape);
+                d.shape = std::move(shape);
+            }
+            if (cp) shapeIdx = push(c, std::move(d));
+        } else {
+            shapeIdx = push(c, std::move(d));
+        }
     }
     // mask-image (CSS Masking 1, 7): likewise, through the alpha of the mask layers
     size_t maskIdx = SIZE_MAX;

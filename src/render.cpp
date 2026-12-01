@@ -287,6 +287,30 @@ Microsoft::WRL::ComPtr<ID2D1Geometry> clipGeometry(ID2D1RenderTarget* rt, const 
             out = g;
             break;
         }
+        case ClipShape::Url: {  // the clipPath's shapes in the user space, the box's corner its origin (and its size the unit)
+            D2D1::Matrix3x2F place = s.boxUnits ? D2D1::Matrix3x2F::Scale(w, h) * D2D1::Matrix3x2F::Translation(x, y) : D2D1::Matrix3x2F::Translation(x, y);
+            std::vector<Microsoft::WRL::ComPtr<ID2D1Geometry>> parts;
+            for (const ClipShape::Outline& o : s.outlines) {
+                std::vector<SvgShape::Op> ops(o.ops.size());
+                for (size_t i = 0; i < ops.size(); ++i) ops[i] = (SvgShape::Op)o.ops[i];
+                auto g = svg_outline_geometry(f.Get(), ops, o.args, o.evenOdd);
+                Microsoft::WRL::ComPtr<ID2D1TransformedGeometry> moved;
+                if (g && SUCCEEDED(f->CreateTransformedGeometry(g.Get(), D2D1::Matrix3x2F(o.m[0], o.m[1], o.m[2], o.m[3], o.m[4], o.m[5]) * place, &moved)))
+                    parts.push_back(moved);
+            }
+            if (parts.empty()) {  // (a clipPath with nothing in it: nothing shows)
+                Microsoft::WRL::ComPtr<ID2D1RectangleGeometry> none;
+                f->CreateRectangleGeometry(D2D1::RectF(0, 0, 0, 0), &none);
+                out = none;
+                break;
+            }
+            std::vector<ID2D1Geometry*> raw;
+            for (auto& p : parts) raw.push_back(p.Get());
+            Microsoft::WRL::ComPtr<ID2D1GeometryGroup> group;
+            f->CreateGeometryGroup(D2D1_FILL_MODE_WINDING, raw.data(), (UINT32)raw.size(), &group);
+            out = group;
+            break;
+        }
         case ClipShape::Polygon: {
             Microsoft::WRL::ComPtr<ID2D1PathGeometry> g;
             Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
@@ -1351,7 +1375,10 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
                 running = paint_backdrop(rt, br, lo, imgs, at, gen, wp) || running;
                 break;
             case DItem::K::Svg:
-                if (it.img >= 0 && it.img < (int)lo.svgs.size()) svg_paint(rt, br, lo.svgs[it.img], lo.svgShapes, it.x, it.y, it.w, it.h);
+                if (it.img >= 0 && it.img < (int)lo.svgs.size())
+                    svg_paint(rt, br, lo.svgs[it.img], lo.svgShapes, it.x, it.y, it.w, it.h, [&](int n) -> ID2D1Bitmap* {
+                        return n >= 0 && n < (int)imgs.size() && imgs[n].w > 0 ? image_bitmap(rt, imgs[n], gen) : nullptr;
+                    });
                 break;
             case DItem::K::Image: {
                 D2D1_RECT_F r = D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h);

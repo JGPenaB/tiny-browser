@@ -150,7 +150,7 @@ using Shadows = std::vector<Shadow>;  // the first is painted on top
 
 // clip-path: a basic shape (CSS Shapes 1, 3.1) in a reference box (CSS Masking 1, 3.1)
 struct ClipShape {
-    enum K : uint8_t { Inset, Circle, Ellipse, Polygon } k = Inset;
+    enum K : uint8_t { Inset, Circle, Ellipse, Polygon, Url } k = Inset;
     Len len[4];               // inset: top right bottom left; circle: the radius in len[0]; ellipse: rx, ry
     uint8_t radiusKw[2] = {}; // circle and ellipse: 0 a length, 1 closest-side, 2 farthest-side
     Len cx{Len::Pct, 50}, cy{Len::Pct, 50};
@@ -158,6 +158,18 @@ struct ClipShape {
     std::vector<std::pair<Len, Len>> points;  // polygon
     bool evenOdd = false;
     uint8_t box = 0;          // 0 border-box, 1 padding-box, 2 content-box, 3 margin-box
+    // Url: the reference to a clipPath element, and once layout has found it, the outlines of the shapes in it (CSS
+    // Masking 1, 6), each with its matrix to the clip's user space: the border box's, in its units when boxUnits
+    // (clipPathUnits objectBoundingBox). Ops and args are as SvgShape has them.
+    std::string ref;
+    struct Outline {
+        std::vector<uint8_t> ops;
+        std::vector<float> args;
+        float m[6] = {1, 0, 0, 1, 0, 0};
+        bool evenOdd = false;
+    };
+    std::vector<Outline> outlines;
+    bool boxUnits = false;
 };
 
 // An SVG paint (SVG 2, section 13.2): none, a colour, or currentcolor, the element's own `color`.

@@ -1,0 +1,23 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>clip-path url()</title>
+<style>body{margin:0;font:12px sans-serif}.b{position:absolute;width:80px;height:80px;background:red}
+p{position:absolute;left:20px;top:140px;width:560px}</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <clipPath id="circle"><circle cx="40" cy="40" r="30"/></clipPath>
+  <clipPath id="box" clipPathUnits="objectBoundingBox"><rect x="0.5" y="0" width="0.5" height="1"/></clipPath>
+  <clipPath id="moved" transform="translate(20 20)"><rect width="40" height="40"/></clipPath>
+  <clipPath id="two"><rect width="30" height="30"/><rect x="50" y="50" width="30" height="30"/></clipPath>
+  <clipPath id="empty"></clipPath>
+</svg>
+<div class="b" style="left:20px;top:20px;clip-path:url(#circle)"></div>
+<div class="b" style="left:120px;top:20px;clip-path:url(#box)"></div>
+<div class="b" style="left:220px;top:20px;clip-path:url(#moved)"></div>
+<div class="b" style="left:320px;top:20px;clip-path:url(#two)"></div>
+<div class="b" style="left:420px;top:20px;clip-path:url(#empty)"></div>
+<div class="b" style="left:520px;top:20px;clip-path:url(#nothing)"></div>
+<p>clip-path: url() (CSS Masking 1, 6), checked by eye against a reference browser: each box is 80px red. A red
+circle 60px across in the middle (a circle in the box's user space); the right half (clipPathUnits
+objectBoundingBox); a 40px square in the middle (the clipPath's transform); two 30px squares at opposite corners;
+nothing (an empty clipPath); the whole box (a url() to no clipPath clips nothing).</p>
+</body></html>

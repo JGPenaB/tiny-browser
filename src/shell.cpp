@@ -2154,7 +2154,7 @@ public:
         while (!st.empty()) {
             Node* n = st.back();
             st.pop_back();
-            if (n->is("img")) bindImage(p, n, false);
+            if (n->is("img") || (n->ns == 1 && n->name == "image")) bindImage(p, n, false);
             // the pictures of background-image (CSS Backgrounds 3, 2.1) and mask-image (CSS Masking 1, 7), on ::before
             // and ::after boxes too
             for (const Node* box : {static_cast<const Node*>(n), static_cast<const Node*>(n->before.get()), static_cast<const Node*>(n->after.get())}) {

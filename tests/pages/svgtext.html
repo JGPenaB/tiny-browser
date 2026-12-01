@@ -1,0 +1,52 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>SVG text test</title>
+<style>body{margin:0;font:14px sans-serif}.ok{color:#080}.bad{color:#c00;font-weight:bold}#s{position:absolute;left:10px;top:10px}
+#results{position:absolute;left:10px;top:240px}.big{font:20px Arial}</style></head>
+<body>
+<svg id="s" width="400" height="200" style="background:#eef">
+  <text id="t1" x="10" y="30" font-size="20" font-family="Arial">Hello</text>
+  <text id="t2" x="200" y="60" font-size="20" font-family="Arial" text-anchor="middle">centre</text>
+  <text id="t3" x="390" y="90" class="big" style="text-anchor:end" fill="blue">end</text>
+  <text id="t4" x="10" y="130" font-size="20" font-family="Arial">a<tspan id="ts" dx="30" fill="red">b</tspan>  c   d</text>
+  <text id="t5" x="200" y="160" font-size="20" font-family="Arial" dominant-baseline="middle">mid</text>
+  <image id="im" x="300" y="120" width="40" height="20" href="tile.png" preserveAspectRatio="none"/>
+  <image id="im2" x="350" y="120" width="40" height="20" href="tile.png"/>
+</svg>
+<div id="results"></div>
+<script>
+// SVG text and images (SVG 2, 11 and 12.3): a text element's characters from x y, in its font and fill, its white
+// space collapsed; text-anchor moving it by its length, a tspan going on where the text before it ended (dx moving
+// it), dominant-baseline putting its middle on y; getBBox() and the client rects round what it draws. An image is its
+// picture in x y width height, fitted as preserveAspectRatio says. Boxes are as a reference browser has them.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+// (numbers within a pixel of the reference browser's: it rounds the font's ascent and descent, and lengths to 1/64)
+function near(name, got, want) {
+  var g = got.split(/[ ,]/).map(Number), w = want.split(/[ ,]/).map(Number);
+  var ok = g.length === w.length && g.every(function (v, i) { return Math.abs(v - w[i]) <= 1; });
+  t(name, ok ? want : got, want);
+}
+function bbox(id) { var b = document.getElementById(id).getBBox(); return [b.x, b.y, b.width, b.height].map(Math.round).join(','); }
+function client(id) {
+  var r = document.getElementById(id).getBoundingClientRect(), at = document.getElementById('s').getBoundingClientRect();
+  return [r.left - at.left, r.top - at.top, r.width, r.height].map(Math.round).join(',');
+}
+window.addEventListener('load', function () {
+  near('text', [bbox('t1'), client('t1')].join(' '), '10,12,46,22 10,12,46,22');
+  near('text-anchor middle and end', [bbox('t2'), bbox('t3')].join(' '), '172,42,56,22 357,72,33,22');
+  near('tspan', [bbox('t4'), bbox('ts')].join(' '), '10,112,85,22 51,112,11,22');
+  near('dominant-baseline middle', bbox('t5'), '200,147,32,22');
+  t('image', [bbox('im'), client('im'), bbox('im2')].join(' '), '300,120,40,20 300,120,40,20 350,120,40,20');
+  t('text content', document.getElementById('t4').textContent, 'ab  c   d');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'SVG text test: ' + pass + ' passed, ' + fail + ' failed';
+});
+</script></body></html>

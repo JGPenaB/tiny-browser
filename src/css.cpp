@@ -1863,6 +1863,8 @@ bool value_valid(std::string_view prop, const std::string& v) {
         {"text-transform", {"none", "capitalize", "uppercase", "lowercase"}},
         {"direction", {"ltr", "rtl"}},
         {"unicode-bidi", {"normal", "embed", "isolate", "bidi-override", "isolate-override", "plaintext"}},
+        {"text-anchor", {"start", "middle", "end"}},
+        {"dominant-baseline", {"auto", "text-bottom", "alphabetic", "ideographic", "middle", "central", "mathematical", "hanging", "text-top"}},
         {"table-layout", {"auto", "fixed"}},
         {"border-collapse", {"separate", "collapse"}},
         {"list-style-position", {"inside", "outside"}},
@@ -3669,7 +3671,8 @@ const KeptKeyword kKeptKeywords[] = {
     {"list-style-position", true, "outside"}, {"border-collapse", true, "separate"}, {"user-select", false, "auto"},
     {"table-layout", false, "auto"}, {"isolation", false, "auto"}, {"mix-blend-mode", false, "normal"},
     {"overflow-x", false, "visible"}, {"overflow-y", false, "visible"},
-    {"container-type", false, "normal"}, {"container-name", false, "none"}, {"unicode-bidi", false, "normal"}};
+    {"container-type", false, "normal"}, {"container-name", false, "none"}, {"unicode-bidi", false, "normal"},
+    {"text-anchor", true, "start"}, {"dominant-baseline", true, "auto"}};
 const KeptKeyword* kept_keyword(std::string_view prop) {
     for (const KeptKeyword& k : kKeptKeywords)
         if (prop == k.name) return &k;
@@ -4490,12 +4493,21 @@ bool parse_filter(std::string_view v, float fs, std::shared_ptr<const FilterOps>
     return true;
 }
 
-// clip-path (CSS Masking 1, 3.1): none, or a basic shape and a reference box in either order. A url() to an SVG
-// clipPath is not kept: it clips nothing.
+// clip-path (CSS Masking 1, 3.1): none, a url() to an SVG clipPath (which layout finds), or a basic shape and a
+// reference box in either order
 bool parse_clip_path(std::string_view v, float fs, std::shared_ptr<const ClipShape>& out) {
     std::string l = lower(trim(v));
     out = nullptr;
-    if (l == "none" || istarts(l, "url(")) return true;
+    if (l == "none") return true;
+    if (istarts(l, "url(") && l.back() == ')') {
+        auto shape = std::make_shared<ClipShape>();
+        shape->k = ClipShape::Url;
+        std::string_view raw = trim(trim(v).substr(4, trim(v).size() - 5));
+        if (raw.size() >= 2 && (raw[0] == '"' || raw[0] == '\'') && raw.back() == raw[0]) raw = raw.substr(1, raw.size() - 2);
+        shape->ref = std::string(raw);
+        out = std::move(shape);
+        return true;
+    }
     auto shape = std::make_shared<ClipShape>();
     bool any = false;
     for (auto& t : tokens(l)) {
@@ -5338,7 +5350,8 @@ void hints(const Node* e, std::vector<Decl>& out) {
     const std::string& n = e->name;
     // SVG presentation attributes (SVG 2, section 6.6) are author rules that come before all others. Only elements
     // inside an svg element have them; width and height are ones on the svg element itself.
-    static const char* presentation[] = {"fill", "stroke", "stroke-width", "fill-rule", "fill-opacity", "stroke-opacity", "opacity", "color", "display", "visibility"};
+    static const char* presentation[] = {"fill", "stroke", "stroke-width", "fill-rule", "fill-opacity", "stroke-opacity", "opacity", "color", "display", "visibility",
+                                         "text-anchor", "dominant-baseline", "font-family", "font-size", "font-weight", "font-style"};
     bool anyPresentation = n == "svg";
     for (const char* a : presentation) anyPresentation = anyPresentation || e->attr(a);
     if (anyPresentation) {
@@ -5346,7 +5359,11 @@ void hints(const Node* e, std::vector<Decl>& out) {
         for (const Node* p = e; p && !inSvg; p = p->parent) inSvg = p->name == "svg";
         if (inSvg) {
             for (const char* a : presentation)
-                if (const std::string* v = e->attr(a)) add(a, *v);
+                if (const std::string* v = e->attr(a)) {
+                    std::string t(trim(*v));  // (font-size="12": a number is in px)
+                    bool plain = !t.empty() && t.find_first_not_of("0123456789.+-eE") == std::string::npos;
+                    add(a, std::string_view(a) == "font-size" && plain ? t + "px" : *v);
+                }
             if (n == "svg") {
                 for (const char* a : {"width", "height"})
                     if (const std::string* v = e->attr(a)) {

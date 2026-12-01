@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "css.h"
+#include "text.h"
 
 namespace tb {
 
@@ -289,6 +290,7 @@ bool samePaint(const Paint& a, const Paint& b) {
 struct Builder {
     const Document* doc;
     std::vector<SvgShape>& shapes;
+    const std::unordered_map<const Node*, int>* imgNode = nullptr;
     int uses = 0;
     // While drawing what a use element refers to: the use element's style, and the style the referenced element's
     // content inherited from where it really is. The content of a use inherits from the use (SVG 2, 5.6.3); this
@@ -437,9 +439,121 @@ struct Builder {
             useStyle = outerUse;
             placeStyle = outerPlace;
             useNode = outerNode;
+        } else if (name == "text") {
+            text(n, m, vp);
+        } else if (name == "image") {
+            image(n, m, vp);
         } else {
             shape(n, m, vp);
         }
+    }
+
+    // A text element (SVG 2, 11): its characters, white space collapsed as `white-space: normal` has it, in runs of
+    // one element each (the text's, or a tspan's), each in its element's font and fill, laid out one after another from
+    // the current text position, which x and y (their first values) set and dx and dy move. A run that x or y places
+    // starts a chunk, which text-anchor moves by its length; dominant-baseline puts the baseline about y.
+    void text(const Node* t, const Matrix& m, const Viewport& vp) {
+        TextSystem* ts = TextSystem::inst;
+        if (!ts) return;
+        float cx = 0, cy = 0;
+        bool space = true;   // (the last character kept was a space, or there was none: a space is dropped)
+        size_t chunk = shapes.size();
+        auto first = [&](const Node* n, const char* a, float of, float& out) {  // (a list's first value)
+            if (!n->attr(a)) return false;
+            out = lengthAttr(n, a, of);
+            return true;
+        };
+        auto anchorChunk = [&]() {  // the runs since `chunk`, moved by text-anchor
+            if (chunk >= shapes.size()) return;
+            float x0 = shapes[chunk].box[0], x1 = shapes.back().box[2];
+            const Style* st = shapes[chunk].node ? shapes[chunk].node->style.get() : nullptr;
+            const std::string& a = st ? *style_keyword(*st, "text-anchor") : std::string();
+            float by = a == "middle" ? (x1 - x0) / 2 : a == "end" ? x1 - x0 : 0;
+            for (size_t i = chunk; i < shapes.size(); ++i) shapes[i].tx -= by, shapes[i].box[0] -= by, shapes[i].box[2] -= by;
+            chunk = shapes.size();
+        };
+        std::function<void(const Node*)> run = [&](const Node* e) {
+            float v;
+            bool placed = false;
+            if (first(e, "x", vp.w, v)) cx = v, placed = true;
+            if (first(e, "y", vp.h, v)) cy = v, placed = true;
+            if (placed && e != t) anchorChunk();
+            if (first(e, "dx", vp.w, v)) cx += v;
+            if (first(e, "dy", vp.h, v)) cy += v;
+            if (e != t) frames.push_back({e, m});
+            for (auto& k : e->kids) {
+                if (k->type == Node::T::Element) {
+                    if (k->name == "tspan" && !(k->style && k->style->display == Display::None)) run(k.get());
+                    continue;
+                }
+                if (k->type != Node::T::Text) continue;
+                std::wstring s;
+                for (wchar_t ch : widen(k->text)) {
+                    bool sp = ch == L' ' || ch == L'\t' || ch == L'\n' || ch == L'\r';
+                    if (sp && space) continue;
+                    s += sp ? L' ' : ch;
+                    space = sp;
+                }
+                const Style* st = e->style.get();
+                if (s.empty() || !st) continue;
+                SvgShape sh;
+                sh.text = ts->layout(*st, s, st->underline, st->strike);
+                if (!sh.text) continue;
+                paintOf(e, sh);
+                if (!sh.fill) sh.fillColor.a = 0;
+                DWRITE_TEXT_METRICS tm{};
+                DWRITE_LINE_METRICS lm{};
+                UINT32 lines = 0;
+                sh.text->GetMetrics(&tm);
+                sh.text->GetLineMetrics(&lm, 1, &lines);
+                float asc, desc;
+                ts->metrics(*st, asc, desc);
+                sh.baseline = lm.baseline;
+                const std::string& db = *style_keyword(*st, "dominant-baseline");
+                float shift = db == "middle" ? ts->xHeight(*st) / 2 : db == "central" ? (asc - desc) / 2 : db == "hanging" ? asc * 0.8f
+                            : db == "text-top" ? asc : db == "mathematical" ? asc * 0.5f : db == "text-bottom" || db == "ideographic" ? -desc : 0;
+                sh.tx = cx, sh.ty = cy + shift;
+                float w = tm.widthIncludingTrailingWhitespace;
+                sh.box[0] = cx, sh.box[1] = sh.ty - asc, sh.box[2] = cx + w, sh.box[3] = sh.ty + desc;
+                std::copy(m.begin(), m.end(), sh.m);
+                sh.node = useNode ? useNode : e;
+                sh.stroke = false;
+                cx += w;
+                shapes.push_back(std::move(sh));
+            }
+        };
+        run(t);
+        if (shapes.size() > chunk && space) {  // (a space at the end of the text is dropped)
+            SvgShape& last = shapes.back();
+            DWRITE_TEXT_METRICS tm{};
+            last.text->GetMetrics(&tm);
+            if (tm.widthIncludingTrailingWhitespace > tm.width) last.box[2] -= tm.widthIncludingTrailingWhitespace - tm.width;
+        }
+        anchorChunk();
+    }
+
+    // An image element (SVG 2, 12.3): its picture fitted into x y width height as its preserveAspectRatio says (a
+    // missing width or height: the picture's own)
+    void image(const Node* n, const Matrix& m, const Viewport& vp) {
+        if (!imgNode) return;
+        auto it = imgNode->find(n);
+        if (it == imgNode->end()) return;
+        SvgShape sh;
+        sh.img = it->second;
+        float x = lengthAttr(n, "x", vp.w), y = lengthAttr(n, "y", vp.h), w = lengthAttr(n, "width", vp.w, -1), h = lengthAttr(n, "height", vp.h, -1);
+        if (w <= 0 && h <= 0) return;  // (its own size is the painter's to know: an image without either is not drawn)
+        sh.box[0] = x, sh.box[1] = y, sh.box[2] = x + std::max(0.f, w), sh.box[3] = y + std::max(0.f, h);
+        if (const std::string* p = attrOf(n, "preserveaspectratio", "preserveAspectRatio")) {
+            std::string s = lower(*p);
+            sh.stretch = s.find("none") != std::string::npos;
+            sh.alignX = s.find("xmin") != std::string::npos ? 0 : s.find("xmax") != std::string::npos ? 2 : 1;
+            sh.alignY = s.find("ymin") != std::string::npos ? 0 : s.find("ymax") != std::string::npos ? 2 : 1;
+            sh.slice = s.find("slice") != std::string::npos;
+        }
+        std::copy(m.begin(), m.end(), sh.m);
+        sh.node = useNode ? useNode : n;
+        sh.fill = sh.stroke = false;
+        shapes.push_back(std::move(sh));
     }
 };
 
@@ -453,11 +567,11 @@ float svg_aspect(const Node* svg) {
     return img.hasViewBox ? img.vb[2] / img.vb[3] : 0;
 }
 
-SvgImage svg_build(const Node* svg, const Document* doc, std::vector<SvgShape>& shapes) {
+SvgImage svg_build(const Node* svg, const Document* doc, std::vector<SvgShape>& shapes, const std::unordered_map<const Node*, int>* imgNode) {
     SvgImage img;
     parseViewBox(svg, img);
     img.first = shapes.size();
-    Builder b{doc, shapes};
+    Builder b{doc, shapes, imgNode};
     Viewport vp;
     if (img.hasViewBox) vp = {img.vb[2], img.vb[3]};
     b.children(svg, kIdentity, vp, 0);
@@ -471,6 +585,10 @@ namespace {
 // The bounding box of a shape's outline in its own coordinates: x0 y0 x1 y1. Curves are bounded by their control
 // points; an elliptical arc without rotation by the extremes its sweep passes, a rotated one by its whole ellipse.
 bool outlineBox(const SvgShape& s, float out[4]) {
+    if (s.text || s.img >= 0) {  // (text and images: the box they cover)
+        std::copy(s.box, s.box + 4, out);
+        return out[2] >= out[0] && out[3] >= out[1];
+    }
     float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f, cx = 0, cy = 0;
     auto add = [&](float x, float y) {
         x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x), y1 = std::max(y1, y);
@@ -576,8 +694,73 @@ bool svg_bbox(const SvgImage& img, const std::vector<SvgShape>& shapes, const No
     return true;
 }
 
+Microsoft::WRL::ComPtr<ID2D1PathGeometry> svg_outline_geometry(ID2D1Factory* factory, const std::vector<SvgShape::Op>& ops, const std::vector<float>& args,
+                                                               bool evenOdd) {
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> g;
+    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(factory->CreatePathGeometry(&g)) || FAILED(g->Open(&sink))) return nullptr;
+    sink->SetFillMode(evenOdd ? D2D1_FILL_MODE_ALTERNATE : D2D1_FILL_MODE_WINDING);
+    bool open = false;
+    size_t a = 0;
+    for (SvgShape::Op op : ops) {
+        const float* v = args.data() + a;
+        switch (op) {
+            case SvgShape::Move:
+                if (open) sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                sink->BeginFigure(D2D1::Point2F(v[0], v[1]), D2D1_FIGURE_BEGIN_FILLED);
+                open = true;
+                a += 2;
+                break;
+            case SvgShape::Line:
+                if (open) sink->AddLine(D2D1::Point2F(v[0], v[1]));
+                a += 2;
+                break;
+            case SvgShape::Cubic:
+                if (open) sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(v[0], v[1]), D2D1::Point2F(v[2], v[3]), D2D1::Point2F(v[4], v[5])));
+                a += 6;
+                break;
+            case SvgShape::Quad:
+                if (open) sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(v[0], v[1]), D2D1::Point2F(v[2], v[3])));
+                a += 4;
+                break;
+            case SvgShape::Arc:
+                if (open)
+                    sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(v[5], v[6]), D2D1::SizeF(v[0], v[1]), v[2],
+                                                  v[4] != 0 ? D2D1_SWEEP_DIRECTION_CLOCKWISE : D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                                                  v[3] != 0 ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+                a += 7;
+                break;
+            case SvgShape::Close:
+                if (open) sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                open = false;
+                break;
+        }
+    }
+    if (open) sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    return SUCCEEDED(sink->Close()) ? g : nullptr;
+}
+
+void svg_clip_outlines(const Node* clipPath, const Document* doc, ClipShape& out) {
+    std::vector<SvgShape> shapes;
+    Builder b{doc, shapes};
+    const std::string* units = attrOf(clipPath, "clippathunits", "clipPathUnits");
+    out.boxUnits = units && *units == "objectBoundingBox";
+    Viewport vp{100, 100};  // (percentages: of a box 100 units square, which in the box's units is the box)
+    b.children(clipPath, transformAttr(clipPath), vp, 0);
+    for (SvgShape& s : shapes) {
+        if (s.text || s.img >= 0 || s.ops.empty()) continue;  // (text in a clip is not drawn yet)
+        ClipShape::Outline o;
+        o.ops.assign(s.ops.begin(), s.ops.end());
+        o.args = s.args;
+        std::copy(s.m, s.m + 6, o.m);
+        const std::string* rule = s.node ? attrOf(s.node, "clip-rule") : nullptr;
+        o.evenOdd = rule && *rule == "evenodd";
+        out.outlines.push_back(std::move(o));
+    }
+}
+
 void svg_paint(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const SvgImage& img, std::vector<SvgShape>& shapes, float x, float y,
-               float w, float h) {
+               float w, float h, const std::function<ID2D1Bitmap*(int)>& picture) {
     if (!img.count || w <= 0 || h <= 0) return;
     Microsoft::WRL::ComPtr<ID2D1Factory> factory;
     rt->GetFactory(&factory);
@@ -588,51 +771,29 @@ void svg_paint(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const SvgImage& 
     rt->PushAxisAlignedClip(D2D1::RectF(x, y, x + w, y + h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);  // svg:not(:root) clips
     for (size_t i = img.first; i < img.first + img.count && i < shapes.size(); ++i) {
         SvgShape& s = shapes[i];
-        if (!s.geometry) {
-            Microsoft::WRL::ComPtr<ID2D1PathGeometry> g;
-            Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
-            if (FAILED(factory->CreatePathGeometry(&g)) || FAILED(g->Open(&sink))) continue;
-            sink->SetFillMode(s.evenOdd ? D2D1_FILL_MODE_ALTERNATE : D2D1_FILL_MODE_WINDING);
-            bool open = false;
-            size_t a = 0;
-            for (SvgShape::Op op : s.ops) {
-                const float* v = s.args.data() + a;
-                switch (op) {
-                    case SvgShape::Move:
-                        if (open) sink->EndFigure(D2D1_FIGURE_END_OPEN);
-                        sink->BeginFigure(D2D1::Point2F(v[0], v[1]), D2D1_FIGURE_BEGIN_FILLED);
-                        open = true;
-                        a += 2;
-                        break;
-                    case SvgShape::Line:
-                        if (open) sink->AddLine(D2D1::Point2F(v[0], v[1]));
-                        a += 2;
-                        break;
-                    case SvgShape::Cubic:
-                        if (open) sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(v[0], v[1]), D2D1::Point2F(v[2], v[3]), D2D1::Point2F(v[4], v[5])));
-                        a += 6;
-                        break;
-                    case SvgShape::Quad:
-                        if (open) sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(v[0], v[1]), D2D1::Point2F(v[2], v[3])));
-                        a += 4;
-                        break;
-                    case SvgShape::Arc:
-                        if (open)
-                            sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(v[5], v[6]), D2D1::SizeF(v[0], v[1]), v[2],
-                                                          v[4] != 0 ? D2D1_SWEEP_DIRECTION_CLOCKWISE : D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-                                                          v[3] != 0 ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
-                        a += 7;
-                        break;
-                    case SvgShape::Close:
-                        if (open) sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-                        open = false;
-                        break;
-                }
+        if (s.text || s.img >= 0) {
+            Matrix m = multiply(fit, Matrix{s.m[0], s.m[1], s.m[2], s.m[3], s.m[4], s.m[5]});
+            rt->SetTransform(D2D1::Matrix3x2F(m[0], m[1], m[2], m[3], m[4], m[5]) * *D2D1::Matrix3x2F::ReinterpretBaseType(&around));
+            if (s.text) {
+                br->SetColor(D2D1::ColorF(s.fillColor.r, s.fillColor.g, s.fillColor.b, s.fillColor.a));
+                if (s.fillColor.a > 0) rt->DrawTextLayout(D2D1::Point2F(s.tx, s.ty - s.baseline), s.text.Get(), br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            } else if (ID2D1Bitmap* bmp = picture ? picture(s.img) : nullptr) {
+                D2D1_SIZE_F size = bmp->GetSize();
+                float bx = s.box[0], by = s.box[1], bw = s.box[2] - s.box[0], bh = s.box[3] - s.box[1];
+                if (bw <= 0) bw = bh * size.width / std::max(1.f, size.height);  // (a missing width or height: the picture's ratio)
+                if (bh <= 0) bh = bw * size.height / std::max(1.f, size.width);
+                float sx = bw / size.width, sy = bh / size.height;
+                if (!s.stretch) sx = sy = s.slice ? std::max(sx, sy) : std::min(sx, sy);
+                float dw = size.width * sx, dh = size.height * sy;
+                float dx = bx + (s.alignX == 1 ? (bw - dw) / 2 : s.alignX == 2 ? bw - dw : 0), dy = by + (s.alignY == 1 ? (bh - dh) / 2 : s.alignY == 2 ? bh - dh : 0);
+                rt->PushAxisAlignedClip(D2D1::RectF(bx, by, bx + bw, by + bh), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                rt->DrawBitmap(bmp, D2D1::RectF(dx, dy, dx + dw, dy + dh), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                rt->PopAxisAlignedClip();
             }
-            if (open) sink->EndFigure(D2D1_FIGURE_END_OPEN);
-            if (FAILED(sink->Close())) continue;
-            s.geometry = g;
+            continue;
         }
+        if (!s.geometry) s.geometry = svg_outline_geometry(factory.Get(), s.ops, s.args, s.evenOdd);
+        if (!s.geometry) continue;
         Matrix m = multiply(fit, Matrix{s.m[0], s.m[1], s.m[2], s.m[3], s.m[4], s.m[5]});
         D2D1::Matrix3x2F local(m[0], m[1], m[2], m[3], m[4], m[5]);
         rt->SetTransform(local * *D2D1::Matrix3x2F::ReinterpretBaseType(&around));

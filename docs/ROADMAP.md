@@ -382,6 +382,15 @@ and the new pages pass in a reference browser too.
   from the right. Flow-relative margins, padding, borders, insets, corners, floats and clears map by the direction.
   The positions match Chrome's. Lists and `dd` now indent with `padding-inline-start`/`margin-inline-start`, as in
   Chrome.
+- **SVG text and images** (SVG 2, 11 and 12.3): `<text>` and `<tspan>` are drawn in their fonts and fills from x and
+  y (each list's first value) with dx and dy. White space is collapsed, `text-anchor` moves each chunk by its length,
+  and `dominant-baseline` sets where the baseline sits. getBBox() and the client rects cover what they draw. `<image>`
+  draws its picture in its box as `preserveAspectRatio` says. The font, `text-anchor` and `dominant-baseline`
+  presentation attributes count, and a unitless `font-size` is in px. Boxes match Chrome's within a pixel (Chrome
+  rounds the font's ascent and descent).
+- **clip-path: url()** (CSS Masking 1, 6): a reference to a `<clipPath>` clips to its shapes. Their transforms and the
+  clipPath's own transform apply, in the border box's user space or, with `clipPathUnits="objectBoundingBox"`, in
+  its units. An empty clipPath shows nothing, and a url() to no clipPath clips nothing, as in Chrome (it was ignored).
 - **Vertical writing** (CSS Writing Modes 4): `writing-mode` vertical-rl, vertical-lr, sideways-rl and sideways-lr
   lay content out (they were only reported). Such an element in horizontal content is an orthogonal flow. Its height
   is the one it has, or else as much as its content wants within the viewport's height (fit-content). Its lines become
@@ -463,7 +472,9 @@ What the audit found still missing or approximate, roughly by how often pages me
   content, a scroll container still starts at its left and keeps its scrollbar on the right, an absolutely
   positioned box's static position is on the left, and multi-column columns run left to right. Opacity and masks are
   not backdrop roots yet (what lies behind them shows in a backdrop filter).
-- **Rendering.** SVG `<image>` and SVG text, `clip-path: url()`.
+- **Rendering.** SVG text has no `textPath`, per-character positions, stroke or text DOM methods
+  (`getComputedTextLength()`), and an SVG `<image>` without a width or a height is not drawn. A `<clipPath>` clips with
+  its shapes but not its text, and each shape's `clip-rule` is that of the whole group.
 
 ## Milestone 5 - performance, security, graphics
 

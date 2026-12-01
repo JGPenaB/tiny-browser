@@ -1003,6 +1003,11 @@ void image_viewport(float width, float height) {
 }
 
 std::string image_source(const Node* n) {
+    if (n->ns == 1 && n->name == "image") {  // an SVG image: its href (SVG 2, 12.3), or the older xlink:href
+        const std::string* href = n->attr("href");
+        if (!href) href = n->attr("xlink:href");
+        return href ? *href : std::string();
+    }
     // a <picture>'s <source> elements before the img come first (4.8.1)
     if (n->parent && n->parent->type == Node::T::Element && n->parent->name == "picture")
         for (auto& k : n->parent->kids) {
