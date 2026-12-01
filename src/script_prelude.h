@@ -3931,7 +3931,11 @@ var E = Element.prototype;
 var attrsDesc = Object.getOwnPropertyDescriptor(E, 'attributes');
 Object.defineProperty(E, 'attributes', { get: function () {
   var el = this, a = attrsDesc.get.call(this);
-  a.forEach(function (x) { x.nodeName = x.localName = x.name; x.nodeValue = x.textContent = x.value; x.specified = true; x.ownerElement = el; x.nodeType = 2; });
+  a.forEach(function (x) {
+    var ns = attrNS(el, 4, null, x.name);  // (its namespace, prefix and local name: DOM 4.9.2)
+    x.nodeName = x.name; x.namespaceURI = ns[0]; x.prefix = ns[1]; x.localName = ns[2];
+    x.nodeValue = x.textContent = x.value; x.specified = true; x.ownerElement = el; x.nodeType = 2;
+  });
   a.getNamedItem = function (n) { n = String(n).toLowerCase(); for (var i = 0; i < a.length; i++) if (a[i].name === n) return a[i]; return null; };
   a.item = function (i) { return a[i] || null; };
   a.setNamedItem = function (attr) { el.setAttribute(attr.name, attr.value); return null; };
@@ -3939,14 +3943,15 @@ Object.defineProperty(E, 'attributes', { get: function () {
   return a;
 }, configurable: true, enumerable: true });
 E.hasAttributes = function () { return this.getAttributeNames().length > 0; };
-E.getAttributeNS = function (ns, n) { return this.getAttribute(n); };
-E.setAttributeNS = function (ns, n, v) { this.setAttribute(String(n).replace(/^.*:/, ''), v); };
-E.removeAttributeNS = function (ns, n) { this.removeAttribute(n); };
-E.hasAttributeNS = function (ns, n) { return this.hasAttribute(n); };
+// the namespaced attribute methods (DOM 4.9): by namespace and local name, setAttributeNS by qualified name
+var attrNS = G.__attrNS; delete G.__attrNS;
+E.getAttributeNS = function (ns, n) { return attrNS(this, 0, ns, String(n)); };
+E.setAttributeNS = function (ns, n, v) { attrNS(this, 3, ns, String(n), String(v)); };
+E.removeAttributeNS = function (ns, n) { attrNS(this, 2, ns, String(n)); };
+E.hasAttributeNS = function (ns, n) { return attrNS(this, 1, ns, String(n)); };
 E.getAttributeNode = function (n) { var v = this.getAttribute(n); return v === null ? null : { name: n, value: v, specified: true, ownerElement: this }; };
 E.getElementsByTagNameNS = function (ns, n) { return this.getElementsByTagName(n); };
 E.scrollIntoViewIfNeeded = E.scrollIntoView;
-Object.defineProperty(E, 'prefix', { get: function () { return null; }, configurable: true });
 Node.prototype.isSameNode = function (o) { return this === o; };
 // DOM 4.4: equal nodes have the same type, names, attributes (in any order), data, and equal children in order
 Node.prototype.isEqualNode = function isEqualNode(o) {
@@ -5213,7 +5218,7 @@ function xpathAttr(el, name) {
   var m = xpathAttrs.get(el);
   if (!m) xpathAttrs.set(el, m = new Map());
   var a = m.get(name);
-  if (!a) m.set(name, a = { nodeType: 2, name: name, localName: name, nodeName: name, namespaceURI: null, prefix: null, specified: true, ownerElement: el, parentNode: null });
+  if (!a) { var ns = attrNS(el, 4, null, name); m.set(name, a = { nodeType: 2, name: name, localName: ns[2], nodeName: name, namespaceURI: ns[0], prefix: ns[1], specified: true, ownerElement: el, parentNode: null }); }
   a.value = a.nodeValue = a.textContent = el.getAttribute(name) || '';
   return a;
 }

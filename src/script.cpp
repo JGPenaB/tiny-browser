@@ -333,7 +333,7 @@ struct ScriptHost::Impl {
         h->hooks = nodeHooks(n);
         if (n->type == Node::T::Element) {
             auto tp = tagProtos.find(n->ns == 1 ? std::string("svg") : n->name);  // SVG elements are SVGElements, MathML ones Elements
-            h->proto = n->ns == 2                ? elementProto
+            h->proto = n->ns >= 2                ? elementProto  // (MathML, and other namespaces: Element)
                        : tp != tagProtos.end()      ? tp->second
                        : n->isShadowRoot()          ? shadowProto
                        : isFragment(n)              ? fragmentProto
@@ -1019,6 +1019,7 @@ struct ScriptHost::Impl {
         n->name = src->name;
         n->text = src->text;
         n->id = src->id;
+        if (src->nsInfo) n->nsInfo = std::make_unique<NamespaceInfo>(*src->nsInfo);
         n->attrs = src->attrs;
         n->classes = src->classes;
         n->ns = src->ns;
@@ -1616,6 +1617,7 @@ void serialize(const Node* n, std::string& out) {
         case Node::T::Element: {
             bool frag = Impl::isFragment(n);
             std::string name(foreign_element_name(n->ns, n->name));
+            if (n->nsInfo && !n->nsInfo->prefix.empty()) name = n->nsInfo->prefix + ":" + name;
             if (!frag) {
                 out += "<" + name;
                 for (auto& a : n->attrs) {
@@ -1644,6 +1646,7 @@ JSFN(nodeType) {
           : Impl::isFragment(n) || n->isShadowRoot() ? 11 : 1;
     return Value::i32(t);
 }
+std::string qualifiedName(const Node* e);  // (below)
 JSFN(nodeName) {
     Node* n = thisNode(ci);
     switch (n->type) {
@@ -1651,7 +1654,7 @@ JSFN(nodeName) {
         case Node::T::Text: return ci.vm.strv("#text");
         case Node::T::Comment: return ci.vm.strv("#comment");
         case Node::T::Doctype: return val8(ci.vm, n->name);
-        default: return val8(ci.vm, Impl::isFragment(n) ? n->name : n->ns ? std::string(foreign_element_name(n->ns, n->name)) : upper(n->name));
+        default: return val8(ci.vm, Impl::isFragment(n) ? n->name : qualifiedName(n));
     }
 }
 JSFN(nodeValueGet) {
@@ -2212,17 +2215,106 @@ JSFN(getElementsByName) {  // a live NodeList (DOM 4.2.6, HTML 3.1.5)
 
 // ---------------------------------------------------------------------------- Element
 // An HTML element's tag name is upper case; an SVG or MathML element's is its name as the DOM spells it (DOM 4.9)
-JSFN(tagName) {
-    Node* e = thisElem(ci);
-    return val8(ci.vm, e->ns ? std::string(foreign_element_name(e->ns, e->name)) : upper(e->name));
+// ---- namespaces (DOM 1.5, 4.9): an element's qualified name, its namespace, and its attributes'
+const char* const kHtmlNs = "http://www.w3.org/1999/xhtml";
+const char* const kSvgNs = "http://www.w3.org/2000/svg";
+const char* const kMathNs = "http://www.w3.org/1998/Math/MathML";
+const char* const kXlinkNs = "http://www.w3.org/1999/xlink";
+const char* const kXmlNs = "http://www.w3.org/XML/1998/namespace";
+const char* const kXmlnsNs = "http://www.w3.org/2000/xmlns/";
+std::string qualifiedName(const Node* e) {  // (an HTML element's in upper case, as tagName gives it)
+    std::string local(foreign_element_name(e->ns, e->name));
+    if (e->ns == 0) local = upper(local);
+    return e->nsInfo && !e->nsInfo->prefix.empty() ? (e->ns == 0 ? upper(e->nsInfo->prefix) : e->nsInfo->prefix) + ":" + local : local;
 }
+// An attribute's namespace ("" for none): what setAttributeNS noted, else what the HTML parser gives a foreign
+// element's xlink:, xml: and xmlns attributes (13.2.6.3, adjust foreign attributes)
+std::string attr_namespace(const Node* e, const std::string& qname) {
+    if (e->nsInfo)
+        for (auto& [q, ns] : e->nsInfo->attrs)
+            if (q == qname) return ns;
+    if (e->ns == 0) return {};
+    if (qname.rfind("xlink:", 0) == 0) return kXlinkNs;
+    if (qname.rfind("xml:", 0) == 0) return kXmlNs;
+    if (qname == "xmlns" || qname.rfind("xmlns:", 0) == 0) return kXmlnsNs;
+    return {};
+}
+std::string attr_local(const Node* e, const std::string& qname) {  // (a namespaced one's after its prefix)
+    size_t colon = qname.find(':');
+    return colon == std::string::npos || attr_namespace(e, qname).empty() ? qname : qname.substr(colon + 1);
+}
+void noteAttrNamespace(Node* e, const std::string& qname, const std::string& ns) {
+    if (!e->nsInfo) e->nsInfo = std::make_unique<NamespaceInfo>();
+    auto& list = e->nsInfo->attrs;
+    std::erase_if(list, [&](const auto& a) { return a.first == qname; });
+    list.push_back({qname, ns});
+}
+// validate and extract (DOM 1.5): the prefix and local name of a qualified name in a namespace, or the error
+void validateAndExtract(Impl& im, const std::string& ns, const std::string& qname, bool element, std::string& prefix, std::string& local) {
+    auto bad = [](const std::string& s, bool forbidEquals) {
+        return s.empty() || s.find_first_of(std::string(" \t\n\f\r/>\0", 8) + (forbidEquals ? "=" : "")) != std::string::npos;
+    };
+    size_t colon = qname.find(':');
+    prefix = colon == std::string::npos ? std::string() : qname.substr(0, colon);
+    local = colon == std::string::npos ? qname : qname.substr(colon + 1);
+    if ((colon != std::string::npos && bad(prefix, false)) || bad(local, !element) || (element && !isalpha_(local[0]) && (unsigned char)local[0] < 0x80))
+        throwDom(im, "InvalidCharacterError", ("The qualified name provided ('" + qname + "') contains the invalid name-start character.").c_str());
+    if (!prefix.empty() && ns.empty()) throwDom(im, "NamespaceError", "A prefix needs a namespace.");
+    if (prefix == "xml" && ns != kXmlNs) throwDom(im, "NamespaceError", "The xml prefix is the XML namespace's.");
+    if ((qname == "xmlns" || prefix == "xmlns") != (ns == kXmlnsNs)) throwDom(im, "NamespaceError", "xmlns and the xmlns prefix go with the XMLNS namespace, and only they.");
+}
+JSFN(tagName) { return val8(ci.vm, qualifiedName(thisElem(ci))); }
 JSFN(localName) {
     Node* e = thisElem(ci);
     return val8(ci.vm, std::string(foreign_element_name(e->ns, e->name)));
 }
 JSFN(namespaceURIGet) {
-    static const char* const uris[] = {"http://www.w3.org/1999/xhtml", "http://www.w3.org/2000/svg", "http://www.w3.org/1998/Math/MathML"};
-    return ci.vm.strv(uris[std::min<uint8_t>(thisElem(ci)->ns, 2)]);
+    Node* e = thisElem(ci);
+    if (e->ns > 2) return e->nsInfo && !e->nsInfo->uri.empty() ? val8(ci.vm, e->nsInfo->uri) : Value::null();
+    static const char* const uris[] = {kHtmlNs, kSvgNs, kMathNs};
+    return ci.vm.strv(uris[e->ns]);
+}
+JSFN(prefixGet) {
+    Node* e = thisElem(ci);
+    return e->nsInfo && !e->nsInfo->prefix.empty() ? val8(ci.vm, e->nsInfo->prefix) : Value::null();
+}
+// __attrNS(element, op, namespace, name, value): op 0 get, 1 has, 2 remove (namespace and local name); 3 set
+// (namespace and qualified name, validated); 4 describe a qualified name: [namespace or null, prefix or null, local]
+JSFN(attrNSFn) {
+    Vm& vm = ci.vm;
+    Impl& im = I(vm);
+    Node* e = toNode(ci.arg(0));
+    if (!e || e->type != Node::T::Element) return Value::undef();
+    int op = vm.toInt32(ci.arg(1));
+    std::string ns = ci.arg(2).isNullish() ? std::string() : str8(vm, ci.arg(2)), name = str8(vm, ci.arg(3));
+    if (op == 4) {
+        std::string space = attr_namespace(e, name), local = attr_local(e, name);
+        JSArray* out = vm.newArray();
+        out->elems = {space.empty() ? Value::null() : val8(vm, space), local == name ? Value::null() : val8(vm, name.substr(0, name.find(':'))), val8(vm, local)};
+        return V(out);
+    }
+    std::string prefix, local = name;
+    if (op == 3) validateAndExtract(im, ns, name, false, prefix, local);
+    const std::string* found = nullptr;  // (the attribute of that namespace and local name)
+    for (auto& [q, v] : e->attrs)
+        if (attr_namespace(e, q) == ns && attr_local(e, q) == local) {
+            found = &q;
+            break;
+        }
+    if (op == 0) return found ? val8(vm, *e->attr(*found)) : Value::null();
+    if (op == 1) return Value::boolean(found != nullptr);
+    if (op == 2) {
+        if (found) {
+            std::string q = *found;
+            im.changeAttribute(e, q, nullptr);
+            if (e->nsInfo) std::erase_if(e->nsInfo->attrs, [&](const auto& a) { return a.first == q; });
+        }
+        return Value::undef();
+    }
+    std::string value = str8(vm, ci.arg(4)), q = found ? *found : name;
+    if (!found && attr_namespace(e, q) != ns) noteAttrNamespace(e, q, ns);
+    im.changeAttribute(e, q, &value);
+    return Value::undef();
 }
 JSFN(getAttribute) {
     const std::string* v = thisElem(ci)->attr(lower(str8(ci.vm, ci.arg(0))));
@@ -2230,12 +2322,17 @@ JSFN(getAttribute) {
 }
 JSFN(setAttribute) {
     Node* n = thisElem(ci);
-    std::string value = str8(ci.vm, ci.arg(1));
-    I(ci.vm).changeAttribute(n, lower(str8(ci.vm, ci.arg(0))), &value);
+    std::string value = str8(ci.vm, ci.arg(1)), name = lower(str8(ci.vm, ci.arg(0)));
+    // (a new one has no namespace, even where a foreign element's name would imply one)
+    if (!n->attr(name) && !attr_namespace(n, name).empty()) noteAttrNamespace(n, name, "");
+    I(ci.vm).changeAttribute(n, name, &value);
     return Value::undef();
 }
 JSFN(removeAttribute) {
-    I(ci.vm).changeAttribute(thisElem(ci), lower(str8(ci.vm, ci.arg(0))), nullptr);
+    Node* n = thisElem(ci);
+    std::string name = lower(str8(ci.vm, ci.arg(0)));
+    I(ci.vm).changeAttribute(n, name, nullptr);
+    if (n->nsInfo) std::erase_if(n->nsInfo->attrs, [&](const auto& a) { return a.first == name; });
     return Value::undef();
 }
 JSFN(hasAttribute) { return Value::boolean(thisElem(ci)->attr(lower(str8(ci.vm, ci.arg(0)))) != nullptr); }
@@ -4693,17 +4790,23 @@ JSFN(docDomain) { return val8(ci.vm, Url::parse(I(ci.vm).url).host); }
 JSFN(createElement) {  // data 1: createElementNS(namespace, qualifiedName), whose namespace picks the element's
     Impl& im = I(ci.vm);
     bool ns = ci.callee->data.asInt() == 1;
-    std::string name = str8(ci.vm, ci.arg(ns ? 1 : 0));
+    std::string name = str8(ci.vm, ci.arg(ns ? 1 : 0)), uri, prefix;
     uint8_t space = 0;
-    if (ns) {
-        std::string uri = ci.arg(0).isNullish() ? std::string() : str8(ci.vm, ci.arg(0));
-        if (uri == "http://www.w3.org/2000/svg") space = 1;
-        else if (uri == "http://www.w3.org/1998/Math/MathML") space = 2;
-        size_t colon = name.find(':');
-        if (colon != std::string::npos) name = name.substr(colon + 1);  // the prefix is not kept
+    if (ns) {  // (validated; another namespace is ns 3, which keeps the name's case, as an HTML one made so does)
+        uri = ci.arg(0).isNullish() ? std::string() : str8(ci.vm, ci.arg(0));
+        std::string local;
+        validateAndExtract(im, uri, name, true, prefix, local);
+        space = uri == kHtmlNs ? 0 : uri == kSvgNs ? 1 : uri == kMathNs ? 2 : 3;
+        name = local;
     }
     Node* e = im.newElement(name);
     e->ns = space;
+    if (ns && (space == 0 || space == 3)) e->name = name;
+    if (space == 3 || !prefix.empty()) {
+        e->nsInfo = std::make_unique<NamespaceInfo>();
+        if (space == 3) e->nsInfo->uri = uri;
+        e->nsInfo->prefix = prefix;
+    }
     if (space && e->content) e->content.reset();  // only an HTML template has contents
     im.noteMadeBy(thisNode(ci), e);
     return im.wrap(e);
@@ -6112,6 +6215,8 @@ void ScriptHost::Impl::setup() {
     getter(elementProto, "tagName", tagName);
     getter(elementProto, "localName", localName);
     getter(elementProto, "namespaceURI", namespaceURIGet);
+    getter(elementProto, "prefix", prefixGet);
+    vm.defFn(G, "__attrNS", attrNSFn, 5);
     method(elementProto, "getAttribute", getAttribute, 1);
     method(elementProto, "setAttribute", ce<setAttribute>, 2);
     method(elementProto, "removeAttribute", ce<removeAttribute>, 1);

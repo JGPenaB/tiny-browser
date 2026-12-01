@@ -347,6 +347,10 @@ and the new pages pass in a reference browser too.
   value, with input and change events); the value takes any CSS colour as `#rrggbb` (it took only `#rrggbb`).
   `showPicker()` (4.10.5.4) opens a file or color input's picker with a user's activation (NotAllowedError without,
   InvalidStateError on a control that cannot change).
+- **Namespaces** (DOM 1.5, 4.9): `createElementNS` in any namespace keeps the prefix and the name's case (another
+  namespace's element is an `Element`), with validate and extract's errors; `getAttributeNS`, `setAttributeNS`,
+  `hasAttributeNS` and `removeAttributeNS` go by namespace and local name (they ignored it), Attr objects have theirs,
+  and an SVG element's parsed `xlink:`, `xml:` and `xmlns` attributes are in their namespaces.
 - **Transitions of the other properties** (CSS Transitions 1): colours, lengths (widths and heights, margins, padding,
   insets, border widths and radius, font size, spacing, text-indent) transition as well as opacity and transform:
   from where the value is shown (so a reversed one starts where it got to) to the new value, styled again each frame
@@ -387,7 +391,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Pseudo-elements.** `::file-selector-button` is not styled, `::first-letter` is not found inside a child
   element, and other highlight pseudo-elements (`::target-text`, `::spelling-error`, `::highlight()`) are not there.
 - **DOM.** The selection is not live (a change to the tree does not move it the way it moves a Range); selection keyboard extension (Shift+arrows) and `Selection.modify()` are not there;
-  `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML); namespaced attribute methods ignore the namespace.
+  `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML).
 - **Editing.** `contenteditable` and `designMode` are reported but not editable.
 - **Forms.** Date and time inputs are plain text fields; a chosen file is not restored on history traversal.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"

@@ -1,0 +1,51 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Namespaces test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div>
+<script>
+// Namespaces (DOM 1.5, 4.9): createElementNS in any namespace (its prefix, local name and case kept), validate and
+// extract's errors, the namespaced attribute methods (by namespace and local name), Attr's namespace, prefix and
+// local name, the parser's foreign attributes (xlink:, xml:, xmlns in SVG, none in HTML), and serializing a prefixed
+// element. Values a reference browser gives.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function e(f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } }
+function d(el) { return [el.namespaceURI, el.prefix, el.localName, el.tagName, el.nodeName, el instanceof HTMLElement ? el.constructor.name : el instanceof SVGElement ? 'SVG' : el.constructor.name].join(','); }
+var SVG = 'http://www.w3.org/2000/svg', XL = 'http://www.w3.org/1999/xlink', XML = 'http://www.w3.org/XML/1998/namespace', XMLNS = 'http://www.w3.org/2000/xmlns/';
+t('createElementNS', [d(document.createElementNS(null, 'Foo')), d(document.createElementNS('urn:x', 'p:Bar')), d(document.createElementNS(SVG, 's:rect')),
+                      d(document.createElementNS('http://www.w3.org/1999/xhtml', 'DIV')), d(document.createElementNS('', 'x'))].join(' | '),
+  ',,Foo,Foo,Foo,Element | urn:x,p,Bar,p:Bar,p:Bar,Element | http://www.w3.org/2000/svg,s,rect,s:rect,s:rect,SVG | http://www.w3.org/1999/xhtml,,DIV,DIV,DIV,HTMLUnknownElement | ,,x,x,x,Element');
+t('validate and extract', [e(function () { document.createElementNS(null, 'p:x'); }), e(function () { document.createElementNS('urn:x', 'xml:x'); }), e(function () { document.createElementNS('urn:x', 'xmlns'); }),
+  e(function () { document.createElementNS(XMLNS, 'x'); }), e(function () { document.createElementNS('urn:x', '1x'); }), e(function () { document.createElementNS('urn:x', 'a b'); }),
+  e(function () { document.createElementNS('urn:x', ':x'); }), e(function () { document.createElementNS('urn:x', 'x:'); }), document.createElementNS(XML, 'xml:x').prefix, document.createElementNS(XMLNS, 'xmlns:x').prefix].join(),
+  'NamespaceError,NamespaceError,NamespaceError,NamespaceError,InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,xml,xmlns');
+var el = document.createElement('div');
+el.setAttributeNS(XL, 'xlink:href', 'a'); el.setAttributeNS('urn:x', 'p:href', 'b'); el.setAttributeNS(null, 'href', 'c'); el.setAttributeNS(XL, 'other:href', 'd');
+t('the namespaced attribute methods', [el.getAttributeNS(XL, 'href'), el.getAttributeNS('urn:x', 'href'), el.getAttributeNS(null, 'href'), el.getAttributeNS('', 'href'), el.getAttribute('xlink:href'),
+  el.getAttribute('href'), el.hasAttributeNS(XL, 'href'), el.attributes.length].join(), 'd,b,c,c,d,c,true,3');
+t('their Attr objects', Array.from(el.attributes).map(function (a) { return [a.name, a.namespaceURI, a.prefix, a.localName, a.value].join(':'); }).join(' | '),
+  'xlink:href:http://www.w3.org/1999/xlink:xlink:href:d | p:href:urn:x:p:href:b | href:::href:c');
+el.removeAttributeNS(XL, 'href');
+t('removeAttributeNS', [el.attributes.length, el.hasAttributeNS(XL, 'href'), el.getAttribute('xlink:href')].join(), '2,false,');
+var host = document.createElement('div');
+host.innerHTML = '<svg><use xlink:href="#u" xml:lang="en" xmlns:xlink="http://www.w3.org/1999/xlink"></use></svg><p xml:lang="en" xlink:href="z"></p>';
+var use = host.querySelector('use'), p = host.querySelector('p');
+t('the parser\'s foreign attributes in SVG, and none in HTML', [Array.from(use.attributes).map(function (a) { return [a.name, a.namespaceURI, a.prefix, a.localName].join(':'); }).join(' | '),
+  use.getAttributeNS(XL, 'href'), Array.from(p.attributes).map(function (a) { return [a.name, a.namespaceURI, a.localName].join(':'); }).join(' | ')].join(' || '),
+  'xlink:href:http://www.w3.org/1999/xlink:xlink:href | xml:lang:http://www.w3.org/XML/1998/namespace:xml:lang | xmlns:xlink:http://www.w3.org/2000/xmlns/:xmlns:xlink || #u || xml:lang::xml:lang | xlink:href::xlink:href');
+var s2 = document.createElementNS(SVG, 'use');
+s2.setAttribute('xlink:href', '#v');
+t('setAttribute makes an attribute of no namespace', [s2.getAttributeNS(XL, 'href'), s2.attributes[0].namespaceURI, s2.attributes[0].localName].join(), ',,xlink:href');
+t('setAttributeNS checks the name', [e(function () { el.setAttributeNS(null, 'p:x', 1); }), e(function () { el.setAttributeNS('urn:x', 'xmlns:y', 1); }), e(function () { el.setAttributeNS('urn:x', 'a b', 1); })].join(),
+  'NamespaceError,NamespaceError,InvalidCharacterError');
+t('a prefixed element serialized', [document.createElementNS('urn:x', 'p:Bar').outerHTML, document.createElementNS('urn:x', 'p:Bar').cloneNode().tagName].join(' '), '<p:Bar></p:Bar> p:Bar');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

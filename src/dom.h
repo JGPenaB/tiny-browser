@@ -27,6 +27,13 @@ struct ControlState {
 };
 
 struct Node;
+// What an element's ns field and names do not say (DOM 4.9): its namespace when it is none of HTML's, SVG's and
+// MathML's (ns 3; empty for no namespace), its prefix, and the namespaces of attributes whose qualified names do not
+// imply them (attr_namespace in script.cpp: "" for none)
+struct NamespaceInfo {
+    std::string uri, prefix;
+    std::vector<std::pair<std::string, std::string>> attrs;  // qualified name, namespace
+};
 // What the engine sees of a custom element's ElementInternals (HTML 4.13.7): whether it is form-associated, the
 // validity flags (V_ bits) its setValidity() gave, and its custom states (:state())
 struct CustomInternals {
@@ -88,6 +95,7 @@ struct Node {
     // a media element's states that selectors see (MS_ bits), as its scripts last reported them; 0 until then
     uint8_t mediaState = 0;
     std::unique_ptr<CustomInternals> custom;  // a custom element's internals, once it has some
+    std::unique_ptr<NamespaceInfo> nsInfo;    // (createElementNS and setAttributeNS: see NamespaceInfo)
     const Node* firstLetterOf = nullptr;
     // Its style on the first formatted line of its block (CSS Pseudo 4, 2.1), when ::first-line styles that line: a
     // block container's is the line's own; an inline box's is its own style on that line
