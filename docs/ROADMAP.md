@@ -382,6 +382,14 @@ and the new pages pass in a reference browser too.
   from the right. Flow-relative margins, padding, borders, insets, corners, floats and clears map by the direction.
   The positions match Chrome's. Lists and `dd` now indent with `padding-inline-start`/`margin-inline-start`, as in
   Chrome.
+- **SVG filters** (Filter Effects 1, 9-15): `filter: url(#id)` applies the `<filter>` element it refers to (it was
+  passed over). The filter region and primitive subregions work in both kinds of units (objectBoundingBox and
+  userSpaceOnUse). Named results and the SourceGraphic and SourceAlpha inputs work, and so does
+  `color-interpolation-filters` (linear light unless sRGB). The primitives are feGaussianBlur, feOffset, feFlood,
+  feColorMatrix, feComposite (arithmetic too), feMerge, feBlend, feDropShadow, feMorphology, feComponentTransfer,
+  feTurbulence, feTile, feDisplacementMap and feConvolveMatrix, each drawn as Direct2D effects. Colours match
+  Chrome's within one level in every case of `svgfilters.html`. A url() to no `<filter>` element still drops the
+  whole filter, as the standard says, where Chrome applies the rest of it.
 - **Namespaces** (DOM 1.5, 4.9): `createElementNS` in any namespace keeps the prefix and the name's case (another
   namespace's element is an `Element`), with validate and extract's errors; `getAttributeNS`, `setAttributeNS`,
   `hasAttributeNS` and `removeAttributeNS` go by namespace and local name (they ignored it), Attr objects have theirs,
@@ -438,8 +446,9 @@ What the audit found still missing or approximate, roughly by how often pages me
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, `AudioContext`, `OffscreenCanvas` in
   workers, the Reporting API.
-- **CSS not there yet.** A spanner deeper than a multi-column container's child, SVG filters
-  through `filter: url()` (a reference to a `<filter>` element is passed over), vertical writing modes. In right-to-left
+- **CSS not there yet.** A spanner deeper than a multi-column container's child, vertical writing modes. SVG
+  filters lack feImage and the lighting primitives (they pass their input on), and the `filter` of a shape inside an
+  `<svg>` is not drawn. In right-to-left
   content, a scroll container still starts at its left and keeps its scrollbar on the right, an absolutely
   positioned box's static position is on the left, and multi-column columns run left to right. Opacity and masks are
   not backdrop roots yet (what lies behind them shows in a backdrop filter).

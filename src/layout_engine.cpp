@@ -3308,29 +3308,61 @@ float fragmentColumns(Ctx& c, Box& b, const Mark& from, size_t clipIdx, float ix
     return colH;
 }
 
-// Whether a filter's url() refers to an SVG <filter> element of the document: the first element with the id of its
-// fragment. A reference into another document is not followed.
-bool filterElement(Ctx& c, const std::string& ref) {
-    if (ref.size() < 2 || ref[0] != '#') return false;
+// The SVG <filter> element a filter's url() refers to: the first element of the document with the id of its fragment,
+// when it is one. A reference into another document is not followed.
+const Node* filterElement(Ctx& c, const std::string& ref) {
+    if (ref.size() < 2 || ref[0] != '#') return nullptr;
     std::string id = ref.substr(1);
     std::vector<Node*> st{c.in.doc->root.get()};
     while (!st.empty()) {
         Node* n = st.back();
         st.pop_back();
-        if (n->type == Node::T::Element && n->id == id) return n->ns == 1 && n->name == "filter";
+        if (n->type == Node::T::Element && n->id == id) return n->ns == 1 && n->name == "filter" ? n : nullptr;
         for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
     }
-    return false;
+    return nullptr;
+}
+// An SVG filter as its <filter> element and the primitive elements in it give it (Filter Effects 1, 9-15): attributes
+// as written, with the declarations of the presentation properties in their style attributes over them
+std::shared_ptr<const SvgFilter> svgFilter(const Node* f) {
+    auto out = std::make_shared<SvgFilter>();
+    auto attrsOf = [](const Node* n) {  // (named as the DOM spells them: stdDeviation; the engine keeps them in lower case)
+        std::unordered_map<std::string, std::string> a;
+        for (auto& [k, v] : n->attrs) a[std::string(foreign_attribute_name(1, k))] = v;
+        if (const std::string* style = n->attr("style"))
+            for (const Decl& d : parse_decls(*style)) a[d.prop] = d.val;
+        return a;
+    };
+    auto fa = attrsOf(f);
+    auto get = [&](const char* k) -> const std::string* { auto it = fa.find(k); return it == fa.end() ? nullptr : &it->second; };
+    if (auto v = get("filterUnits")) out->regionUser = *v == "userSpaceOnUse";
+    if (auto v = get("primitiveUnits")) out->primitivesBox = *v == "objectBoundingBox";
+    if (auto v = get("color-interpolation-filters")) out->linear = lower(trim(*v)) != "srgb";
+    if (auto v = get("x")) out->x = *v;
+    if (auto v = get("y")) out->y = *v;
+    if (auto v = get("width")) out->w = *v;
+    if (auto v = get("height")) out->h = *v;
+    for (auto& k : f->kids) {
+        if (k->type != Node::T::Element || k->ns != 1 || k->name.rfind("fe", 0) != 0) continue;
+        SvgFilterPrimitive p{std::string(foreign_element_name(1, k->name)), attrsOf(k.get()), {}};
+        for (auto& g : k->kids)
+            if (g->type == Node::T::Element && g->ns == 1) p.kids.push_back({std::string(foreign_element_name(1, g->name)), attrsOf(g.get()), {}});
+        out->prims.push_back(std::move(p));
+    }
+    return out;
 }
 
-// The functions of an element's filter that are painted, drop-shadow()'s currentcolor made the element's colour.
-// None when a url() refers to no <filter> element (Filter Effects 1, 5: the whole filter chain is then ignored); one
-// that does refers to an SVG filter, which this engine does not apply, so it is passed over.
+// The functions of an element's filter that are painted, drop-shadow()'s currentcolor made the element's colour and a
+// url() the SVG filter it refers to. None when a url() refers to no <filter> element (Filter Effects 1, 5: the whole
+// filter chain is then ignored).
 std::shared_ptr<const FilterOps> appliedFilter(Ctx& c, const FilterOps& ops, const Style& s) {
     auto list = std::make_shared<FilterOps>();
     for (const FilterOp& op : ops) {
         if (op.kind == FilterOp::Kind::Url) {
-            if (!filterElement(c, op.name)) return nullptr;
+            const Node* f = filterElement(c, op.name);
+            if (!f) return nullptr;
+            list->push_back(op);
+            list->back().svg = svgFilter(f);
             continue;
         }
         list->push_back(op);
@@ -3373,11 +3405,12 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
             d.radius = s->radius;
             backdropIdx = push(c, std::move(d));
         }
+    size_t filterIdx = SIZE_MAX;  // (its box, the border box, is set once it is known: an SVG filter's region goes by it)
     if (filtered) {
         DItem d;
         d.k = DItem::K::PushFilter;
         d.filter = appliedFilter(c, *s->filter, *s);
-        push(c, std::move(d));
+        filterIdx = push(c, std::move(d));
     }
     size_t animIdx = SIZE_MAX;
     if (animated) {
@@ -3859,6 +3892,8 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         push(c, std::move(pop));
     }
     if (filtered) {
+        DItem& d = c.out.items[filterIdx];
+        d.x = b.x, d.y = b.y, d.w = b.w, d.h = b.h;
         DItem pop;
         pop.k = DItem::K::PopFilter;
         push(c, std::move(pop));

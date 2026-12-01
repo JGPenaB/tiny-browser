@@ -211,6 +211,25 @@ enum LineProp : uint16_t {
     LP_WordSpacing = 128, LP_Transform = 256, LP_Shadow = 512,
 };
 // One function of a filter (Filter Effects 1, 5 and 12), with its arguments as computed
+// An SVG filter (Filter Effects 1, 9-15), as its <filter> element gives it: its region (filterUnits userSpaceOnUse:
+// regionUser), the units of its primitives' lengths (primitiveUnits objectBoundingBox: primitivesBox), the colour
+// space they work in (color-interpolation-filters: linear unless sRGB), and its primitives in order, each its
+// element's name with its attributes (presentation attributes and its style attribute's declarations of them too)
+// and its children (feMergeNode, feFuncR ...)
+struct SvgFilterPrimitive {
+    std::string type;
+    std::unordered_map<std::string, std::string> attrs;
+    std::vector<SvgFilterPrimitive> kids;
+    std::string attr(const char* name, const char* def = "") const {
+        auto it = attrs.find(name);
+        return it == attrs.end() ? def : it->second;
+    }
+};
+struct SvgFilter {
+    bool regionUser = false, primitivesBox = false, linear = true;
+    std::string x = "-10%", y = "-10%", w = "120%", h = "120%";
+    std::vector<SvgFilterPrimitive> prims;
+};
 struct FilterOp {
     enum class Kind : uint8_t { Color, Blur, Drop, Url };
     Kind kind = Kind::Color;
@@ -222,6 +241,7 @@ struct FilterOp {
     float dx = 0, dy = 0;     // Drop: the offset
     float blur = 0;           // Blur: the standard deviation; Drop: the blur radius (twice the deviation)
     Color c{0, 0, 0, -1};     // Drop: the colour (alpha < 0: currentcolor)
+    std::shared_ptr<const SvgFilter> svg;  // Url, once layout has found the <filter> element it refers to
 };
 using FilterOps = std::vector<FilterOp>;
 struct Style {

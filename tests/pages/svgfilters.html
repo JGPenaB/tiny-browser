@@ -1,0 +1,48 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>SVG filters</title>
+<style>body{margin:0;font:12px sans-serif}.b{position:absolute;width:60px;height:60px}
+p{position:absolute;left:20px;top:330px;width:560px}</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <filter id="flood"><feFlood flood-color="#00ff00"/></filter>
+  <filter id="offset"><feOffset dx="20" dy="0"/></filter>
+  <filter id="saturate"><feColorMatrix type="saturate" values="0"/></filter>
+  <filter id="swap"><feColorMatrix type="matrix" values="0 0 1 0 0  0 1 0 0 0  1 0 0 0 0  0 0 0 1 0"/></filter>
+  <filter id="in"><feFlood flood-color="yellow" result="f"/><feComposite in="f" in2="SourceAlpha" operator="in"/></filter>
+  <filter id="merge"><feOffset dx="10" dy="10" result="o"/><feFlood flood-color="#000" result="k"/><feComposite in="k" in2="o" operator="in" result="s"/><feMerge><feMergeNode in="s"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  <filter id="transfer"><feComponentTransfer><feFuncR type="table" tableValues="1 0"/></feComponentTransfer></filter>
+  <filter id="blur"><feGaussianBlur stdDeviation="3"/></filter>
+  <filter id="bbox" primitiveUnits="objectBoundingBox" x="0" y="0" width="2" height="1"><feOffset dx="0.5"/></filter>
+  <filter id="user" filterUnits="userSpaceOnUse" x="0" y="0" width="30" height="60"><feOffset/></filter>
+  <filter id="multiply"><feFlood flood-color="#ffff00" result="f"/><feBlend in="f" in2="SourceGraphic" mode="multiply"/></filter>
+  <filter id="dilate"><feMorphology operator="dilate" radius="3"/></filter>
+  <filter id="arith"><feFlood flood-color="blue" result="f"/><feComposite in="SourceGraphic" in2="f" operator="arithmetic" k2="1"/></filter>
+  <filter id="out"><feFlood flood-color="#00ff00" result="f"/><feComposite in="f" in2="SourceAlpha" operator="out"/></filter>
+  <filter id="half"><feFlood flood-color="#808080" flood-opacity="0.5"/></filter>
+</svg>
+<div class="b" style="left:20px;top:20px;background:red;filter:url(#flood)"></div>
+<div class="b" style="left:120px;top:20px;background:blue;filter:url(#offset)"></div>
+<div class="b" style="left:220px;top:20px;background:red;filter:url(#saturate)"></div>
+<div class="b" style="left:320px;top:20px;background:red;filter:url(#swap)"></div>
+<div class="b" style="left:420px;top:20px;background:red;border-radius:50%;filter:url(#in)"></div>
+<div class="b" style="left:20px;top:120px;background:red;filter:url(#merge)"></div>
+<div class="b" style="left:120px;top:120px;background:blue;filter:url(#transfer)"></div>
+<div class="b" style="left:220px;top:120px;background:red;filter:url(#blur)"></div>
+<div class="b" style="left:320px;top:120px;background:blue;filter:url(#bbox)"></div>
+<div class="b" style="left:420px;top:120px;background:blue;filter:url(#user)"></div>
+<div class="b" style="left:20px;top:220px;background:magenta;filter:url(#multiply)"></div>
+<div class="b" style="left:120px;top:220px;background:blue;filter:url(#dilate)"></div>
+<div class="b" style="left:220px;top:220px;background:red;filter:url(#arith)"></div>
+<div class="b" style="left:320px;top:220px;background:red;filter:url(#out)"></div>
+<div class="b" style="left:420px;top:220px;background:red;filter:url(#nothing) grayscale(1)"></div>
+<div class="b" style="left:520px;top:20px;background:red;filter:url(#half)"></div>
+<p>SVG filters (Filter Effects 1, 9-15), checked by eye against a reference browser. Each box is 60px and its filter
+region reaches 6px past it. Row 1: a green square 72px wide (feFlood); blue moved 20px right and cut at the region
+(feOffset); mid grey #808080 (saturate 0 in linear light); blue (a matrix swapping red and blue); a yellow circle
+(flood "in" SourceAlpha). Row 2: red with a black copy 10px down and right (feMerge); magenta (feFuncR's table "1 0" on
+blue); red with soft edges (blur 3); blue moved 30px right (primitiveUnits objectBoundingBox); the left half only
+(filterUnits userSpaceOnUse, 30px wide). Row 3: red (yellow multiplying magenta); blue 3px larger each way (dilate);
+red (arithmetic k2 on SourceGraphic, not the blue flood); a green ring round a white square ("out"); red (a url()
+to nothing: the whole filter is ignored, as the standard says; the reference browser applies grayscale() and shows
+dark grey). Right of row 1: light grey #bfbfbf (a half-transparent #808080 flood over the page).</p>
+</body></html>

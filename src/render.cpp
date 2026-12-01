@@ -604,12 +604,365 @@ void paintTextShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DIt
 static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo, std::vector<ImageRes>& imgs, size_t from,
                         size_t to, float y0, float y1, uint64_t gen, WidgetPainter* wp);
 
-// The items of a filter group whose filter has blur() or drop-shadow() (Filter Effects 1, 12): painted into a picture
+// ---------------------------------------------------------------- SVG filters (Filter Effects 1, 9-15)
+namespace {
+
+// The numbers of an attribute (separated by white space or commas)
+std::vector<float> filterNumbers(const std::string& v) {
+    std::vector<float> out;
+    const char* s = v.c_str();
+    while (*s) {
+        while (*s == ' ' || *s == ',' || *s == '\t' || *s == '\n' || *s == '\r') ++s;
+        if (!*s) break;
+        char* end = nullptr;
+        float f = std::strtof(s, &end);
+        if (end == s) break;
+        out.push_back(f);
+        s = end;
+    }
+    return out;
+}
+// A length of a filter: a percentage of `of`, or a number, which in a bounding box's units is a fraction of it
+float filterLength(const std::string& v, bool boxUnits, float of, float def) {
+    std::string t(trim(v));
+    if (t.empty()) return def;
+    char* end = nullptr;
+    float f = std::strtof(t.c_str(), &end);
+    if (end == t.c_str()) return def;
+    if (*end == '%') return f / 100 * of;
+    return boxUnits ? f * of : f;
+}
+// sRGB and linear-light RGB (CSS Color 4, 10): the transfer function each way
+float toLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
+float toSrgb(float c) { return c <= 0.0031308f ? 12.92f * c : 1.055f * std::pow(c, 1 / 2.4f) - 0.055f; }
+
+struct FilterResult {
+    ImagePtr img;
+    D2D1_RECT_F sub;  // its subregion, in the picture's pixels
+};
+
+// A transfer function on each channel that has a table (null: as it is): Direct2D's table transfer, which works on
+// straight colour and goes linearly between the table's values
+void thenTables(ID2D1DeviceContext* dc, const std::vector<float>* tables[4], ImagePtr& picture) {
+    Microsoft::WRL::ComPtr<ID2D1Effect> fx;
+    if (FAILED(dc->CreateEffect(CLSID_D2D1TableTransfer, &fx))) return;
+    const D2D1_TABLETRANSFER_PROP table[4] = {D2D1_TABLETRANSFER_PROP_RED_TABLE, D2D1_TABLETRANSFER_PROP_GREEN_TABLE,
+                                              D2D1_TABLETRANSFER_PROP_BLUE_TABLE, D2D1_TABLETRANSFER_PROP_ALPHA_TABLE};
+    const D2D1_TABLETRANSFER_PROP off[4] = {D2D1_TABLETRANSFER_PROP_RED_DISABLE, D2D1_TABLETRANSFER_PROP_GREEN_DISABLE,
+                                            D2D1_TABLETRANSFER_PROP_BLUE_DISABLE, D2D1_TABLETRANSFER_PROP_ALPHA_DISABLE};
+    for (int ch = 0; ch < 4; ++ch) {
+        if (tables[ch]) fx->SetValue(table[ch], (const BYTE*)tables[ch]->data(), (UINT32)(tables[ch]->size() * sizeof(float)));
+        fx->SetValue(off[ch], (BOOL)(tables[ch] == nullptr));
+    }
+    fx->SetValue(D2D1_TABLETRANSFER_PROP_CLAMP_OUTPUT, TRUE);
+    then(fx.Get(), picture);
+}
+// sRGB to linear light or back, on the colour channels
+void thenColourSpace(ID2D1DeviceContext* dc, bool toLinearLight, ImagePtr& picture) {
+    static std::vector<float> lin, srgb;
+    if (lin.empty())
+        for (int i = 0; i < 1024; ++i) {
+            lin.push_back(toLinear(i / 1023.f));
+            srgb.push_back(toSrgb(i / 1023.f));
+        }
+    const std::vector<float>* t = toLinearLight ? &lin : &srgb;
+    const std::vector<float>* tables[4] = {t, t, t, nullptr};
+    thenTables(dc, tables, picture);
+}
+// feComponentTransfer's function for a channel (15.11), as a table of 1024 values; null for identity
+std::shared_ptr<std::vector<float>> transferTable(const SvgFilterPrimitive& fn) {
+    std::string type = fn.attr("type", "identity");
+    std::vector<float> v = filterNumbers(fn.attr("tableValues"));
+    if (type == "identity" || ((type == "table" || type == "discrete") && v.empty())) return nullptr;
+    auto t = std::make_shared<std::vector<float>>(1024);
+    for (int i = 0; i < 1024; ++i) {
+        float c = i / 1023.f, r = c;
+        if (type == "table") {
+            size_t n = v.size() - 1;
+            size_t k = std::min(n ? (size_t)(c * n) : 0, n ? n - 1 : 0);
+            r = n ? v[k] + (c * n - k) * (v[k + 1] - v[k]) : v[0];
+        } else if (type == "discrete") {
+            size_t n = v.size(), k = std::min((size_t)(c * n), n - 1);
+            r = v[k];
+        } else if (type == "linear") {
+            r = std::strtof(fn.attr("slope", "1").c_str(), nullptr) * c + std::strtof(fn.attr("intercept", "0").c_str(), nullptr);
+        } else if (type == "gamma") {
+            r = std::strtof(fn.attr("amplitude", "1").c_str(), nullptr) * std::pow(c, std::strtof(fn.attr("exponent", "1").c_str(), nullptr)) +
+                std::strtof(fn.attr("offset", "0").c_str(), nullptr);
+        }
+        (*t)[i] = std::clamp(r, 0.f, 1.f);
+    }
+    return t;
+}
+// A colour from flood-color and flood-opacity (or lighting-color), in the filter's colour space
+D2D1_VECTOR_4F floodColour(const SvgFilterPrimitive& p, bool linear, const char* prop = "flood-color") {
+    Color col{0, 0, 0, 1};
+    std::string v = p.attr(prop);
+    if (!v.empty() && !parse_color(v, col)) col = Color{0, 0, 0, 1};
+    float opacity = 1;
+    std::string o(trim(p.attr("flood-opacity")));
+    if (!o.empty()) opacity = std::clamp(o.back() == '%' ? std::strtof(o.c_str(), nullptr) / 100 : std::strtof(o.c_str(), nullptr), 0.f, 1.f);
+    if (linear) col.r = toLinear(col.r), col.g = toLinear(col.g), col.b = toLinear(col.b);
+    return D2D1::Vector4F(col.r, col.g, col.b, col.a * opacity);
+}
+
+}  // namespace
+
+// An SVG filter on a picture whose pixel (0, 0) is at (px, py) of the page, for an element whose border box is bbox
+// (whose top left corner is the origin of the filter's user space): each primitive a Direct2D effect on its inputs
+// (SourceGraphic, SourceAlpha, an earlier result by name, else the one before), cut to its subregion, all in the
+// filter's colour space; the last one's result cut to the filter region. Primitives this engine does not draw
+// (feImage, the lighting ones) pass their input on.
+static ImagePtr svg_filter(ID2D1DeviceContext* dc, ImagePtr source, float px, float py, const D2D1_RECT_F& bbox, const SvgFilter& f) {
+    float bw = bbox.right - bbox.left, bh = bbox.bottom - bbox.top;
+    auto region = [&](const std::string& x, const std::string& y, const std::string& w, const std::string& h, bool boxUnits, const D2D1_RECT_F& def) {
+        float rx = filterLength(x, boxUnits, bw, def.left - bbox.left), ry = filterLength(y, boxUnits, bh, def.top - bbox.top);
+        float rw = filterLength(w, boxUnits, bw, def.right - def.left), rh = filterLength(h, boxUnits, bh, def.bottom - def.top);
+        return D2D1::RectF(bbox.left + rx - px, bbox.top + ry - py, bbox.left + rx + std::max(0.f, rw) - px, bbox.top + ry + std::max(0.f, rh) - py);
+    };
+    D2D1_RECT_F whole = region(f.x, f.y, f.w, f.h, !f.regionUser, bbox);  // (in the picture's pixels)
+    D2D1_RECT_F wholeDoc = D2D1::RectF(whole.left + px, whole.top + py, whole.right + px, whole.bottom + py);
+    float ux = f.primitivesBox ? bw : 1, uy = f.primitivesBox ? bh : 1;  // (a primitive's numbers in its units)
+    auto crop = [&](ImagePtr img, const D2D1_RECT_F& r) {
+        Microsoft::WRL::ComPtr<ID2D1Effect> fx;
+        if (FAILED(dc->CreateEffect(CLSID_D2D1Crop, &fx))) return img;
+        fx->SetValue(D2D1_CROP_PROP_RECT, D2D1::Vector4F(r.left, r.top, r.right, r.bottom));
+        then(fx.Get(), img);
+        return img;
+    };
+    struct NoEffect {};  // (Direct2D could not make an effect: the picture goes unfiltered)
+    auto effect = [&](REFCLSID id) {
+        Microsoft::WRL::ComPtr<ID2D1Effect> fx;
+        if (FAILED(dc->CreateEffect(id, &fx)) || !fx) throw NoEffect{};
+        return fx;
+    };
+    auto output = [](ID2D1Effect* fx) {
+        ImagePtr img;
+        fx->GetOutput(&img);
+        return img;
+    };
+    try {
+        FilterResult graphic{source, whole};
+        if (f.linear) thenColourSpace(dc, true, graphic.img);
+        FilterResult alpha{graphic.img, whole};
+        if (auto m = effect(CLSID_D2D1ColorMatrix)) {  // (SourceAlpha: its alpha alone, black)
+            D2D1_MATRIX_5X4_F cm{};
+            cm._44 = 1;
+            m->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, cm);
+            m->SetInput(0, graphic.img.Get());
+            alpha.img = output(m.Get());
+        }
+        std::unordered_map<std::string, FilterResult> named;
+        FilterResult last = graphic;
+        auto input = [&](const std::string& name) -> FilterResult {
+            if (name == "SourceGraphic") return graphic;
+            if (name == "SourceAlpha") return alpha;
+            if (auto it = named.find(name); it != named.end()) return it->second;
+            return last;
+        };
+        for (const SvgFilterPrimitive& p : f.prims) {
+            FilterResult in = input(p.attr("in")), in2 = input(p.attr("in2"));
+            D2D1_RECT_F sub = region(p.attr("x"), p.attr("y"), p.attr("width"), p.attr("height"), f.primitivesBox, wholeDoc);
+            sub.left = std::max(sub.left, whole.left), sub.top = std::max(sub.top, whole.top);
+            sub.right = std::min(sub.right, whole.right), sub.bottom = std::min(sub.bottom, whole.bottom);
+            ImagePtr out = in.img;
+            const std::string& t = p.type;
+            std::vector<float> n;
+            if (t == "feGaussianBlur") {
+                n = filterNumbers(p.attr("stdDeviation", "0"));
+                float sx = n.empty() ? 0 : n[0] * ux, sy = n.size() > 1 ? n[1] * uy : n.empty() ? 0 : n[0] * uy;
+                if (sx < 0 || sy < 0) out = nullptr;  // (an error: the primitive gives nothing)
+                else if (sx == sy && sx > 0) {
+                    auto fx = effect(CLSID_D2D1GaussianBlur);
+                    fx->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, sx);
+                    fx->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+                    then(fx.Get(), out);
+                } else {
+                    for (int axis = 0; axis < 2; ++axis)
+                        if (float s = axis ? sy : sx; s > 0) {
+                            auto fx = effect(CLSID_D2D1DirectionalBlur);
+                            fx->SetValue(D2D1_DIRECTIONALBLUR_PROP_STANDARD_DEVIATION, s);
+                            fx->SetValue(D2D1_DIRECTIONALBLUR_PROP_ANGLE, axis ? 90.f : 0.f);
+                            fx->SetValue(D2D1_DIRECTIONALBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+                            then(fx.Get(), out);
+                        }
+                }
+            } else if (t == "feOffset") {
+                auto fx = effect(CLSID_D2D12DAffineTransform);
+                float dx = std::strtof(p.attr("dx", "0").c_str(), nullptr) * ux, dy = std::strtof(p.attr("dy", "0").c_str(), nullptr) * uy;
+                fx->SetValue(D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX, D2D1::Matrix3x2F::Translation(dx, dy));
+                then(fx.Get(), out);
+            } else if (t == "feFlood") {
+                auto fx = effect(CLSID_D2D1Flood);
+                D2D1_VECTOR_4F c = floodColour(p, f.linear);  // (Direct2D's flood takes it premultiplied)
+                fx->SetValue(D2D1_FLOOD_PROP_COLOR, D2D1::Vector4F(c.x * c.w, c.y * c.w, c.z * c.w, c.w));
+                out = output(fx.Get());
+            } else if (t == "feColorMatrix") {
+                std::string type = p.attr("type", "matrix");
+                n = filterNumbers(p.attr("values"));
+                std::array<float, 20> m{1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0};
+                if (type == "matrix" && n.size() == 20) {
+                    std::copy(n.begin(), n.end(), m.begin());
+                } else if (type == "saturate") {
+                    float s = n.empty() ? 1 : n[0];
+                    m = {0.213f + 0.787f * s, 0.715f - 0.715f * s, 0.072f - 0.072f * s, 0, 0, 0.213f - 0.213f * s, 0.715f + 0.285f * s, 0.072f - 0.072f * s, 0, 0,
+                         0.213f - 0.213f * s, 0.715f - 0.715f * s, 0.072f + 0.928f * s, 0, 0, 0, 0, 0, 1, 0};
+                } else if (type == "hueRotate") {
+                    float a = (n.empty() ? 0 : n[0]) * 3.14159265f / 180, cs = std::cos(a), sn = std::sin(a);
+                    m = {0.213f + cs * 0.787f - sn * 0.213f, 0.715f - cs * 0.715f - sn * 0.715f, 0.072f - cs * 0.072f + sn * 0.928f, 0, 0,
+                         0.213f - cs * 0.213f + sn * 0.143f, 0.715f + cs * 0.285f + sn * 0.140f, 0.072f - cs * 0.072f - sn * 0.283f, 0, 0,
+                         0.213f - cs * 0.213f - sn * 0.787f, 0.715f - cs * 0.715f + sn * 0.715f, 0.072f + cs * 0.928f + sn * 0.072f, 0, 0,
+                         0, 0, 0, 1, 0};
+                } else if (type == "luminanceToAlpha") {
+                    m = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.2125f, 0.7154f, 0.0721f, 0, 0};
+                }
+                then_colour(dc, m, out);
+            } else if (t == "feComposite" || t == "feBlend") {
+                std::string op = p.attr(t == "feComposite" ? "operator" : "mode", t == "feComposite" ? "over" : "normal");
+                Microsoft::WRL::ComPtr<ID2D1Effect> fx;
+                if (op == "arithmetic") {
+                    fx = effect(CLSID_D2D1ArithmeticComposite);
+                    auto k = [&](const char* name) { return std::strtof(p.attr(name, "0").c_str(), nullptr); };
+                    fx->SetValue(D2D1_ARITHMETICCOMPOSITE_PROP_COEFFICIENTS, D2D1::Vector4F(k("k1"), k("k2"), k("k3"), k("k4")));
+                    fx->SetValue(D2D1_ARITHMETICCOMPOSITE_PROP_CLAMP_OUTPUT, TRUE);
+                    fx->SetInput(0, in.img.Get());  // (k2 goes with `in`, k3 with `in2`)
+                    fx->SetInput(1, in2.img.Get());
+                } else {
+                    static const std::pair<const char*, D2D1_COMPOSITE_MODE> composites[] = {
+                        {"over", D2D1_COMPOSITE_MODE_SOURCE_OVER}, {"in", D2D1_COMPOSITE_MODE_SOURCE_IN}, {"out", D2D1_COMPOSITE_MODE_SOURCE_OUT},
+                        {"atop", D2D1_COMPOSITE_MODE_SOURCE_ATOP}, {"xor", D2D1_COMPOSITE_MODE_XOR}, {"lighter", D2D1_COMPOSITE_MODE_PLUS}, {"normal", D2D1_COMPOSITE_MODE_SOURCE_OVER}};
+                    static const std::pair<const char*, D2D1_BLEND_MODE> blends[] = {
+                        {"multiply", D2D1_BLEND_MODE_MULTIPLY}, {"screen", D2D1_BLEND_MODE_SCREEN}, {"darken", D2D1_BLEND_MODE_DARKEN},
+                        {"lighten", D2D1_BLEND_MODE_LIGHTEN}, {"overlay", D2D1_BLEND_MODE_OVERLAY}, {"color-dodge", D2D1_BLEND_MODE_COLOR_DODGE},
+                        {"color-burn", D2D1_BLEND_MODE_COLOR_BURN}, {"hard-light", D2D1_BLEND_MODE_HARD_LIGHT}, {"soft-light", D2D1_BLEND_MODE_SOFT_LIGHT},
+                        {"difference", D2D1_BLEND_MODE_DIFFERENCE}, {"exclusion", D2D1_BLEND_MODE_EXCLUSION}, {"hue", D2D1_BLEND_MODE_HUE},
+                        {"saturation", D2D1_BLEND_MODE_SATURATION}, {"color", D2D1_BLEND_MODE_COLOR}, {"luminosity", D2D1_BLEND_MODE_LUMINOSITY}};
+                    for (auto& [name, mode] : blends)
+                        if (op == name) {
+                            fx = effect(CLSID_D2D1Blend);
+                            fx->SetValue(D2D1_BLEND_PROP_MODE, mode);
+                        }
+                    if (!fx) {
+                        fx = effect(CLSID_D2D1Composite);
+                        for (auto& [name, mode] : composites)
+                            if (op == name) fx->SetValue(D2D1_COMPOSITE_PROP_MODE, mode);
+                    }
+                    fx->SetInput(0, in2.img.Get());  // (the destination, under: in2; the source: in)
+                    fx->SetInput(1, in.img.Get());
+                }
+                out = output(fx.Get());
+            } else if (t == "feMerge") {
+                auto fx = effect(CLSID_D2D1Composite);
+                fx->SetInputCount((UINT32)p.kids.size());
+                for (size_t k = 0; k < p.kids.size(); ++k) fx->SetInput((UINT32)k, input(p.kids[k].attr("in")).img.Get());
+                out = p.kids.empty() ? nullptr : output(fx.Get());
+            } else if (t == "feDropShadow") {
+                n = filterNumbers(p.attr("stdDeviation", "2"));
+                auto shadow = effect(CLSID_D2D1Shadow), move = effect(CLSID_D2D12DAffineTransform), over = effect(CLSID_D2D1Composite);
+                shadow->SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION, n.empty() ? 0.f : n[0] * ux);
+                shadow->SetValue(D2D1_SHADOW_PROP_COLOR, floodColour(p, f.linear));
+                ImagePtr under = in.img;
+                then(shadow.Get(), under);
+                move->SetValue(D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX,
+                               D2D1::Matrix3x2F::Translation(std::strtof(p.attr("dx", "2").c_str(), nullptr) * ux, std::strtof(p.attr("dy", "2").c_str(), nullptr) * uy));
+                then(move.Get(), under);
+                over->SetInput(0, under.Get());
+                over->SetInput(1, in.img.Get());
+                out = output(over.Get());
+            } else if (t == "feMorphology") {
+                n = filterNumbers(p.attr("radius", "0"));
+                float rx = n.empty() ? 0 : n[0] * ux, ry = n.size() > 1 ? n[1] * uy : rx * uy / ux;
+                if (rx > 0 && ry > 0) {  // (zero or less: the input as it is)
+                    auto fx = effect(CLSID_D2D1Morphology);
+                    fx->SetValue(D2D1_MORPHOLOGY_PROP_MODE, p.attr("operator", "erode") == "dilate" ? D2D1_MORPHOLOGY_MODE_DILATE : D2D1_MORPHOLOGY_MODE_ERODE);
+                    fx->SetValue(D2D1_MORPHOLOGY_PROP_WIDTH, (UINT32)std::clamp(2 * (int)std::lround(rx) + 1, 1, 100));
+                    fx->SetValue(D2D1_MORPHOLOGY_PROP_HEIGHT, (UINT32)std::clamp(2 * (int)std::lround(ry) + 1, 1, 100));
+                    then(fx.Get(), out);
+                }
+            } else if (t == "feComponentTransfer") {
+                std::shared_ptr<std::vector<float>> fns[4];
+                static const char* const names[4] = {"feFuncR", "feFuncG", "feFuncB", "feFuncA"};
+                for (auto& k : p.kids)
+                    for (int ch = 0; ch < 4; ++ch)
+                        if (k.type == names[ch]) fns[ch] = transferTable(k);
+                const std::vector<float>* tables[4] = {fns[0].get(), fns[1].get(), fns[2].get(), fns[3].get()};
+                if (tables[0] || tables[1] || tables[2] || tables[3]) thenTables(dc, tables, out);
+            } else if (t == "feTurbulence") {
+                n = filterNumbers(p.attr("baseFrequency", "0"));
+                auto fx = effect(CLSID_D2D1Turbulence), move = effect(CLSID_D2D12DAffineTransform);
+                float fxq = n.empty() ? 0 : n[0] / ux, fyq = n.size() > 1 ? n[1] / uy : fxq * ux / uy;
+                fx->SetValue(D2D1_TURBULENCE_PROP_OFFSET, D2D1::Vector2F(sub.left + px - bbox.left, sub.top + py - bbox.top));
+                fx->SetValue(D2D1_TURBULENCE_PROP_SIZE, D2D1::Vector2F(sub.right - sub.left, sub.bottom - sub.top));
+                fx->SetValue(D2D1_TURBULENCE_PROP_BASE_FREQUENCY, D2D1::Vector2F(std::max(0.f, fxq), std::max(0.f, fyq)));
+                fx->SetValue(D2D1_TURBULENCE_PROP_NUM_OCTAVES, (UINT32)std::clamp(std::atoi(p.attr("numOctaves", "1").c_str()), 1, 64));
+                fx->SetValue(D2D1_TURBULENCE_PROP_SEED, (UINT32)std::lround(std::strtof(p.attr("seed", "0").c_str(), nullptr)));
+                fx->SetValue(D2D1_TURBULENCE_PROP_NOISE, p.attr("type", "turbulence") == "fractalNoise" ? D2D1_TURBULENCE_NOISE_FRACTAL_SUM : D2D1_TURBULENCE_NOISE_TURBULENCE);
+                fx->SetValue(D2D1_TURBULENCE_PROP_STITCHABLE, (BOOL)(p.attr("stitchTiles") == "stitch"));
+                out = output(fx.Get());
+                move->SetValue(D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX, D2D1::Matrix3x2F::Translation(sub.left, sub.top));
+                then(move.Get(), out);
+            } else if (t == "feTile") {
+                auto fx = effect(CLSID_D2D1Tile);
+                fx->SetValue(D2D1_TILE_PROP_RECT, D2D1::Vector4F(in.sub.left, in.sub.top, in.sub.right, in.sub.bottom));
+                then(fx.Get(), out);
+            } else if (t == "feDisplacementMap") {
+                auto fx = effect(CLSID_D2D1DisplacementMap);
+                auto channel = [&](const char* name) {
+                    std::string c = p.attr(name, "A");
+                    return c == "R" ? D2D1_CHANNEL_SELECTOR_R : c == "G" ? D2D1_CHANNEL_SELECTOR_G : c == "B" ? D2D1_CHANNEL_SELECTOR_B : D2D1_CHANNEL_SELECTOR_A;
+                };
+                fx->SetValue(D2D1_DISPLACEMENTMAP_PROP_SCALE, std::strtof(p.attr("scale", "0").c_str(), nullptr) * ux);
+                fx->SetValue(D2D1_DISPLACEMENTMAP_PROP_X_CHANNEL_SELECT, channel("xChannelSelector"));
+                fx->SetValue(D2D1_DISPLACEMENTMAP_PROP_Y_CHANNEL_SELECT, channel("yChannelSelector"));
+                fx->SetInput(0, in.img.Get());
+                fx->SetInput(1, in2.img.Get());
+                out = output(fx.Get());
+            } else if (t == "feConvolveMatrix") {
+                n = filterNumbers(p.attr("order", "3"));
+                int ox = n.empty() ? 3 : (int)n[0], oy = n.size() > 1 ? (int)n[1] : ox;
+                std::vector<float> kernel = filterNumbers(p.attr("kernelMatrix"));
+                if (ox >= 1 && oy >= 1 && (int)kernel.size() == ox * oy) {
+                    float sum = 0;
+                    for (float k : kernel) sum += k;
+                    std::string div = p.attr("divisor");
+                    float divisor = div.empty() ? (sum == 0 ? 1 : sum) : std::strtof(div.c_str(), nullptr);
+                    auto fx = effect(CLSID_D2D1ConvolveMatrix);
+                    fx->SetValue(D2D1_CONVOLVEMATRIX_PROP_KERNEL_SIZE_X, (UINT32)ox);
+                    fx->SetValue(D2D1_CONVOLVEMATRIX_PROP_KERNEL_SIZE_Y, (UINT32)oy);
+                    fx->SetValue(D2D1_CONVOLVEMATRIX_PROP_KERNEL_MATRIX, (const BYTE*)kernel.data(), (UINT32)(kernel.size() * sizeof(float)));
+                    fx->SetValue(D2D1_CONVOLVEMATRIX_PROP_DIVISOR, divisor == 0 ? 1.f : divisor);
+                    fx->SetValue(D2D1_CONVOLVEMATRIX_PROP_BIAS, std::strtof(p.attr("bias", "0").c_str(), nullptr));
+                    int tx = p.attr("targetX").empty() ? ox / 2 : std::atoi(p.attr("targetX").c_str());
+                    int ty = p.attr("targetY").empty() ? oy / 2 : std::atoi(p.attr("targetY").c_str());
+                    fx->SetValue(D2D1_CONVOLVEMATRIX_PROP_KERNEL_OFFSET, D2D1::Vector2F((float)(ox / 2 - tx), (float)(oy / 2 - ty)));
+                    fx->SetValue(D2D1_CONVOLVEMATRIX_PROP_PRESERVE_ALPHA, (BOOL)(p.attr("preserveAlpha") == "true"));
+                    fx->SetValue(D2D1_CONVOLVEMATRIX_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+                    fx->SetValue(D2D1_CONVOLVEMATRIX_PROP_CLAMP_OUTPUT, TRUE);
+                    then(fx.Get(), out);
+                }
+            }
+            if (!out) {  // (nothing: transparent black)
+                auto fx = effect(CLSID_D2D1Flood);
+                fx->SetValue(D2D1_FLOOD_PROP_COLOR, D2D1::Vector4F(0, 0, 0, 0));
+                out = output(fx.Get());
+            }
+            last = {crop(out, sub), sub};
+            if (std::string r = p.attr("result"); !r.empty()) named[r] = last;
+        }
+        ImagePtr result = crop(last.img, whole);
+        if (f.linear) thenColourSpace(dc, false, result);
+        return result;
+    } catch (NoEffect&) {
+        return source;
+    }
+}
+
+// The items of a filter group whose filter has blur(), drop-shadow() or url() (Filter Effects 1, 12): painted into a picture
 // of the region they cover, as far as the effects carry it, which then goes through the functions in order as
 // Direct2D effects, and then through the colour filters around the group. Only the band of the page being painted
 // (top to bottom, unless it is the whole page) is painted, with what the effects carry into it.
 static bool paint_filtered(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo, std::vector<ImageRes>& imgs, size_t from,
-                           size_t to, float top, float bottom, uint64_t gen, WidgetPainter* wp, const FilterOps& ops) {
+                           size_t to, float top, float bottom, uint64_t gen, WidgetPainter* wp, const FilterOps& ops, const D2D1_RECT_F& bbox) {
     float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
     for (size_t i = from; i < to; ++i) {
         const DItem& d = lo.items[i];
@@ -629,6 +982,14 @@ static bool paint_filtered(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, Layo
     }
     x0 = std::floor(x0 - reach), y0 = std::floor(std::max(y0 - reach, top - reach)), x1 = std::ceil(x1 + reach);
     y1 = std::ceil(std::min(y1 + reach, bottom + reach));
+    for (const FilterOp& op : ops)  // (and an SVG filter's region, which it may fill: a flood, an offset)
+        if (op.svg) {
+            float bw = bbox.right - bbox.left, bh = bbox.bottom - bbox.top;
+            float rx = filterLength(op.svg->x, !op.svg->regionUser, bw, -bw / 10), ry = filterLength(op.svg->y, !op.svg->regionUser, bh, -bh / 10);
+            float rw = filterLength(op.svg->w, !op.svg->regionUser, bw, bw * 1.2f), rh = filterLength(op.svg->h, !op.svg->regionUser, bh, bh * 1.2f);
+            x0 = std::min(x0, std::floor(bbox.left + rx)), x1 = std::max(x1, std::ceil(bbox.left + rx + std::max(0.f, rw)));
+            y0 = std::min(y0, std::floor(std::max(bbox.top + ry, top - reach))), y1 = std::max(y1, std::ceil(std::min(bbox.top + ry + std::max(0.f, rh), bottom + reach)));
+        }
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc;
     Microsoft::WRL::ComPtr<ID2D1BitmapRenderTarget> brt;
     // (nothing to paint here; or too large a picture, or no effects: painted without them)
@@ -673,6 +1034,8 @@ static bool paint_filtered(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, Layo
             composite->SetInput(1, picture.Get());
             picture.Reset();
             composite->GetOutput(&picture);
+        } else if (op.svg) {
+            picture = svg_filter(dc.Get(), picture, x0, y0, bbox, *op.svg);
         }
     }
     then_colour_filters(dc.Get(), picture);
@@ -779,7 +1142,7 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
             float top = outer.empty() ? y0 : -FLT_MAX, bottom = outer.empty() ? y1 : FLT_MAX;
             bool colours = it.filter && colours_only(*it.filter);
             if (it.filter && !colours) {
-                running = paint_filtered(rt, br, lo, imgs, at + 1, end, top, bottom, gen, wp, *it.filter) || running;
+                running = paint_filtered(rt, br, lo, imgs, at + 1, end, top, bottom, gen, wp, *it.filter, D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h)) || running;
             } else {
                 if (colours) {  // (a backdrop root too, its items painted where they stand)
                     g_colorFilters.push_back(it.filter.get());
