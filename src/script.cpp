@@ -3968,7 +3968,7 @@ JSFN(locationGet) {  // data: which part
         case 5: v = u.path.empty() ? "/" : u.path; break;
         case 6: v = u.hasQuery && !u.query.empty() ? "?" + u.query : ""; break;
         case 7: v = u.hasFragment && !u.fragment.empty() ? "#" + u.fragment : ""; break;
-        default: v = u.hierarchical && !u.host.empty() ? u.origin() : "null";
+        default: v = u.special && !u.host.empty() ? u.origin() : "null";
     }
     return val8(vm, v);
 }
@@ -5250,7 +5250,7 @@ void buildRequest(CallInfo& ci, NetRequest& rq) {
         rq.error = "invalid or forbidden request method";
     rq.url = resolve_url(im.doc.baseUrl, str8(vm, ci.arg(1)));
     Url page = Url::parse(im.url), target = Url::parse(rq.url);
-    rq.origin = page.valid && page.hierarchical && !(im.sandbox & SB_Origin) ? page.origin() : "null";
+    rq.origin = page.valid && page.special && !(im.sandbox & SB_Origin) ? page.origin() : "null";
     int flags = vm.toInt32(ci.arg(4));
     rq.opts.credentials = flags & 4 ? FetchOpts::Credentials::Omit : flags & 1 ? FetchOpts::Credentials::Include : FetchOpts::Credentials::SameOrigin;
     rq.binary = (flags & 2) != 0;
@@ -5344,23 +5344,35 @@ JSFN(netAbortFn) {
     im.netCallbacks.erase(id);
     return Value::undef();
 }
-// [href, protocol, host, hostname, port, pathname, search, hash, origin] or null when the address is not valid
-JSFN(urlParse) {
-    Vm& vm = ci.vm;
-    std::string text = std::string(trim(str8(vm, ci.arg(0))));
-    if (!ci.arg(1).isUndef()) {
-        std::string base = str8(vm, ci.arg(1));
-        if (!Url::parse(base).valid) return Value::null();  // a base that is not a URL fails even for an absolute input
-        text = resolve_url(base, text);
-    }
-    Url u = Url::parse(text);
-    if (!u.valid) return Value::null();
+// A URL's parts as the URL class reads them: [href, protocol, username, password, host, hostname, port, pathname,
+// search, hash, origin]
+static Value urlParts(Vm& vm, const Url& u) {
     JSArray* a = vm.newArray();
-    std::string path = u.hierarchical && u.path.empty() ? "/" : u.path;
-    const std::string parts[] = {u.str(), u.scheme + ":", u.hostport(), u.host, u.port, path, u.hasQuery && !u.query.empty() ? "?" + u.query : "",
-                                 u.hasFragment && !u.fragment.empty() ? "#" + u.fragment : "", u.hierarchical && !u.host.empty() ? u.origin() : "null"};
+    const std::string parts[] = {u.str(), u.scheme + ":", u.username, u.password, u.hostport(), u.host, u.port, u.path,
+                                 u.hasQuery && !u.query.empty() ? "?" + u.query : "",
+                                 u.hasFragment && !u.fragment.empty() ? "#" + u.fragment : "", u.origin()};
     for (auto& p : parts) a->elems.push_back(val8(vm, p));
     return V(a);
+}
+// The API URL parser: the parts of the input parsed against the base, or null when either is not a URL
+JSFN(urlParse) {
+    Vm& vm = ci.vm;
+    Url base;
+    if (!ci.arg(1).isUndef()) {
+        base = Url::parse(str8(vm, ci.arg(1)));
+        if (!base.valid) return Value::null();
+    }
+    Url u = Url::parse(str8(vm, ci.arg(0)), base.valid ? &base : nullptr);
+    return u.valid ? urlParts(vm, u) : Value::null();
+}
+// A setter of the URL class: the parts of the URL `href` after setting part number `which` (Url::Part) to the value
+JSFN(urlSet) {
+    Vm& vm = ci.vm;
+    Url u = Url::parse(str8(vm, ci.arg(0)));
+    int which = vm.toInt32(ci.arg(1));
+    if (!u.valid || which < 0 || which > int(Url::Part::Hash)) return Value::null();
+    u.set(Url::Part(which), str8(vm, ci.arg(2)));
+    return urlParts(vm, u);
 }
 void drainNet(Impl& im) {
     std::vector<std::pair<int, FetchResult>> done;
@@ -6096,7 +6108,7 @@ void ScriptHost::Impl::setup() {
     {
         std::string origin = client.documentOrigin();
         Url u = Url::parse(url);
-        if (origin.empty()) origin = u.valid && u.hierarchical && !u.host.empty() ? u.origin() : "null";
+        if (origin.empty()) origin = u.valid && u.special && !u.host.empty() ? u.origin() : "null";
         vm.def(G, "__origin", val8(origin), PF_ALL);
     }
 
@@ -6240,6 +6252,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__netSync", netSyncFn, 5);
     vm.defFn(G, "__netAbort", netAbortFn, 1);
     vm.defFn(G, "__url", urlParse, 2);
+    vm.defFn(G, "__urlSet", urlSet, 3);
     vm.defFn(G, "__reportError", reportErrorFn, 1);
     vm.defFn(G, "__ceHook", ceHookSet, 1);
     vm.defFn(G, "__ceState", ceStateFn, 2);

@@ -71,9 +71,10 @@
     eq('close(): what it posted until then arrives, then nothing', got.join(), 'closing,after close');
 
     // terminate
-    var t = blobWorker('setInterval(function () { postMessage("tick"); }, 5);'), ticks = 0;
-    t.onmessage = function () { ticks++; };
-    await settle(60);
+    // (ticking for sure before it ends: a busy machine can take longer than any fixed wait to start a worker)
+    var t = blobWorker('setInterval(function () { postMessage("tick"); }, 5);'), ticks = 0, ticking;
+    t.onmessage = function () { if (++ticks === 3) ticking(); };
+    await Promise.race([new Promise(function (r) { ticking = r; }), settle(2000)]);
     t.terminate();
     var seen = ticks;
     await settle(60);

@@ -1,0 +1,116 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>URL test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><a id="a" href="https://u:p@example.com:8080/x?q#h">link</a><div id="results"></div>
+<script>
+// The URL Standard: the basic URL parser (credentials, percent-encoding, dot segments, ports, IPv4 and IPv6 hosts,
+// IDNA, opaque hosts and paths, file URLs, relative references), origins, the URL class's setters, URLSearchParams
+// and application/x-www-form-urlencoded. Values a reference browser gives; the last tests hold where that browser
+// departs from the standard, and give the standard's values.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function href(s, base) { try { return (base === undefined ? new URL(s) : new URL(s, base)).href; } catch (e) { return e.name; } }
+function parts(s) { var u = new URL(s); return [u.protocol, u.username, u.password, u.host, u.hostname, u.port, u.pathname, u.search, u.hash, u.origin].join(' | '); }
+function set(s, part, v) { var u = new URL(s); u[part] = v; return u.href; }
+t('the parts of a special URL', function () { return parts('http://user:pa ss@Example.COM:8080/a/../b/./c?q= x#f g'); },
+  'http: | user | pa%20ss | example.com:8080 | example.com | 8080 | /b/c | ?q=%20x | #f%20g | http://example.com:8080');
+t('credentials', function () { return [href('https://a@b@c/'), href('http://:@x/'), href('http://u:@x/'), href('http://@x/'), href('http://a:b:c@x/')].join(' '); },
+  'https://a%40b@c/ http://x/ http://u@x/ http://x/ http://a:b%3Ac@x/');
+t('percent-encoding of the path, query and fragment', function () { return href("http://x/a b/%zz/é/?a b'é#a b`é"); }, 'http://x/a%20b/%zz/%C3%A9/?a%20b%27%C3%A9#a%20b%60%C3%A9');
+t('dot segments, also percent-encoded', function () { return [href('http://a/%2e%2E/b/%2e/c'), href('http://a/b/..'), href('http://a/b/.'), href('http://a/b/c/../../../d')].join(' '); },
+  'http://a/b/c http://a/ http://a/b/ http://a/d');
+t('ports', function () {
+  return [href('http://x:80/'), href('http://x:0/'), href('wss://x:443/'), href('ftp://x:21/'), href('http://x:00080/'), href('http://x:65535/'), href('http://x:65536/'), href('http://x:8a/')].join(' ');
+}, 'http://x/ http://x:0/ wss://x/ ftp://x/ http://x/ http://x:65535/ TypeError TypeError');
+t('IPv4 hosts', function () {
+  return [href('http://0x7f.1/'), href('http://127.0.0.1./'), href('http://4294967295/'), href('http://0300.0250.1.1/'), href('http://4294967296/'), href('http://1.2.3.4.5/'),
+          href('http://1..2/'), href('http://foo.09/'), href('http://foo.0x/'), href('http://256.1.1.1/')].join(' ');
+}, 'http://127.0.0.1/ http://127.0.0.1/ http://255.255.255.255/ http://192.168.1.1/ TypeError TypeError TypeError TypeError TypeError TypeError');
+t('IPv6 hosts', function () {
+  return [href('http://[::1]:80/'), href('http://[1:0:0:2:0:0:0:3]/'), href('http://[0:0:0:0:0:0:13.1.68.3]/'), href('http://[::ffff:1.2.3.4]/'), href('http://[1:0::0:2]/'),
+          href('http://[1::2::3]/'), href('http://[::1.2.3]/'), href('http://[1:2:3:4:5:6:7:8:9]/'), href('http://[::1/')].join(' ');
+}, 'http://[::1]/ http://[1:0:0:2::3]/ http://[::d01:4403]/ http://[::ffff:102:304]/ http://[1::2]/ TypeError TypeError TypeError TypeError');
+t('domains: IDNA, percent-decoding, forbidden code points', function () {
+  return [href('http://faß.de/'), href('http://ÄÖÜ.example/'), href('http://ｅｘａｍｐｌｅ.com/'), href('http://ex%41mple.com/'), href('http://EXAMPLE.com%2e/'), href('http://xn--/'),
+          href('http://a.xn--pokxncvks/'), href('http://\u200d.com/'), href('http://a%25b/'), href('http://a<b/')].join(' ');
+}, 'http://xn--fa-hia.de/ http://xn--4ca0bs.example/ http://example.com/ http://example.com/ http://example.com./ http://xn--/ http://a.xn--pokxncvks/ TypeError TypeError TypeError');
+t('non-special URLs: opaque hosts, list and opaque paths', function () {
+  return [href('sc://ñ/x'), href('sc://%/'), href('sc://h o s t/'), href('sc://@/'), href('sc:/a/../b'), href('sc:a b'), href('web+demo:/.//not-a-host/'), href('sc:'), href('sc://'),
+          href('sc:///'), href('sc://x'), href('sc://[::1]/')].join(' ');
+}, 'sc://%C3%B1/x sc://%/ TypeError TypeError sc:/b sc:a b web+demo:/.//not-a-host/ sc: sc:// sc:/// sc://x sc://[::1]/');
+t('data:, mailto:, javascript: and blob: URLs and their origins', function () {
+  return [parts('data:text/html,<b>hi</b> there'), href('mailto:Someone@Example.com?subject=hi there'), href('javascript:alert(1)\n//x'), new URL('blob:https://a.com/uuid').origin,
+          new URL('blob:x').origin].join(' / ');
+}, 'data: |  |  |  |  |  | text/html,<b>hi</b> there |  |  | null / mailto:Someone@Example.com?subject=hi%20there / javascript:alert(1)//x / https://a.com / null');
+t('file URLs', function () {
+  return [href('file:///C:/a/b'), href('file:///C|/a/../..'), href('file://host/share/x'), href('file://C:/x'), href('FILE://Host/x'), href('file:'), href('C|/y', 'file:///D:/x'),
+          href('/y', 'file:///D:/x'), href('..', 'file:///C:/')].join(' ');
+}, 'file:///C:/a/b file:///C:/ file://host/share/x file:///C:/x file://host/x file:/// file:///C:/y file:///D:/y file:///C:/');
+t('leniency: whitespace, backslashes, missing slashes', function () {
+  return [href('  \t http://x/\n '), href('http://x/\u0000'), href('http:x'), href('http:/x'), href('http:\\\\x\\y'), href('HTTP://X/')].join(' ');
+}, 'http://x/ http://x/ http://x/ http://x/ http://x/y http://x/');
+t('relative references', function () {
+  var b = 'http://a/b/c?x#y';
+  return [href('?q', b), href('#f', b), href('', b), href('../d', 'http://a/b/c'), href('//h/p', 'https://a/'), href('/\\h/p', 'https://a/'), href('x', 'sc:opaque'), href('#x', 'sc:opaque'),
+          href('x', 'http://['), href('x')].join(' ');
+}, 'http://a/b/c?q http://a/b/c?x#f http://a/b/c?x http://a/d https://h/p https://h/p TypeError sc:opaque#x TypeError TypeError');
+t('setters: protocol, username, password', function () {
+  return [set('http://a/', 'protocol', 'https'), set('http://a/', 'protocol', 'sc'), set('http://u@a/', 'protocol', 'file'), set('file:///x', 'protocol', 'http'),
+          set('http://a:443/', 'protocol', 'https:x'), set('http://a/', 'protocol', '1x'), set('http://a/', 'username', 'u s@:'), set('http://a/', 'password', 'p:w'),
+          set('file:///x', 'username', 'u'), set('sc:x', 'username', 'u')].join(' ');
+}, 'https://a/ http://a/ http://u@a/ file:///x https://a/ http://a/ http://u%20s%40%3A@a/ http://:p%3Aw@a/ file:///x sc:x');
+t('setters: host, hostname, port', function () {
+  return [set('http://a:1/b', 'host', 'c:2'), set('http://a:1/b', 'host', 'c'), set('http://a:1/b', 'host', 'c:'), set('http://a/b', 'host', ''), set('sc://a/b', 'host', ''),
+          set('sc://u@a/b', 'host', ''), set('http://a/', 'host', 'x/y?z'), set('http://a/', 'host', '[::1]:9'), set('http://a:1/', 'hostname', 'c:2'), set('sc:x', 'host', 'y'),
+          set('http://a/', 'port', '8080abc'), set('http://a/', 'port', 'abc'), set('http://a:9/', 'port', ''), set('http://a/', 'port', '80'), set('http://a/', 'port', '99999'),
+          set('file:///x', 'port', '1')].join(' ');
+}, 'http://c:2/b http://c:1/b http://c:1/b http://a/b sc:///b sc://u@a/b http://x/ http://[::1]:9/ http://a:1/ sc:x http://a:8080/ http://a/ http://a/ http://a/ http://a/ file:///x');
+t('setters: pathname, search, hash, href', function () {
+  var u = new URL('http://a/'), threw;
+  try { u.href = 'not a url'; } catch (e) { threw = e.name; }
+  return [set('http://a/b', 'pathname', 'c d/../e?#'), set('http://a/b', 'pathname', ''), set('sc://a/b', 'pathname', ''), set('sc:x', 'pathname', '/y'), set('sc:/x', 'pathname', '//y'),
+          set('http://a/?x#y', 'search', '?a b#c'), set('http://a/?x', 'search', ''), set('http://a/#x', 'hash', '#a b'), set('http://a/#x', 'hash', ''), set('http://a/', 'hash', '#'),
+          threw, u.href].join(' ');
+}, 'http://a/e%3F%23 http://a/ sc://a sc:x sc:/.//y http://a/?a%20b%23c#y http://a/ http://a/#a%20b http://a/ http://a/# TypeError http://a/');
+t('searchParams follows the URL and the URL its searchParams', function () {
+  var u = new URL('http://a/?b=1&c=2'), sp = u.searchParams, out = [];
+  sp.append('d', 'é ~*'); out.push(u.href); u.search = '?z=9'; out.push(sp.toString(), u.searchParams === sp); sp.delete('z'); out.push(u.href, JSON.stringify(u.search));
+  u.href = 'http://b/?x=1'; out.push(sp.get('x'));
+  return out.join(' ');
+}, 'http://a/?b=1&c=2&d=%C3%A9+%7E* z=9 true http://a/ "" 1');
+t('URLSearchParams: form-urlencoded parsing and serializing', function () {
+  return [new URLSearchParams('a=%zz&b=%C3%A9&c=%C3&+d+=+e+').toString(), JSON.stringify(Array.from(new URLSearchParams('a=%zz&b=%C3%A9&c=%C3&x&=y&&'))),
+          new URLSearchParams({ x: '1', y: '\ud800' }).toString(), new URLSearchParams([['a', 'b']]).toString(), new URLSearchParams(null).toString(), new URLSearchParams('?a=1').toString()].join(' ');
+}, 'a=%25zz&b=%C3%A9&c=%EF%BF%BD&+d+=+e+ [["a","%zz"],["b","é"],["c","\ufffd"],["x",""],["","y"]] x=1&y=%EF%BF%BD a=b null= a=1');
+t('URLSearchParams: methods', function () {
+  var p = new URLSearchParams('a=1&a=2&b=3&z=1&a=0'), out = [p.has('a', '2'), p.has('a', '9'), p.getAll('a').join(), p.size];
+  p.delete('a', '2'); out.push(p.toString()); p.set('a', 'x'); out.push(p.toString()); p.sort(); out.push(p.toString());
+  var errs = []; [function () { new URLSearchParams([['a']]); }, function () { p.append('a'); }, function () { new URLSearchParams({ [Symbol()]: 1 }); }].forEach(function (f) { try { f(); errs.push('ok'); } catch (e) { errs.push(e.name); } });
+  return out.concat(errs).join(' ');
+}, 'true false 1,2,0 5 a=1&b=3&z=1&a=0 a=x&b=3&z=1 a=x&b=3&z=1 TypeError TypeError TypeError');
+t('URL.parse, URL.canParse, the arguments', function () {
+  var errs = []; [function () { new URL(); }, function () { URL.parse(); }].forEach(function (f) { try { f(); errs.push('ok'); } catch (e) { errs.push(e.name); } });
+  return [String(URL.parse('x')), URL.parse('/p', 'http://h/').href, URL.parse('/p', 'http://h/') instanceof URL, URL.canParse('a:b'), URL.canParse('/p'), URL.canParse('/p', 'http://h'), JSON.stringify(new URL('http://h/a b')), Object.keys(new URL('http://h/')).length].concat(errs).join(' ');
+}, 'null http://h/p true true false true "http://h/a%20b" 0 TypeError TypeError');
+t('a link\'s URL parts', function () { var a = document.getElementById('a'); return [a.protocol, a.username, a.password, a.host, a.pathname, a.search, a.hash, a.origin].join(' '); },
+  'https: u p example.com:8080 /x ?q #h https://example.com:8080');
+// Where the reference browser departs from the standard: a space in an opaque path just before a query or fragment
+// is encoded (so that it survives being read back), a file host of localhost is the empty host, a drive letter keeps
+// its case, the protocol setter does not move a URL between special and other schemes, a host has no spaces, the
+// query of a URL that is not special does not encode ', and setting search to "?" leaves an empty query.
+t('the standard where a reference browser differs', function () {
+  return [href('sc:a b ?q'), href('sc:a b #f'), href('file://localhost/x'), href('file:c:\\x'), href('file:/x'), set('sc://a/', 'protocol', 'http'), href('http://a b/'),
+          set('http://a/', 'hostname', 'b c'), set('file://a/x', 'hostname', 'localhost'), href('sc://a/?\''), set('http://a/?x', 'search', '?')].join(' ');
+}, "sc:a b%20?q sc:a b%20#f file:///x file:///c:/x file:///x sc://a/ TypeError http://a/ file:///x sc://a/?' http://a/?");
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

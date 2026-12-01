@@ -887,7 +887,7 @@ public:
         const Page* from = fromPage && t.page ? t.page.get() : t.parent && t.parent->page ? t.parent->page.get() : nullptr;
         if (from) {
             Url pu = Url::parse(from->url);
-            if (pu.valid && pu.hierarchical && !pu.host.empty()) {
+            if (pu.valid && pu.special && !pu.host.empty()) {
                 o.referrer = from->url;
                 o.initiatorSite = site_of(pu.host);
             }
@@ -1108,7 +1108,7 @@ public:
             while (t->page && !(t->page->sandbox & SB_Origin) && istarts(t->page->url, "about:") && t->parent) t = t->parent;
             if (!t->page || (t->page->sandbox & SB_Origin)) return "null";
             Url u = Url::parse(t->page->url);
-            return u.valid && u.hierarchical && !u.host.empty() ? u.origin() : "null";
+            return u.valid && u.special && !u.host.empty() ? u.origin() : "null";
         }
         void followHyperlink(Node* a) override { app.followHyperlink(tab, a, hasTransientActivation(tab), true); }
         int openWindow(const std::string& url, const std::string& target, bool noopener) override {

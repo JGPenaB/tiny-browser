@@ -318,6 +318,13 @@ and the new pages pass in a reference browser too.
 - **URLPattern** (URL Pattern Standard): constructor strings and `URLPatternInit` with a base URL, each component
   normalized the way the URL parser would, named and regexp groups, wildcards and modifiers, `exec()` and `test()`,
   `ignoreCase`, `hasRegExpGroups`.
+- **URLs** (URL Standard): one parser for the whole browser, the basic URL parser with its state overrides:
+  credentials, the percent-encode sets, dot segments, IPv4 (hex, octal, short forms) and IPv6 hosts, IDNA through
+  UTS #46 (Windows' ICU), opaque hosts and paths, file URLs and drive letters, origins (blob: included). The `URL`
+  class has every setter, `URL.parse` and `URL.canParse`; `URLSearchParams` parses and serializes
+  application/x-www-form-urlencoded as the standard does. Where Chrome departs from the standard (`localhost` as a
+  file host, a space in a host, the protocol setter across special schemes) we follow the standard. A query is always
+  encoded as UTF-8, also in a document with a legacy encoding.
 
 ## Known gaps
 

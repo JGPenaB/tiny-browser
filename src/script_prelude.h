@@ -173,74 +173,132 @@ class AbortController {
   }
 }
 
-// ---- URL and URLSearchParams
-function enc(s) { return encodeURIComponent(s).replace(/%20/g, '+').replace(/[!'()~]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); }); }
-function dec(s) { try { return decodeURIComponent(s.replace(/\+/g, ' ')); } catch (e) { return s; } }
+// ---- URL and URLSearchParams (URL Standard 6), on the URL parser of url.cpp
+var urlSet = G.__urlSet; delete G.__urlSet;
+// A WebIDL USVString: a symbol cannot be one, and a lone surrogate becomes U+FFFD
+function usv(v) { if (typeof v === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string'); return String(v).toWellFormed(); }
+function needArgs(args, n, what) { if (args.length < n) throw new TypeError('Failed to execute ' + what + ': ' + n + ' argument' + (n > 1 ? 's' : '') + ' required, but only ' + args.length + ' present.'); }
+// application/x-www-form-urlencoded (5.1, 5.2): bytes not ASCII alphanumerics, *, -, . or _ are percent-encoded and a
+// space is +; parsing splits on &, then at the first =, turns + into a space and percent-decodes the UTF-8 bytes,
+// decoding what is not UTF-8 as U+FFFD
+function formEncode(s) { return encodeURIComponent(s).replace(/%20/g, '+').replace(/[!'()~]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); }); }
+function formDecode(s) {
+  s = s.replace(/\+/g, ' ');
+  if (s.indexOf('%') < 0) return s;
+  var bytes = new TextEncoder().encode(s), out = new Uint8Array(bytes.length), n = 0;
+  var hex = function (b) { return b >= 48 && b <= 57 ? b - 48 : b >= 65 && b <= 70 ? b - 55 : b >= 97 && b <= 102 ? b - 87 : -1; };
+  for (var i = 0; i < bytes.length; i++) {
+    if (bytes[i] === 37 && i + 2 < bytes.length && hex(bytes[i + 1]) >= 0 && hex(bytes[i + 2]) >= 0) { out[n++] = hex(bytes[i + 1]) * 16 + hex(bytes[i + 2]); i += 2; }
+    else out[n++] = bytes[i];
+  }
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(out.subarray(0, n));
+}
+function formParse(s) {
+  var list = [];
+  for (var part of s.split('&')) { if (!part) continue; var i = part.indexOf('='); list.push(i < 0 ? [formDecode(part), ''] : [formDecode(part.slice(0, i)), formDecode(part.slice(i + 1))]); }
+  return list;
+}
 class URLSearchParams {
+  // init: a sequence of pairs, a record, or a string (with one leading ? dropped)
   constructor(init) {
     this._l = []; this._url = null;
-    if (init == null) return;
-    if (typeof init === 'string') {
-      if (init[0] === '?') init = init.slice(1);
-      for (var part of init.split('&')) { if (!part) continue; var i = part.indexOf('='); this._l.push(i < 0 ? [dec(part), ''] : [dec(part.slice(0, i)), dec(part.slice(i + 1))]); }
-    } else if (init instanceof URLSearchParams) this._l = init._l.map(function (p) { return [p[0], p[1]]; });
-    else if (typeof init[Symbol.iterator] === 'function') for (var p of init) this._l.push([String(p[0]), String(p[1])]);
-    else for (var k of Object.keys(init)) this._l.push([k, String(init[k])]);
+    if (init === undefined) return;
+    if (init !== null && (typeof init === 'object' || typeof init === 'function')) {
+      var iter = init[Symbol.iterator];
+      if (iter !== undefined && iter !== null) {
+        if (typeof iter !== 'function') throw new TypeError("Failed to construct 'URLSearchParams': The object's [Symbol.iterator] is not a function.");
+        for (var pair of init) {
+          if (pair === null || (typeof pair !== 'object' && typeof pair !== 'function')) throw new TypeError("Failed to construct 'URLSearchParams': The provided value cannot be converted to a sequence.");
+          var inner = Array.from(pair);
+          if (inner.length !== 2) throw new TypeError("Failed to construct 'URLSearchParams': Sequence initializer must only contain pair elements");
+          this._l.push([usv(inner[0]), usv(inner[1])]);
+        }
+      } else {
+        for (var k of Reflect.ownKeys(init)) {
+          var d = Object.getOwnPropertyDescriptor(init, k);
+          if (d && d.enumerable) this._l.push([usv(k), usv(init[k])]);
+        }
+      }
+      return;
+    }
+    var s = usv(init);
+    this._l = formParse(s[0] === '?' ? s.slice(1) : s);
   }
-  _sync() { if (this._url) this._url._setSearch(this.toString()); }
-  append(k, v) { this._l.push([String(k), String(v)]); this._sync(); }
-  delete(k) { k = String(k); this._l = this._l.filter(function (p) { return p[0] !== k; }); this._sync(); }
-  get(k) { k = String(k); var p = this._l.find(function (p) { return p[0] === k; }); return p ? p[1] : null; }
-  getAll(k) { k = String(k); return this._l.filter(function (p) { return p[0] === k; }).map(function (p) { return p[1]; }); }
-  has(k) { k = String(k); return this._l.some(function (p) { return p[0] === k; }); }
-  set(k, v) {
-    k = String(k); var i = this._l.findIndex(function (p) { return p[0] === k; });
-    if (i < 0) this._l.push([k, String(v)]);
-    else { this._l[i][1] = String(v); this._l = this._l.filter(function (p, j) { return j <= i || p[0] !== k; }); }
-    this._sync();
+  // the update steps: the URL's query becomes the serialization (none when it is empty)
+  _update() { if (this._url) this._url._set(7, this.toString()); }
+  append(name, value) { needArgs(arguments, 2, "'append' on 'URLSearchParams'"); this._l.push([usv(name), usv(value)]); this._update(); }
+  delete(name, value) {
+    needArgs(arguments, 1, "'delete' on 'URLSearchParams'");
+    name = usv(name); if (value !== undefined) value = usv(value);
+    this._l = this._l.filter(function (p) { return !(p[0] === name && (value === undefined || p[1] === value)); });
+    this._update();
   }
-  sort() { this._l.sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); this._sync(); }
-  forEach(f, t) { for (var p of this._l.slice()) f.call(t, p[1], p[0], this); }
+  get(name) { needArgs(arguments, 1, "'get' on 'URLSearchParams'"); name = usv(name); var p = this._l.find(function (p) { return p[0] === name; }); return p ? p[1] : null; }
+  getAll(name) { needArgs(arguments, 1, "'getAll' on 'URLSearchParams'"); name = usv(name); return this._l.filter(function (p) { return p[0] === name; }).map(function (p) { return p[1]; }); }
+  has(name, value) {
+    needArgs(arguments, 1, "'has' on 'URLSearchParams'");
+    name = usv(name); if (value !== undefined) value = usv(value);
+    return this._l.some(function (p) { return p[0] === name && (value === undefined || p[1] === value); });
+  }
+  set(name, value) {  // (the first pair of that name takes the value, in its place; the others go)
+    needArgs(arguments, 2, "'set' on 'URLSearchParams'");
+    name = usv(name); value = usv(value);
+    var i = this._l.findIndex(function (p) { return p[0] === name; });
+    if (i < 0) this._l.push([name, value]);
+    else { this._l[i] = [name, value]; this._l = this._l.filter(function (p, j) { return j <= i || p[0] !== name; }); }
+    this._update();
+  }
+  sort() { this._l.sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); this._update(); }  // (stable, by code units)
+  forEach(f, t) { for (var i = 0; i < this._l.length; i++) f.call(t, this._l[i][1], this._l[i][0], this); }
   keys() { return this._l.map(function (p) { return p[0]; })[Symbol.iterator](); }
   values() { return this._l.map(function (p) { return p[1]; })[Symbol.iterator](); }
   entries() { return this._l.map(function (p) { return [p[0], p[1]]; })[Symbol.iterator](); }
   [Symbol.iterator]() { return this.entries(); }
   get size() { return this._l.length; }
-  toString() { return this._l.map(function (p) { return enc(p[0]) + '=' + enc(p[1]); }).join('&'); }
+  toString() { return this._l.map(function (p) { return formEncode(p[0]) + '=' + formEncode(p[1]); }).join('&'); }
 }
-// parts: 0 href, 1 protocol, 2 host, 3 hostname, 4 port, 5 pathname, 6 search, 7 hash, 8 origin
+// _p, the parts of the URL: 0 href, 1 protocol, 2 username, 3 password, 4 host, 5 hostname, 6 port, 7 pathname,
+// 8 search, 9 hash, 10 origin. A setter changes the URL record with a state override in url.cpp (_set, whose numbers
+// are Url::Part's: protocol, username, password, host, hostname, port, pathname, search, hash).
+function urlFromParts(p) { var u = Object.create(URL.prototype); Object.defineProperties(u, { _p: { value: p, writable: true }, _q: { value: null, writable: true } }); return u; }
 class URL {
   constructor(url, base) {
-    var p = parseUrl(String(url), base === undefined ? undefined : String(base));
+    needArgs(arguments, 1, "'URL'");
+    var p = parseUrl(usv(url), base === undefined ? undefined : usv(base));
     if (!p) throw new TypeError("Failed to construct 'URL': Invalid URL");
-    this._p = p; this._sp = null;
+    Object.defineProperties(this, { _p: { value: p, writable: true }, _q: { value: null, writable: true } });
   }
-  _re(href) { var p = parseUrl(href); if (p) { this._p = p; } }
-  _base() { return this._p[1] + '//' + this._p[2]; }
-  _setSearch(q) { this._re(this._base() + this._p[5] + (q ? '?' + q : '') + this._p[7]); }
+  _set(which, value) { var p = urlSet(this._p[0], which, value); if (p) this._p = p; }
+  _searchChanged() { if (this._q) this._q._l = formParse(this._p[8].slice(1)); }
   get href() { return this._p[0]; }
-  set href(v) { var p = parseUrl(String(v)); if (!p) throw new TypeError('Invalid URL'); this._p = p; this._sp = null; }
+  set href(v) { var p = parseUrl(usv(v)); if (!p) throw new TypeError("Failed to set the 'href' property on 'URL': Invalid URL"); this._p = p; this._searchChanged(); }
+  get origin() { return this._p[10]; }
   get protocol() { return this._p[1]; }
-  set protocol(v) { v = String(v).replace(/:$/, ''); this._re(v + '://' + this._p[2] + this._p[5] + this._p[6] + this._p[7]); }
-  get host() { return this._p[2]; }
-  set host(v) { this._re(this._p[1] + '//' + v + this._p[5] + this._p[6] + this._p[7]); }
-  get hostname() { return this._p[3]; }
-  set hostname(v) { this._re(this._p[1] + '//' + v + (this._p[4] ? ':' + this._p[4] : '') + this._p[5] + this._p[6] + this._p[7]); }
-  get port() { return this._p[4]; }
-  set port(v) { this._re(this._p[1] + '//' + this._p[3] + (v === '' ? '' : ':' + v) + this._p[5] + this._p[6] + this._p[7]); }
-  get pathname() { return this._p[5]; }
-  set pathname(v) { v = String(v); this._re(this._base() + (v[0] === '/' ? v : '/' + v) + this._p[6] + this._p[7]); }
-  get search() { return this._p[6]; }
-  set search(v) { v = String(v); this._setSearch(v[0] === '?' ? v.slice(1) : v); this._sp = null; }
-  get hash() { return this._p[7]; }
-  set hash(v) { v = String(v); this._re(this._base() + this._p[5] + this._p[6] + (v && v[0] !== '#' ? '#' + v : v)); }
-  get origin() { return this._p[8]; }
-  get username() { return ''; }
-  get password() { return ''; }
-  get searchParams() { if (!this._sp) { this._sp = new URLSearchParams(this._p[6]); this._sp._url = this; } return this._sp; }
+  set protocol(v) { this._set(0, usv(v)); }
+  get username() { return this._p[2]; }
+  set username(v) { this._set(1, usv(v)); }
+  get password() { return this._p[3]; }
+  set password(v) { this._set(2, usv(v)); }
+  get host() { return this._p[4]; }
+  set host(v) { this._set(3, usv(v)); }
+  get hostname() { return this._p[5]; }
+  set hostname(v) { this._set(4, usv(v)); }
+  get port() { return this._p[6]; }
+  set port(v) { this._set(5, usv(v)); }
+  get pathname() { return this._p[7]; }
+  set pathname(v) { this._set(6, usv(v)); }
+  get search() { return this._p[8]; }
+  set search(v) { this._set(7, usv(v)); this._searchChanged(); }
+  get hash() { return this._p[9]; }
+  set hash(v) { this._set(8, usv(v)); }
+  get searchParams() {  // ([SameObject]: made on first use, from the query as it is then)
+    if (!this._q) { this._q = new URLSearchParams(this._p[8].slice(1)); this._q._url = this; }
+    return this._q;
+  }
   toString() { return this._p[0]; }
   toJSON() { return this._p[0]; }
-  static canParse(u, b) { return !!parseUrl(String(u), b === undefined ? undefined : String(b)); }
+  static parse(url, base) { needArgs(arguments, 1, "'parse' on 'URL'"); var p = parseUrl(usv(url), base === undefined ? undefined : usv(base)); return p ? urlFromParts(p) : null; }
+  static canParse(url, base) { needArgs(arguments, 1, "'canParse' on 'URL'"); return !!parseUrl(usv(url), base === undefined ? undefined : usv(base)); }
   static createObjectURL() { return 'blob:null/' + crypto.randomUUID(); }
   static revokeObjectURL() {}
 }
@@ -3277,8 +3335,8 @@ Node.prototype.lookupNamespaceURI = function () { return null; };
 Node.prototype.isDefaultNamespace = function () { return true; };
 Document.prototype.getElementsByTagNameNS = function (ns, n) { return this.getElementsByTagName(n); };
 prop(HTMLLabelElement, 'control', function () { var id = this.htmlFor; return id ? document.getElementById(id) : this.querySelector('input, select, textarea, button'); });
-['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'].forEach(function (part) {
-  prop(HTMLAnchorElement, part, function () { try { return new URL(this.href)[part]; } catch (e) { return ''; } }, function (v) { try { var u = new URL(this.href); u[part] = v; this.href = u.href; } catch (e) {} });
+['protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'].forEach(function (part) {
+  prop(HTMLAnchorElement, part, function () { try { return new URL(this.href)[part]; } catch (e) { return part === 'protocol' ? ':' : ''; } }, function (v) { try { var u = new URL(this.href); u[part] = v; this.href = u.href; } catch (e) {} });
 });
 prop(CharacterData, 'length', function () { return this.data.length; });
 // "replace data" (DOM 4.10): offset and count are unsigned longs, and an offset past the end is an IndexSizeError

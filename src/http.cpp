@@ -527,6 +527,8 @@ std::string referer_for(const std::string& ref, const Url& target) {
     Url r = Url::parse(ref);
     if (!r.valid || (r.scheme != "http" && r.scheme != "https")) return {};
     if (r.scheme == "https" && target.scheme == "http") return {};
+    r.username.clear();  // (a referrer never carries credentials: Referrer Policy 8.4)
+    r.password.clear();
     bool same = r.scheme == target.scheme && r.hostport() == target.hostport();
     return same ? r.str(false) : r.origin() + "/";
 }
@@ -579,7 +581,7 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
     if (!ref.empty()) hdrs += "Referer: " + clean_header(ref) + "\r\n";
     if (method != "GET" || o.sendOrigin) {
         Url ro = Url::parse(o.referrer);
-        hdrs += "Origin: " + (!o.corsOrigin.empty() ? o.corsOrigin : ro.valid && ro.hierarchical ? clean_header(ro.origin()) : std::string("null")) + "\r\n";
+        hdrs += "Origin: " + (!o.corsOrigin.empty() ? o.corsOrigin : ro.valid && ro.special ? clean_header(ro.origin()) : std::string("null")) + "\r\n";
     }
     if (!o.contentType.empty()) hdrs += "Content-Type: " + clean_header(o.contentType) + "\r\n";
     for (auto& extra : o.headers) hdrs += clean_header(extra.first) + ": " + clean_header(extra.second) + "\r\n";
