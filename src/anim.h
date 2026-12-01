@@ -3,6 +3,7 @@
 // again: opacity and transform. They are worked out when the page is painted, from the time each one started.
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "css.h"
@@ -51,16 +52,21 @@ struct TransitionDecl {
 struct NodeAnim {
     std::vector<std::pair<std::string, double>> starts;  // animation name, start time (now_ms)
     struct Transition {
-        bool transform = false;  // else opacity
+        bool transform = false;  // else opacity, unless `property` names another
         float fromOpacity = 1, toOpacity = 1;
         std::shared_ptr<const TransformList> from, to;
+        // a property of the others: its values as computed-value text, which styling interpolates (not painting)
+        std::string property, fromText, toText;
         double start = 0;
         float duration = 0, delay = 0;
         Timing timing;
     };
     std::vector<Transition> transitions;
-    // what the last styling gave, which a change starts a transition from
+    // what the last styling gave, which a change starts a transition from; for the other properties, their computed
+    // values as text, before running transitions (so that those do not start one of their own)
     bool styled = false;
+    std::unordered_map<std::string, std::string> lastBase;
+    bool generic = false;  // a transition of one of the others runs: the element is styled again each frame
     float lastOpacity = 1;
     std::shared_ptr<const TransformList> lastTransform;
     // for the events: each animation's last iteration seen and phase (0 before, 1 active, 2 after), -1 when not yet

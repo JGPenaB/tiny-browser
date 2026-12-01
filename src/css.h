@@ -592,7 +592,7 @@ private:
     void computePseudo(Node* e, uint8_t kind, Cascade& L);
     void firstLineStyles(Node* e, Cascade& L);
     void makeMarker(Node* e, Cascade& L);
-    void resolveAnimations(Node* e, Style& s);
+    void resolveAnimations(Node* e, Style& s, const Style& parent);
     void computeRegistered(Style& s, const Style& parent, const std::unordered_map<std::string, std::string>& declared);
     std::unordered_map<std::string, std::shared_ptr<const Keyframes>> keyframes_;
     // CSS Lists 3, 4.5: the counters in scope where styling has got to in tree order, innermost last. A counter lives

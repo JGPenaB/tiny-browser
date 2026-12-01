@@ -343,6 +343,11 @@ and the new pages pass in a reference browser too.
   a `DataTransfer` it was set from; `value` is `C:\fakepath\` and the name; required, reset. Forms submit
   `multipart/form-data` and `text/plain` as well as urlencoded, and `fetch()` sends a `FormData` body as multipart
   (it was urlencoded, without its files). FormData makes a Blob entry a File (`blob` or the name given).
+- **Transitions of the other properties** (CSS Transitions 1): colours, lengths (widths and heights, margins, padding,
+  insets, border widths and radius, font size, spacing, text-indent) transition as well as opacity and transform:
+  from where the value is shown (so a reversed one starts where it got to) to the new value, styled again each frame
+  while it runs, with transitionend. A value that does not interpolate (`auto`, another unit) changes at once.
+  CSS animations still run only opacity and transform.
 - **URLPattern** (URL Pattern Standard): constructor strings and `URLPatternInit` with a base URL, each component
   normalized the way the URL parser would, named and regexp groups, wildcards and modifiers, `exec()` and `test()`,
   `ignoreCase`, `hasRegExpGroups`.

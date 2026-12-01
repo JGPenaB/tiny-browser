@@ -1,0 +1,60 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Transitions test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.box{width:100px;height:20px;background-color:rgb(255,0,0);margin-left:0;border:2px solid rgb(0,0,0)}
+#w{transition:width 2s steps(4, jump-end)}
+#c{transition:background-color 2s steps(2, jump-end)}
+#all{transition:all 2s steps(2, jump-end)}
+#auto{transition:width 2s linear}
+#off{transition:height 2s linear}
+#r{transition:margin-left 2s steps(4, jump-end)}</style></head>
+<body><div class="box" id="w"></div><div class="box" id="c"></div><div class="box" id="all"></div><div class="box" id="auto"></div><div class="box" id="off"></div><div class="box" id="r"></div>
+<div id="results"></div>
+<script>
+// CSS Transitions 1 of properties beyond opacity and transform: lengths and colours interpolate from where the value
+// is shown to the new one, a transition that is reversed starts from where it got to, "all" covers each changed
+// property, a value that does not interpolate (auto) and a property not named do not transition, and transitionend
+// names the property. steps() timing keeps each sample exact whatever the timers do. The values are the standard's
+// arithmetic (a reference browser gives the first; in a page it does not show, its transitions do not advance).
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function $(id) { return document.getElementById(id); }
+function cs(id, p) { return getComputedStyle($(id))[p]; }
+function later(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+var ended = [];
+document.addEventListener('transitionend', function (e) { ended.push(e.target.id + ':' + e.propertyName + ':' + e.elapsedTime); });
+(async function () {
+  await later(100);  // (the boxes styled once before anything changes)
+  var start = [];
+  $('w').style.width = '200px';
+  $('c').style.backgroundColor = 'rgb(0, 0, 255)';
+  $('all').style.width = '300px'; $('all').style.borderLeftColor = 'rgb(0, 200, 0)';
+  $('auto').style.width = 'auto';
+  $('off').style.width = '50px';
+  $('r').style.marginLeft = '100px';
+  start.push(cs('w', 'width'), cs('c', 'backgroundColor'), cs('all', 'width'), cs('auto', 'width') !== '100px', cs('off', 'width'), cs('r', 'marginLeft'));
+  t('at the start: the old values (steps jump at the end of each step)', start.join(' | '), '100px | rgb(255, 0, 0) | 100px | true | 50px | 0px');
+  await later(700);  // (in the second quarter: 0.5 s to 1 s)
+  t('a quarter of the way, and before half of it', [cs('w', 'width'), cs('c', 'backgroundColor'), cs('all', 'width'), cs('all', 'borderLeftColor'), cs('r', 'marginLeft')].join(' | '),
+    '125px | rgb(255, 0, 0) | 100px | rgb(0, 0, 0) | 25px');
+  $('r').style.marginLeft = '0px';  // (reversed: from where it is now)
+  t('reversed: it starts from where it got to', cs('r', 'marginLeft'), '25px');
+  await later(700);  // (1.4 s: past half of the first ones)
+  t('past half', [cs('w', 'width'), cs('c', 'backgroundColor'), cs('all', 'width'), cs('all', 'borderLeftColor')].join(' | '), '150px | rgb(128, 0, 128) | 200px | rgb(0, 100, 0)');
+  await later(1400);  // (2.8 s: all ended)
+  t('at the end: the new values', [cs('w', 'width'), cs('c', 'backgroundColor'), cs('all', 'width'), cs('all', 'borderLeftColor'), cs('r', 'marginLeft')].join(' | '),
+    '200px | rgb(0, 0, 255) | 300px | rgb(0, 200, 0) | 0px');
+  t('transitionend: the property and the time it took', ended.filter(function (e) { return !/^r:/.test(e); }).sort().join(' '),
+    'all:border-left-color:2 all:width:2 c:background-color:2 w:width:2');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Transitions test: ' + pass + ' passed, ' + fail + ' failed';
+})();
+</script></body></html>

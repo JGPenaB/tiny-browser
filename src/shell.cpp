@@ -1738,7 +1738,11 @@ public:
             pending = pending || !na.transitions.empty();
             for (auto it = na.transitions.begin(); it != na.transitions.end();) {
                 if (now >= it->start + it->delay + it->duration) {
-                    events.emplace_back(n, "transitionend", it->transform ? "transform" : "opacity", it->duration / 1000);
+                    events.emplace_back(n, "transitionend", !it->property.empty() ? it->property : it->transform ? "transform" : "opacity", it->duration / 1000);
+                    if (!it->property.empty()) {  // (styled once more, at its end value)
+                        n->styleDirty = true;
+                        p.doc->restyleSome = true;
+                    }
                     it = na.transitions.erase(it);
                 } else
                     ++it;
@@ -2334,6 +2338,13 @@ public:
             if (onlyChains) markChains(p);
             else p.layoutW = -1;
         }
+        // transitions of properties painting does not run (all but opacity and transform) style their elements again
+        // each frame while they run
+        for (Node* n : p.animatedNodes)
+            if (n->anim && n->anim->generic) {
+                n->styleDirty = true;
+                p.doc->restyleSome = true;
+            }
         bool widthChanged = std::fabs(p.layoutW - vw) >= 0.5f;
         if (!widthChanged && !p.scrollDirty && !p.doc->restyleAll && !p.doc->restyleSome) return;
         if (p.layoutW < 0 || p.doc->restyleAll || (p.hasMedia && widthChanged)) restyle(p, vw, viewH(t));

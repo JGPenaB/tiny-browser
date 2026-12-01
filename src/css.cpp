@@ -6162,7 +6162,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         if (s->borderColor[i].a < 0) s->borderColor[i] = s->color;
     }
     // No compositor yet: fully transparent elements are simply not painted (unless an animation would reveal them).
-    resolveAnimations(e, *s);
+    resolveAnimations(e, *s, parent);
     if (s->opacity0 && !s->animOpacity) s->hidden = true;  // (an animation of something else leaves it unseen)
     // an element whose opacity runs is painted with it (anim.h)
     s->alpha = parent.alpha * (s->animOpacity ? 1.f : s->opacity);
@@ -6594,7 +6594,110 @@ bool same_transform(const std::shared_ptr<const TransformList>& a, const std::sh
 // Animations and transitions (CSS Animations 1, CSS Transitions 1): each animation gets its @keyframes and keeps
 // the time it started while its name stays; a change of opacity or transform that a transition covers starts one
 // from where the old value is now
-void StyleEngine::resolveAnimations(Node* e, Style& s) {
+// ---- transitions of the other properties (CSS Transitions 1, 3): their computed values as text, which interpolate
+// where two values differ only in their numbers (lengths of one unit, colours, numbers); a value of another shape, or
+// none here ("auto", a math function), does not transition
+namespace {
+std::string transition_number(double v) {
+    char b[48];
+    snprintf(b, sizeof b, "%.3f", v);
+    std::string s = b;
+    s.erase(s.find_last_not_of('0') + 1);
+    if (!s.empty() && s.back() == '.') s.pop_back();
+    return s == "-0" ? "0" : s;
+}
+std::string length_text(const Len& l) {
+    if (l.expr) return {};
+    if (l.u == Len::Px) return transition_number(l.v) + "px";
+    if (l.u == Len::Pct && l.off == 0) return transition_number(l.v) + "%";
+    return {};
+}
+std::string rgba_text(const Color& c) {  // (always rgba, so that opaque and translucent colours interpolate)
+    if (c.a < 0) return {};
+    auto ch = [](float v) { return transition_number(std::round(std::clamp(v, 0.f, 1.f) * 255)); };
+    return "rgba(" + ch(c.r) + ", " + ch(c.g) + ", " + ch(c.b) + ", " + transition_number(std::clamp(c.a, 0.f, 1.f)) + ")";
+}
+struct TransitionProperty {
+    const char* name;
+    std::string (*value)(const Style&);
+};
+const TransitionProperty kTransitionProperties[] = {
+    {"color", [](const Style& s) { return rgba_text(s.color); }},
+    {"background-color", [](const Style& s) { return rgba_text(s.bg); }},
+    {"border-top-color", [](const Style& s) { return rgba_text(s.borderColor[0]); }},
+    {"border-right-color", [](const Style& s) { return rgba_text(s.borderColor[1]); }},
+    {"border-bottom-color", [](const Style& s) { return rgba_text(s.borderColor[2]); }},
+    {"border-left-color", [](const Style& s) { return rgba_text(s.borderColor[3]); }},
+    {"border-top-width", [](const Style& s) { return transition_number(s.border[0]) + "px"; }},
+    {"border-right-width", [](const Style& s) { return transition_number(s.border[1]) + "px"; }},
+    {"border-bottom-width", [](const Style& s) { return transition_number(s.border[2]) + "px"; }},
+    {"border-left-width", [](const Style& s) { return transition_number(s.border[3]) + "px"; }},
+    {"border-radius", [](const Style& s) { return transition_number(s.radius) + "px"; }},
+    {"width", [](const Style& s) { return s.widthKw ? std::string() : length_text(s.width); }},
+    {"height", [](const Style& s) { return s.heightKw ? std::string() : length_text(s.height); }},
+    {"min-width", [](const Style& s) { return length_text(s.minWidth); }},
+    {"min-height", [](const Style& s) { return length_text(s.minHeight); }},
+    {"max-width", [](const Style& s) { return length_text(s.maxWidth); }},
+    {"max-height", [](const Style& s) { return length_text(s.maxHeight); }},
+    {"margin-top", [](const Style& s) { return length_text(s.margin[0]); }},
+    {"margin-right", [](const Style& s) { return length_text(s.margin[1]); }},
+    {"margin-bottom", [](const Style& s) { return length_text(s.margin[2]); }},
+    {"margin-left", [](const Style& s) { return length_text(s.margin[3]); }},
+    {"padding-top", [](const Style& s) { return length_text(s.padding[0]); }},
+    {"padding-right", [](const Style& s) { return length_text(s.padding[1]); }},
+    {"padding-bottom", [](const Style& s) { return length_text(s.padding[2]); }},
+    {"padding-left", [](const Style& s) { return length_text(s.padding[3]); }},
+    {"top", [](const Style& s) { return length_text(s.inset[0]); }},
+    {"right", [](const Style& s) { return length_text(s.inset[1]); }},
+    {"bottom", [](const Style& s) { return length_text(s.inset[2]); }},
+    {"left", [](const Style& s) { return length_text(s.inset[3]); }},
+    {"font-size", [](const Style& s) { return transition_number(s.fontSize) + "px"; }},
+    {"letter-spacing", [](const Style& s) { return transition_number(s.letterSpacing) + "px"; }},
+    {"word-spacing", [](const Style& s) { return transition_number(s.wordSpacing) + "px"; }},
+    {"text-indent", [](const Style& s) { return length_text(s.textIndent); }},
+};
+// A value as the text between its numbers and the numbers ("rgba(", ", ", ... and 255, 0, ...)
+void value_shape(const std::string& v, std::vector<std::string>& text, std::vector<double>& numbers) {
+    text.assign(1, {});
+    for (size_t i = 0; i < v.size();) {
+        bool sign = (v[i] == '-' || v[i] == '+') && i + 1 < v.size() && (isdigit_(v[i + 1]) || v[i + 1] == '.');
+        if (isdigit_(v[i]) || sign || (v[i] == '.' && i + 1 < v.size() && isdigit_(v[i + 1]))) {
+            size_t end = i + (sign ? 1 : 0);
+            while (end < v.size() && (isdigit_(v[end]) || v[end] == '.')) ++end;
+            numbers.push_back(atof(v.substr(i, end - i).c_str()));
+            text.emplace_back();
+            i = end;
+        } else {
+            text.back() += v[i++];
+        }
+    }
+}
+bool interpolable(const std::string& a, const std::string& b) {
+    if (a.empty() || b.empty()) return false;
+    std::vector<std::string> ta, tb;
+    std::vector<double> na, nb;
+    value_shape(a, ta, na);
+    value_shape(b, tb, nb);
+    return ta == tb;
+}
+std::string interpolate_text(const std::string& a, const std::string& b, double p) {
+    std::vector<std::string> ta, tb;
+    std::vector<double> na, nb;
+    value_shape(a, ta, na);
+    value_shape(b, tb, nb);
+    if (ta != tb) return p < 0.5 ? a : b;
+    std::string out = ta[0];
+    for (size_t i = 0; i < na.size(); ++i) out += transition_number(na[i] + (nb[i] - na[i]) * p) + ta[i + 1];
+    return out;
+}
+// Where a transition of another property has got to at `now` (before its delay, its start value)
+std::string transition_text(const NodeAnim::Transition& x, double now) {
+    double p = x.duration > 0 ? (now - x.start - x.delay) / x.duration : 1;
+    return interpolate_text(x.fromText, x.toText, x.timing.apply(std::clamp(p, 0.0, 1.0)));
+}
+}  // namespace
+
+void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
     double now = now_ms();
     std::shared_ptr<NodeAnim>& na = e->anim;
     if (s.animLists && s.animated) {
@@ -6646,22 +6749,23 @@ void StyleEngine::resolveAnimations(Node* e, Style& s) {
     if (s.transitionLists && !na) na = std::make_shared<NodeAnim>();
     if (!na) return;
     // transitions (CSS Transitions 1, 3): only a change from a style the element had before starts one
-    if (s.transitionLists && na->styled) {
+    auto find = [&](const char* property, TransitionDecl& out) {
+        bool found = false;
+        if (!s.transitionLists) return false;
         const TransitionLists& T = *s.transitionLists;
-        auto find = [&](const char* property, TransitionDecl& out) {
-            bool found = false;
-            for (size_t i = 0; i < T.properties.size(); ++i) {
-                std::string p = lower(T.properties[i]);
-                if (p != property && p != "all") continue;
-                auto at = [&](const std::vector<std::string>& v, const char* dflt) { return v.empty() ? std::string(dflt) : v[i % v.size()]; };
-                out.property = p;
-                out.duration = time_ms(at(T.durations, "0s"));
-                out.delay = time_ms(at(T.delays, "0s"));
-                parse_timing(at(T.timings, "ease"), out.timing);
-                found = out.duration > 0 || out.delay > 0;  // the last that names the property counts
-            }
-            return found;
-        };
+        for (size_t i = 0; i < T.properties.size(); ++i) {
+            std::string p = lower(T.properties[i]);
+            if (p != property && p != "all") continue;
+            auto at = [&](const std::vector<std::string>& v, const char* dflt) { return v.empty() ? std::string(dflt) : v[i % v.size()]; };
+            out.property = p;
+            out.duration = time_ms(at(T.durations, "0s"));
+            out.delay = time_ms(at(T.delays, "0s"));
+            parse_timing(at(T.timings, "ease"), out.timing);
+            found = out.duration > 0 || out.delay > 0;  // the last that names the property counts
+        }
+        return found;
+    };
+    if (s.transitionLists && na->styled) {
         AnimPaint current;  // where a running transition has got to
         current.state = *na;
         current.baseOpacity = na->lastOpacity;
@@ -6684,12 +6788,49 @@ void StyleEngine::resolveAnimations(Node* e, Style& s) {
             na->transitions.push_back(tr);
         }
     }
+    // the other properties: a change of the value before running transitions starts one, from where that property is
+    // shown now; a property no longer named, or a change with no transition, ends a running one
+    for (const TransitionProperty& P : kTransitionProperties) {
+        auto running = std::find_if(na->transitions.begin(), na->transitions.end(), [&](const NodeAnim::Transition& x) { return x.property == P.name; });
+        TransitionDecl t;
+        bool listed = find(P.name, t);
+        if (!listed && !s.transitionLists) {
+            na->lastBase.erase(P.name);
+            if (running != na->transitions.end()) na->transitions.erase(running);
+            continue;
+        }
+        std::string value = P.value(s);
+        auto last = na->lastBase.find(P.name);
+        bool changed = na->styled && last != na->lastBase.end() && last->second != value;
+        std::string from = last != na->lastBase.end() ? last->second : std::string();
+        na->lastBase[P.name] = value;
+        if (!changed) {
+            if (!listed && running != na->transitions.end()) na->transitions.erase(running);
+            continue;
+        }
+        if (running != na->transitions.end()) {
+            from = transition_text(*running, now);
+            na->transitions.erase(running);
+        }
+        if (!listed || !interpolable(from, value) || from == value) continue;
+        NodeAnim::Transition tr;
+        tr.property = P.name, tr.fromText = from, tr.toText = value, tr.start = now, tr.duration = t.duration, tr.delay = t.delay, tr.timing = t.timing;
+        na->transitions.push_back(tr);
+    }
     // finished transitions are done with; a value that changed with none running ends them too
     std::erase_if(na->transitions, [&](const NodeAnim::Transition& x) {
         if (now >= x.start + x.delay + x.duration) return true;
+        if (!x.property.empty()) return false;
         return x.transform ? !same_transform(x.to, s.transform) : std::fabs(x.toOpacity - s.opacity) > 1e-4f;
     });
-    for (auto& x : na->transitions) (x.transform ? s.animTransform : s.animOpacity) = true;
+    na->generic = false;
+    for (auto& x : na->transitions)  // (the others, as they are now: on top of the cascade, as the transition origin)
+        if (!x.property.empty()) {
+            apply(s, parent, x.property, transition_text(x, now));
+            na->generic = true;
+        }
+    for (auto& x : na->transitions)
+        if (x.property.empty()) (x.transform ? s.animTransform : s.animOpacity) = true;
     na->styled = true;
     na->lastOpacity = s.opacity;
     na->lastTransform = s.transform;
