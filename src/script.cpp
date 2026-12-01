@@ -442,6 +442,7 @@ struct ScriptHost::Impl {
             for (size_t i = 0; i < p->kids.size(); ++i)
                 if (p->kids[i].get() == n) {
                     rangeChange(1, n, p, (int)i);
+                    if (!madeBy.empty() || p->type == Node::T::Document) noteMadeBy(nodeDocument(p), n);
                     std::unique_ptr<Node> u = std::move(p->kids[i]);
                     p->kids.erase(p->kids.begin() + i);
                     n->parent = nullptr;
@@ -520,9 +521,30 @@ struct ScriptHost::Impl {
             if (wasConnected) noteTree(g, false);
         }
     }
-    static bool connected(const Node* n) {
+    // Whether a node is in this window's document, where scripts run, styles apply and custom elements react. A node
+    // of a document that script made (DOMParser, createHTMLDocument) is connected in the DOM's sense (isConnected) but
+    // none of that happens to it.
+    bool connected(const Node* n) const {
         while (n->parent) n = n->parent;
-        return n->type == Node::T::Document;
+        return n == doc.root.get();
+    }
+    // The documents script made beyond this window's own, and the node document (DOM 4.4) of the nodes they made or
+    // that left their trees: a node in a document's tree belongs to that one, any other to the window's unless noted
+    // here (for the node, or the root of the tree it is in)
+    std::unordered_map<const Node*, Node*> madeBy;
+    std::unordered_set<const Node*> quirkyDocuments;  // those of them that DOMParser read in quirks mode
+    Node* nodeDocument(const Node* n) const {
+        const Node* root = n;
+        while (root->parent) root = root->parent;
+        if (root->type == Node::T::Document) return const_cast<Node*>(root);
+        for (const Node* x : {n, root}) {
+            auto it = madeBy.find(x);
+            if (it != madeBy.end()) return it->second;
+        }
+        return doc.root.get();
+    }
+    void noteMadeBy(Node* document, Node* n) {
+        if (document && document != doc.root.get() && document->type == Node::T::Document) madeBy[n] = document;
     }
     static void collectScripts(Node* n, std::vector<Node*>& out) {
         if (n->type != Node::T::Element) return;
@@ -947,7 +969,7 @@ struct ScriptHost::Impl {
         if (inert) el = el->content.get();  // a template: the markup becomes its contents, which belong to no page
         // elements made from markup are upgraded once the operation is over, wherever they end up: they are noted
         // as they are made, before anything is taken out (HTML 13.2.6.1, an element for a token of a fragment)
-        if (ceHook.isObject() && !inert)
+        if (ceHook.isObject() && !inert && nodeDocument(el) == doc.root.get())
             for (auto& k : made) {
                 if (k->type == Node::T::Element && maybeCustom(k.get())) enqueueReaction({k.get(), 3});
                 eachElementOf(k.get(), [&](Node* e) {
@@ -1819,7 +1841,7 @@ JSFN(relative) {
 }
 JSFN(ownerDocument) {
     Node* n = thisNode(ci);
-    return n->type == Node::T::Document ? Value::null() : I(ci.vm).wrap(I(ci.vm).docNode());
+    return n->type == Node::T::Document ? Value::null() : I(ci.vm).wrap(I(ci.vm).nodeDocument(n));
 }
 JSFN(nodeIsConnected) { return Value::boolean(isConnected(thisNode(ci))); }
 [[noreturn]] void throwDom(Impl& im, const char* name, const char* message);  // (below)
@@ -2600,7 +2622,7 @@ JSFN(elementClick) {
                im.overlayHooks.isObject()) {
         Value hook = im.vm.get(im.overlayHooks, "activated"), arg = im.wrap(n);  // a reset, or a popovertarget
         if (im.vm.isCallable(hook)) im.vm.call(hook, Value::undef(), &arg, 1);
-    } else if (n->is("input") && (input_type(n) == "checkbox" || input_type(n) == "radio") && Impl::connected(n)) {
+    } else if (n->is("input") && (input_type(n) == "checkbox" || input_type(n) == "radio") && im.connected(n)) {
         bool radio = input_type(n) == "radio";
         if (radio) uncheck_radio_group(n);
         set_control_checked(n, radio ? true : !control_checked(n));
@@ -4543,16 +4565,114 @@ JSFN(storageOp) {  // data: 0 getItem, 1 setItem, 2 removeItem, 3 clear, 4 key, 
 // ---------------------------------------------------------------------------- document
 JSFN(docElementGet) {  // data: 0 documentElement, 1 head, 2 body
     Impl& im = I(ci.vm);
-    thisNode(ci);
+    Node* d = thisNode(ci);
     int w = ci.callee->data.asInt();
-    return im.wrap(w == 0 ? im.doc.html : w == 1 ? im.doc.head : im.doc.body);
+    if (d == im.doc.root.get()) return im.wrap(w == 0 ? im.doc.html : w == 1 ? im.doc.head : im.doc.body);
+    // a document script made: from its tree (DOM 4.5, HTML 3.1.5)
+    Node* root = nullptr;
+    for (auto& k : d->kids)
+        if (k->type == Node::T::Element) {
+            root = k.get();
+            break;
+        }
+    if (w == 0) return im.wrap(root);
+    if (!root || !root->is("html")) return Value::null();
+    for (auto& k : root->kids)
+        if (k->type == Node::T::Element && (w == 1 ? k->is("head") : k->is("body") || k->is("frameset"))) return im.wrap(k.get());
+    return Value::null();
 }
-JSFN(docTitleGet) { return val8(ci.vm, I(ci.vm).doc.title); }
+Node* titleElement(Node* d) {  // a document's first title element
+    Node* found = nullptr;
+    eachElement(d, [&](Node* e) {
+        if (!e->is("title")) return true;
+        found = e;
+        return false;
+    });
+    return found;
+}
+JSFN(docTitleGet) {
+    Impl& im = I(ci.vm);
+    Node* d = thisNode(ci);
+    if (d == im.doc.root.get()) return val8(ci.vm, im.doc.title);
+    std::string text, out;  // (another document's: its title element's text, stripped and collapsed)
+    if (Node* t = titleElement(d)) text = text_content(t);
+    for (char c : text) {
+        if (!isws(c)) out += c;
+        else if (!out.empty() && out.back() != ' ') out += ' ';
+    }
+    if (!out.empty() && out.back() == ' ') out.pop_back();
+    return val8(ci.vm, out);
+}
 JSFN(docTitleSet) {
     Impl& im = I(ci.vm);
+    Node* d = thisNode(ci);
+    if (d != im.doc.root.get()) {  // another document's: its title element's text, a new one in its head when it has none
+        Node* t = titleElement(d);
+        if (!t) {
+            Node* head = nullptr;
+            for (auto& k : d->kids)
+                if (k->is("html"))
+                    for (auto& h : k->kids)
+                        if (!head && h->is("head")) head = h.get();
+            if (!head) return Value::undef();
+            t = im.newElement("title");
+            im.insert(head, t, nullptr);
+        }
+        im.setText(t, str8(ci.vm, ci.arg(0)));
+        return Value::undef();
+    }
     im.doc.title = str8(ci.vm, ci.arg(0));
     im.client.titleChanged();
     return Value::undef();
+}
+// __newDocument(kind, a): a document of its own (DOM 4.5): 0 DOMParser's, `a` the HTML to parse with scripting
+// disabled; 1 createHTMLDocument's, with a title element when `a` is not undefined; 2 an empty one (createDocument)
+JSFN(newDocument) {
+    Impl& im = I(ci.vm);
+    int kind = ci.vm.toInt32(ci.arg(0));
+    std::unique_ptr<Node> root;
+    bool quirks = false;
+    if (kind == 2) {
+        root = std::make_unique<Node>();
+        root->type = Node::T::Document;
+    } else {
+        auto d = parse_html(kind == 0 ? str8(ci.vm, ci.arg(1)) : std::string("<!DOCTYPE html><html><head></head><body></body></html>"), im.url, false);
+        quirks = d->quirks;
+        root = std::move(d->root);
+    }
+    Node* raw = root.get();
+    im.orphans[raw] = std::move(root);
+    if (quirks) im.quirkyDocuments.insert(raw);
+    if (kind == 1 && !ci.arg(1).isUndef()) {
+        Node* head = nullptr;
+        for (auto& k : raw->kids)
+            if (k->is("html"))
+                for (auto& h : k->kids)
+                    if (h->is("head")) head = h.get();
+        if (head) {
+            Node* t = im.newElement("title");
+            im.insert(head, t, nullptr);
+            im.setText(t, str8(ci.vm, ci.arg(1)));
+        }
+    }
+    return im.wrap(raw);
+}
+JSFN(adoptInto) {  // __adoptNode(document, node): the node, out of its parent, now that document's (DOM 4.5 adopt)
+    Impl& im = I(ci.vm);
+    Node* d = toNode(ci.arg(0));
+    Node* n = toNode(ci.arg(1));
+    if (!d || !n) return Value::undef();
+    if (n->parent) im.remove(n);
+    if (d == im.doc.root.get()) im.madeBy.erase(n);
+    else im.noteMadeBy(d, n);
+    return Value::undef();
+}
+JSFN(docDefaultView) { return thisNode(ci) == I(ci.vm).doc.root.get() ? V(ci.vm.global) : Value::null(); }
+JSFN(docCompatMode) {
+    Impl& im = I(ci.vm);
+    Node* d = thisNode(ci);
+    bool quirks = d == im.doc.root.get() ? im.doc.quirks : im.quirkyDocuments.count(d) > 0;
+    return ci.vm.strv(quirks ? "BackCompat" : "CSS1Compat");
 }
 JSFN(docUrlGet) { return val8(ci.vm, I(ci.vm).url); }
 JSFN(docReadyState) { return val8(ci.vm, I(ci.vm).readyState); }
@@ -4578,11 +4698,14 @@ JSFN(createElement) {  // data 1: createElementNS(namespace, qualifiedName), who
     Node* e = im.newElement(name);
     e->ns = space;
     if (space && e->content) e->content.reset();  // only an HTML template has contents
+    im.noteMadeBy(thisNode(ci), e);
     return im.wrap(e);
 }
 JSFN(createTextNode) {
     Impl& im = I(ci.vm);
-    return im.wrap(im.newText(str8(ci.vm, ci.arg(0)), ci.callee->data.asInt() == 1 ? Node::T::Comment : Node::T::Text));
+    Node* n = im.newText(str8(ci.vm, ci.arg(0)), ci.callee->data.asInt() == 1 ? Node::T::Comment : Node::T::Text);
+    im.noteMadeBy(thisNode(ci), n);
+    return im.wrap(n);
 }
 JSFN(docDoctype) {  // document.doctype: the document's DocumentType child
     for (auto& k : thisNode(ci)->kids)
@@ -4604,6 +4727,7 @@ JSFN(createDoctype) {  // __createDoctype(name, publicId, systemId): a DocumentT
 JSFN(createDocumentFragment) {
     Impl& im = I(ci.vm);
     Node* f = im.newElement("#document-fragment");
+    im.noteMadeBy(thisNode(ci), f);
     return im.wrap(f);
 }
 // new Text(data), new Comment(data), new DocumentFragment() (DOM 4.11, 4.14, 4.7): nodes of this window's document
@@ -5951,16 +6075,18 @@ void ScriptHost::Impl::setup() {
     getter(doctypeProto, "publicId", doctypeField, nullptr, 1);
     getter(doctypeProto, "systemId", doctypeField, nullptr, 2);
     vm.defFn(G, "__createDoctype", createDoctype, 3);
+    vm.defFn(G, "__newDocument", newDocument, 2);
+    vm.defFn(G, "__adoptNode", adoptInto, 2);
     method(documentProto, "createEvent", createEvent, 1);
     method(documentProto, "getElementsByName", getElementsByName, 1);
     method(documentProto, "write", ce<docWrite>, 1);
     method(documentProto, "writeln", docWrite, 1);
     method(documentProto, "hasFocus", trueFn, 0);
     vm.def(documentProto, "characterSet", vm.strv("UTF-8"), PF_ALL);
-    vm.def(documentProto, "compatMode", vm.strv(doc.quirks ? "BackCompat" : "CSS1Compat"), PF_ALL);
+    getter(documentProto, "compatMode", docCompatMode);
     vm.def(documentProto, "visibilityState", vm.strv("visible"), PF_ALL);
     vm.def(documentProto, "hidden", Value::boolean(false), PF_ALL);
-    vm.def(documentProto, "defaultView", V(G), PF_ALL);
+    getter(documentProto, "defaultView", docDefaultView);
 
     // ---- Event
     eventProto = vm.newObject();

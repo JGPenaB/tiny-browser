@@ -713,28 +713,31 @@ ShadowRoot.prototype.elementFromPoint = Document.prototype.elementFromPoint;
 ShadowRoot.prototype.elementsFromPoint = Document.prototype.elementsFromPoint;
 Document.prototype.execCommand = function () { return false; };
 Document.prototype.queryCommandSupported = function () { return false; };
-Document.prototype.adoptNode = function (n) { return n; };
-Document.prototype.importNode = function (n, deep) { return n.cloneNode(!!deep); };
-function inertDocument(title) {
-  var html = document.createElement('html'), head = document.createElement('head'), body = document.createElement('body');
-  html.appendChild(head); html.appendChild(body);
-  if (title !== undefined && title !== null) { var t = document.createElement('title'); t.textContent = String(title); head.appendChild(t); }
-  var d = {
-    nodeType: 9, nodeName: '#document', doctype: createDoctype('html', '', ''), documentElement: html, head: head, body: body, defaultView: null, readyState: 'complete', compatMode: 'CSS1Compat',
-    createElement: function (n) { return document.createElement(n); }, createElementNS: function (ns, n) { return document.createElementNS(ns, n); },
-    createTextNode: function (t) { return document.createTextNode(t); }, createComment: function (t) { return document.createComment(t); },
-    createDocumentFragment: function () { return document.createDocumentFragment(); }, createEvent: function (t) { return document.createEvent(t); },
-    createRange: function () { return document.createRange(); }, createTreeWalker: function (r, w, f) { return document.createTreeWalker(r, w, f); },
-    importNode: function (n, deep) { return n.cloneNode(!!deep); }, adoptNode: function (n) { return n; },
-    querySelector: function (q) { return html.querySelector(q); }, querySelectorAll: function (q) { return html.querySelectorAll(q); },
-    getElementById: function (id) { return html.querySelector('#' + CSS.escape(String(id))); },
-    getElementsByTagName: function (n) { return html.getElementsByTagName(n); }, getElementsByClassName: function (n) { return html.getElementsByClassName(n); },
-    addEventListener: function () {}, removeEventListener: function () {}, dispatchEvent: function () { return true; },
-    open: function () { body.innerHTML = ''; return d; }, close: function () {}, write: function (h) { body.insertAdjacentHTML('beforeend', String(h)); },
-    appendChild: function (n) { return html.appendChild(n); }, contains: function (n) { return html.contains(n); }
-  };
-  Object.defineProperty(d, 'title', { get: function () { var t = head.querySelector('title'); return t ? t.textContent : ''; }, set: function (v) { var t = head.querySelector('title') || head.appendChild(document.createElement('title')); t.textContent = v; } });
-  d.implementation = { hasFeature: function () { return true; }, createHTMLDocument: inertDocument, createDocument: function () { return inertDocument(); } };
+// adoptNode and importNode (DOM 4.5): the node, or its copy, out of its parent and this document's
+var newDocument = G.__newDocument, adoptInto = G.__adoptNode; delete G.__newDocument; delete G.__adoptNode;
+Document.prototype.adoptNode = function (n) {
+  if (!(n instanceof Node)) throw new TypeError("Failed to execute 'adoptNode' on 'Document': parameter 1 is not of type 'Node'.");
+  if (n.nodeType === 9) throw new DOMException("Failed to execute 'adoptNode' on 'Document': The node provided is a document, which may not be adopted.", 'NotSupportedError');
+  if (n instanceof ShadowRoot) throw new DOMException("Failed to execute 'adoptNode' on 'Document': The node provided is a shadow root, which may not be adopted.", 'HierarchyRequestError');
+  adoptInto(this, n);
+  return n;
+};
+Document.prototype.importNode = function (n, deep) {
+  if (!(n instanceof Node)) throw new TypeError("Failed to execute 'importNode' on 'Document': parameter 1 is not of type 'Node'.");
+  if (n.nodeType === 9 || n instanceof ShadowRoot) throw new DOMException("Failed to execute 'importNode' on 'Document': The node provided is a document or a shadow root, which may not be imported.", 'NotSupportedError');
+  var copy = n.cloneNode(!!deep);
+  adoptInto(this, copy);
+  return copy;
+};
+// DOMImplementation (DOM 4.5.1): HTML documents with a doctype, html, head, an optional title and body, and empty
+// ones with an optional doctype and element
+function createHTMLDocument(title) { return newDocument(1, title === undefined ? undefined : String(title)); }
+function createDocument(namespace, qualifiedName, doctype) {
+  if (arguments.length < 2) throw new TypeError("Failed to execute 'createDocument' on 'DOMImplementation': 2 arguments required, but only " + arguments.length + ' present.');
+  var d = newDocument(2);
+  if (doctype !== undefined && doctype !== null) d.appendChild(d.adoptNode(doctype));
+  qualifiedName = qualifiedName === null ? '' : String(qualifiedName);
+  if (qualifiedName) d.appendChild(d.createElementNS(namespace, qualifiedName));
   return d;
 }
 // createDocumentType (DOM 4.5.1): a name with no ASCII whitespace, NUL or > (a valid doctype name)
@@ -745,7 +748,7 @@ function createDocumentType(name, publicId, systemId) {
   if (/[\t\n\f\r >\0]/.test(name)) throw new DOMException("Failed to execute 'createDocumentType' on 'DOMImplementation': The qualified name provided ('" + name + "') contains the invalid character.", 'InvalidCharacterError');
   return createDoctype(name, String(publicId), String(systemId));
 }
-Object.defineProperty(Document.prototype, 'implementation', { get: function () { return { hasFeature: function () { return true; }, createHTMLDocument: inertDocument, createDocument: function () { return inertDocument(); }, createDocumentType: createDocumentType }; }, configurable: true });
+Object.defineProperty(Document.prototype, 'implementation', { get: function () { return { hasFeature: function () { return true; }, createHTMLDocument: createHTMLDocument, createDocument: createDocument, createDocumentType: createDocumentType }; }, configurable: true });
 Object.defineProperty(Document.prototype, 'scrollingElement', { get: function () { return document.documentElement; }, configurable: true });
 Element.prototype.animate = function () { return { cancel: function () {}, finish: function () {}, play: function () {}, pause: function () {}, finished: Promise.resolve(), addEventListener: function () {}, removeEventListener: function () {} }; };
 Element.prototype.setPointerCapture = Element.prototype.releasePointerCapture = function () {};
@@ -5951,8 +5954,20 @@ performance.setResourceTimingBufferSize = function () {};
 performance.onresourcetimingbufferfull = null;
 )JS"
 R"JS(
+// DOMParser (HTML 8.5.1): a document of its own, its scripts not run. HTML is parsed as HTML; the XML types have no
+// XML parser here yet, so their markup is read as HTML and its first element becomes the document element.
 class DOMParser {
-  parseFromString(text) { var d = inertDocument(); d.body.innerHTML = String(text); return d; }
+  parseFromString(string, type) {
+    if (arguments.length < 2) throw new TypeError("Failed to execute 'parseFromString' on 'DOMParser': 2 arguments required, but only " + arguments.length + ' present.');
+    type = String(type);
+    if (['text/html', 'text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'].indexOf(type) < 0)
+      throw new TypeError("Failed to execute 'parseFromString' on 'DOMParser': The provided value '" + type + "' is not a valid enum value of type DOMParserSupportedType.");
+    if (type === 'text/html') return newDocument(0, String(string));
+    var d = newDocument(2), holder = d.createElement('div');
+    holder.innerHTML = String(string);
+    if (holder.firstElementChild) d.appendChild(holder.firstElementChild);
+    return d;
+  }
 }
 class XMLSerializer {
   serializeToString(n) {
@@ -7096,9 +7111,10 @@ CustomElementRegistry.prototype = {
 };
 Object.defineProperty(G, 'CustomElementRegistry', { value: CustomElementRegistry, writable: true, configurable: true });
 Object.defineProperty(G, 'customElements', { value: Object.create(CustomElementRegistry.prototype), configurable: true, enumerable: true });
-// document.createElement of a defined name runs the constructor at once (DOM 4.9, "create an element", synchronously)
+// document.createElement of a defined name runs the constructor at once (DOM 4.9, "create an element", synchronously);
+// a document that script made has no custom element registry, so it makes plain elements
 Document.prototype.createElement = function createElement(name) {
-  var def = definitions.size ? definitions.get(String(name).toLowerCase()) : undefined;
+  var def = definitions.size && this === document ? definitions.get(String(name).toLowerCase()) : undefined;
   if (!def) return reflectApply(nativeCreateElement, this, [name]);
   try {
     var el = reflectConstruct(def.ctor, []);

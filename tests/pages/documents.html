@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Documents test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div>
+<script>
+// Documents that script makes (DOM 4.5, HTML 8.5.1): createHTMLDocument, createDocument and DOMParser give real
+// Document nodes with their own trees, whose scripts do not run and whose custom elements are not upgraded; a node's
+// ownerDocument follows creation, adoptNode, importNode and insertion. Values a reference browser gives.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function e(f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } }
+var impl = document.implementation;
+customElements.define('x-up', class extends HTMLElement { constructor() { super(); this.up = 1; } });
+t('createHTMLDocument', function () {
+  var d = impl.createHTMLDocument('A  title '), d2 = impl.createHTMLDocument();
+  return [d instanceof Document, d.nodeType, d.doctype.name, d.childNodes.length, d.documentElement.outerHTML, d.title, d.head.parentNode === d.documentElement,
+          d.body.ownerDocument === d, String(d.defaultView), d.compatMode, d === document, d2.head.childNodes.length, JSON.stringify(d2.title), d.documentElement.isConnected].join(' | ');
+}, 'true | 9 | html | 2 | <html><head><title>A  title </title></head><body></body></html> | A title | true | true | null | CSS1Compat | false | 0 | "" | true');
+t('a title set on a document without one', function () { var d = impl.createHTMLDocument(); d.title = 'new'; return [d.head.innerHTML, d.title, document.title].join(' | '); },
+  '<title>new</title> | new | Documents test');
+t('ownerDocument follows creation, insertion and adoption', function () {
+  var d = impl.createHTMLDocument(''), p = d.createElement('p'), text = d.createTextNode('x'), frag = d.createDocumentFragment(), mine = document.createElement('i');
+  var out = [p.ownerDocument === d, text.ownerDocument === d, frag.ownerDocument === d];
+  d.body.appendChild(p); p.appendChild(mine);
+  out.push(p.ownerDocument === d, mine.ownerDocument === d);
+  document.body.appendChild(p);
+  out.push(p.ownerDocument === document, mine.ownerDocument === document);
+  p.remove();
+  var q = d.createElement('q'); d.body.appendChild(q); q.remove();
+  out.push(q.ownerDocument === d, document.ownerDocument);
+  return out.join();
+}, 'true,true,true,true,true,true,true,true,');
+t('adoptNode and importNode', function () {
+  var d = impl.createHTMLDocument(''), host = document.createElement('div'), a = document.createElement('a');
+  host.appendChild(a);
+  var out = [d.adoptNode(a) === a, a.parentNode, a.ownerDocument === d];
+  var b = document.createElement('b'); b.innerHTML = '<i>x</i>';
+  var copy = d.importNode(b, true);
+  out.push(copy !== b, copy.ownerDocument === d, copy.firstChild.ownerDocument === d, copy.innerHTML, b.ownerDocument === document,
+           e(function () { d.adoptNode(document); }), e(function () { d.importNode(document); }), e(function () { d.adoptNode('x'); }));
+  return out.join();
+}, 'true,,true,true,true,true,<i>x</i>,true,NotSupportedError,NotSupportedError,TypeError');
+t('DOMParser: HTML, its head and doctype, scripts not run, noscript read as markup', function () {
+  window.ran = 0;
+  var d = new DOMParser().parseFromString('<!DOCTYPE html><title>T</title><meta name="x"><p id="a">one<script>window.ran = 1<\/script></p><noscript><b>n</b></noscript>', 'text/html');
+  var nd = new DOMParser().parseFromString('<p>quirky', 'text/html');
+  return [d instanceof Document, d.title, d.head.innerHTML, d.doctype && d.doctype.name, d.getElementById('a').textContent, window.ran, d.querySelector('noscript b') !== null,
+          d.getElementById('a').ownerDocument === d, d.getElementsByTagName('p').length, d.compatMode, nd.compatMode, nd.doctype, document.getElementById('a')].join(' | ');
+}, 'true | T | <title>T</title><meta name="x"> | html | onewindow.ran = 1 | 0 | true | true | 1 | CSS1Compat | BackCompat |  | ');
+t('DOMParser: SVG, and types it does not take', function () {
+  var d = new DOMParser().parseFromString('<svg xmlns="http://www.w3.org/2000/svg"><circle r="2"/></svg>', 'image/svg+xml');
+  return [d.documentElement.localName, d.documentElement.namespaceURI, d.documentElement.firstChild.localName, e(function () { new DOMParser().parseFromString('x', 'text/plain'); }),
+          e(function () { new DOMParser().parseFromString('x'); })].join(' | ');
+}, 'svg | http://www.w3.org/2000/svg | circle | TypeError | TypeError');
+t('createDocument', function () {
+  var dt = impl.createDocumentType('root', '', ''), d = impl.createDocument('http://www.w3.org/2000/svg', 'svg', dt), empty = impl.createDocument(null, '');
+  return [d.childNodes.length, d.firstChild === dt, dt.ownerDocument === d, d.documentElement.namespaceURI, d.documentElement.ownerDocument === d, empty.childNodes.length, empty.documentElement].join(' | ');
+}, '2 | true | true | http://www.w3.org/2000/svg | true | 0 | ');
+t('custom elements: not upgraded in another document, upgraded once in this one', function () {
+  var d = new DOMParser().parseFromString('<x-up></x-up>', 'text/html'), x = d.querySelector('x-up'), out = [x.up, x instanceof HTMLElement];
+  var y = impl.createHTMLDocument('').createElement('x-up');
+  out.push(y.up);
+  document.body.appendChild(x);
+  out.push(x.up);
+  x.remove();
+  return out.join();
+}, ',true,,1');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>
