@@ -1,0 +1,36 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>iframe allow test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:40px;height:20px}</style></head>
+<body>
+<iframe src="allow-child.html?same"></iframe>
+<iframe src="allow-child.html?none" allow="fullscreen 'none'"></iframe>
+<iframe src="http://127.0.0.1:8765/pages/allow-child.html?cross"></iframe>
+<iframe src="http://127.0.0.1:8765/pages/allow-child.html?crossallowfullscreen" allowfullscreen></iframe>
+<iframe src="http://127.0.0.1:8765/pages/allow-child.html?crossallow" allow="fullscreen"></iframe>
+<iframe src="http://127.0.0.1:8765/pages/allow-child.html?crossself" allow="fullscreen 'self'"></iframe>
+<div id="results"></div>
+<script>
+// The allow attribute (Permissions Policy, 9.8; HTML 4.8.5): a frame's document may use fullscreen when the frame's
+// container policy allows its origin: by default ('self') a frame of the same origin, else what allow says ('src' when
+// it names no origins, 'none', 'self') or allowfullscreen. document.fullscreenEnabled in each frame says so, as in
+// a reference browser.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var got = {};
+addEventListener('message', function (e) { var p = String(e.data).split(':'); got[p[0]] = p[1]; });
+t('this document', document.fullscreenEnabled, true);
+setTimeout(function () {
+  t('fullscreenEnabled in each frame', ['same', 'none', 'cross', 'crossallowfullscreen', 'crossallow', 'crossself'].map(function (k) { return k + '=' + got[k]; }).join(' '),
+    'same=true none=false cross=false crossallowfullscreen=true crossallow=true crossself=false');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'iframe allow test: ' + pass + ' passed, ' + fail + ' failed';
+}, 2000);
+</script></body></html>

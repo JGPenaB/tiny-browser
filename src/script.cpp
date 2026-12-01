@@ -5614,6 +5614,9 @@ JSFN(multipartFn) {  // __multipart(entries): [the multipart/form-data body as a
     out->elems = {Value::cell(b), val8(vm, boundary)};
     return V(out);
 }
+JSFN(featureAllowedFn) {  // __featureAllowed(name)
+    return Value::boolean(I(ci.vm).client.featureAllowed(str8(ci.vm, ci.arg(0))));
+}
 JSFN(editHookSet) {  // __editHook(fn)
     I(ci.vm).editHook = ci.arg(0);
     return Value::undef();
@@ -6693,6 +6696,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__fileHook", fileHookSet, 1);
     vm.defFn(G, "__showPicker", showPickerFn, 1);
     vm.defFn(G, "__editHook", editHookSet, 1);
+    vm.defFn(G, "__featureAllowed", featureAllowedFn, 1);
     vm.defFn(G, "__trustedEvent", trustedEventFn, 3);
     vm.defFn(G, "__designMode", designModeSet, 1);
     vm.defFn(G, "__fileBytes", fileBytesFn, 1);

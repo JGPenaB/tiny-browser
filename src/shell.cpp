@@ -275,6 +275,10 @@ struct Page {
     std::unique_ptr<Document> doc;
     // its selection (Selection API 2): anchor and focus
     bool hasSelection = false;
+    // Lazy loading (HTML 2.5.7): the part of the page in view as of the last check, and how many pictures and frames
+    // with loading=lazy wait for it to come near them
+    float viewTop = 0, viewH = 0;
+    int lazyWaiting = 0;
     SelPos selAnchor, selFocus;
     uint32_t sandbox = 0;  // its active sandboxing flags (HTML 7.1.5): SB_ bits, fixed when it was made
     // Parsed style sheets by what they are made from: "t:" + the text of a <style> (or of a sheet a script
@@ -373,6 +377,7 @@ struct Tab {
     // belongs to its parent's page, and is laid out in the iframe's content box.
     Tab* parent = nullptr;
     Node* frameElement = nullptr;
+    bool lazyFrames = false;  // (frames of its page with loading=lazy wait for the view to come near)
     float frameW = 300, frameH = 150;
     std::string frameSrc, srcdoc;  // what it was asked to load: a URL, or the iframe's srcdoc as about:srcdoc
     std::string windowName;        // its browsing context's name (window.name), kept across its documents
@@ -1065,6 +1070,9 @@ public:
         std::unordered_map<const Node*, std::pair<float, float>> sizes;
         for (auto& it : t.page->lo.items)
             if (it.k == DItem::K::Frame && it.node) sizes[it.node] = {it.w, it.h};
+        t.page->viewTop = t.scroll;
+        t.page->viewH = viewH(t);
+        t.lazyFrames = false;
         std::unordered_set<const Node*> seen;
         std::vector<Node*> st{t.page->doc->root.get()};
         while (!st.empty() && depth < 8) {  // (frames nest at most this deep)
@@ -1073,6 +1081,10 @@ public:
             for (auto& k : n->kids) st.push_back(k.get());
             if (n->shadow) st.push_back(n->shadow.get());
             if (n->type != Node::T::Element || n->ns != 0 || n->name != "iframe") continue;
+            if (!t.frames.count(n) && lazyFar(*t.page, n)) {  // (a lazy frame far from the view: not loaded yet)
+                t.lazyFrames = true;
+                continue;
+            }
             seen.insert(n);
             Tab& f = frameFor(t, n);
             auto size = sizes.find(n);
@@ -1190,6 +1202,7 @@ public:
             return t && t->page ? t->page->script.get() : nullptr;
         }
         Node* frameElementNode() override { return tab.frameElement; }
+        bool featureAllowed(const std::string& feature) override { return app.featureAllowed(tab, feature); }
         std::string windowName() override { return tab.windowName; }
         void setWindowName(const std::string& name) override { tab.windowName = name; }
         int windowParent() override { return tab.parent ? tab.parent->id : 0; }
@@ -1279,6 +1292,7 @@ public:
             tab.scroll = y;
             app.clampScroll(tab);
             if (Page* p = page(); p && p->lo.fixed) p->scrollDirty = true;  // the script may ask where a fixed box is now
+            if (Page* p = page(); p && (p->lazyWaiting || tab.lazyFrames)) app.lazyCheck(tab);
             app.invalidate();
         }
         void addFontFace(const std::string& family, const std::string& bytes) override {
@@ -1304,7 +1318,7 @@ public:
         }
         Node* focusedNode() override { return app.focus && app.tabOfNode(app.focus) == &tab ? app.focus : nullptr; }
         void imageSourceChanged(Node* img) override {
-            if (Page* p = page()) app.bindImage(*p, img, true);
+            if (Page* p = page(); p && !app.lazyFar(*p, img)) app.bindImage(*p, img, true);
         }
         bool imageSize(Node* img, int& w, int& h) override {
             w = h = 0;
@@ -1313,8 +1327,8 @@ public:
             std::string source = image_source(img);
             if (source.empty()) return true;
             auto it = p->imgByUrl.find(resolve_url(p->doc->baseUrl, source));
-            if (it == p->imgByUrl.end()) {  // nobody has asked for it yet: now someone has
-                app.bindImage(*p, img, false);
+            if (it == p->imgByUrl.end()) {  // nobody has asked for it yet: now someone has (but a lazy one far off waits)
+                if (!app.lazyFar(*p, img)) app.bindImage(*p, img, false);
                 return false;
             }
             if (it->second < 0) return false;
@@ -2155,12 +2169,33 @@ public:
             }
         }
     }
+    // Whether an element with loading=lazy waits (HTML 2.5.7, will lazy load element steps): with scripting enabled,
+    // until it comes within 1250px of the view (as other browsers' margin); one not laid out (display: none) waits
+    static bool lazyFar(const Page& p, const Node* n) {
+        const std::string* loading = n->attr("loading");
+        if (!loading || lower(*loading) != "lazy" || !p.script || p.imgNode.count(n)) return false;
+        const float margin = 1250;
+        return !n->hasBox || n->by > p.viewTop + p.viewH + margin || n->by + n->bh < p.viewTop - margin;
+    }
+    // The view moved or the page was laid out: lazy pictures and frames that came near it load
+    void lazyCheck(Tab& t) {
+        if (!t.page) return;
+        Page& p = *t.page;
+        p.viewTop = t.scroll;
+        p.viewH = viewH(t);
+        if (p.lazyWaiting) bindImages(p);
+        if (t.lazyFrames) syncFrames(t);
+    }
     void bindImages(Page& p) {
+        p.lazyWaiting = 0;
         std::vector<Node*> st{p.doc->root.get()};
         while (!st.empty()) {
             Node* n = st.back();
             st.pop_back();
-            if (n->is("img") || (n->ns == 1 && n->name == "image")) bindImage(p, n, false);
+            if (n->is("img") || (n->ns == 1 && n->name == "image")) {
+                if (lazyFar(p, n)) ++p.lazyWaiting;
+                else bindImage(p, n, false);
+            }
             // the pictures of background-image (CSS Backgrounds 3, 2.1) and mask-image (CSS Masking 1, 7), on ::before
             // and ::after boxes too
             for (const Node* box : {static_cast<const Node*>(n), static_cast<const Node*>(n->before.get()), static_cast<const Node*>(n->after.get())}) {
@@ -2364,6 +2399,8 @@ public:
         else if (p.doc->restyleSome && !restyleChanged(p)) restyle(p, vw, viewH(t));
         p.scrollDirty = false;
         image_viewport(vw, viewH(t));  // what srcset and sizes are chosen for
+        p.viewTop = t.scroll;
+        p.viewH = viewH(t);
         bindImages(p);
         double t0 = now_ms();
         LayoutInput in;
@@ -2405,6 +2442,7 @@ public:
             p.lo = layout_document(in);
         }
         syncFrames(t);
+        if (p.lazyWaiting) bindImages(p);  // (now that they are laid out, the lazy ones near the view)
     }
 
     float maxScroll(Tab& t) {
@@ -3893,6 +3931,49 @@ public:
             if (n == a) return true;
         return false;
     }
+    // A tab's origin, serialized: its document's, an about: document's that of the frame it is in, "null" when opaque
+    static std::string tabOrigin(const Tab& tab) {
+        const Tab* t = &tab;
+        while (t->page && !(t->page->sandbox & SB_Origin) && istarts(t->page->url, "about:") && t->parent) t = t->parent;
+        if (!t->page || (t->page->sandbox & SB_Origin)) return "null";
+        Url u = Url::parse(t->page->url);
+        return u.valid && u.special && !u.host.empty() ? u.origin() : "null";
+    }
+    // Whether a document may use a feature (Permissions Policy, 9.8 and 9.9): a top-level one may (the features here
+    // have the default allowlist 'self'); a frame's only when the document it is in may and its container policy
+    // allows its origin: the iframe's allow attribute for the feature ('*', 'self', 'src', 'none' or origins; none
+    // given: 'src'), else allowfullscreen for fullscreen, else 'self' (the same origin as the parent's)
+    bool featureAllowed(const Tab& t, const std::string& feature) {
+        if (!t.parent || !t.frameElement) return true;
+        if (!featureAllowed(*t.parent, feature)) return false;
+        std::string mine = tabOrigin(t), parent = tabOrigin(*t.parent);
+        if (const std::string* allow = t.frameElement->attr("allow"))
+            for (size_t at = 0; at <= allow->size();) {
+                size_t end = allow->find(';', at);
+                if (end == std::string::npos) end = allow->size();
+                std::vector<std::string> words;
+                {
+                    std::string part = allow->substr(at, end - at);
+                    for (size_t i = 0; i < part.size();) {
+                        while (i < part.size() && isspace((unsigned char)part[i])) ++i;
+                        size_t j = i;
+                        while (j < part.size() && !isspace((unsigned char)part[j])) ++j;
+                        if (j > i) words.push_back(part.substr(i, j - i));
+                        i = j;
+                    }
+                }
+                at = end + 1;
+                if (words.empty() || lower(words[0]) != feature) continue;
+                if (words.size() == 1) return mine != "null";  // ('src')
+                for (size_t i = 1; i < words.size(); ++i) {
+                    std::string w = lower(words[i]);
+                    if (w == "*" || (w == "'src'" && mine != "null") || (w == "'self'" && mine == parent && mine != "null") || (w != "'none'" && w == mine)) return true;
+                }
+                return false;
+            }
+        if (feature == "fullscreen" && t.frameElement->attr("allowfullscreen")) return true;
+        return mine == parent && mine != "null";
+    }
     // An editing host focused (as other browsers do it): the caret at the start of its first text, or of the host, when
     // the selection is not in it already
     void caretToStart(Page& p, Node* host) {
@@ -4294,6 +4375,7 @@ public:
             const Color& c = p.lo.canvas;
             brush->SetColor(D2D1::ColorF(c.r, c.g, c.b, 1));
             rt->FillRectangle(cr.d(), brush.Get());
+            if ((p.lazyWaiting || t->lazyFrames) && t->scroll != p.viewTop) lazyCheck(*t);
             rt->SetTransform(D2D1::Matrix3x2F::Translation(cr.l, cr.t - t->scroll));
             paintPage = &p;
             paintTab = t;
@@ -5071,6 +5153,7 @@ public:
         t->scroll += dy;
         clampScroll(*t);
         if (t->parent && t->scroll != t->scrollSeen) scheduleScript(*t, 0);  // a frame's scroll event comes from its timers
+        if (t->page && (t->page->lazyWaiting || t->lazyFrames)) lazyCheck(*t);
         invalidate();
     }
 

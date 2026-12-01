@@ -9223,6 +9223,7 @@ delete G.__detailsHook;
 var fullscreenEl = null, fullscreenNative = G.__fullscreen;
 G.__fullscreenHook(function () { leaveFullscreen(); });  // the user left (Esc), or the element left the tree
 delete G.__fullscreen; delete G.__fullscreenHook;
+var featureAllowed = G.__featureAllowed; delete G.__featureAllowed;
 function fullscreenEvent(target, type) { target.dispatchEvent(new Event(type, { bubbles: true, composed: true })); }
 // fully exit fullscreen: the element is no longer shown alone; fullscreenchange at it, or at the document when it
 // left the tree, in a task
@@ -9240,7 +9241,7 @@ Element.prototype.requestFullscreen = function requestFullscreen(options) {
     var ui = options && options.navigationUI !== undefined ? String(options.navigationUI) : 'auto';
     if (['auto', 'show', 'hide'].indexOf(ui) < 0) throw new TypeError("Failed to execute 'requestFullscreen' on 'Element': The provided value '" + ui + "' is not a valid enum value of type FullscreenNavigationUI.");
     // the fullscreen element ready check: in this document, an HTML element (or svg, or math), not a dialog
-    var ready = el.isConnected && el.ownerDocument === document && el.localName !== 'dialog' &&
+    var ready = el.isConnected && el.ownerDocument === document && el.localName !== 'dialog' && featureAllowed('fullscreen') &&
                 (el.namespaceURI === 'http://www.w3.org/1999/xhtml' || el.localName === 'svg' || el.localName === 'math');
     setTimeout(function () {
       if (!ready) {
@@ -9269,7 +9270,8 @@ function fullscreenIn(root) {
 }
 Object.defineProperty(Document.prototype, 'fullscreenElement', { get: function () { return fullscreenIn(this); }, enumerable: true, configurable: true });
 Object.defineProperty(ShadowRoot.prototype, 'fullscreenElement', { get: function () { return fullscreenIn(this); }, enumerable: true, configurable: true });
-Object.defineProperty(Document.prototype, 'fullscreenEnabled', { get: function () { return true; }, enumerable: true, configurable: true });
+// (the permissions policy lets it: the frames it is in allow fullscreen)
+Object.defineProperty(Document.prototype, 'fullscreenEnabled', { get: function () { return featureAllowed('fullscreen'); }, enumerable: true, configurable: true });
 Object.defineProperty(Document.prototype, 'fullscreen', { get: function () { return fullscreenEl !== null; }, enumerable: true, configurable: true });
 )JS"
 R"JS(

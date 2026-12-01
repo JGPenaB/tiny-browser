@@ -1331,6 +1331,8 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
                 std::string href = stylesheet_href(n);
                 if (!href.empty()) cssJobs.push_back({false, resolve_url(base, href)});
             } else if (n->name == "img" && imgRefs.size() < 300) {
+                const std::string* loading = n->attr("loading");  // (a lazy one, with scripting on, waits for the view)
+                if (wantScripts && loading && lower(*loading) == "lazy") continue;
                 std::string s = image_source(n);
                 if (!s.empty()) imgRefs.push_back({n, resolve_url(base, s)});
             } else if (n->name == "script" && wantScripts && scriptJobs.size() < 150) {

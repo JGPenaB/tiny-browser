@@ -388,6 +388,12 @@ and the new pages pass in a reference browser too.
   draws its picture in its box as `preserveAspectRatio` says. The font, `text-anchor` and `dominant-baseline`
   presentation attributes count, and a unitless `font-size` is in px. Boxes match Chrome's within a pixel (Chrome
   rounds the font's ascent and descent).
+- **iframe allow** (Permissions Policy, 9.8): a frame's document may use fullscreen only when its frames' container
+  policies allow its origin. The default is 'self'; `allow` can say '*', 'src', 'self', 'none' or origins, and
+  `allowfullscreen` counts too. `document.fullscreenEnabled` and `requestFullscreen()` follow it, as in Chrome.
+- **Lazy loading** (HTML 2.5.7): with scripting on, a picture or frame with `loading=lazy` is fetched only within
+  1250px of the view. It is checked again when the page is scrolled or laid out, and it doesn't hold up the
+  window's load event.
 - **::first-letter in descendants** (CSS Pseudo 4, 2.2): the letter is also found in the element's inline children and
   block children, taking the styles of the element round it with its own over them; an inline-block, a picture or
   generated content first means none. An inline element's box is now as tall as its own font, not its larger
@@ -457,7 +463,7 @@ and the new pages pass in a reference browser too.
 
 What the audit found still missing or approximate, roughly by how often pages meet it.
 
-- **Frames.** `allow` and lazy loading are not applied, and `<object>`/`<embed>` documents are not loaded. A removed
+- **Frames.** `<object>`/`<embed>` documents are not loaded. Of the permissions policy only fullscreen is applied. A removed
   same-origin frame's document can no longer be reached from its old window (browsers keep it). A window opened by
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
 - **Pseudo-elements.** `::file-selector-button` is not styled, other highlight pseudo-elements (`::target-text`, `::spelling-error`, `::highlight()`) are not there.

@@ -140,6 +140,9 @@ public:
         virtual ScriptHost* frameHost(Node* iframe, bool create) { return nullptr; }
         virtual ScriptHost* windowHost(int id) { return nullptr; }
         virtual Node* frameElementNode() { return nullptr; }
+        // Whether the document's permissions policy lets it use a feature (Permissions Policy, 9.8): the container
+        // policy of the frames it is in, which their allow attribute sets
+        virtual bool featureAllowed(const std::string& feature) { return true; }
     };
 
     ScriptHost(Document& doc, const std::string& url, Client& client);
