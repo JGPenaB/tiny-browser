@@ -2224,6 +2224,9 @@ void parse_keyframes(std::string_view prelude, std::string_view body, Sheet& sh)
                     else if (parse_transform(v, 16, list)) f->transform = std::make_shared<const TransformList>(std::move(list)), f->hasTransform = true;
                 } else if (d.prop == "animation-timing-function") {
                     f->hasTiming = parse_timing(v, f->timing);
+                } else if (!d.important && !istarts(d.prop, "animation")) {  // (!important and animation-* are ignored there)
+                    std::erase_if(f->others, [&](const auto& o) { return o.first == d.prop; });
+                    f->others.push_back({d.prop, std::string(trim(d.val))});
                 }
             }
         }
@@ -2232,6 +2235,7 @@ void parse_keyframes(std::string_view prelude, std::string_view body, Sheet& sh)
     for (auto& f : kf->frames) {
         kf->opacity = kf->opacity || f.hasOpacity;
         kf->transform = kf->transform || f.hasTransform;
+        kf->others = kf->others || !f.others.empty();
     }
     sh.keyframes.push_back({name, std::move(kf)});
 }
@@ -6690,6 +6694,31 @@ std::string interpolate_text(const std::string& a, const std::string& b, double 
     for (size_t i = 0; i < na.size(); ++i) out += transition_number(na[i] + (nb[i] - na[i]) * p) + ta[i + 1];
     return out;
 }
+// The properties a keyframe's declaration sets: a shorthand's longhands here, else the property itself
+std::vector<std::string> keyframe_longhands(const std::string& p) {
+    static const char* sides[] = {"top", "right", "bottom", "left"};
+    std::vector<std::string> out;
+    if (p == "margin" || p == "padding")
+        for (const char* s : sides) out.push_back(p + "-" + s);
+    else if (p == "inset")
+        for (const char* s : sides) out.push_back(s);
+    else if (p == "border-color" || p == "border-width")
+        for (const char* s : sides) out.push_back(std::string("border-") + s + p.substr(6));
+    else if (p == "border")
+        for (const char* s : sides) out.push_back(std::string("border-") + s + "-width"), out.push_back(std::string("border-") + s + "-color");
+    else if (p == "border-top" || p == "border-right" || p == "border-bottom" || p == "border-left")
+        out = {p + "-width", p + "-color"};
+    else if (p == "background")
+        out = {"background-color"};
+    else
+        out = {p};
+    return out;
+}
+const TransitionProperty* transition_property(const std::string& name) {
+    for (const TransitionProperty& P : kTransitionProperties)
+        if (name == P.name) return &P;
+    return nullptr;
+}
 // Where a transition of another property has got to at `now` (before its delay, its start value)
 std::string transition_text(const NodeAnim::Transition& x, double now) {
     double p = x.duration > 0 ? (now - x.start - x.delay) / x.duration : 1;
@@ -6824,6 +6853,61 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
         return x.transform ? !same_transform(x.to, s.transform) : std::fabs(x.toOpacity - s.opacity) > 1e-4f;
     });
     na->generic = false;
+    // CSS animations of the other properties (CSS Animations 1, 3): each property sampled between the keyframes that
+    // set it, as computed-value text (the element's own value standing in for a missing 0% or 100%), later animations
+    // over earlier ones; a property a script animation sets is left to it (it comes later in the composite order)
+    if (s.animations) {
+        std::unordered_map<std::string, std::string> values;
+        for (const AnimationDecl& d : *s.animations) {
+            if (!d.frames || !d.frames->others || d.paused) continue;
+            double start = now, progress;
+            for (auto& [name, at] : na->starts)
+                if (name == d.name) start = at;
+            if (d.iterations < 0 || now - start - d.delay < d.duration * d.iterations) na->generic = true;
+            if (!animation_progress_at(d, start, now, progress)) continue;
+            const auto& frames = d.frames->frames;
+            std::vector<std::unordered_map<std::string, std::string>> set(frames.size());  // each keyframe's values
+            std::vector<std::string> props;
+            for (size_t k = 0; k < frames.size(); ++k) {
+                if (frames[k].others.empty()) continue;
+                Style keyed = s;
+                for (auto& [p, v] : frames[k].others) apply(keyed, parent, p, v);
+                for (auto& [p, v] : frames[k].others)
+                    for (const std::string& lh : keyframe_longhands(p)) {
+                        const TransitionProperty* P = transition_property(lh);
+                        set[k][lh] = P ? P->value(keyed) : v;
+                        if (std::find(props.begin(), props.end(), lh) == props.end()) props.push_back(lh);
+                    }
+            }
+            for (const std::string& prop : props) {
+                const TransitionProperty* P = transition_property(prop);
+                struct Point {
+                    float offset;
+                    std::string value;
+                    const Timing* timing;
+                };
+                std::vector<Point> pts;
+                for (size_t k = 0; k < frames.size(); ++k)
+                    if (auto it = set[k].find(prop); it != set[k].end()) pts.push_back({frames[k].offset, it->second, frames[k].hasTiming ? &frames[k].timing : &d.timing});
+                std::string own = P ? P->value(s) : std::string();
+                if (pts.front().offset > 0) pts.insert(pts.begin(), {0, own.empty() ? pts.front().value : own, &d.timing});
+                if (pts.back().offset < 1) pts.push_back({1, own.empty() ? pts.back().value : own, &d.timing});
+                std::string value = pts.back().value;
+                if (progress <= pts.front().offset) value = pts.front().value;
+                else
+                    for (size_t i = 0; i + 1 < pts.size(); ++i)
+                        if (progress <= pts[i + 1].offset) {
+                            float span = pts[i + 1].offset - pts[i].offset;
+                            double local = span > 0 ? (progress - pts[i].offset) / span : 1;
+                            value = interpolate_text(pts[i].value, pts[i + 1].value, pts[i].timing->apply(std::clamp(local, 0.0, 1.0)));
+                            break;
+                        }
+                values[prop] = value;
+            }
+        }
+        for (auto& [prop, value] : values)
+            if (std::none_of(e->animated.begin(), e->animated.end(), [&](const auto& a) { return a.first == prop; })) apply(s, parent, prop, value);
+    }
     for (auto& x : na->transitions)  // (the others, as they are now: on top of the cascade, as the transition origin)
         if (!x.property.empty()) {
             apply(s, parent, x.property, transition_text(x, now));

@@ -347,7 +347,10 @@ and the new pages pass in a reference browser too.
   insets, border widths and radius, font size, spacing, text-indent) transition as well as opacity and transform:
   from where the value is shown (so a reversed one starts where it got to) to the new value, styled again each frame
   while it runs, with transitionend. A value that does not interpolate (`auto`, another unit) changes at once.
-  CSS animations still run only opacity and transform.
+- **Keyframe animations of the other properties** (CSS Animations 1): each property a keyframe sets is sampled
+  between the keyframes that set it (the element's own value for a missing 0% or 100%), with each segment's timing
+  function, a shorthand's longhands (margin, padding, inset, border, background), directions, iterations and fill
+  modes; script animations of the same property win, and transitions go over them.
 - **URLPattern** (URL Pattern Standard): constructor strings and `URLPatternInit` with a base URL, each component
   normalized the way the URL parser would, named and regexp groups, wildcards and modifiers, `exec()` and `test()`,
   `ignoreCase`, `hasRegExpGroups`.

@@ -206,6 +206,8 @@ V sample(const AnimationDecl& d, double progress, const V& base, Get get, Has ha
 
 }  // namespace
 
+bool animation_progress_at(const AnimationDecl& d, double start, double now, double& progress) { return animation_progress(d, start, now, progress); }
+
 bool animate(const AnimPaint& a, double now, float& opacity, std::shared_ptr<const TransformList>& transform) {
     opacity = a.baseOpacity;
     transform = a.baseTransform;

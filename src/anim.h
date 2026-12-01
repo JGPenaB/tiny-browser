@@ -26,10 +26,11 @@ struct Keyframe {
     float opacity = 1;
     std::shared_ptr<const TransformList> transform;  // null: none
     Timing timing;                                   // animation-timing-function inside the keyframe
+    std::vector<std::pair<std::string, std::string>> others;  // the other properties' declarations, as written
 };
 struct Keyframes {
     std::vector<Keyframe> frames;  // in offset order
-    bool opacity = false, transform = false;
+    bool opacity = false, transform = false, others = false;
 };
 // One animation of animation-name and the other animation-* lists (CSS Animations 1, 3)
 struct AnimationDecl {
@@ -87,5 +88,8 @@ bool animate(const AnimPaint& a, double now, float& opacity, std::shared_ptr<con
 // Progress of one animation at `now` (CSS Animations 1, 4): the phase (0 before, 1 active, 2 after), the
 // iteration, and the elapsed time in seconds as the events give it
 void animation_phase(const AnimationDecl& d, double start, double now, int& phase, int& iteration, double& elapsed);
+// The progress through an animation's current iteration at `now`, with its direction (0 to 1), or false when it has no
+// effect then (before or after its active time, with no fill mode that holds it)
+bool animation_progress_at(const AnimationDecl& d, double start, double now, double& progress);
 
 }  // namespace tb
