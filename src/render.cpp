@@ -718,11 +718,13 @@ std::shared_ptr<std::vector<float>> transferTable(const SvgFilterPrimitive& fn) 
     }
     return t;
 }
-// A colour from flood-color and flood-opacity (or lighting-color), in the filter's colour space
+// A colour from flood-color and flood-opacity (or lighting-color, whose initial value is white), in the filter's
+// colour space
 D2D1_VECTOR_4F floodColour(const SvgFilterPrimitive& p, bool linear, const char* prop = "flood-color") {
-    Color col{0, 0, 0, 1};
+    const Color initial = std::string_view(prop) == "lighting-color" ? Color{1, 1, 1, 1} : Color{0, 0, 0, 1};
+    Color col = initial;
     std::string v = p.attr(prop);
-    if (!v.empty() && !parse_color(v, col)) col = Color{0, 0, 0, 1};
+    if (!v.empty() && !parse_color(v, col)) col = initial;
     float opacity = 1;
     std::string o(trim(p.attr("flood-opacity")));
     if (!o.empty()) opacity = std::clamp(o.back() == '%' ? std::strtof(o.c_str(), nullptr) / 100 : std::strtof(o.c_str(), nullptr), 0.f, 1.f);
@@ -735,9 +737,10 @@ D2D1_VECTOR_4F floodColour(const SvgFilterPrimitive& p, bool linear, const char*
 // An SVG filter on a picture whose pixel (0, 0) is at (px, py) of the page, for an element whose border box is bbox
 // (whose top left corner is the origin of the filter's user space): each primitive a Direct2D effect on its inputs
 // (SourceGraphic, SourceAlpha, an earlier result by name, else the one before), cut to its subregion, all in the
-// filter's colour space; the last one's result cut to the filter region. Primitives this engine does not draw
-// (feImage, the lighting ones) pass their input on.
-static ImagePtr svg_filter(ID2D1DeviceContext* dc, ImagePtr source, float px, float py, const D2D1_RECT_F& bbox, const SvgFilter& f) {
+// filter's colour space; the last one's result cut to the filter region. `picture` gives the page's pictures, for
+// feImage (whose reference to an element of the document is not drawn: transparent black).
+static ImagePtr svg_filter(ID2D1DeviceContext* dc, ImagePtr source, float px, float py, const D2D1_RECT_F& bbox, const SvgFilter& f,
+                           const std::function<ID2D1Bitmap*(int)>& picture) {
     float bw = bbox.right - bbox.left, bh = bbox.bottom - bbox.top;
     auto region = [&](const std::string& x, const std::string& y, const std::string& w, const std::string& h, bool boxUnits, const D2D1_RECT_F& def) {
         float rx = filterLength(x, boxUnits, bw, def.left - bbox.left), ry = filterLength(y, boxUnits, bh, def.top - bbox.top);
@@ -786,7 +789,8 @@ static ImagePtr svg_filter(ID2D1DeviceContext* dc, ImagePtr source, float px, fl
         };
         for (const SvgFilterPrimitive& p : f.prims) {
             FilterResult in = input(p.attr("in")), in2 = input(p.attr("in2"));
-            D2D1_RECT_F sub = region(p.attr("x"), p.attr("y"), p.attr("width"), p.attr("height"), f.primitivesBox, wholeDoc);
+            const D2D1_RECT_F given = region(p.attr("x"), p.attr("y"), p.attr("width"), p.attr("height"), f.primitivesBox, wholeDoc);
+            D2D1_RECT_F sub = given;  // (cut to the filter region)
             sub.left = std::max(sub.left, whole.left), sub.top = std::max(sub.top, whole.top);
             sub.right = std::min(sub.right, whole.right), sub.bottom = std::min(sub.bottom, whole.bottom);
             ImagePtr out = in.img;
@@ -964,6 +968,108 @@ static ImagePtr svg_filter(ID2D1DeviceContext* dc, ImagePtr source, float px, fl
                     fx->SetValue(D2D1_CONVOLVEMATRIX_PROP_CLAMP_OUTPUT, TRUE);
                     then(fx.Get(), out);
                 }
+            } else if (t == "feImage") {
+                // (9.15) its picture drawn as an image element's into the subregion, as its preserveAspectRatio says;
+                // none, or one that did not load: transparent black
+                ID2D1Bitmap* bmp = p.img >= 0 ? picture(p.img) : nullptr;
+                D2D1_SIZE_F size = bmp ? bmp->GetSize() : D2D1::SizeF();
+                float boxW = given.right - given.left, boxH = given.bottom - given.top;
+                out = nullptr;
+                if (size.width > 0 && size.height > 0 && boxW > 0 && boxH > 0) {
+                    std::string ratio = lower(p.attr("preserveAspectRatio", "xMidYMid meet"));
+                    float sx = boxW / size.width, sy = boxH / size.height;
+                    if (ratio.find("none") == std::string::npos) sx = sy = ratio.find("slice") != std::string::npos ? std::max(sx, sy) : std::min(sx, sy);
+                    float free[2] = {boxW - size.width * sx, boxH - size.height * sy}, at[2];
+                    for (int axis = 0; axis < 2; ++axis) {
+                        const char* lo = axis ? "ymin" : "xmin";
+                        const char* hi = axis ? "ymax" : "xmax";
+                        at[axis] = ratio.find(lo) != std::string::npos ? 0 : ratio.find(hi) != std::string::npos ? free[axis] : free[axis] / 2;
+                    }
+                    auto fx = effect(CLSID_D2D12DAffineTransform);
+                    fx->SetInput(0, bmp);
+                    fx->SetValue(D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX, D2D1::Matrix3x2F(sx, 0, 0, sy, given.left + at[0], given.top + at[1]));
+                    fx->SetValue(D2D1_2DAFFINETRANSFORM_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);  // (its edges sharp, as drawn)
+                    out = output(fx.Get());
+                    if (f.linear) thenColourSpace(dc, true, out);
+                }
+            } else if (t == "feDiffuseLighting" || t == "feSpecularLighting") {
+                // (9.10, 9.19) the input's alpha as a surface lit by its first light source (none: transparent black),
+                // by Direct2D's lighting effects, with the light's place in the picture's pixels: in a bounding box's
+                // units, x and y fractions of its width and height and z, a length along neither, of its diagonal over
+                // the square root of 2 (as SVG measures such lengths, and as other browsers do)
+                const SvgFilterPrimitive* light = nullptr;
+                for (auto& k : p.kids)
+                    if (!light && (k.type == "feDistantLight" || k.type == "fePointLight" || k.type == "feSpotLight")) light = &k;
+                out = nullptr;
+                if (light) {
+                    bool diffuse = t == "feDiffuseLighting";
+                    auto num = [](const SvgFilterPrimitive& e, const char* name, float def) {
+                        std::string v = e.attr(name);
+                        return v.empty() ? def : std::strtof(v.c_str(), nullptr);
+                    };
+                    float uz = f.primitivesBox ? std::sqrt((bw * bw + bh * bh) / 2) : 1;
+                    auto place = [&](float x, float y, float z) {
+                        return D2D1::Vector3F(bbox.left + x * ux - px, bbox.top + y * uy - py, z * uz);
+                    };
+                    auto angle = [](float degrees) {  // (Direct2D takes 0 to 360)
+                        float a = std::fmod(degrees, 360.f);
+                        return a < 0 ? a + 360 : a;
+                    };
+                    // the properties the six effects share, by light (distant, point, spot) and by kind
+                    struct Shared { UINT32 constant, exponent, scale, colour, kernel; };
+                    static const Shared diffuseProps[3] = {
+                        {D2D1_DISTANTDIFFUSE_PROP_DIFFUSE_CONSTANT, 0, D2D1_DISTANTDIFFUSE_PROP_SURFACE_SCALE, D2D1_DISTANTDIFFUSE_PROP_COLOR, D2D1_DISTANTDIFFUSE_PROP_KERNEL_UNIT_LENGTH},
+                        {D2D1_POINTDIFFUSE_PROP_DIFFUSE_CONSTANT, 0, D2D1_POINTDIFFUSE_PROP_SURFACE_SCALE, D2D1_POINTDIFFUSE_PROP_COLOR, D2D1_POINTDIFFUSE_PROP_KERNEL_UNIT_LENGTH},
+                        {D2D1_SPOTDIFFUSE_PROP_DIFFUSE_CONSTANT, 0, D2D1_SPOTDIFFUSE_PROP_SURFACE_SCALE, D2D1_SPOTDIFFUSE_PROP_COLOR, D2D1_SPOTDIFFUSE_PROP_KERNEL_UNIT_LENGTH}};
+                    static const Shared specularProps[3] = {
+                        {D2D1_DISTANTSPECULAR_PROP_SPECULAR_CONSTANT, D2D1_DISTANTSPECULAR_PROP_SPECULAR_EXPONENT, D2D1_DISTANTSPECULAR_PROP_SURFACE_SCALE,
+                         D2D1_DISTANTSPECULAR_PROP_COLOR, D2D1_DISTANTSPECULAR_PROP_KERNEL_UNIT_LENGTH},
+                        {D2D1_POINTSPECULAR_PROP_SPECULAR_CONSTANT, D2D1_POINTSPECULAR_PROP_SPECULAR_EXPONENT, D2D1_POINTSPECULAR_PROP_SURFACE_SCALE,
+                         D2D1_POINTSPECULAR_PROP_COLOR, D2D1_POINTSPECULAR_PROP_KERNEL_UNIT_LENGTH},
+                        {D2D1_SPOTSPECULAR_PROP_SPECULAR_CONSTANT, D2D1_SPOTSPECULAR_PROP_SPECULAR_EXPONENT, D2D1_SPOTSPECULAR_PROP_SURFACE_SCALE,
+                         D2D1_SPOTSPECULAR_PROP_COLOR, D2D1_SPOTSPECULAR_PROP_KERNEL_UNIT_LENGTH}};
+                    int kind = light->type == "feDistantLight" ? 0 : light->type == "fePointLight" ? 1 : 2;
+                    const Shared& shared = (diffuse ? diffuseProps : specularProps)[kind];
+                    Microsoft::WRL::ComPtr<ID2D1Effect> fx;
+                    if (kind == 0) {
+                        fx = effect(diffuse ? CLSID_D2D1DistantDiffuse : CLSID_D2D1DistantSpecular);
+                        fx->SetValue(diffuse ? (UINT32)D2D1_DISTANTDIFFUSE_PROP_AZIMUTH : (UINT32)D2D1_DISTANTSPECULAR_PROP_AZIMUTH, angle(num(*light, "azimuth", 0)));
+                        fx->SetValue(diffuse ? (UINT32)D2D1_DISTANTDIFFUSE_PROP_ELEVATION : (UINT32)D2D1_DISTANTSPECULAR_PROP_ELEVATION, angle(num(*light, "elevation", 0)));
+                    } else {
+                        bool spot = kind == 2;
+                        fx = effect(spot ? (diffuse ? CLSID_D2D1SpotDiffuse : CLSID_D2D1SpotSpecular) : (diffuse ? CLSID_D2D1PointDiffuse : CLSID_D2D1PointSpecular));
+                        static_assert(D2D1_POINTDIFFUSE_PROP_LIGHT_POSITION == 0 && D2D1_POINTSPECULAR_PROP_LIGHT_POSITION == 0 &&
+                                      D2D1_SPOTDIFFUSE_PROP_LIGHT_POSITION == 0 && D2D1_SPOTSPECULAR_PROP_LIGHT_POSITION == 0);
+                        fx->SetValue(0u, place(num(*light, "x", 0), num(*light, "y", 0), num(*light, "z", 0)));
+                        if (spot) {
+                            fx->SetValue(diffuse ? (UINT32)D2D1_SPOTDIFFUSE_PROP_POINTS_AT : (UINT32)D2D1_SPOTSPECULAR_PROP_POINTS_AT,
+                                         place(num(*light, "pointsAtX", 0), num(*light, "pointsAtY", 0), num(*light, "pointsAtZ", 0)));
+                            fx->SetValue(diffuse ? (UINT32)D2D1_SPOTDIFFUSE_PROP_FOCUS : (UINT32)D2D1_SPOTSPECULAR_PROP_FOCUS, std::clamp(num(*light, "specularExponent", 1), 0.f, 200.f));  // (Direct2D's range)
+                            // (no limiting cone: light everywhere in front of it, which a cone of 90 degrees gives)
+                            float cone = light->attr("limitingConeAngle").empty() ? 90 : std::min(std::fabs(num(*light, "limitingConeAngle", 90)), 90.f);
+                            fx->SetValue(diffuse ? (UINT32)D2D1_SPOTDIFFUSE_PROP_LIMITING_CONE_ANGLE : (UINT32)D2D1_SPOTSPECULAR_PROP_LIMITING_CONE_ANGLE, cone);
+                        }
+                    }
+                    fx->SetValue(shared.scale, num(p, "surfaceScale", 1));
+                    if (diffuse) fx->SetValue(shared.constant, std::max(0.f, num(p, "diffuseConstant", 1)));
+                    else {
+                        fx->SetValue(shared.constant, std::max(0.f, num(p, "specularConstant", 1)));
+                        fx->SetValue(shared.exponent, std::clamp(num(p, "specularExponent", 1), 1.f, 128.f));  // (SVG 1.1's range)
+                    }
+                    D2D1_VECTOR_4F c = floodColour(p, f.linear, "lighting-color");
+                    fx->SetValue(shared.colour, D2D1::Vector3F(c.x, c.y, c.z));
+                    n = filterNumbers(p.attr("kernelUnitLength"));  // (zero or less: as if not given)
+                    if (!n.empty() && n[0] > 0 && (n.size() < 2 || n[1] > 0))
+                        fx->SetValue(shared.kernel, D2D1::Vector2F(n[0] * ux, (n.size() > 1 ? n[1] : n[0]) * uy));
+                    fx->SetInput(0, in.img.Get());
+                    out = output(fx.Get());
+                    if (!diffuse) {
+                        // (the standard's result is premultiplied, its alpha the largest colour channel; Direct2D's
+                        // multiplies the colour by that alpha once more, which unpremultiplying undoes)
+                        auto un = effect(CLSID_D2D1UnPremultiply);
+                        then(un.Get(), out);
+                    }
+                }
             }
             if (!out) {  // (nothing: transparent black)
                 auto fx = effect(CLSID_D2D1Flood);
@@ -1059,7 +1165,9 @@ static bool paint_filtered(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, Layo
             picture.Reset();
             composite->GetOutput(&picture);
         } else if (op.svg) {
-            picture = svg_filter(dc.Get(), picture, x0, y0, bbox, *op.svg);
+            picture = svg_filter(dc.Get(), picture, x0, y0, bbox, *op.svg, [&](int n) -> ID2D1Bitmap* {
+                return n >= 0 && n < (int)imgs.size() && imgs[n].w > 0 ? image_bitmap(rt, imgs[n], gen) : nullptr;
+            });
         }
     }
     then_colour_filters(dc.Get(), picture);

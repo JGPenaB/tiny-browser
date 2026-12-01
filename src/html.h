@@ -58,6 +58,11 @@ bool closed_details(const Node* n);
 // and the URL attribute it is loaded from (null: none, an iframe's about:blank or srcdoc)
 bool frame_host(const Node* n);
 const std::string* frame_source(const Node* n);
+// An SVG element's reference (SVG 2, 16.1.5): its href, else the older xlink:href (null: neither)
+const std::string* svg_href(const Node* n);
+// The picture an feImage element draws (Filter Effects 1, 9.15): its reference, unless that is to an element of the
+// document (empty: none)
+std::string fe_image_source(const Node* n);
 
 // The sandboxing flags of a document (HTML 7.1.5) that this browser acts on: each one set takes that ability away.
 // An iframe's sandbox attribute sets all of them but the ones its allow- keywords lift, and a frame's document also

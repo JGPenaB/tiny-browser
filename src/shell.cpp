@@ -2188,6 +2188,12 @@ public:
     }
     void bindImages(Page& p) {
         p.lazyWaiting = 0;
+        auto ask = [&](const std::string& source) {  // (a picture that is not an element's own: no events)
+            std::string url = resolve_url(p.doc->baseUrl, source);
+            if (p.imgByUrl.count(url)) return;
+            p.imgByUrl[url] = -1;
+            requestLate(p, url, true);
+        };
         std::vector<Node*> st{p.doc->root.get()};
         while (!st.empty()) {
             Node* n = st.back();
@@ -2196,19 +2202,15 @@ public:
                 if (lazyFar(p, n)) ++p.lazyWaiting;
                 else bindImage(p, n, false);
             }
+            if (std::string source = fe_image_source(n); !source.empty()) ask(source);  // (Filter Effects 1, 9.15)
             // the pictures of background-image (CSS Backgrounds 3, 2.1) and mask-image (CSS Masking 1, 7), on ::before
             // and ::after boxes too
             for (const Node* box : {static_cast<const Node*>(n), static_cast<const Node*>(n->before.get()), static_cast<const Node*>(n->after.get())}) {
                 if (!box || !box->style) continue;
                 for (const Background* layers : {box->style->bgImages.get(), box->style->mask.get()}) {
                     if (!layers) continue;
-                    for (auto& im : layers->images) {
-                        if (im.k != BgImage::Url || im.url.empty()) continue;
-                        std::string url = resolve_url(p.doc->baseUrl, im.url);
-                        if (p.imgByUrl.count(url)) continue;
-                        p.imgByUrl[url] = -1;
-                        requestLate(p, url, true);
-                    }
+                    for (auto& im : layers->images)
+                        if (im.k == BgImage::Url && !im.url.empty()) ask(im.url);
                 }
             }
             if (n->shadow) st.push_back(n->shadow.get());

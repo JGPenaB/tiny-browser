@@ -428,6 +428,17 @@ and the new pages pass in a reference browser too.
   feTurbulence, feTile, feDisplacementMap and feConvolveMatrix, each drawn as Direct2D effects. Colours match
   Chrome's within one level in every case of `svgfilters.html`. A url() to no `<filter>` element still drops the
   whole filter, as the standard says, where Chrome applies the rest of it.
+- **SVG lighting and feImage** (Filter Effects 1, 9.10, 9.15, 9.19): feDiffuseLighting and feSpecularLighting light
+  their input's alpha with their first light source (feDistantLight, fePointLight or feSpotLight; none gives
+  transparent black), with `lighting-color` in the filter's colour space, through Direct2D's lighting effects. The
+  specular result is premultiplied as the standard has it (Direct2D's multiplies by its alpha once more, which is
+  undone). Light positions in objectBoundingBox units take z as a fraction of the box's diagonal over the square root
+  of 2, as Chrome does. feImage draws the picture its `href` (or `xlink:href`) names into its subregion as its
+  `preserveAspectRatio` says, and transparent black when there is none or it does not load. In
+  `svgfilters2.html` the flat parts match Chrome's to a level or two (pixel by pixel), and edges differ only where
+  the two browsers antialias a shape's alpha differently. Two differences: `kernelUnitLength` is honoured, as the
+  standard defines it, where Chrome ignores it; and a spot light's cone is smoothed across its edge (light reaches
+  about half a degree past it), where Chrome smooths inside it.
 - **Namespaces** (DOM 1.5, 4.9): `createElementNS` in any namespace keeps the prefix and the name's case (another
   namespace's element is an `Element`), with validate and extract's errors; `getAttributeNS`, `setAttributeNS`,
   `hasAttributeNS` and `removeAttributeNS` go by namespace and local name (they ignored it), Attr objects have theirs,
@@ -485,9 +496,9 @@ What the audit found still missing or approximate, roughly by how often pages me
   workers, the Reporting API.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child. In vertical writing: a vertical
   root element (the whole page), horizontal content inside vertical content, `text-orientation`,
-  `text-combine-upright`, and moving the caret by lines; CSS transforms inside it keep their horizontal sense. SVG
-  filters lack feImage and the lighting primitives (they pass their input on), and the `filter` of a shape inside an
-  `<svg>` is not drawn. In right-to-left
+  `text-combine-upright`, and moving the caret by lines; CSS transforms inside it keep their horizontal sense. An SVG
+  filter's feImage that refers to an element of the document draws nothing (it should draw it as `<use>` would), and
+  the `filter` of a shape inside an `<svg>` is not drawn. In right-to-left
   content, a scroll container still starts at its left and keeps its scrollbar on the right, an absolutely
   positioned box's static position is on the left, and multi-column columns run left to right. Opacity and masks are
   not backdrop roots yet (what lies behind them shows in a backdrop filter).

@@ -232,6 +232,7 @@ struct SvgFilterPrimitive {
     std::string type;
     std::unordered_map<std::string, std::string> attrs;
     std::vector<SvgFilterPrimitive> kids;
+    int img = -1;  // feImage: the picture its href names, by its place in the page's pictures (-1: none, or not here yet)
     std::string attr(const char* name, const char* def = "") const {
         auto it = attrs.find(name);
         return it == attrs.end() ? def : it->second;

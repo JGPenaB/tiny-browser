@@ -856,6 +856,15 @@ const std::string* frame_source(const Node* n) {
     if (n->type != Node::T::Element || n->ns != 0) return nullptr;
     return n->name == "iframe" || n->name == "embed" ? n->attr("src") : n->name == "object" ? n->attr("data") : nullptr;
 }
+const std::string* svg_href(const Node* n) {
+    const std::string* href = n->attr("href");
+    return href ? href : n->attr("xlink:href");
+}
+std::string fe_image_source(const Node* n) {
+    const std::string* href = n->type == Node::T::Element && n->ns == 1 && n->name == "feimage" ? svg_href(n) : nullptr;
+    std::string source(href ? trim(*href) : std::string_view());
+    return source.empty() || source[0] == '#' ? std::string() : source;
+}
 bool frame_host(const Node* n) {
     if (n->type != Node::T::Element || n->ns != 0) return false;
     if (n->name == "iframe") return true;

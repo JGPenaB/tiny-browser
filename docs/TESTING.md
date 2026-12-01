@@ -42,8 +42,8 @@ key by key as a reference browser has it), `transitions.html` (transitions of le
 custom elements), `properties.html` (`@property` and
 `CSS.registerProperty()`), `compression.html` and `filter-syntax.html` (the
 `filter` and `backdrop-filter` grammar, their computed values, and the containing block they make; `filters.html`
-beside it shows them painted and is checked by eye, and so are `svgfilters.html` and `clipurl.html`, whose text says
-what each box shows).
+beside it shows them painted and is checked by eye, and so are `svgfilters.html`, `svgfilters2.html` (lighting and
+feImage) and `clipurl.html`, whose text says what each box shows).
 
 Some want scripted input with `--do`:
 

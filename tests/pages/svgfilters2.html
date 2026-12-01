@@ -1,0 +1,61 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>SVG filters: lighting and feImage</title>
+<style>body{margin:0;font:12px sans-serif}.b{position:absolute;width:60px;height:60px}.c{border-radius:50%}
+.k{position:absolute;background:#000;width:72px;height:72px}
+p{position:absolute;left:20px;top:360px;width:640px}</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <filter id="distant"><feDiffuseLighting in="SourceAlpha" surfaceScale="5"><feDistantLight azimuth="45" elevation="45"/></feDiffuseLighting></filter>
+  <filter id="colour" color-interpolation-filters="sRGB"><feDiffuseLighting in="SourceAlpha" lighting-color="#ff8000"><feDistantLight elevation="30"/></feDiffuseLighting></filter>
+  <filter id="specular"><feSpecularLighting in="SourceAlpha" surfaceScale="5" specularExponent="20"><feDistantLight azimuth="225" elevation="45"/></feSpecularLighting></filter>
+  <filter id="point" color-interpolation-filters="sRGB"><feDiffuseLighting in="SourceAlpha"><fePointLight x="30" y="30" z="20"/></feDiffuseLighting></filter>
+  <filter id="spot" color-interpolation-filters="sRGB"><feDiffuseLighting in="SourceAlpha"><feSpotLight x="0" y="0" z="40" pointsAtX="60" pointsAtY="60" limitingConeAngle="20"/></feDiffuseLighting></filter>
+  <filter id="bboxlight" primitiveUnits="objectBoundingBox" color-interpolation-filters="sRGB"><feDiffuseLighting in="SourceAlpha"><fePointLight x="0.25" y="0.5" z="0.5"/></feDiffuseLighting></filter>
+  <filter id="nolight"><feDiffuseLighting in="SourceAlpha"/></filter>
+  <filter id="negative"><feDiffuseLighting in="SourceAlpha" surfaceScale="-5"><feDistantLight azimuth="45" elevation="45"/></feDiffuseLighting></filter>
+  <filter id="spotspec" color-interpolation-filters="sRGB"><feSpecularLighting in="SourceAlpha" specularExponent="4"><feSpotLight x="30" y="30" z="30" pointsAtX="30" pointsAtY="30" specularExponent="8"/></feSpecularLighting></filter>
+  <filter id="kernel" color-interpolation-filters="sRGB"><feDiffuseLighting in="SourceAlpha" surfaceScale="3" kernelUnitLength="4"><feDistantLight elevation="30"/></feDiffuseLighting></filter>
+  <filter id="linear"><feDiffuseLighting in="SourceAlpha" lighting-color="#ff8000"><feDistantLight elevation="30"/></feDiffuseLighting></filter>
+  <filter id="image"><feImage href="wide.png"/></filter>
+  <filter id="none"><feImage href="wide.png" preserveAspectRatio="none" x="10" y="10" width="40" height="40"/></filter>
+  <filter id="slice"><feImage xlink:href="wide.png" preserveAspectRatio="xMinYMin slice"/></filter>
+  <filter id="missing"><feImage href="missing.png"/></filter>
+  <filter id="imagelinear"><feImage href="wide.png" preserveAspectRatio="none"/><feColorMatrix values="0.5 0 0 0 0  0 1 0 0 0  0 0 0.5 0 0  0 0 0 1 0"/></filter>
+  <filter id="imagebox" primitiveUnits="objectBoundingBox"><feImage href="wide.png" preserveAspectRatio="none" x="0" y="0" width="0.5" height="0.5"/></filter>
+  <filter id="clip"><feImage href="wide.png" preserveAspectRatio="none" result="i"/><feComposite in="i" in2="SourceAlpha" operator="in"/></filter>
+</svg>
+<div class="b c" style="left:20px;top:20px;background:red;filter:url(#distant)"></div>
+<div class="b" style="left:120px;top:20px;background:red;filter:url(#colour)"></div>
+<div class="k" style="left:214px;top:14px"></div>
+<div class="b c" style="left:220px;top:20px;background:red;filter:url(#specular)"></div>
+<div class="b" style="left:320px;top:20px;background:red;filter:url(#point)"></div>
+<div class="b" style="left:420px;top:20px;background:red;filter:url(#spot)"></div>
+<div class="b" style="left:20px;top:140px;width:120px;background:red;filter:url(#bboxlight)"></div>
+<div class="b" style="left:200px;top:140px;background:red;filter:url(#nolight)"></div>
+<div class="b c" style="left:300px;top:140px;background:red;filter:url(#negative)"></div>
+<div class="k" style="left:394px;top:134px"></div>
+<div class="b" style="left:400px;top:140px;background:red;filter:url(#spotspec)"></div>
+<div class="b" style="left:20px;top:260px;background:green;filter:url(#image)"></div>
+<div class="b" style="left:120px;top:260px;background:green;filter:url(#none)"></div>
+<div class="b" style="left:220px;top:260px;background:green;filter:url(#slice)"></div>
+<div class="b" style="left:320px;top:260px;background:green;filter:url(#missing)"></div>
+<div class="b c" style="left:420px;top:260px;background:green;filter:url(#clip)"></div>
+<div class="b" style="left:520px;top:20px;background:red;filter:url(#kernel)"></div>
+<div class="b" style="left:500px;top:140px;background:red;filter:url(#linear)"></div>
+<div class="b" style="left:520px;top:260px;background:green;filter:url(#imagelinear)"></div>
+<div class="b" style="left:620px;top:260px;width:40px;background:green;filter:url(#imagebox)"></div>
+<p>Lighting and feImage (Filter Effects 1, 9.10, 9.15, 9.19), checked by eye and pixel by pixel against a reference
+browser. Each 60px box's filter region reaches 6px past it. Row 1: grey #dbdbdb, the circle's rim dark at the top left
+and bright at the bottom right (a distant light, azimuth and elevation 45, in linear light); brown #804000, dark on the
+left, bright orange on the right, darker at the top and bottom (#ff8000 from elevation 30); #343434 on black, the rim
+shining at the top left (specular); white in the middle fading to grey at the corners (a point light 20px above the
+middle); black but for the lit part of a 20 degree cone towards the bottom right (a spot light); grey #7f7f7f with
+soft bands about 8px wide round it, bright on the right and dark on the other sides (kernelUnitLength 4; the reference
+browser ignores it and draws them 2px wide). Row 2: white a quarter of the way in, darkening to the right (a point light in the box's
+units, its z 0.5 of the diagonal over the square root of 2); nothing (no light source); the first circle lit the other
+way (surfaceScale -5); a soft white spot on black (a specular spot light); #bc5c00 (#ff8000 at half, in linear light).
+Row 3: wide.png, red then blue, 72 by 36 in the middle of the region (feImage); 40px square, 10px in (stretched); red
+only (sliced from the left); nothing (a missing picture); a red and blue circle (the picture "in" SourceAlpha); #bc0000
+and #0000bc (the picture's red and blue halved in linear light); a red and blue 20 by 30 at the top left of a 40 by 60
+box (the subregion in the box's units).</p>
+</body></html>

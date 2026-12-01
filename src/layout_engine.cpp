@@ -3453,8 +3453,9 @@ const Node* svgReference(Ctx& c, const std::string& ref, const char* kind) {
 }
 const Node* filterElement(Ctx& c, const std::string& ref) { return svgReference(c, ref, "filter"); }
 // An SVG filter as its <filter> element and the primitive elements in it give it (Filter Effects 1, 9-15): attributes
-// as written, with the declarations of the presentation properties in their style attributes over them
-std::shared_ptr<const SvgFilter> svgFilter(const Node* f) {
+// as written, with the declarations of the presentation properties in their style attributes over them; and the
+// pictures of feImage elements that name one (a reference to an element of the document is not followed)
+std::shared_ptr<const SvgFilter> svgFilter(Ctx& c, const Node* f) {
     auto out = std::make_shared<SvgFilter>();
     auto attrsOf = [](const Node* n) {  // (named as the DOM spells them: stdDeviation; the engine keeps them in lower case)
         std::unordered_map<std::string, std::string> a;
@@ -3475,6 +3476,10 @@ std::shared_ptr<const SvgFilter> svgFilter(const Node* f) {
     for (auto& k : f->kids) {
         if (k->type != Node::T::Element || k->ns != 1 || k->name.rfind("fe", 0) != 0) continue;
         SvgFilterPrimitive p{std::string(foreign_element_name(1, k->name)), attrsOf(k.get()), {}};
+        if (std::string source = fe_image_source(k.get()); !source.empty() && c.in.imgByUrl) {
+            auto it = c.in.imgByUrl->find(resolve_url(c.in.doc->baseUrl, source));
+            if (it != c.in.imgByUrl->end()) p.img = it->second;
+        }
         for (auto& g : k->kids)
             if (g->type == Node::T::Element && g->ns == 1) p.kids.push_back({std::string(foreign_element_name(1, g->name)), attrsOf(g.get()), {}});
         out->prims.push_back(std::move(p));
@@ -3492,7 +3497,7 @@ std::shared_ptr<const FilterOps> appliedFilter(Ctx& c, const FilterOps& ops, con
             const Node* f = filterElement(c, op.name);
             if (!f) return nullptr;
             list->push_back(op);
-            list->back().svg = svgFilter(f);
+            list->back().svg = svgFilter(c, f);
             continue;
         }
         list->push_back(op);
