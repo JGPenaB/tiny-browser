@@ -1,0 +1,77 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Subgrid test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.g{display:grid;width:400px;gap:10px;margin-bottom:10px;background:#eef}.g>*,.s>*{background:#cdf;min-width:0}.s{display:grid;background:#fdc}
+.box{height:20px}
+#g1{grid-template-columns:100px auto 1fr}#s1{grid-column:1/-1;grid-template-columns:subgrid}
+#g2{grid-template-columns:auto auto 1fr}#s2{grid-column:1/-1;grid-template-columns:subgrid;padding:5px;border:2px solid #c96}
+#g3{grid-template-columns:100px 100px;grid-template-rows:auto auto;align-items:start}#s3{grid-row:span 2;grid-template-rows:subgrid}
+#g4{grid-template-columns:100px 100px 100px;column-gap:20px}#s4{grid-column:1/-1;grid-template-columns:subgrid;column-gap:0}
+#g5{grid-template-columns:[a] 50px [b] 60px [c] 70px [d]}#s5{grid-column:a/d;grid-template-columns:subgrid [x] [y] [z]}
+#g6{grid-template-columns:repeat(4,50px)}#s6{grid-template-columns:subgrid [p] [q] [r]}
+#g7{grid-template-columns:repeat(3,60px)}#s7{grid-column:2/span 2;grid-template-columns:subgrid}
+#g8{grid-template-columns:100px 1fr;position:relative}#s8{position:absolute;grid-template-columns:subgrid;top:0;left:0}
+#g9{grid-template-columns:auto auto auto}#s9{grid-column:1/-1;grid-template-columns:subgrid;padding:4px}#n9{grid-column:2/4;grid-template-columns:subgrid;padding:3px}
+#g10{grid-template-columns:auto auto;grid-template-rows:auto auto;row-gap:20px}#s10{grid-area:1/1/3/3;grid-template:subgrid/subgrid;row-gap:10px;border:1px solid}
+</style></head>
+<body>
+<div class="g" id="g1"><div class="s" id="s1"><div class="box">a</div><div class="box" style="width:80px">b</div><div class="box">c</div></div></div>
+<div class="g" id="g2"><div class="s" id="s2"><div class="box" style="width:40px">a</div><div class="box" style="width:60px">b</div><div class="box">c</div></div></div>
+<div class="g" id="g3"><div class="box" style="height:20px">x</div><div class="s" id="s3"><div style="height:30px">a</div><div style="height:50px">b</div></div><div style="height:10px">y</div></div>
+<div class="g" id="g4"><div class="s" id="s4"><div class="box">a</div><div class="box">b</div><div class="box">c</div></div></div>
+<div class="g" id="g5"><div class="s" id="s5"><div class="box" style="grid-column:y">y</div><div class="box" style="grid-column:b/d">bd</div><div class="box" style="grid-column:z">z</div></div></div>
+<div class="g" id="g6"><div class="box">first</div><div class="s" id="s6"><div class="box">a</div><div class="box">b</div><div class="box">c</div></div></div>
+<div class="g" id="g7"><div class="s" id="s7"><div class="box" style="grid-column:2/span 3">a</div></div></div>
+<div class="g" id="g8"><div class="s" id="s8"><div class="box" style="width:30px">a</div><div class="box" style="width:30px">b</div></div></div>
+<div class="g" id="g9"><div class="s" id="s9"><div class="box" style="width:40px">a</div><div class="s" id="n9"><div class="box" style="width:50px">b</div><div class="box" style="width:60px">c</div></div></div></div>
+<div class="g" id="g10"><div class="s" id="s10"><div style="width:30px;height:15px">a</div><div style="width:50px;height:25px">b</div><div style="width:70px;height:35px">c</div><div style="width:20px;height:5px">d</div></div></div>
+<div id="results"></div>
+<script>
+// Subgrids (CSS Grid 2, section 9): a grid item whose grid-template-columns or -rows is `subgrid` takes the tracks it
+// spans in its parent: its items size the parent's tracks (the subgrid itself counts as empty there), its margin,
+// border and padding act as extra margin on the items at its edges, half the difference between its gap and the
+// parent's is extra margin between its items, its lines take the parent's names besides its own, an automatic span
+// comes from its line names, items placed past its span are clamped into it, and an absolutely positioned one is not
+// a subgrid; subgrids nest, and one can be subgridded in both axes. getComputedStyle gives a subgrid's own line names
+// and a grid's tracks as laid out. Positions are as a reference browser lays them out, but for g6: its automatic span
+// is from its three line names, two tracks (CSS Grid 2, 8: "determined from its <line-name-list>"), where the
+// reference browser spans one.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function boxes(id) {  // each item of the subgrid (and the subgrid itself, first): x,y,w,h from the grid's corner
+  var g = document.getElementById(id), at = g.getBoundingClientRect(), s = g.querySelector('.s');
+  return [s].concat(Array.from(s.children)).map(function (e) {
+    var r = e.getBoundingClientRect();
+    return [r.x - at.x, r.y - at.y, r.width, r.height].map(function (v) { return Math.round(v); }).join(',');
+  }).join(' ');
+}
+var want = {
+  g1: '0,0,400,20 0,0,100,20 110,0,80,20 200,0,200,20',
+  g2: '0,0,400,34 7,7,40,20 57,7,60,20 127,7,266,20',
+  g3: '110,0,100,90 110,0,100,30 110,40,100,50',
+  g4: '0,0,340,20 0,0,110,20 110,0,120,20 230,0,110,20',
+  g5: '0,0,200,60 60,0,60,20 60,20,140,20 130,40,70,20',
+  g6: '60,0,110,40 60,0,50,20 120,0,50,20 60,20,50,20',  // (the reference browser spans 1: 60,0,50,60 60,0,50,20 60,20,50,20 60,40,50,20)
+  g7: '70,0,130,20 140,0,60,20',
+  g8: '0,0,30,40 0,0,30,20 0,20,30,20',
+  g9: '0,0,400,34 4,4,40,20 126,4,270,26',
+  g10: '0,0,400,72 1,1,30,15 215,1,50,25 1,36,70,35 215,36,20,5'
+};
+['g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'g8', 'g9', 'g10'].forEach(function (id) { t(id, boxes(id), want[id]); });
+var cs = function (id) { return getComputedStyle(document.getElementById(id)).gridTemplateColumns; };
+var rows = function (id) { return getComputedStyle(document.getElementById(id)).gridTemplateRows; };
+t('computed', [cs('s1'), cs('s5'), cs('s6'), cs('s8'), cs('g7'), cs('g5'), rows('g3'), rows('s3'), rows('s5'), cs('s10'), rows('s10')].join(' | '),
+  'subgrid [] [] [] [] | subgrid [x] [y] [z] [] | subgrid [p] [q] [r] | none | 60px 60px 60px | [a] 50px [b] 60px [c] 70px [d] | 30px 50px | ' +
+  'subgrid [] [] [] | 20px 20px 20px | subgrid [] [] [] | subgrid [] [] []');
+t('nested', Array.from(document.querySelectorAll('#n9 > *')).map(function (e) { var r = e.getBoundingClientRect(), at = document.getElementById('g9').getBoundingClientRect(); return [r.x - at.x, r.width].map(Math.round).join(','); }).join(' '), '129,50 261,60');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Subgrid test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

@@ -364,6 +364,15 @@ and the new pages pass in a reference browser too.
   character (Shift extends the selection), Up, Down, Home and End by the lines laid out; a press in a host puts the
   caret at the nearest place in it, and focusing a host puts it at its start. The caret is drawn in the text's colour,
   also on an empty line. A `<br>` now has a box (where it ends its line), as in Chrome.
+- **Subgrid** (CSS Grid 2, 9): `grid-template-columns` and `-rows` take `subgrid` with a line-name list
+  (`repeat()` and `repeat(auto-fill)` of names). A grid item that is a grid takes the tracks it spans in its parent:
+  its items size the parent's tracks in its place, its margin, border and padding are extra margin for the items at
+  its edges, half the difference between its gap and the parent's is extra margin for the others, its lines have the
+  parent's names and the areas' `-start`/`-end` names besides its own, items placed past its span are put into it, and
+  it is stretched. Subgrids nest and work in both axes; an absolutely positioned one is not a subgrid. Laid out as
+  Chrome lays them out, but for an automatic span, which comes from the line names as the standard says (Chrome spans
+  one track). `getComputedStyle` gives a subgrid's own line names and, for any grid, its tracks as laid out in pixels
+  with their line names (it gave nothing); `row-gap` reads `normal` only when it is.
 - **Namespaces** (DOM 1.5, 4.9): `createElementNS` in any namespace keeps the prefix and the name's case (another
   namespace's element is an `Element`), with validate and extract's errors; `getAttributeNS`, `setAttributeNS`,
   `hasAttributeNS` and `removeAttributeNS` go by namespace and local name (they ignored it), Attr objects have theirs,
@@ -420,7 +429,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, `AudioContext`, `OffscreenCanvas` in
   workers, the Reporting API.
-- **CSS not there yet.** A spanner deeper than a multi-column container's child, subgrid, SVG filters
+- **CSS not there yet.** A spanner deeper than a multi-column container's child, SVG filters
   through `filter: url()` (a reference to a `<filter>` element is passed over), writing modes other than horizontal
   left to right. Opacity and masks are not backdrop roots yet (what lies behind them shows in a backdrop filter).
 - **Rendering.** SVG `<image>` and SVG text, `clip-path: url()`.

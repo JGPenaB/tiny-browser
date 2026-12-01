@@ -30,6 +30,12 @@ struct Node;
 // What an element's ns field and names do not say (DOM 4.9): its namespace when it is none of HTML's, SVG's and
 // MathML's (ns 3; empty for no namespace), its prefix, and the namespaces of attributes whose qualified names do not
 // imply them (attr_namespace in script.cpp: "" for none)
+// A grid container's tracks as last laid out, rows then columns: the size of each and the names of each line (the
+// resolved value of grid-template-rows and -columns, CSS Grid 1, 7.2.6.1)
+struct GridUsed {
+    std::vector<float> size[2];
+    std::vector<std::vector<std::string>> names[2];
+};
 struct NamespaceInfo {
     std::string uri, prefix;
     std::vector<std::pair<std::string, std::string>> attrs;  // qualified name, namespace
@@ -101,6 +107,9 @@ struct Node {
     // block container's is the line's own; an inline box's is its own style on that line
     std::unique_ptr<Style> firstLine;
     uint32_t elemIndex = 0, elemCount = 1;
+    // Laid out as a subgrid (CSS Grid 2, 9): the parent's tracks it spans in each axis (0 rows, 1 columns), 0 if not
+    uint16_t subgridSpan[2] = {0, 0};
+    std::shared_ptr<const GridUsed> gridUsed;  // a grid container's tracks as last laid out
     // Border box from the last layout (document coordinates), used by devtools.
     float bx = 0, by = 0, bw = 0, bh = 0;
     bool hasBox = false;

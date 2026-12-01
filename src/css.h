@@ -106,14 +106,20 @@ struct GridTrack {
 };
 // grid-template-columns or -rows. names holds the names of each line: one more than there are tracks, and one more
 // again when a repeat(auto-fill | auto-fit, ...) group stands between line autoAt and line autoAt + 1.
+// `subgrid` (CSS Grid 2, 7.2): no tracks, and names the sets of its line-name list, one per line, with the
+// repeat(auto-fill, ...) sets (autoNames) to go before names[autoAt].
 struct GridTrackList {
     std::vector<GridTrack> tracks;
     std::vector<std::vector<std::string>> names{1};
     int autoAt = -1;
     bool autoFit = false;
+    bool subgrid = false;
     std::vector<GridTrack> autoTracks;
     std::vector<std::vector<std::string>> autoNames;
 };
+// The name sets of a subgrid's `lines` lines from its line-name list (CSS Grid 2, 7.2): repeat(auto-fill) written out
+// as often as fits, then cut to as many as there are lines (none past the list)
+std::vector<std::vector<std::string>> subgrid_names(const GridTrackList& L, size_t lines);
 struct GridArea {
     std::string name;
     int row0, col0, row1, col1;  // lines, from 0; the ends are after the area
@@ -347,6 +353,7 @@ struct Style {
     uint16_t columnCount = 0;
     float columnWidth = -1;
     bool columnGapNormal = true;
+    bool rowGapNormal = true;  // (a subgrid's gap is then its parent grid's)
     float columnRuleWidth = 3;
     uint8_t columnRuleStyle = 0;
     Color columnRuleColor{0, 0, 0, -1};

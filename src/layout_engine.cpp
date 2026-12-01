@@ -146,6 +146,25 @@ struct Box {
     // placeScrolled() uses these once every box has its final size.
     Mark scroll0, scroll1;
     size_t thumbIdx = SIZE_MAX;
+    // A subgrid (CSS Grid 2, section 9) in each axis it is subgridded in (0 rows, 1 columns), as its parent grid set
+    // it when placing it: how many of the parent's tracks it spans (0: not subgridded), the names the parent's lines
+    // there have, and the parent's gap there. Columns are sized before it is laid out: subCols holds where each of its
+    // tracks starts and ends. Rows are sized after: what it lays out in them is kept in subItems, with the items of
+    // the subgrids inside it that are subgridded in rows too, for the parent to size its rows by and then put there.
+    int subSpan[2] = {0, 0};
+    std::vector<std::vector<std::string>> subNames[2];
+    float subParentGap[2] = {0, 0};
+    std::vector<std::pair<float, float>> subCols;
+    struct SubItem {
+        Box* b;
+        Mark m0, m1;
+        int line[2];        // its rows, in the subgrid's
+        float pre, post;    // its extra margins above and below: the subgrid's edges, or half the gaps' difference
+        float outer;        // its margin box's height as laid out, before any stretching: what it asks of its rows
+        float relY;         // its border box's top, from the subgrid's
+        const Style* grid;  // the grid it is an item of (for its alignment); null for a subgrid, which is stretched
+    };
+    std::vector<SubItem> subItems;
 };
 
 struct Ctx {
@@ -1076,6 +1095,7 @@ struct GridPlan {
     };
     std::vector<Item> items;
     std::vector<GridTrack> tracks[2];
+    std::vector<std::vector<std::string>> names[2];  // of the explicit grid's lines
 };
 
 // An axis of the explicit grid with its auto repeat written out `repeats` times, and the names of its lines.
@@ -1141,15 +1161,50 @@ std::vector<Box*> orderedItems(Box& b) {
     return items;
 }
 
+// A grid container whose style makes it a subgrid in an axis (0 rows, 1 columns): it is one when its parent is a grid
+// that it is an item of (CSS Grid 2, 7.2)
+bool wantsSubgrid(const Box& k, int axis) {
+    return k.kind == BK::Grid && k.st && k.st->grid && (axis == 0 ? k.st->grid->rows : k.st->grid->cols).subgrid;
+}
+// A subgrid's gap along an axis it is subgridded in: its own, or with `normal` its parent's (CSS Grid 2, 9)
+float subgridGap(const Box& s, int axis) {
+    bool normal = axis == 0 ? s.st->rowGapNormal : s.st->columnGapNormal;
+    return normal ? s.subParentGap[axis] : axis == 0 ? s.st->gapRow : s.st->gapCol;
+}
+// A grid's gap along an axis
+float gridGap(const Box& b, int axis) { return b.subSpan[axis] ? subgridGap(b, axis) : axis == 0 ? b.st->gapRow : b.st->gapCol; }
+// A box's margin, border and padding at the start and the end of an axis
+float mbpStart(const Box& s, int axis) { return axis == 0 ? s.m[0] + s.b[0] + s.p[0] : s.m[3] + s.b[3] + s.p[3]; }
+float mbpEnd(const Box& s, int axis) { return axis == 0 ? s.m[2] + s.b[2] + s.p[2] : s.m[1] + s.b[1] + s.p[1]; }
+// The sets of names of a subgrid's lines (CSS Grid 2, 7.2 and 9): those of its line-name list, repeat(auto-fill)
+// written out as often as fits, one per line and no more than it has; each with the names the parent's line has
+std::vector<std::vector<std::string>> subgridLineNames(const GridTrackList& L, const std::vector<std::vector<std::string>>& parent, int span) {
+    size_t lines = (size_t)span + 1;
+    std::vector<std::vector<std::string>> local = subgrid_names(L, lines);
+    local.resize(lines);
+    for (size_t i = 0; i < lines && i < parent.size(); ++i) local[i].insert(local[i].begin(), parent[i].begin(), parent[i].end());
+    return local;
+}
+
 GridPlan placeGrid(Box& b, float W, float H) {
     const Style& s = *b.st;
     static const GridTemplate none;
+    static const GridTrackList noTracks;
     const GridTemplate& g = s.grid ? *s.grid : none;
     GridPlan plan;
     std::vector<std::vector<std::string>> names[2];
     int autoFrom[2], autoTo[2];
-    expandTracks(g.rows, autoRepeats(g.rows, H, s.gapRow), plan.tracks[0], names[0], autoFrom[0], autoTo[0]);
-    expandTracks(g.cols, autoRepeats(g.cols, W, s.gapCol), plan.tracks[1], names[1], autoFrom[1], autoTo[1]);
+    for (int axis = 0; axis < 2; ++axis) {
+        const GridTrackList& L = axis == 0 ? g.rows : g.cols;
+        if (b.subSpan[axis]) {  // a subgrid: as many tracks as it spans, sized by the parent
+            plan.tracks[axis].assign(b.subSpan[axis], GridTrack{});
+            names[axis] = subgridLineNames(L, b.subNames[axis], b.subSpan[axis]);
+            autoFrom[axis] = autoTo[axis] = -1;
+        } else {  // (subgrid that is not one: none)
+            const GridTrackList& own = L.subgrid ? noTracks : L;
+            expandTracks(own, autoRepeats(own, axis == 0 ? H : W, axis == 0 ? s.gapRow : s.gapCol), plan.tracks[axis], names[axis], autoFrom[axis], autoTo[axis]);
+        }
+    }
     int templ[2] = {(int)plan.tracks[0].size(), (int)plan.tracks[1].size()};
     int nExplicit[2] = {std::max(templ[0], g.areaRows), std::max(templ[1], g.areaCols)};
 
@@ -1157,9 +1212,13 @@ GridPlan placeGrid(Box& b, float W, float H) {
     auto lineOf = [&](int axis, const GridLine& gl, bool end) -> int {
         if (gl.span || gl.isAuto()) return INT_MIN;
         if (gl.name.empty()) return gl.line > 0 ? gl.line - 1 : std::max(0, nExplicit[axis] + 1 + gl.line);
-        if (gl.line == 0)  // an area of that name: its edge on this side
+        if (gl.line == 0) {  // an area of that name: its edge on this side; or the first line named name-start (-end)
             for (auto& a : g.areas)
                 if (a.name == gl.name) return axis == 0 ? (end ? a.row1 : a.row0) : (end ? a.col1 : a.col0);
+            std::string edge = gl.name + (end ? "-end" : "-start");
+            for (int i = 0; i < (int)names[axis].size(); ++i)
+                if (std::find(names[axis][i].begin(), names[axis][i].end(), edge) != names[axis][i].end()) return i;
+        }
         std::vector<int> found;  // the lines of that name: named ones, and those the areas name x-start and x-end
         for (int i = 0; i < (int)names[axis].size(); ++i)
             if (std::find(names[axis][i].begin(), names[axis][i].end(), gl.name) != names[axis][i].end()) found.push_back(i);
@@ -1198,6 +1257,10 @@ GridPlan placeGrid(Box& b, float W, float H) {
                 if (e <= a) e = a + 1;
             } else {
                 p.span[axis] = std::max(1, gl[0].span ? gl[0].span : gl[1].span);
+                if (!gl[0].span && !gl[1].span && wantsSubgrid(*k, axis)) {  // (a subgrid's automatic span: its line names')
+                    const GridTrackList& L = axis == 0 ? k->st->grid->rows : k->st->grid->cols;
+                    p.span[axis] = std::max(1, (int)L.names.size() - 1);
+                }
                 continue;
             }
             p.lo[axis] = a;
@@ -1262,10 +1325,17 @@ GridPlan placeGrid(Box& b, float W, float H) {
         curMinor = p.lo[minor] + p.span[minor];
     }
 
+    for (int axis = 0; axis < 2; ++axis)  // in a subgridded axis, an item past the tracks is put in them (CSS Grid 2, 9)
+        if (int n = b.subSpan[axis])
+            for (auto& p : pend) {
+                p.lo[axis] = std::min(p.lo[axis], n - 1);
+                p.span[axis] = std::clamp(p.span[axis], 1, n - p.lo[axis]);
+            }
     // The tracks: those of the template, then those of grid-auto-rows / -columns over and over (7.6)
-    int count[2] = {nExplicit[0], nExplicit[1]};
+    int count[2] = {b.subSpan[0] ? b.subSpan[0] : nExplicit[0], b.subSpan[1] ? b.subSpan[1] : nExplicit[1]};
     for (auto& p : pend)
-        for (int axis = 0; axis < 2; ++axis) count[axis] = std::max(count[axis], p.lo[axis] + p.span[axis]);
+        for (int axis = 0; axis < 2; ++axis)
+            if (!b.subSpan[axis]) count[axis] = std::max(count[axis], p.lo[axis] + p.span[axis]);
     for (int axis = 0; axis < 2; ++axis) {
         const auto& autoTracks = axis == 0 ? g.autoRows : g.autoCols;
         for (int i = templ[axis]; i < count[axis]; ++i) plan.tracks[axis].push_back(autoTracks[(i - templ[axis]) % autoTracks.size()]);
@@ -1288,7 +1358,65 @@ GridPlan placeGrid(Box& b, float W, float H) {
                     if (l > t) --l;
         }
     }
+    plan.names[0] = names[0];
+    plan.names[1] = names[1];
+    // the items that are subgrids: the tracks they span, the names of those lines (with those the areas give), the gap
+    for (auto& it : plan.items)
+        for (int axis = 0; axis < 2; ++axis) {
+            Box& k = *it.b;
+            int l0 = it.line[axis][0], l1 = it.line[axis][1];
+            k.subSpan[axis] = wantsSubgrid(k, axis) ? l1 - l0 : 0;
+            if (k.node) k.node->subgridSpan[axis] = (uint16_t)k.subSpan[axis];
+            k.subNames[axis].clear();
+            if (!k.subSpan[axis]) continue;
+            k.subParentGap[axis] = gridGap(b, axis);
+            for (int l = l0; l <= l1; ++l) k.subNames[axis].push_back(l < (int)names[axis].size() ? names[axis][l] : std::vector<std::string>{});
+            for (auto& a : g.areas) {
+                int lo = axis == 0 ? a.row0 : a.col0, hi = axis == 0 ? a.row1 : a.col1;
+                if (lo >= l1 || hi <= l0) continue;
+                k.subNames[axis][std::max(lo, l0) - l0].push_back(a.name + "-start");
+                k.subNames[axis][std::min(hi, l1) - l0].push_back(a.name + "-end");
+            }
+        }
     return plan;
+}
+
+// The items that size a grid's columns, with a subgrid's items in place of the subgrid (CSS Grid 2, 9): it counts as
+// empty, and each of its items counts as an item of the parent in the tracks it is in there, its contributions
+// growing by the subgrid's margin, border and padding at the subgrid's edges (`pre` and `post` from subgrids it is
+// in) and by half the difference of the gaps at its other sides
+void subgridColumnItems(Ctx& c, Box& s, int at, float pre, float post, float W, GridPlan& plan, std::vector<float>& lo, std::vector<float>& hi) {
+    GridPlan sp = placeGrid(s, -1, -1);
+    edges(s, std::max(0.f, W));  // (percentages of an unknown width: of none)
+    int span = s.subSpan[1];
+    float half = (subgridGap(s, 1) - s.subParentGap[1]) / 2;
+    for (auto& it : sp.items) {
+        int l0 = it.line[1][0], l1 = it.line[1][1];
+        float a = l0 == 0 ? pre + mbpStart(s, 1) : half, e = l1 == span ? post + mbpEnd(s, 1) : half;
+        if (it.b->subSpan[1]) {
+            subgridColumnItems(c, *it.b, at + l0, a, e, W, plan, lo, hi);
+            continue;
+        }
+        intrinsic(c, *it.b);
+        plan.items.push_back({it.b, {{0, 1}, {at + l0, at + l1}}});
+        lo.push_back(it.b->minW + a + e);
+        hi.push_back(it.b->maxW + a + e);
+    }
+}
+// A grid's items and their min- and max-content widths, for sizing its columns: those of its subgrids in columns
+// counting instead of them
+void columnItems(Ctx& c, const GridPlan& plan, float W, GridPlan& out, std::vector<float>& lo, std::vector<float>& hi) {
+    out = plan;
+    lo.clear();
+    hi.clear();
+    for (auto& it : plan.items) {
+        intrinsic(c, *it.b);
+        bool sub = it.b->subSpan[1] != 0;
+        lo.push_back(sub ? 0 : it.b->minW);
+        hi.push_back(sub ? 0 : it.b->maxW);
+    }
+    for (auto& it : plan.items)
+        if (it.b->subSpan[1]) subgridColumnItems(c, *it.b, it.line[1][0], 0, 0, W, out, lo, hi);
 }
 
 // The track sizing algorithm (11.3-11.8) for one axis. min and max are each item's minimum and maximum contributions
@@ -1548,17 +1676,13 @@ void intrinsic(Ctx& c, Box& b) {
             break;
         }
         case BK::Grid: {  // the columns sized under a min-content and a max-content constraint (11.1)
-            GridPlan plan = placeGrid(b, -1, -1);
+            GridPlan plan = placeGrid(b, -1, -1), sizing;
             std::vector<float> lo, hi;
-            for (auto& it : plan.items) {
-                intrinsic(c, *it.b);
-                lo.push_back(it.b->minW);
-                hi.push_back(it.b->maxW);
-            }
-            float gaps = b.st->gapCol * (float)(plan.tracks[1].empty() ? 0 : plan.tracks[1].size() - 1);
+            columnItems(c, plan, -1, sizing, lo, hi);
+            float gap = gridGap(b, 1), gaps = gap * (float)(plan.tracks[1].empty() ? 0 : plan.tracks[1].size() - 1);
             mn = mx = gaps;
-            for (float v : sizeTracks(plan.tracks[1], plan, 1, lo, hi, -1, b.st->gapCol, false, 1)) mn += v;
-            for (float v : sizeTracks(plan.tracks[1], plan, 1, lo, hi, -1, b.st->gapCol, false, 2)) mx += v;
+            for (float v : sizeTracks(plan.tracks[1], sizing, 1, lo, hi, -1, gap, false, 1)) mn += v;
+            for (float v : sizeTracks(plan.tracks[1], sizing, 1, lo, hi, -1, gap, false, 2)) mx += v;
             break;
         }
         default:
@@ -2621,6 +2745,34 @@ float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float
 // A grid container's content (CSS Grid 1, section 11): its columns are sized from the items' widths, the items are
 // laid out in their columns, the rows are sized from their heights, and the items are moved into their rows and
 // aligned in their areas. H is the content height when it is definite, else -1; minH and maxH bound it.
+// The items of a subgrid in rows put in its parent's rows (CSS Grid 2, 9): each in the rows it is in there, less its
+// extra margins, and aligned there as in its own grid (a subgrid inside it is stretched); r0 is the subgrid's first
+// row, rowY and rows the parent's
+void subgridRows(Ctx& c, Box& s, int r0, const std::vector<float>& rowY, const std::vector<float>& rows) {
+    for (size_t i = 0; i < s.subItems.size(); ++i) {
+        Box::SubItem& r = s.subItems[i];
+        Box& it = *r.b;
+        int a = r0 + r.line[0], e = r0 + r.line[1];
+        float top = rowY[a] + r.pre, areaH = std::max(0.f, rowY[e - 1] + rows[e - 1] - r.post - top);
+        float dy = top + it.m[0] - (s.y + r.relY), extra = areaH - r.outer;
+        if (!r.grid) {
+            setHeight(c, it, std::max(0.f, areaH - it.m[0] - it.m[2]));
+        } else {
+            const Style* st = it.kind == BK::Anon ? nullptr : it.st;
+            uint8_t as = st && st->alignSelf != 255 ? st->alignSelf : r.grid->alignItems;
+            bool mt = st && st->margin[0].u == Len::Auto, mb = st && st->margin[2].u == Len::Auto;
+            if (!mt && !mb && as == 0 && !(st && st->height.definite()) && !it.replaced)
+                setHeight(c, it, std::max(r.outer, areaH) - it.m[0] - it.m[2]);
+            else if (extra > 0.01f)
+                dy += mt || mb ? (mt && mb ? extra / 2 : mt ? extra : 0) : as == 2 ? extra / 2 : as == 3 ? extra : 0;
+        }
+        moveBox(c, it, r.m0, r.m1, 0, dy);
+        r.relY += dy;
+        for (size_t q = i + 1; q < s.subItems.size(); ++q)  // (the items of a subgrid inside it moved with it)
+            if (s.subItems[q].m0.d >= r.m0.d && s.subItems[q].m1.d <= r.m1.d) s.subItems[q].relY += dy;
+    }
+}
+
 float layoutGrid(Ctx& c, Box& b, float ix, float iy, float W, float H, float minH, float maxH) {
     const Style& s = *b.st;
     for (auto& k : b.kids)
@@ -2628,20 +2780,30 @@ float layoutGrid(Ctx& c, Box& b, float ix, float iy, float W, float H, float min
             k->target->staticX = ix;
             k->target->staticY = iy;
         }
+    if (b.node) b.node->subgridSpan[0] = (uint16_t)b.subSpan[0], b.node->subgridSpan[1] = (uint16_t)b.subSpan[1];
     GridPlan plan = placeGrid(b, W, H);
     size_t n = plan.items.size();
     auto styleOf = [](const Box* it) -> const Style* { return it->kind == BK::Anon ? nullptr : it->st; };
+    float gapC = gridGap(b, 1), gapR = gridGap(b, 0);
 
-    // columns, from the items' min-content and max-content widths
-    std::vector<float> lo(n), hi(n);
-    for (size_t i = 0; i < n; ++i) {
-        Box* it = plan.items[i].b;
-        intrinsic(c, *it);
-        lo[i] = it->minW;
-        hi[i] = it->maxW;
+    // columns, from the items' min-content and max-content widths; a subgrid's are its parent's
+    std::vector<float> cols, colX;
+    if (b.subSpan[1] && (int)b.subCols.size() == b.subSpan[1]) {
+        for (auto& [x0, x1] : b.subCols) {
+            colX.push_back(x0);
+            cols.push_back(x1 - x0);
+        }
+        colX.push_back(b.subCols.back().second);
+    } else {
+        GridPlan sizing;
+        std::vector<float> clo, chi;
+        columnItems(c, plan, W, sizing, clo, chi);
+        cols = sizeTracks(plan.tracks[1], sizing, 1, clo, chi, W, gapC, s.justifyNormal, 0);
+        colX = trackLines(cols, ix, gapC, W, s.justifyNormal ? 0 : s.justify);
     }
-    std::vector<float> cols = sizeTracks(plan.tracks[1], plan, 1, lo, hi, W, s.gapCol, s.justifyNormal, 0);
-    std::vector<float> colX = trackLines(cols, ix, s.gapCol, W, s.justifyNormal ? 0 : s.justify);
+    // (in a subgrid, its items at its edges are inside its margin, border and padding, and the others half the
+    // difference of its gap and its parent's further in: CSS Grid 2, 9)
+    float halfC = b.subSpan[1] ? (gapC - b.subParentGap[1]) / 2 : 0;
 
     // each item in its columns, at the top for now
     struct Placed {
@@ -2649,24 +2811,34 @@ float layoutGrid(Ctx& c, Box& b, float ix, float iy, float W, float H, float min
         float areaX, areaW;
     };
     std::vector<Placed> placed(n);
+    std::vector<float> outer(n);
     for (size_t i = 0; i < n; ++i) {
         Box* it = plan.items[i].b;
         const Style* st = styleOf(it);
         int c0 = plan.items[i].line[1][0], c1 = plan.items[i].line[1][1];
-        float x0 = colX[c0], areaW = std::max(0.f, colX[c1 - 1] + cols[c1 - 1] - x0);
+        float x0 = colX[c0], x1 = colX[c1 - 1] + cols[c1 - 1];
+        if (b.subSpan[1]) {
+            x0 = c0 == 0 ? ix : x0 + halfC;
+            x1 = c1 == b.subSpan[1] ? ix + W : x1 - halfC;
+        }
+        float areaW = std::max(0.f, x1 - x0);
         uint8_t js = st && st->justifySelf != 255 ? st->justifySelf : s.justifyItems;
         bool autoMargin = st && (st->margin[1].u == Len::Auto || st->margin[3].u == Len::Auto);
         it->oof = true;
         it->forcedW = it->forcedH = -1;
         edges(*it, areaW);
         float hm = it->m[1] + it->m[3], hpb = hpbOf(*it);
-        if (!(st && st->width.definite()) && !it->replaced) {
+        if (it->subSpan[1]) {  // a subgrid fills its columns, whatever its width (CSS Grid 2, 9), and takes their places
+            it->forcedW = std::max(0.f, areaW - hm);
+            it->subCols.clear();
+            for (int k = c0; k < c1; ++k) it->subCols.push_back({colX[k], colX[k] + cols[k]});
+        } else if (!(st && st->width.definite()) && !it->replaced) {
             if (js == 0 && !autoMargin) it->forcedW = std::max(0.f, areaW - hm);  // stretched (Box Alignment 3, 6.1)
             else it->forcedW = std::max(0.f, std::min(std::max(it->minW, areaW), it->maxW) - hm);
             if (st && st->maxWidth.definite()) it->forcedW = std::min(it->forcedW, st->maxWidth.resolve(areaW) + (st->borderBox ? 0 : hpb));
             if (st && st->minWidth.definite()) it->forcedW = std::max(it->forcedW, st->minWidth.resolve(areaW) + (st->borderBox ? 0 : hpb));
         }
-        if (st && st->height.u == Len::Px && !it->replaced) it->forcedH = st->height.v + (st->borderBox ? 0 : vpbOf(*it));
+        if (!it->subSpan[0] && st && st->height.u == Len::Px && !it->replaced) it->forcedH = st->height.v + (st->borderBox ? 0 : vpbOf(*it));
         placed[i].m0 = mark(c);
         layoutBox(c, *it, x0, iy + it->m[0], areaW);
         placed[i].m1 = mark(c);
@@ -2681,21 +2853,36 @@ float layoutGrid(Ctx& c, Box& b, float ix, float iy, float W, float H, float min
             else if (!mr && js == 3) dx = freeX;
         }
         moveBox(c, *it, placed[i].m0, placed[i].m1, dx, 0);
-        lo[i] = hi[i] = it->m[0] + it->h + it->m[2];
+        outer[i] = it->m[0] + it->h + it->m[2];
     }
 
-    // rows, from the items' heights; a definite min-height is the room auto rows stretch into (11.8)
+    // rows, from the items' heights (a subgrid in rows counting as empty, its items instead: CSS Grid 2, 9); a
+    // definite min-height is the room auto rows stretch into (11.8)
+    GridPlan rowPlan = plan;
+    std::vector<float> want = outer;
+    for (size_t i = 0; i < n; ++i) {
+        Box* it = plan.items[i].b;
+        if (!it->subSpan[0]) continue;
+        want[i] = 0;
+        int r0 = plan.items[i].line[0][0];
+        for (auto& r : it->subItems)
+            if (r.grid) {
+                rowPlan.items.push_back({r.b, {{r0 + r.line[0], r0 + r.line[1]}, {0, 1}}});
+                want.push_back(r.outer + r.pre + r.post);
+            }
+    }
+    bool spreadRows = s.alignContentNormal || b.subSpan[0];
     float rowAvail = H;
-    std::vector<float> rows = sizeTracks(plan.tracks[0], plan, 0, lo, hi, rowAvail, s.gapRow, s.alignContentNormal, 0);
+    std::vector<float> rows = sizeTracks(plan.tracks[0], rowPlan, 0, want, want, rowAvail, gapR, spreadRows, 0);
     auto total = [&](const std::vector<float>& v) {
-        float t = s.gapRow * (float)(v.empty() ? 0 : v.size() - 1);
+        float t = gapR * (float)(v.empty() ? 0 : v.size() - 1);
         for (float x : v) t += x;
         return t;
     };
     if (H < 0 && minH > total(rows) + 0.5f) rowAvail = minH;
     else if (H < 0 && maxH >= 0 && total(rows) > maxH + 0.5f) rowAvail = maxH;
-    if (rowAvail != H) rows = sizeTracks(plan.tracks[0], plan, 0, lo, hi, rowAvail, s.gapRow, s.alignContentNormal, 0);
-    std::vector<float> rowY = trackLines(rows, iy, s.gapRow, rowAvail, s.alignContentNormal ? 0 : s.alignContent);
+    if (rowAvail != H) rows = sizeTracks(plan.tracks[0], rowPlan, 0, want, want, rowAvail, gapR, spreadRows, 0);
+    std::vector<float> rowY = trackLines(rows, iy, gapR, rowAvail, spreadRows ? 0 : s.alignContent);
 
     // each item into its rows, aligned in its area
     for (size_t i = 0; i < n; ++i) {
@@ -2704,15 +2891,50 @@ float layoutGrid(Ctx& c, Box& b, float ix, float iy, float W, float H, float min
         int r0 = plan.items[i].line[0][0], r1 = plan.items[i].line[0][1];
         float y0 = rowY[r0], areaH = std::max(0.f, rowY[r1 - 1] + rows[r1 - 1] - y0);
         moveBox(c, *it, placed[i].m0, placed[i].m1, 0, y0 - iy);
-        float extra = areaH - (it->m[0] + it->h + it->m[2]);
-        uint8_t as = st && st->alignSelf != 255 ? st->alignSelf : s.alignItems;
-        bool mt = st && st->margin[0].u == Len::Auto, mb = st && st->margin[2].u == Len::Auto;
-        if (extra > 0.01f) {
-            if (mt || mb) moveBox(c, *it, placed[i].m0, placed[i].m1, 0, mt && mb ? extra / 2 : mt ? extra : 0);
-            else if (as == 0 && !(st && st->height.definite()) && !it->replaced) setHeight(c, *it, areaH - it->m[0] - it->m[2]);
-            else if (as == 2 || as == 3) moveBox(c, *it, placed[i].m0, placed[i].m1, 0, as == 2 ? extra / 2 : extra);
+        if (it->subSpan[0]) {  // a subgrid fills its rows, whatever its height, and its items go in them
+            setHeight(c, *it, std::max(0.f, areaH - it->m[0] - it->m[2]));
+            subgridRows(c, *it, r0, rowY, rows);
+        } else {
+            float extra = areaH - outer[i];
+            uint8_t as = st && st->alignSelf != 255 ? st->alignSelf : s.alignItems;
+            bool mt = st && st->margin[0].u == Len::Auto, mb = st && st->margin[2].u == Len::Auto;
+            if (extra > 0.01f) {
+                if (mt || mb) moveBox(c, *it, placed[i].m0, placed[i].m1, 0, mt && mb ? extra / 2 : mt ? extra : 0);
+                else if (as == 0 && !(st && st->height.definite()) && !it->replaced) setHeight(c, *it, areaH - it->m[0] - it->m[2]);
+                else if (as == 2 || as == 3) moveBox(c, *it, placed[i].m0, placed[i].m1, 0, as == 2 ? extra / 2 : extra);
+            }
         }
         if (r0 == 0 && b.firstBaseline < 0 && it->firstBaseline >= 0) b.firstBaseline = it->firstBaseline;
+    }
+
+    if (b.node) {
+        auto used = std::make_shared<GridUsed>();
+        used->size[0] = rows;
+        used->size[1] = cols;
+        used->names[0] = plan.names[0];
+        used->names[1] = plan.names[1];
+        b.node->gridUsed = std::move(used);
+    }
+    // a subgrid in rows: what it laid out, for its parent to size its rows by and put in them (the items of a
+    // subgrid inside it in rows too with them, in its rows)
+    b.subItems.clear();
+    if (int span = b.subSpan[0]) {
+        float half = (gapR - b.subParentGap[0]) / 2;
+        for (size_t i = 0; i < n; ++i) {
+            Box* it = plan.items[i].b;
+            int l0 = plan.items[i].line[0][0], l1 = plan.items[i].line[0][1];
+            float pre = l0 == 0 ? mbpStart(b, 0) : half, post = l1 == span ? mbpEnd(b, 0) : half;
+            b.subItems.push_back({it, placed[i].m0, placed[i].m1, {l0, l1}, pre, post, outer[i], it->y - b.y, it->subSpan[0] ? nullptr : &s});
+            if (!it->subSpan[0]) continue;
+            for (Box::SubItem r : it->subItems) {
+                if (r.line[0] == 0) r.pre += pre;
+                if (r.line[1] == it->subSpan[0]) r.post += post;
+                r.line[0] += l0;
+                r.line[1] += l0;
+                r.relY += it->y - b.y;
+                b.subItems.push_back(r);
+            }
+        }
     }
     return std::max(0.f, rowY.back() - iy);
 }

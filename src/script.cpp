@@ -3289,7 +3289,7 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     if (name == "justify-content") return s.justifyNormal && s.justify == 0 ? "normal" : oneOf(s.justify, {"flex-start", "center", "flex-end", "space-between", "space-around", "space-evenly"});
     if (name == "align-items") return oneOf(s.alignItems, {"normal", "flex-start", "center", "flex-end"});
     if (name == "align-self") return s.alignSelf == 255 ? "auto" : oneOf(s.alignSelf, {"stretch", "flex-start", "center", "flex-end"});
-    if (name == "row-gap") return s.gapRow == 0 ? "normal" : number(s.gapRow, "px");
+    if (name == "row-gap") return s.rowGapNormal ? "normal" : number(s.gapRow, "px");
     if (name == "column-gap") return s.columnGapNormal ? "normal" : number(s.gapCol, "px");
     if (name == "column-count") return s.columnCount ? std::to_string(s.columnCount) : "auto";
     if (name == "column-width") return s.columnWidth >= 0 ? number(s.columnWidth, "px") : "auto";
@@ -3300,6 +3300,43 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     if (name == "column-rule-color") return rgb(s.columnRuleColor.a < 0 ? s.color : s.columnRuleColor);
     if (name == "gap") return resolvedValue(n, s, "row-gap") == resolvedValue(n, s, "column-gap") ? resolvedValue(n, s, "row-gap") : resolvedValue(n, s, "row-gap") + " " + resolvedValue(n, s, "column-gap");
     if ((name == "grid-template-columns" || name == "grid-template-rows") && !s.grid) return "none";
+    if ((name == "grid-template-columns" || name == "grid-template-rows") && (name == "grid-template-columns" ? s.grid->cols : s.grid->rows).subgrid) {
+        // a subgrid's (CSS Grid 2, 7.2.6.2): the keyword and its own names of each of its lines; none when it is not
+        // one (not in a grid, or out of flow)
+        bool columns = name == "grid-template-columns";
+        const GridTrackList& L = columns ? s.grid->cols : s.grid->rows;
+        int span = n->subgridSpan[columns ? 1 : 0];
+        if (!span && (s.display == Display::Grid || s.display == Display::InlineGrid)) return "none";
+        auto sets = span ? subgrid_names(L, (size_t)span + 1) : L.names;
+        if (span) sets.resize((size_t)span + 1);
+        std::string out = "subgrid";
+        for (auto& set : sets) {
+            out += " [";
+            for (size_t i = 0; i < set.size(); ++i) out += (i ? " " : "") + set[i];
+            out += "]";
+        }
+        return out;
+    }
+    if ((name == "grid-template-columns" || name == "grid-template-rows") && n->gridUsed && n->hasBox &&
+        (s.display == Display::Grid || s.display == Display::InlineGrid)) {
+        // a grid container's (CSS Grid 1, 7.2.6.1): every track it has, as laid out, with the names of the lines
+        int axis = name == "grid-template-columns" ? 1 : 0;
+        const auto& size = n->gridUsed->size[axis];
+        const auto& names = n->gridUsed->names[axis];
+        std::string out;
+        auto lineNames = [&](size_t line) {
+            if (line >= names.size() || names[line].empty()) return;
+            out += out.empty() ? "[" : " [";
+            for (size_t i = 0; i < names[line].size(); ++i) out += (i ? " " : "") + names[line][i];
+            out += "]";
+        };
+        for (size_t t = 0; t < size.size(); ++t) {
+            lineNames(t);
+            out += (out.empty() ? "" : " ") + number(size[t], "px");
+        }
+        lineNames(size.size());
+        return out.empty() ? "none" : out;
+    }
     if (name == "box-shadow" || name == "text-shadow") {  // CSS Backgrounds 3: color, offsets, blur, spread, inset
         const auto& list = name == "box-shadow" ? s.boxShadow : s.textShadow;
         if (!list || list->empty()) return "none";

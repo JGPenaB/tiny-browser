@@ -3602,6 +3602,7 @@ void copy_prop(Style& d, const Style& s, std::string_view p) {
         d.gapRow = s.gapRow;
         d.gapCol = s.gapCol;
         d.columnGapNormal = s.columnGapNormal;
+        d.rowGapNormal = s.rowGapNormal;
     } else if (istarts(p, "column") || p == "columns") {
         d.columnCount = s.columnCount;
         d.columnWidth = s.columnWidth;
@@ -4074,7 +4075,42 @@ std::vector<std::string> line_names(std::string_view t) {  // "[a b]"
 bool parse_track_list(std::string_view v, float fs, GridTrackList& out, bool allowRepeat = true) {
     out = GridTrackList{};
     if (lower(trim(v)) == "none") return true;
-    for (auto& t : grid_tokens(v)) {
+    auto toks = grid_tokens(v);
+    if (allowRepeat && !toks.empty() && lower(toks[0]) == "subgrid") {  // subgrid <line-name-list>? (CSS Grid 2, 7.2)
+        out.subgrid = true;
+        out.names.clear();
+        for (size_t i = 1; i < toks.size(); ++i) {
+            const std::string& t = toks[i];
+            std::string l = lower(t);
+            if (t[0] == '[' && t.back() == ']') {
+                out.names.push_back(line_names(t));
+            } else if (istarts(l, "repeat(") && l.back() == ')') {  // repeat(<integer> | auto-fill, <line-names>+)
+                std::string inner = t.substr(7, t.size() - 8);
+                size_t comma = inner.find(',');
+                if (comma == std::string::npos) return false;
+                std::string count = lower(trim(std::string_view(inner).substr(0, comma)));
+                std::vector<std::vector<std::string>> sets;
+                for (auto& s : grid_tokens(std::string_view(inner).substr(comma + 1))) {
+                    if (s[0] != '[' || s.back() != ']') return false;
+                    sets.push_back(line_names(s));
+                }
+                if (sets.empty()) return false;
+                if (count == "auto-fill") {
+                    if (out.autoAt >= 0) return false;
+                    out.autoAt = (int)out.names.size();
+                    out.autoNames = sets;
+                    continue;
+                }
+                int n = atoi(count.c_str());
+                if (n < 1 || n > 10000 || count.find_first_not_of("0123456789") != std::string::npos) return false;
+                for (int k = 0; k < n; ++k) out.names.insert(out.names.end(), sets.begin(), sets.end());
+            } else {
+                return false;
+            }
+        }
+        return true;
+    }
+    for (auto& t : toks) {
         std::string l = lower(t);
         if (t[0] == '[') {
             if (t.back() != ']') return false;
@@ -5123,20 +5159,20 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         if (!T.empty() && parse_len(T[0], fs, a, false)) {
             s.gapRow = s.gapCol = a.u == Len::Px ? a.v : 0;
             if (T.size() > 1 && parse_len(T[1], fs, b, false)) s.gapCol = b.u == Len::Px ? b.v : 0;
-            s.columnGapNormal = false;
+            s.columnGapNormal = s.rowGapNormal = false;
         } else if (lv == "normal") {
             s.gapRow = s.gapCol = 0;
-            s.columnGapNormal = true;
+            s.columnGapNormal = s.rowGapNormal = true;
         }
     } else if (prop == "row-gap" || prop == "column-gap" || prop == "grid-row-gap" || prop == "grid-column-gap") {
         Len a;
         bool row = contains(prop, "row");
         if (parse_len(lv, fs, a, false)) {
             (row ? s.gapRow : s.gapCol) = a.u == Len::Px ? a.v : 0;
-            if (!row) s.columnGapNormal = false;
+            (row ? s.rowGapNormal : s.columnGapNormal) = false;
         } else if (lv == "normal") {
             (row ? s.gapRow : s.gapCol) = 0;
-            if (!row) s.columnGapNormal = true;
+            (row ? s.rowGapNormal : s.columnGapNormal) = true;
         }
     } else if (prop == "column-count" || prop == "column-width" || prop == "columns") {
         // CSS Multicol 1, 3.1-3.3: auto, a count above 0, a width not below 0; the shorthand takes either or both
@@ -7003,6 +7039,17 @@ const std::string* style_keyword(const Style& s, std::string_view prop) {
     auto& init = initials[k->name];
     if (init.empty()) init = k->initial;
     return &init;
+}
+
+std::vector<std::vector<std::string>> subgrid_names(const GridTrackList& L, size_t lines) {
+    std::vector<std::vector<std::string>> out(L.names.begin(), L.names.begin() + (L.autoAt >= 0 ? L.autoAt : (int)L.names.size()));
+    if (L.autoAt >= 0) {
+        size_t fixed = L.names.size(), each = L.autoNames.size();
+        for (size_t r = 0; fixed + (r + 1) * each <= lines; ++r) out.insert(out.end(), L.autoNames.begin(), L.autoNames.end());
+        out.insert(out.end(), L.names.begin() + L.autoAt, L.names.end());
+    }
+    if (out.size() > lines) out.resize(lines);
+    return out;
 }
 
 }  // namespace tb
