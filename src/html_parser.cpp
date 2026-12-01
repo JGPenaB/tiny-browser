@@ -966,10 +966,7 @@ public:
     }
 
     bool quirks() const { return quirks_; }
-    bool sawDoctype = false;
-    std::string doctypeName, doctypePublic, doctypeSystem;
-    bool doctypeHasIds = false;
-    size_t doctypeIndex = 0;
+    bool doctypeHasIds = false;  // the DOCTYPE token had a public or system identifier (for the tree tests' dump)
 
 private:
     Tokenizer tok_;
@@ -1515,13 +1512,13 @@ private:
             insertComment(t, doc_.root.get());
             return false;
         }
-        if (t.kind == Token::Doctype) {
-            sawDoctype = true;
-            doctypeName = t.name;
-            doctypePublic = t.publicId;
-            doctypeSystem = t.systemId;
+        if (t.kind == Token::Doctype) {  // (a DocumentType node goes at the end of the document's children)
+            auto n = std::make_unique<Node>();
+            n->type = Node::T::Doctype;
+            n->name = t.name;
+            n->text = doctype_text(t.publicId, t.systemId);
+            append(doc_.root.get(), std::move(n));
             doctypeHasIds = t.hasPublic || t.hasSystem;
-            doctypeIndex = doc_.root->kids.size();
             quirks_ = quirksFor(t);
             mode_ = Mode::BeforeHtml;
             return false;
@@ -2526,11 +2523,6 @@ std::unique_ptr<Document> parse_html(std::string_view src, const std::string& ur
     TreeBuilder b(src, *d, scripting);
     b.run();
     d->quirks = b.quirks();
-    d->hasDoctype = b.sawDoctype;
-    d->doctypeName = b.doctypeName;
-    d->doctypePublic = b.doctypePublic;
-    d->doctypeSystem = b.doctypeSystem;
-    d->doctypeIndex = b.doctypeIndex;
     finalize_document(*d);
     return d;
 }
@@ -2711,13 +2703,13 @@ int run_html5lib_tree_batch(const std::wstring& inPath, const std::wstring& outP
         if (r[1].empty()) {
             TreeBuilder b(r[0], d, scripting);
             b.run();
-            for (size_t i = 0; i <= d.root->kids.size(); ++i) {
-                if (b.sawDoctype && i == b.doctypeIndex) {
-                    tree += "| <!DOCTYPE " + b.doctypeName;
-                    if (b.doctypeHasIds) tree += " \"" + b.doctypePublic + "\" \"" + b.doctypeSystem + "\"";
-                    tree += ">\n";
+            for (auto& k : d.root->kids) {
+                if (k->type == Node::T::Doctype) {  // (the IDs are written when the token had either)
+                    auto [publicId, systemId] = doctype_ids(k.get());
+                    tree += "| <!DOCTYPE " + k->name + (b.doctypeHasIds ? " \"" + publicId + "\" \"" + systemId + "\"" : "") + ">\n";
+                } else {
+                    dumpTree(k.get(), 0, tree);
                 }
-                if (i < d.root->kids.size()) dumpTree(d.root->kids[i].get(), 0, tree);
             }
         } else {
             Node context;

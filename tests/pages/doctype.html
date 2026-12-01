@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>DocumentType test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div>
+<script>
+// DocumentType nodes (DOM 4.6) and document.doctype, createDocumentType (4.5.1), the checks of pre-insert and
+// replace (4.2.3) that keep a document to one doctype before one element and no text, and the ChildNode and
+// ParentNode methods' viable siblings (4.2.6, 4.2.8). Values a reference browser gives.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function e(f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } }
+var impl = document.implementation;
+t('the parsed doctype', function () {
+  var d = document.doctype;
+  return [String(d), d.nodeType, d.nodeName, d.name, JSON.stringify(d.publicId), JSON.stringify(d.systemId), d.nodeValue, d.textContent, document.firstChild === d,
+          document.childNodes.length, d.parentNode === document, d.nextSibling === document.documentElement, d.ownerDocument === document, d.childNodes.length, d instanceof DocumentType].join();
+}, '[object DocumentType],10,html,html,"","",,,true,2,true,true,true,0,true');
+t('createDocumentType', function () {
+  var dt = impl.createDocumentType('svg', 'pub', 'sys');
+  return [dt.name, dt.publicId, dt.systemId, dt.parentNode, e(function () { return impl.createDocumentType('a b', '', ''); }), e(function () { return impl.createDocumentType('a>b', '', ''); }),
+          impl.createDocumentType('', '', '').name === '', impl.createDocumentType('1x:y', '', '').name, e(function () { new DocumentType(); }), dt.cloneNode().systemId,
+          dt.isEqualNode(impl.createDocumentType('svg', 'pub', 'sys')), dt.isEqualNode(impl.createDocumentType('svg', 'pub', 'x')), (dt.textContent = 'zz', dt.textContent),
+          impl.createHTMLDocument('t').doctype.name].join();
+}, 'svg,pub,sys,,InvalidCharacterError,InvalidCharacterError,true,1x:y,TypeError,sys,true,false,,html');
+t('serializing', function () {
+  var x = new XMLSerializer();
+  return [x.serializeToString(impl.createDocumentType('svg', 'pub', 'sys')), x.serializeToString(impl.createDocumentType('a', '', 's')), x.serializeToString(document.doctype)].join(' ');
+}, '<!DOCTYPE svg PUBLIC "pub" "sys"> <!DOCTYPE a SYSTEM "s"> <!DOCTYPE html>');
+t('what may not go where', function () {
+  var dt = impl.createDocumentType('svg', '', '');
+  return [e(function () { document.body.appendChild(dt); }), e(function () { document.appendChild(document.createTextNode('x')); }), e(function () { document.appendChild(document.createElement('p')); }),
+          e(function () { document.insertBefore(impl.createDocumentType('html', '', ''), document.documentElement); }), e(function () { document.doctype.appendChild(document.createElement('p')); }),
+          e(function () { document.createTextNode('a').appendChild(document.createElement('p')); }), e(function () { document.body.appendChild(document); }),
+          e(function () { document.body.appendChild(document.body.parentNode); }), e(function () { document.body.insertBefore(document.createElement('p'), document.head); }),
+          e(function () { document.body.replaceChild(document.createElement('p'), document.head); }), e(function () { document.body.removeChild(document.head); }),
+          e(function () { var f = document.createDocumentFragment(); f.append(document.createElement('a'), document.createElement('b')); document.replaceChild(f, document.documentElement); }),
+          e(function () { var f = document.createDocumentFragment(); f.append('text'); document.appendChild(f); }), e(function () { document.append(document.createComment('c')); })].join();
+}, 'HierarchyRequestError,HierarchyRequestError,HierarchyRequestError,HierarchyRequestError,HierarchyRequestError,HierarchyRequestError,HierarchyRequestError,HierarchyRequestError,NotFoundError,NotFoundError,NotFoundError,HierarchyRequestError,HierarchyRequestError,ok');
+t('a doctype in a document of its own, and one replacing another', function () {
+  var old = document.doctype, fresh = impl.createDocumentType('html', '-//W3C//DTD HTML 4.01//EN', '');
+  document.replaceChild(fresh, old);
+  var out = [document.doctype === fresh, document.doctype.publicId, old.parentNode];
+  document.replaceChild(old, fresh);
+  out.push(document.doctype === old, e(function () { document.lastChild.after(impl.createDocumentType('x', '', '')); }));
+  document.lastChild.remove();
+  return out.join();
+}, 'true,-//W3C//DTD HTML 4.01//EN,,true,HierarchyRequestError');
+t('before, after and replaceWith go by the viable sibling', function () {
+  var out = [], p, a, b;
+  p = document.createElement('div'); a = document.createElement('a'); b = document.createElement('b'); p.append(a, 'x', b); b.before(b, 'y', a); out.push(p.innerHTML);
+  p = document.createElement('div'); a = document.createElement('a'); b = document.createElement('b'); p.append(a, b); a.after(a, b, 'z'); out.push(p.innerHTML);
+  p = document.createElement('div'); a = document.createElement('a'); b = document.createElement('b'); p.append(a, b); a.replaceWith(b, 'q', a); out.push(p.innerHTML);
+  p = document.createElement('div'); a = document.createElement('a'); p.append(a); a.replaceWith(); out.push(p.innerHTML, p.childNodes.length);
+  p = document.createElement('div'); p.append('1', '2'); p.replaceChildren(document.createElement('i'), '3'); out.push(p.innerHTML);
+  p = document.createElement('div'); p.prepend('b', document.createElement('u')); p.prepend('a'); out.push(p.innerHTML);
+  return out.join(' ');
+}, 'x<b></b>y<a></a> <a></a><b></b>z <b></b>q<a></a>  0 <i></i>3 ab<u></u>');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

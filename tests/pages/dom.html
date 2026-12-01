@@ -361,6 +361,15 @@
     window.top = 5;
     eq('window.top is an unforgeable getter', [typeof d.get, d.configurable, window.top === window].join(), 'function,false,true');
   })();
+  // WebIDL 3.7.6: an interface's prototype gives its class string (@@toStringTag); a style object's own names do not
+  // hide what its prototype chain has (toString among them)
+  (function () {
+    var tag = function (o) { return Object.prototype.toString.call(o).slice(8, -1); };
+    eq('class strings', [tag(document.createComment('x')), tag(document.createTextNode('')), tag(document.createDocumentFragment()), tag(document), tag(document.body),
+                         tag(document.createElement('foo')), tag(document.body.classList), tag(document.body.style), tag(new CustomEvent('x')), tag(history), tag(document.childNodes),
+                         String(document.body.style), typeof document.body.style.hasOwnProperty].join(),
+       'Comment,Text,DocumentFragment,HTMLDocument,HTMLBodyElement,HTMLUnknownElement,DOMTokenList,CSSStyleDeclaration,CustomEvent,History,NodeList,[object CSSStyleDeclaration],function');
+  })();
   window.addEventListener('load', function () {
     log('load', document.readyState === 'complete');
     setTimeout(function () {

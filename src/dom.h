@@ -41,7 +41,9 @@ enum : uint8_t { TL_InTopLayer = 1, TL_Modal = 2, TL_PopoverOpen = 4 };
 enum MediaStateBit : uint8_t { MS_Playing = 1, MS_Paused = 2, MS_Seeking = 4, MS_Buffering = 8, MS_Stalled = 16, MS_Muted = 32, MS_Reported = 128 };
 
 struct Node {
-    enum class T : uint8_t { Document, Element, Text, Comment };
+    // (a DocumentType, DOM 4.6: its name in `name`, and its public and system IDs in `text` joined by a NUL, which
+    // neither can hold: doctype_ids())
+    enum class T : uint8_t { Document, Element, Text, Comment, Doctype };
     T type = T::Element;
     std::string name;  // lowercase tag name
     std::string text;  // text / comment data
@@ -120,6 +122,13 @@ struct PropertyRegistration {
     std::string initial;       // the initial value, computed; empty for none (the universal syntax only)
 };
 
+// A DocumentType's public and system IDs (Node::T::Doctype)
+inline std::pair<std::string, std::string> doctype_ids(const Node* n) {
+    size_t nul = n->text.find('\0');
+    return nul == std::string::npos ? std::pair<std::string, std::string>{n->text, ""} : std::pair<std::string, std::string>{n->text.substr(0, nul), n->text.substr(nul + 1)};
+}
+inline std::string doctype_text(const std::string& publicId, const std::string& systemId) { return publicId + std::string(1, '\0') + systemId; }
+
 struct Document {
     std::unique_ptr<Node> root;
     std::string url, title, baseUrl;
@@ -127,10 +136,6 @@ struct Document {
     Node* head = nullptr;
     Node* body = nullptr;
     size_t nodeCount = 0;
-    // The DOCTYPE the parser met (HTML 13.2.6.4.1), and how many children the document had before it
-    bool hasDoctype = false;
-    std::string doctypeName, doctypePublic, doctypeSystem;
-    size_t doctypeIndex = 0;
     bool quirks = false;  // no doctype: legacy rendering quirks apply
     // The custom properties scripts registered (CSS.registerProperty()), in order; and all the registered ones as the
     // last styling had them, @property rules included (a script's registration wins)

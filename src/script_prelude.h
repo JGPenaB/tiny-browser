@@ -720,7 +720,7 @@ function inertDocument(title) {
   html.appendChild(head); html.appendChild(body);
   if (title !== undefined && title !== null) { var t = document.createElement('title'); t.textContent = String(title); head.appendChild(t); }
   var d = {
-    nodeType: 9, nodeName: '#document', documentElement: html, head: head, body: body, defaultView: null, readyState: 'complete', compatMode: 'CSS1Compat',
+    nodeType: 9, nodeName: '#document', doctype: createDoctype('html', '', ''), documentElement: html, head: head, body: body, defaultView: null, readyState: 'complete', compatMode: 'CSS1Compat',
     createElement: function (n) { return document.createElement(n); }, createElementNS: function (ns, n) { return document.createElementNS(ns, n); },
     createTextNode: function (t) { return document.createTextNode(t); }, createComment: function (t) { return document.createComment(t); },
     createDocumentFragment: function () { return document.createDocumentFragment(); }, createEvent: function (t) { return document.createEvent(t); },
@@ -737,7 +737,15 @@ function inertDocument(title) {
   d.implementation = { hasFeature: function () { return true; }, createHTMLDocument: inertDocument, createDocument: function () { return inertDocument(); } };
   return d;
 }
-Object.defineProperty(Document.prototype, 'implementation', { get: function () { return { hasFeature: function () { return true; }, createHTMLDocument: inertDocument, createDocument: function () { return inertDocument(); }, createDocumentType: function () { return null; } }; }, configurable: true });
+// createDocumentType (DOM 4.5.1): a name with no ASCII whitespace, NUL or > (a valid doctype name)
+var createDoctype = G.__createDoctype; delete G.__createDoctype;
+function createDocumentType(name, publicId, systemId) {
+  if (arguments.length < 3) throw new TypeError("Failed to execute 'createDocumentType' on 'DOMImplementation': 3 arguments required, but only " + arguments.length + ' present.');
+  name = String(name);
+  if (/[\t\n\f\r >\0]/.test(name)) throw new DOMException("Failed to execute 'createDocumentType' on 'DOMImplementation': The qualified name provided ('" + name + "') contains the invalid character.", 'InvalidCharacterError');
+  return createDoctype(name, String(publicId), String(systemId));
+}
+Object.defineProperty(Document.prototype, 'implementation', { get: function () { return { hasFeature: function () { return true; }, createHTMLDocument: inertDocument, createDocument: function () { return inertDocument(); }, createDocumentType: createDocumentType }; }, configurable: true });
 Object.defineProperty(Document.prototype, 'scrollingElement', { get: function () { return document.documentElement; }, configurable: true });
 Element.prototype.animate = function () { return { cancel: function () {}, finish: function () {}, play: function () {}, pause: function () {}, finished: Promise.resolve(), addEventListener: function () {}, removeEventListener: function () {} }; };
 Element.prototype.setPointerCapture = Element.prototype.releasePointerCapture = function () {};
@@ -3546,7 +3554,7 @@ function named(name, instance) {
 }
 named('Navigator', navigator); named('Location', location); named('Screen', screen); named('Performance', performance);
 named('Window').prototype = windowProto;
-['NamedNodeMap', 'Attr', 'DocumentType', 'ProcessingInstruction', 'CDATASection', 'XMLDocument', 'MediaQueryList',
+['NamedNodeMap', 'Attr', 'ProcessingInstruction', 'CDATASection', 'XMLDocument', 'MediaQueryList',
  'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'DOMRectList', 'DataTransfer', 'FileList', 'Touch',
  'DOMImplementation', 'DOMStringMap', 'NodeIterator', 'Plugin', 'MimeType', 'PluginArray', 'MimeTypeArray'].forEach(function (n) { named(n); });
 // ImageData (HTML 4.12.5.1.15): width by height RGBA pixels in a Uint8ClampedArray
@@ -5946,7 +5954,13 @@ R"JS(
 class DOMParser {
   parseFromString(text) { var d = inertDocument(); d.body.innerHTML = String(text); return d; }
 }
-class XMLSerializer { serializeToString(n) { return n.outerHTML !== undefined ? n.outerHTML : String(n.textContent || ''); } }
+class XMLSerializer {
+  serializeToString(n) {
+    if (n.nodeType === 10)  // (DOM Parsing 3.2.1.6: PUBLIC with a public ID, SYSTEM with only a system ID)
+      return '<!DOCTYPE ' + n.name + (n.publicId ? ' PUBLIC "' + n.publicId + '"' : n.systemId ? ' SYSTEM' : '') + (n.systemId ? ' "' + n.systemId + '"' : '') + '>';
+    return n.outerHTML !== undefined ? n.outerHTML : String(n.textContent || '');
+  }
+}
 
 )JS"
 R"JS(

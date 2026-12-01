@@ -161,7 +161,7 @@ struct ScriptHost::Impl {
     std::unordered_map<std::string, std::vector<Selector>> selectorCache;
     Store localStore, sessionStore;
     JSObject *nodeProto = nullptr, *elementProto = nullptr, *htmlProto = nullptr, *documentProto = nullptr, *charDataProto = nullptr,
-             *textProto = nullptr, *commentProto = nullptr, *eventProto = nullptr, *classListProto = nullptr, *styleProto = nullptr,
+             *textProto = nullptr, *commentProto = nullptr, *doctypeProto = nullptr, *eventProto = nullptr, *classListProto = nullptr, *styleProto = nullptr,
              *computedProto = nullptr, *nodeListProto = nullptr, *storageProto = nullptr, *collectionProto = nullptr,
              *radioListProto = nullptr, *formControlsProto = nullptr, *optionsProto = nullptr, *unknownProto = nullptr;
     std::vector<ReflSpec> reflSpecs;  // what each reflecting accessor reflects (its index in data2)
@@ -336,7 +336,8 @@ struct ScriptHost::Impl {
                        : n->ns == 0 && unknownElement(n->name) ? unknownProto
                                                     : htmlProto;
         } else
-            h->proto = n->type == Node::T::Document ? documentProto : n->type == Node::T::Comment ? commentProto : textProto;
+            h->proto = n->type == Node::T::Document ? documentProto : n->type == Node::T::Comment ? commentProto
+                       : n->type == Node::T::Doctype ? doctypeProto : textProto;
         wrappers[n] = h;
         return V(h);
     }
@@ -1581,6 +1582,7 @@ void serialize(const Node* n, std::string& out) {
                 escapeInto(n->text, out, false);
             break;
         case Node::T::Comment: out += "<!--" + n->text + "-->"; break;
+        case Node::T::Doctype: out += "<!DOCTYPE " + n->name + ">"; break;
         case Node::T::Document:
             for (auto& k : n->kids) serialize(k.get(), out);
             break;
@@ -1611,7 +1613,8 @@ std::string upper(std::string s) {
 // ---------------------------------------------------------------------------- Node
 JSFN(nodeType) {
     Node* n = thisNode(ci);
-    int t = n->type == Node::T::Document ? 9 : n->type == Node::T::Text ? 3 : n->type == Node::T::Comment ? 8 : Impl::isFragment(n) || n->isShadowRoot() ? 11 : 1;
+    int t = n->type == Node::T::Document ? 9 : n->type == Node::T::Text ? 3 : n->type == Node::T::Comment ? 8 : n->type == Node::T::Doctype ? 10
+          : Impl::isFragment(n) || n->isShadowRoot() ? 11 : 1;
     return Value::i32(t);
 }
 JSFN(nodeName) {
@@ -1620,6 +1623,7 @@ JSFN(nodeName) {
         case Node::T::Document: return ci.vm.strv("#document");
         case Node::T::Text: return ci.vm.strv("#text");
         case Node::T::Comment: return ci.vm.strv("#comment");
+        case Node::T::Doctype: return val8(ci.vm, n->name);
         default: return val8(ci.vm, Impl::isFragment(n) ? n->name : n->ns ? std::string(foreign_element_name(n->ns, n->name)) : upper(n->name));
     }
 }
@@ -1634,7 +1638,7 @@ JSFN(nodeValueSet) {
 }
 JSFN(textContentGet) {
     Node* n = thisNode(ci);
-    if (n->type == Node::T::Document) return Value::null();
+    if (n->type == Node::T::Document || n->type == Node::T::Doctype) return Value::null();
     return val8(ci.vm, n->type == Node::T::Comment ? n->text : text_content(n));
 }
 // ---- innerText (HTML 3.2.7): the text as it is rendered, by the rendered text collection steps
@@ -1774,6 +1778,7 @@ JSFN(innerTextSet) {  // the set the inner text steps: the text, with a br for e
 }
 JSFN(textContentSet) {
     Node* n = thisNode(ci);
+    if (n->type == Node::T::Document || n->type == Node::T::Doctype) return Value::undef();  // (their textContent is null)
     I(ci.vm).setText(n, ci.arg(0).isNullish() ? "" : str8(ci.vm, ci.arg(0)));
     return Value::undef();
 }
@@ -1817,9 +1822,51 @@ JSFN(ownerDocument) {
     return n->type == Node::T::Document ? Value::null() : I(ci.vm).wrap(I(ci.vm).docNode());
 }
 JSFN(nodeIsConnected) { return Value::boolean(isConnected(thisNode(ci))); }
+[[noreturn]] void throwDom(Impl& im, const char* name, const char* message);  // (below)
+// Ensure pre-insertion validity (DOM 4.2.3), or with `replacing` the same checks of replace: whether node may go into
+// parent before child (in child's place). A document takes one element and one doctype before it, and no text.
+void ensureInsertable(Impl& im, Node* node, Node* parent, Node* child, bool replacing) {
+    bool docParent = parent->type == Node::T::Document;
+    if (!docParent && parent->type != Node::T::Element) throwDom(im, "HierarchyRequestError", "This node type does not support children.");
+    for (Node* a = parent; a; a = a->parent)  // (a shadow root's parent is its host: this is host-including)
+        if (a == node) throwDom(im, "HierarchyRequestError", "The new child element contains the parent.");
+    if (child && child->parent != parent)
+        throwDom(im, "NotFoundError", replacing ? "The node to be replaced is not a child of this node." : "The node before which the new node is to be inserted is not a child of this node.");
+    if (node->type == Node::T::Document) throwDom(im, "HierarchyRequestError", "A document cannot be inserted.");
+    if (node->type == Node::T::Text && docParent) throwDom(im, "HierarchyRequestError", "A document cannot have text children.");
+    if (node->type == Node::T::Doctype && !docParent) throwDom(im, "HierarchyRequestError", "Only a document can have a doctype.");
+    if (!docParent) return;
+    // the document's element and doctype children other than child, and where they lie from child
+    bool elementOther = false, doctypeOther = false, elementBefore = false, doctypeAfter = false, seen = false;
+    for (auto& k : parent->kids) {
+        if (k.get() == child) {
+            seen = true;
+            continue;
+        }
+        if (k->type == Node::T::Element) elementOther = true, elementBefore = elementBefore || !seen;
+        if (k->type == Node::T::Doctype) doctypeOther = true, doctypeAfter = doctypeAfter || seen;
+    }
+    bool childElement = child && child->type == Node::T::Element, childDoctype = child && child->type == Node::T::Doctype;
+    bool element = node->type == Node::T::Element && !Impl::isFragment(node) && !node->isShadowRoot();
+    if (Impl::isFragment(node) || node->isShadowRoot()) {
+        int elements = 0;
+        for (auto& k : node->kids) {
+            if (k->type == Node::T::Text) throwDom(im, "HierarchyRequestError", "A document cannot have text children.");
+            if (k->type == Node::T::Element) ++elements;
+        }
+        if (elements > 1) throwDom(im, "HierarchyRequestError", "A document can have only one element.");
+        element = elements == 1;
+    }
+    if (element && (elementOther || (!replacing && (childElement || childDoctype)) || doctypeAfter))
+        throwDom(im, "HierarchyRequestError", "A document can have only one element, after its doctype.");
+    if (node->type == Node::T::Doctype &&
+        (doctypeOther || (!replacing && childDoctype) || (child ? elementBefore : elementOther)))
+        throwDom(im, "HierarchyRequestError", "A document can have only one doctype, before its element.");
+}
 JSFN(appendChild) {
     Node* p = thisNode(ci);
     Node* c = argNode(ci, 0, "appendChild");
+    ensureInsertable(I(ci.vm), c, p, nullptr, false);
     I(ci.vm).insert(p, c, nullptr);
     return ci.arg(0);
 }
@@ -1827,14 +1874,14 @@ JSFN(insertBefore) {
     Node* p = thisNode(ci);
     Node* c = argNode(ci, 0, "insertBefore");
     Node* ref = toNode(ci.arg(1));
-    if (ref && ref->parent != p) ci.vm.throwError(Err::Error, "NotFoundError: the reference node is not a child of this node");
+    ensureInsertable(I(ci.vm), c, p, ref, false);
     I(ci.vm).insert(p, c, ref);
     return ci.arg(0);
 }
 JSFN(removeChild) {
     Node* p = thisNode(ci);
     Node* c = argNode(ci, 0, "removeChild");
-    if (c->parent != p) ci.vm.throwError(Err::Error, "NotFoundError: the node to be removed is not a child of this node");
+    if (c->parent != p) throwDom(I(ci.vm), "NotFoundError", "The node to be removed is not a child of this node.");
     I(ci.vm).remove(c);
     return ci.arg(0);
 }
@@ -1842,7 +1889,7 @@ JSFN(replaceChild) {
     Node* p = thisNode(ci);
     Node* fresh = argNode(ci, 0, "replaceChild");
     Node* old = argNode(ci, 1, "replaceChild");
-    if (old->parent != p) ci.vm.throwError(Err::Error, "NotFoundError: the node to be replaced is not a child of this node");
+    ensureInsertable(I(ci.vm), fresh, p, old, true);
     if (fresh != old) {
         I(ci.vm).insert(p, fresh, old);
         I(ci.vm).remove(old);
@@ -1987,16 +2034,50 @@ JSFN(compareDocumentPosition) {  // DOM 4.4: where the other node is, relative t
     return Value::i32(4);
 }
 // append / prepend / before / after / replaceWith / replaceChildren: data holds which one.
+// append, prepend, before, after, replaceWith and replaceChildren (DOM 4.2.6, 4.2.8): the nodes and strings made into
+// one node (a fragment when there are more or fewer than one), which goes in by pre-insert or replace; before, after
+// and replaceWith go by the nearest sibling that is not one of the nodes
 JSFN(insertMany) {
     Impl& im = I(ci.vm);
     Node* n = thisNode(ci);
-    int w = ci.callee->data.asInt();
+    int w = ci.callee->data.asInt();  // 0 append, 1 prepend, 2 before, 3 after, 4 replaceWith, 5 replaceChildren
     Node* parent = w <= 1 || w == 5 ? n : n->parent;
     if (!parent) return Value::undef();
-    Node* before = w == 0 || w == 5 ? nullptr : w == 1 ? edgeChild(n, false, false) : w == 2 ? n : w == 3 ? sibling(n, 1, false) : n;
-    if (w == 5) im.clearChildren(n);
-    for (int i = 0; i < ci.argc; ++i) im.insert(parent, nodeOrText(ci, ci.args[i]), before);
-    if (w == 4) im.remove(n);
+    std::vector<Node*> nodes;
+    for (int i = 0; i < ci.argc; ++i) nodes.push_back(nodeOrText(ci, ci.args[i]));
+    auto listed = [&](Node* k) { return std::find(nodes.begin(), nodes.end(), k) != nodes.end(); };
+    Node* viable = nullptr;
+    if (w == 2) {
+        viable = sibling(n, -1, false);
+        while (viable && listed(viable)) viable = sibling(viable, -1, false);
+    } else if (w == 3 || w == 4) {
+        viable = sibling(n, 1, false);
+        while (viable && listed(viable)) viable = sibling(viable, 1, false);
+    }
+    Node* node = nodes.size() == 1 ? nodes[0] : nullptr;  // (converting nodes into a node)
+    if (!node) {
+        node = im.newElement("#document-fragment");
+        for (Node* k : nodes) {
+            ensureInsertable(im, k, node, nullptr, false);
+            im.insert(node, k, nullptr);
+        }
+    }
+    if (w == 2) viable = viable ? sibling(viable, 1, false) : edgeChild(parent, false, false);  // (the previous one's next)
+    if (w == 1) viable = edgeChild(n, false, false);
+    if (w == 4 && n->parent == parent) {  // replace n with node
+        ensureInsertable(im, node, parent, n, true);
+        if (node != n) {
+            im.insert(parent, node, n);
+            im.remove(n);
+        }
+    } else if (w == 5) {  // replace all
+        ensureInsertable(im, node, n, nullptr, false);
+        im.clearChildren(n);
+        im.insert(n, node, nullptr);
+    } else {
+        ensureInsertable(im, node, parent, viable, false);
+        im.insert(parent, node, viable);
+    }
     im.changed(parent);
     return Value::undef();
 }
@@ -2740,7 +2821,14 @@ void setStyleProp(Impl& im, Node* n, const std::string& name, const std::string&
     if (!out.empty()) out.pop_back();
     im.changeAttribute(n, "style", &out);
 }
-bool ownsKey(JSObject* o, PropKey k) { return !k.isString() || (o->proto && o->proto->find(k)); }
+// Whether a name is the prototype chain's (toString, valueOf, the interface's own members) rather than one that lives in
+// the attribute
+bool ownsKey(JSObject* o, PropKey k) {
+    if (!k.isString()) return true;
+    for (JSObject* p = o->proto; p; p = p->proto)
+        if (p->find(k)) return true;
+    return false;
+}
 bool styleHookGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
     if (ownsKey(o, k)) return false;
     out = val8(vm, styleValue((Node*)((JSHost*)o)->ptr, cssName(k.str()->s)));
@@ -4496,6 +4584,23 @@ JSFN(createTextNode) {
     Impl& im = I(ci.vm);
     return im.wrap(im.newText(str8(ci.vm, ci.arg(0)), ci.callee->data.asInt() == 1 ? Node::T::Comment : Node::T::Text));
 }
+JSFN(docDoctype) {  // document.doctype: the document's DocumentType child
+    for (auto& k : thisNode(ci)->kids)
+        if (k->type == Node::T::Doctype) return I(ci.vm).wrap(k.get());
+    return Value::null();
+}
+JSFN(doctypeField) {  // name, publicId, systemId (DOM 4.6)
+    Node* n = thisNode(ci);
+    auto ids = doctype_ids(n);
+    int which = ci.callee->data.asInt();
+    return val8(ci.vm, which == 0 ? n->name : which == 1 ? ids.first : ids.second);
+}
+JSFN(createDoctype) {  // __createDoctype(name, publicId, systemId): a DocumentType of this document, its name checked already
+    Impl& im = I(ci.vm);
+    Node* n = im.newText(doctype_text(str8(ci.vm, ci.arg(1)), str8(ci.vm, ci.arg(2))), Node::T::Doctype);
+    n->name = str8(ci.vm, ci.arg(0));
+    return im.wrap(n);
+}
 JSFN(createDocumentFragment) {
     Impl& im = I(ci.vm);
     Node* f = im.newElement("#document-fragment");
@@ -4928,6 +5033,13 @@ JSFN(docWrite) {  // late document.write: the text is parsed and appended to the
 JSFN(trueFn) { return Value::boolean(true); }
 JSFN(emptyStringFn) { return V(ci.vm.a.empty); }
 JSFN(illegalCtor) { ci.vm.throwError(Err::TypeError, "Illegal constructor"); }
+// An interface object (WebIDL 3.7) whose prototype's class string is the interface's name (3.7.6, @@toStringTag), so
+// that Object.prototype.toString says "[object Text]"; makeCtor alone leaves it out, as the ECMAScript ones need
+JSNative* domInterface(Vm& vm, const char* name, NativeFn fn, int length, JSObject* proto) {
+    JSNative* c = makeCtor(vm, name, fn, length, proto);
+    vm.defineOwn(proto, PropKey::of(vm.symToStringTag), vm.strv(name), PF_C);
+    return c;
+}
 JSFN(observerCtor) {  // MutationObserver and friends exist so that feature checks pass; they never fire yet
     Vm& vm = ci.vm;
     JSObject* o = vm.newObject(vm.protoFromNewTarget(ci.newTarget, ci.callee->data2.asObject()));
@@ -5596,7 +5708,7 @@ void ScriptHost::Impl::setup() {
             g.mark(ob->callback);
             for (Value v : ob->records) g.mark(v);
         }
-        for (JSObject* p : {nodeProto, elementProto, htmlProto, documentProto, charDataProto, textProto, commentProto, eventProto, classListProto, styleProto,
+        for (JSObject* p : {nodeProto, elementProto, htmlProto, documentProto, charDataProto, textProto, commentProto, doctypeProto, eventProto, classListProto, styleProto,
                             computedProto, nodeListProto, storageProto, collectionProto, radioListProto, formControlsProto})
             g.mark(p);
     });
@@ -5803,7 +5915,7 @@ void ScriptHost::Impl::setup() {
     getter(documentProto, "head", docElementGet, nullptr, 1);
     getter(documentProto, "body", docElementGet, nullptr, 2);
     JSObject* allProto = vm.newObject();
-    makeCtor(vm, "HTMLAllCollection", illegalCtor, 0, allProto);
+    domInterface(vm, "HTMLAllCollection", illegalCtor, 0, allProto);
     allCollection = vm.newNative(allItem, "all", 1);
     allCollection->data = Value::i32(0);
     allCollection->htmlDda = true;
@@ -5833,6 +5945,12 @@ void ScriptHost::Impl::setup() {
     method(documentProto, "createTextNode", createTextNode, 1, 0);
     method(documentProto, "createComment", createTextNode, 1, 1);
     method(documentProto, "createDocumentFragment", createDocumentFragment, 0);
+    getter(documentProto, "doctype", docDoctype);
+    doctypeProto = vm.newObject(nodeProto);
+    getter(doctypeProto, "name", doctypeField, nullptr, 0);
+    getter(doctypeProto, "publicId", doctypeField, nullptr, 1);
+    getter(doctypeProto, "systemId", doctypeField, nullptr, 2);
+    vm.defFn(G, "__createDoctype", createDoctype, 3);
     method(documentProto, "createEvent", createEvent, 1);
     method(documentProto, "getElementsByName", getElementsByName, 1);
     method(documentProto, "write", ce<docWrite>, 1);
@@ -5846,7 +5964,7 @@ void ScriptHost::Impl::setup() {
 
     // ---- Event
     eventProto = vm.newObject();
-    JSNative* eventC = makeCtor(vm, "Event", eventCtor, 1, eventProto);
+    JSNative* eventC = domInterface(vm, "Event", eventCtor, 1, eventProto);
     method(eventProto, "preventDefault", eventPreventDefault, 0);
     method(eventProto, "stopPropagation", eventStopPropagation, 0);
     method(eventProto, "stopImmediatePropagation", eventStopImmediate, 0);
@@ -5871,7 +5989,7 @@ void ScriptHost::Impl::setup() {
     for (auto& kind : eventKinds) {
         JSObject* proto = vm.newObject();
         proto->proto = eventProtos[kind.parent];
-        JSNative* c = makeCtor(vm, kind.name, eventCtor, 1, proto);
+        JSNative* c = domInterface(vm, kind.name, eventCtor, 1, proto);
         c->proto = eventCtors[kind.parent];
         eventProtos[kind.name] = proto;
         eventCtors[kind.name] = c;
@@ -5885,7 +6003,7 @@ void ScriptHost::Impl::setup() {
     // on the elements that have them
     fragmentProto = vm.newObject(nodeProto);
     shadowProto = vm.newObject(fragmentProto);
-    makeCtor(vm, "ShadowRoot", illegalCtor, 0, shadowProto);
+    domInterface(vm, "ShadowRoot", illegalCtor, 0, shadowProto);
     getter(shadowProto, "host", shadowHost);
     getter(shadowProto, "mode", shadowMode);
     getter(shadowProto, "innerHTML", innerHTMLGet, ce<innerHTMLSet>);
@@ -5910,12 +6028,13 @@ void ScriptHost::Impl::setup() {
         JSObject* proto;
     } ctors[] = {{"Node", nodeProto}, {"Element", elementProto}, {"HTMLElement", htmlProto}, {"Document", documentProto},
                  {"HTMLDocument", documentProto}, {"CharacterData", charDataProto}, {"Text", textProto}, {"Comment", commentProto},
+                 {"DocumentType", doctypeProto},
                  {"DocumentFragment", fragmentProto}, {"NodeList", nodeListProto}, {"HTMLCollection", collectionProto},
                  {"HTMLFormControlsCollection", formControlsProto}, {"HTMLOptionsCollection", optionsProto}, {"RadioNodeList", radioListProto}};
     for (auto& c : ctors) {
         std::string n = c.name;
         int nodeKind = n == "Text" ? 0 : n == "Comment" ? 1 : n == "DocumentFragment" ? 2 : -1;
-        JSNative* made = makeCtor(vm, c.name, n == "HTMLElement" ? htmlElementCtor : nodeKind >= 0 ? nodeCtor : illegalCtor, 0, c.proto);
+        JSNative* made = domInterface(vm, c.name, n == "HTMLElement" ? htmlElementCtor : nodeKind >= 0 ? nodeCtor : illegalCtor, 0, c.proto);
         if (nodeKind >= 0) made->data = Value::i32(nodeKind);
         if (std::string(c.name) != "Node") continue;
         for (int i = 0; i < 12; ++i) vm.def(made, consts[i], Value::i32(i + 1), PF_E);
@@ -5938,7 +6057,7 @@ void ScriptHost::Impl::setup() {
     getter(charDataProto, "data", nodeValueGet, nodeValueSet);
     auto iface = [&](const char* name, JSObject* parent, const std::vector<const char*>& tags, std::initializer_list<RP> props) {
         JSObject* proto = vm.newObject(parent);
-        makeCtor(vm, name, illegalCtor, 0, proto)->proto = vm.get(V(parent), "constructor").asObject();
+        domInterface(vm, name, illegalCtor, 0, proto)->proto = vm.get(V(parent), "constructor").asObject();
         for (const char* t : tags) tagProtos[t] = proto;
         reflect(proto, props);
         return proto;
@@ -6066,10 +6185,10 @@ void ScriptHost::Impl::setup() {
         c->add(PropKey::of(vm.a.prototype), V(svg), 0);
         vm.def(G, n, V(c));
     }
-    makeCtor(vm, "DOMTokenList", illegalCtor, 0, classListProto);
-    makeCtor(vm, "CSSStyleDeclaration", illegalCtor, 0, styleProto);
+    domInterface(vm, "DOMTokenList", illegalCtor, 0, classListProto);
+    domInterface(vm, "CSSStyleDeclaration", illegalCtor, 0, styleProto);
     observerProto = vm.newObject();
-    makeCtor(vm, "MutationObserver", mutationObserverCtor, 1, observerProto);
+    domInterface(vm, "MutationObserver", mutationObserverCtor, 1, observerProto);
     vm.def(G, "WebKitMutationObserver", vm.get(V(G), "MutationObserver"));
     vm.defFn(observerProto, "observe", mutationObserve, 2);
     vm.defFn(observerProto, "disconnect", mutationDisconnect, 0);
@@ -6143,7 +6262,7 @@ void ScriptHost::Impl::setup() {
         JSObject* p = vm.newObject();
         for (const char* m : {"observe", "unobserve", "disconnect"}) vm.defFn(p, m, noopFn, 1);
         vm.defFn(p, "takeRecords", emptyArrayFn, 0);
-        makeCtor(vm, n, observerCtor, 1, p)->data2 = V(p);
+        domInterface(vm, n, observerCtor, 1, p)->data2 = V(p);
     }
 
     // ---- window
@@ -6313,7 +6432,7 @@ void ScriptHost::Impl::setup() {
     }
 
     JSObject* historyProto = vm.newObject();
-    makeCtor(vm, "History", illegalCtor, 0, historyProto);
+    domInterface(vm, "History", illegalCtor, 0, historyProto);
     historyObject = vm.newObject();
     historyObject->proto = historyProto;
     vm.def(G, "history", V(historyObject), PF_ALL);
@@ -6341,7 +6460,7 @@ void ScriptHost::Impl::setup() {
     method(historyProto, "forward", historyGo, 0, 1);
 
     storageProto = vm.newObject();
-    makeCtor(vm, "Storage", illegalCtor, 0, storageProto);
+    domInterface(vm, "Storage", illegalCtor, 0, storageProto);
     const char* stOps[] = {"getItem", "setItem", "removeItem", "clear", "key"};
     for (int i = 0; i < 5; ++i) method(storageProto, stOps[i], storageOp, 1, i);
     getter(storageProto, "length", storageOp, nullptr, 5);

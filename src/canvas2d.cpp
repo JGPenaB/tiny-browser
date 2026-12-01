@@ -1816,6 +1816,7 @@ void canvas2d_install(Vm& vm, JSObject* G, CanvasHost& host) {
     auto iface = [&](const char* name, NativeFn ctor = nullptr) {
         JSObject* proto = vm.newObject();
         makeCtor(vm, name, ctor ? ctor : [](CallInfo& ci) -> Value { ci.vm.throwError(Err::TypeError, "Illegal constructor"); }, 0, proto);
+        vm.defineOwn(proto, PropKey::of(vm.symToStringTag), vm.strv(name), PF_C);  // (WebIDL 3.7.6: its class string)
         return proto;
     };
     v.ctxProto = iface("CanvasRenderingContext2D");

@@ -2680,6 +2680,8 @@ public:
                 for (auto& ch : c)
                     if (ch == '\n' || ch == '\r') ch = ' ';
                 p.devLines.push_back({f.depth, widen("<!--" + c + "-->"), nullptr, 2});
+            } else if (n->type == Node::T::Doctype) {
+                p.devLines.push_back({f.depth, widen("<!DOCTYPE " + n->name + ">"), nullptr, 2});
             }
             if (n->type == Node::T::Element || n->type == Node::T::Document)
                 for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back({it->get(), f.depth + 1});
