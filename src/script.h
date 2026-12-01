@@ -172,6 +172,13 @@ public:
     // An AnimationEvent or TransitionEvent (CSS Animations 1, 4.1; CSS Transitions 1, 6.1): animationName or
     // propertyName, and elapsedTime in seconds
     void animationEvent(Node* target, const std::string& type, const std::string& name, double elapsed);
+    // A KeyboardEvent from the user (UI Events 5.2): keydown, keypress or keyup, with what it says of the key
+    struct KeyInfo {
+        std::string key, code;
+        int keyCode = 0, charCode = 0, location = 0;
+        bool repeat = false, ctrl = false, shift = false, alt = false, meta = false;
+    };
+    bool keyEvent(Node* target, const std::string& type, const KeyInfo& info);  // false when cancelled
     // The browser is about to navigate the document away or to a fragment of it (a link, a location change): the
     // navigate event of the Navigation API (HTML 7.4.2.3). 0 go on, 1 a listener cancelled it, 2 a listener
     // intercepted it and the URL has already changed without a load. type is "push" or "replace".

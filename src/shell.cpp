@@ -5248,6 +5248,165 @@ public:
         invalidate();
     }
 
+    // ---- keyboard events (UI Events 5.2): keydown and keyup at the focused element (the body when none), keypress
+    // before a character is typed; a cancelled keydown or keypress stops what the browser would do with the key (the
+    // character, a shortcut), but for the browser's own (new tab, close tab, next tab)
+    struct KeyMods {
+        bool ctrl = false, shift = false, alt = false, meta = false;
+    };
+    bool suppressChar = false;  // (the keydown of the character to come was cancelled)
+    LPARAM lastKeyParam = 0;    // (the last keydown's, whose code and location its keypress has)
+    WPARAM lastKeyVk = 0;
+    static KeyMods liveMods() {
+        return {GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_SHIFT) < 0, GetKeyState(VK_MENU) < 0, GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0};
+    }
+    Node* keyTarget(Tab*& t) {
+        t = nullptr;
+        if (addrFocus || conFocus) return nullptr;
+        t = focus ? tabOfNode(focus) : cur();
+        if (!t || !t->page || !t->page->script || !t->page->doc) return nullptr;
+        if (focus && tabOfNode(focus) == t) return focus;
+        return t->page->doc->body ? t->page->doc->body : t->page->doc->html;
+    }
+    // A key's code (UI Events code values): the physical key, by its scan code
+    static std::string keyCodeName(UINT scan, bool ext) {
+        static const char* base[0x59] = {nullptr, "Escape", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "Digit0",
+            "Minus", "Equal", "Backspace", "Tab", "KeyQ", "KeyW", "KeyE", "KeyR", "KeyT", "KeyY", "KeyU", "KeyI", "KeyO", "KeyP", "BracketLeft",
+            "BracketRight", "Enter", "ControlLeft", "KeyA", "KeyS", "KeyD", "KeyF", "KeyG", "KeyH", "KeyJ", "KeyK", "KeyL", "Semicolon", "Quote",
+            "Backquote", "ShiftLeft", "Backslash", "KeyZ", "KeyX", "KeyC", "KeyV", "KeyB", "KeyN", "KeyM", "Comma", "Period", "Slash", "ShiftRight",
+            "NumpadMultiply", "AltLeft", "Space", "CapsLock", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "Pause", "ScrollLock",
+            "Numpad7", "Numpad8", "Numpad9", "NumpadSubtract", "Numpad4", "Numpad5", "Numpad6", "NumpadAdd", "Numpad1", "Numpad2", "Numpad3",
+            "Numpad0", "NumpadDecimal", nullptr, nullptr, "IntlBackslash", "F11", "F12"};
+        if (ext) {
+            switch (scan) {
+                case 0x1C: return "NumpadEnter";
+                case 0x1D: return "ControlRight";
+                case 0x35: return "NumpadDivide";
+                case 0x37: return "PrintScreen";
+                case 0x38: return "AltRight";
+                case 0x45: return "NumLock";
+                case 0x47: return "Home";
+                case 0x48: return "ArrowUp";
+                case 0x49: return "PageUp";
+                case 0x4B: return "ArrowLeft";
+                case 0x4D: return "ArrowRight";
+                case 0x4F: return "End";
+                case 0x50: return "ArrowDown";
+                case 0x51: return "PageDown";
+                case 0x52: return "Insert";
+                case 0x53: return "Delete";
+                case 0x5B: return "MetaLeft";
+                case 0x5C: return "MetaRight";
+                case 0x5D: return "ContextMenu";
+            }
+        }
+        if (scan < 0x59 && base[scan]) return base[scan];
+        if (scan >= 0x64 && scan <= 0x6E) return "F" + std::to_string(13 + scan - 0x64);
+        return "Unidentified";
+    }
+    // A key's key value (UI Events key values): the character it types (with shift, not ctrl or alt), else its name
+    static std::string keyName(WPARAM vk, UINT scan, KeyMods m) {
+        switch (vk) {
+            case VK_RETURN: return "Enter";
+            case VK_TAB: return "Tab";
+            case VK_BACK: return "Backspace";
+            case VK_ESCAPE: return "Escape";
+            case VK_LEFT: return "ArrowLeft";
+            case VK_RIGHT: return "ArrowRight";
+            case VK_UP: return "ArrowUp";
+            case VK_DOWN: return "ArrowDown";
+            case VK_DELETE: return "Delete";
+            case VK_INSERT: return "Insert";
+            case VK_HOME: return "Home";
+            case VK_END: return "End";
+            case VK_PRIOR: return "PageUp";
+            case VK_NEXT: return "PageDown";
+            case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: return "Shift";
+            case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: return "Control";
+            case VK_MENU: case VK_LMENU: case VK_RMENU: return "Alt";
+            case VK_LWIN: case VK_RWIN: return "Meta";
+            case VK_CAPITAL: return "CapsLock";
+            case VK_NUMLOCK: return "NumLock";
+            case VK_SCROLL: return "ScrollLock";
+            case VK_PAUSE: return "Pause";
+            case VK_SNAPSHOT: return "PrintScreen";
+            case VK_APPS: return "ContextMenu";
+        }
+        if (vk >= VK_F1 && vk <= VK_F24) return "F" + std::to_string(vk - VK_F1 + 1);
+        BYTE state[256] = {};
+        if (m.shift) state[VK_SHIFT] = 0x80;
+        if (GetKeyState(VK_CAPITAL) & 1) state[VK_CAPITAL] = 1;
+        wchar_t buf[8];
+        int n = ToUnicodeEx((UINT)vk, scan, state, buf, 8, 0x4, GetKeyboardLayout(0));
+        if (n < 0) return "Dead";
+        if (n > 0) return narrow(std::wstring(buf, (size_t)n));
+        return "Unidentified";
+    }
+    static int keyLocation(WPARAM vk, UINT scan, bool ext) {
+        if (vk == VK_LSHIFT || vk == VK_LCONTROL || vk == VK_LMENU || vk == VK_LWIN) return 1;
+        if (vk == VK_RSHIFT || vk == VK_RCONTROL || vk == VK_RMENU || vk == VK_RWIN) return 2;
+        if (vk == VK_SHIFT) return scan == 0x36 ? 2 : 1;
+        if (vk == VK_CONTROL || vk == VK_MENU) return ext ? 2 : 1;
+        bool pad = (!ext && scan >= 0x47 && scan <= 0x53 && scan != 0x4A && scan != 0x4E) || scan == 0x4A || scan == 0x4E || (!ext && scan == 0x37) ||
+                   (ext && (scan == 0x1C || scan == 0x35));
+        return pad ? 3 : 0;
+    }
+    bool dispatchKey(Tab& t, Node* target, const char* type, WPARAM vk, LPARAM lp, wchar_t ch, KeyMods m) {
+        ScriptHost::KeyInfo k;
+        UINT scan = (lp >> 16) & 0xFF;
+        bool ext = (lp >> 24) & 1;
+        if (!scan && vk) scan = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_VSC);
+        if (!vk && ch) {  // (a keypress: of the key last pressed)
+            scan = (lastKeyParam >> 16) & 0xFF, ext = (lastKeyParam >> 24) & 1;
+            k.code = keyCodeName(scan, ext);
+            k.location = keyLocation(lastKeyVk, scan, ext);
+        }
+        if (vk) k.code = keyCodeName(scan, ext);
+        k.key = ch ? (ch == 13 ? std::string("Enter") : narrow(std::wstring(1, ch))) : keyName(vk, scan, m);
+        k.keyCode = (int)vk;
+        k.charCode = (int)ch;
+        if (vk) k.location = keyLocation(vk, scan, ext);
+        k.repeat = (lp >> 30) & 1;
+        k.ctrl = m.ctrl, k.shift = m.shift, k.alt = m.alt, k.meta = m.meta;
+        bool go = t.page->script->keyEvent(target, type, k);
+        afterScript(t);
+        return go;
+    }
+    bool keyDown(WPARAM vk, LPARAM lp, bool alt, KeyMods m) {
+        suppressChar = false;
+        lastKeyParam = lp, lastKeyVk = vk;
+        bool reserved = (m.ctrl && (vk == 'T' || vk == 'W' || vk == 'N' || vk == VK_TAB)) || (m.alt && vk == VK_F4);
+        Tab* t = nullptr;
+        if (Node* target = keyTarget(t); target && !reserved && !dispatchKey(*t, target, "keydown", vk, lp, 0, m)) {
+            suppressChar = true;
+            invalidate();
+            return true;
+        }
+        return onKey(vk, alt);
+    }
+    void keyUp(WPARAM vk, LPARAM lp, KeyMods m) {
+        Tab* t = nullptr;
+        if (Node* target = keyTarget(t)) dispatchKey(*t, target, "keyup", vk, lp, 0, m);
+    }
+    void charTyped(wchar_t ch, KeyMods m) {
+        if (suppressChar) {
+            suppressChar = false;
+            return;
+        }
+        Tab* t = nullptr;
+        if (Node* target = keyTarget(t); target && (ch >= 32 || ch == 13) && !dispatchKey(*t, target, "keypress", 0, 0, ch, m)) return;
+        onChar(ch);
+    }
+    // A key pressed and let go as a scripted run's type: and key: steps make it: its keydown, the character it types,
+    // its keyup
+    void pressKey(WPARAM vk, wchar_t ch, KeyMods m) {
+        LPARAM lp = (LPARAM)MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_VSC) << 16;
+        if (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN || vk == VK_DELETE || vk == VK_HOME || vk == VK_END || vk == VK_PRIOR || vk == VK_NEXT || vk == VK_INSERT)
+            lp |= (LPARAM)1 << 24;  // (an extended key)
+        keyDown(vk, lp, m.alt, m);
+        if (ch) charTyped(ch, m);
+        keyUp(vk, lp | ((LPARAM)3 << 30), m);
+    }
     void onChar(wchar_t ch) {
         if (!routeTab && !addrFocus && !conFocus && focus)
             if (Tab* f = tabOfNode(focus); f && f->parent) {
@@ -5542,12 +5701,16 @@ public:
                 }
                 break;
             case WM_KEYDOWN:
-                if (onKey(wp, false)) return 0;
+                if (keyDown(wp, lp, false, liveMods())) return 0;
                 break;
             case WM_SYSKEYDOWN:
-                if (onKey(wp, true)) return 0;
+                if (keyDown(wp, lp, true, liveMods())) return 0;
                 break;
-            case WM_CHAR: onChar((wchar_t)wp); return 0;
+            case WM_KEYUP:
+            case WM_SYSKEYUP:
+                keyUp(wp, lp, liveMods());
+                break;
+            case WM_CHAR: charTyped((wchar_t)wp, liveMods()); return 0;
             case WM_TIMER: onTimer((UINT_PTR)wp); return 0;
             case WM_APP_LOADED: onLoaded((LoadResult*)lp); return 0;
             case WM_APP_CLOSE_TAB:
@@ -5685,12 +5848,26 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
             swscanf_s(arg.c_str(), L"%f,%f", &x, &y);
             app.onMouseMove(x, y);
             if (op == L"cursor") app.conAdd(0, L"CURSOR " + widen(app.hoverCursor));
-        } else if (op == L"type") {
-            for (wchar_t ch : arg) app.onChar(ch);
+        } else if (op == L"type") {  // each character's key pressed: keydown, the character, keyup
+            for (wchar_t ch : arg) {
+                SHORT vk = VkKeyScanW(ch);
+                App::KeyMods m;
+                m.shift = (vk >> 8) & 1;
+                app.pressKey(vk == -1 ? 0 : (WPARAM)(vk & 0xFF), ch, m);
+            }
         } else if (op == L"key") {
-            if (arg == L"enter") app.onChar(13);
-            else if (arg == L"tab") app.moveFocus(1);
-            else if (arg == L"backspace") app.onChar(8);
+            static const std::pair<const wchar_t*, std::pair<WPARAM, wchar_t>> named[] = {
+                {L"enter", {VK_RETURN, 13}}, {L"backspace", {VK_BACK, 8}}, {L"delete", {VK_DELETE, 0}}, {L"left", {VK_LEFT, 0}},
+                {L"right", {VK_RIGHT, 0}}, {L"up", {VK_UP, 0}}, {L"down", {VK_DOWN, 0}}, {L"home", {VK_HOME, 0}}, {L"end", {VK_END, 0}},
+                {L"escape", {VK_ESCAPE, 27}}, {L"shift", {VK_SHIFT, 0}}};
+            bool done = false;
+            for (auto& [name, key] : named)
+                if (arg == name) {
+                    app.pressKey(key.first, key.second, {});
+                    done = true;
+                }
+            if (done) {
+            } else if (arg == L"tab") app.moveFocus(1);
             else if (arg == L"save") app.answerSave(true);
             else if (arg == L"dismiss") app.answerSave(false);
         } else if (op == L"scroll") {

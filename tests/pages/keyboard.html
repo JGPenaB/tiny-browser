@@ -1,0 +1,48 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Keyboard events test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#f{position:absolute;left:10px;top:10px;width:200px}#results{margin-top:40px}</style></head>
+<body><input id="f">
+<div id="results"></div>
+<script>
+// Keyboard events (UI Events 5.2): keydown, keypress and keyup with key, code, keyCode, charCode, which, location,
+// repeat and the modifier keys, at the focused element; a cancelled keydown or keypress types nothing. The run types
+// "aB1", presses Enter and Backspace, and types "x" twice with the second keydown cancelled (as a user's keys would be
+// in a reference browser, whose values these are).
+var log = [], pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var f = document.getElementById('f'), cancelX = 0;
+['keydown', 'keypress', 'keyup'].forEach(function (type) {
+  document.addEventListener(type, function (e) {
+    if (e.key === 'Shift') return;
+    log.push([e.type, e.key, e.code, e.keyCode, e.charCode, e.which, e.location, e.shiftKey ? 'S' : '', e.target === f ? 'f' : e.target.nodeName, e.isTrusted, e.bubbles, e.cancelable].join(' '));
+    if (type === 'keydown' && e.key === 'x' && ++cancelX === 2) e.preventDefault();
+    if (type === 'keyup' && e.key === 'x' && cancelX === 2) setTimeout(summary, 0);  // (the last key of the run)
+  });
+});
+f.focus();
+var summarized = false;
+setTimeout(summary, 30000);
+function summary() {
+  if (summarized) return;
+  summarized = true;
+  var groups = {};
+  log.forEach(function (l) { var k = l.split(' ')[1]; (groups[k] = groups[k] || []).push(l); });
+  t('a', (groups.a || []).join(' | '), 'keydown a KeyA 65 0 65 0  f true true true | keypress a KeyA 97 97 97 0  f true true true | keyup a KeyA 65 0 65 0  f true true true');
+  t('B (with shift)', (groups.B || []).join(' | '), 'keydown B KeyB 66 0 66 0 S f true true true | keypress B KeyB 66 66 66 0 S f true true true | keyup B KeyB 66 0 66 0 S f true true true');
+  t('1', (groups['1'] || []).join(' | '), 'keydown 1 Digit1 49 0 49 0  f true true true | keypress 1 Digit1 49 49 49 0  f true true true | keyup 1 Digit1 49 0 49 0  f true true true');
+  t('Enter and Backspace', (groups.Enter || []).concat(groups.Backspace || []).join(' | '),
+    'keydown Enter Enter 13 0 13 0  f true true true | keypress Enter Enter 13 13 13 0  f true true true | keyup Enter Enter 13 0 13 0  f true true true | keydown Backspace Backspace 8 0 8 0  f true true true | keyup Backspace Backspace 8 0 8 0  f true true true');
+  t('a cancelled keydown types nothing (and has no keypress)', [f.value, (groups.x || []).map(function (l) { return l.split(' ')[0]; }).join(' ')].join(' | '), 'aBx | keydown keypress keyup keydown keyup');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Keyboard events test: ' + pass + ' passed, ' + fail + ' failed';
+}
+</script></body></html>

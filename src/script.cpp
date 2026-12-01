@@ -7149,6 +7149,37 @@ bool ScriptHost::dispatch(Node* target, const std::string& type, bool bubbles, b
     }
 }
 
+bool ScriptHost::keyEvent(Node* target, const std::string& type, const KeyInfo& k) {
+    Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
+    if (im.dead || !target) return true;
+    Entry entry(im);
+    Vm& vm = im.vm;
+    Value ev = im.makeEvent(type, true, true);
+    JSObject* e = ev.asObject();
+    vm.def(e, "key", val8(vm, k.key), PF_ALL);
+    vm.def(e, "code", val8(vm, k.code), PF_ALL);
+    // (the legacy numbers: keydown and keyup's virtual key, keypress's character)
+    vm.def(e, "keyCode", Value::i32(type == "keypress" ? k.charCode : k.keyCode), PF_ALL);
+    vm.def(e, "charCode", Value::i32(type == "keypress" ? k.charCode : 0), PF_ALL);
+    vm.def(e, "which", Value::i32(type == "keypress" ? k.charCode : k.keyCode), PF_ALL);
+    vm.def(e, "location", Value::i32(k.location), PF_ALL);
+    vm.def(e, "repeat", Value::boolean(k.repeat), PF_ALL);
+    vm.def(e, "isComposing", Value::boolean(false), PF_ALL);
+    vm.def(e, "ctrlKey", Value::boolean(k.ctrl), PF_ALL);
+    vm.def(e, "shiftKey", Value::boolean(k.shift), PF_ALL);
+    vm.def(e, "altKey", Value::boolean(k.alt), PF_ALL);
+    vm.def(e, "metaKey", Value::boolean(k.meta), PF_ALL);
+    vm.def(e, "view", V(vm.global), PF_ALL);
+    vm.def(e, "detail", Value::i32(0), PF_ALL);
+    try {
+        return im.fire(target, ev);
+    } catch (JSThrow&) {
+        im.reportError();
+        return true;
+    }
+}
+
 bool ScriptHost::pointerEvent(Node* target, const std::string& type, const PointerInfo& p) {
     Impl& im = *impl_;
     RealmScope realmScope(im.vm, im.realm, true);

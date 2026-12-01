@@ -350,6 +350,10 @@ and the new pages pass in a reference browser too.
 - **A calendar for date inputs** (HTML 4.10.5.1.7-.12): date, month, week and datetime-local fields have a ▾ that
   opens the Windows month calendar (so does `showPicker()`); the day chosen is the value as the type writes it (the
   ISO week for week, the time kept for datetime-local), with input and change events. Typing still works.
+- **Keyboard events** (UI Events 5.2): pages get keydown, keypress and keyup (they got none) at the focused element or
+  the body, with key (the character typed with shift, or the key's name), code (the physical key), keyCode,
+  charCode, which, location, repeat and the modifiers; a cancelled keydown or keypress types nothing and runs no
+  shortcut but the browser's own (new tab, close tab, next tab).
 - **Namespaces** (DOM 1.5, 4.9): `createElementNS` in any namespace keeps the prefix and the name's case (another
   namespace's element is an `Element`), with validate and extract's errors; `getAttributeNS`, `setAttributeNS`,
   `hasAttributeNS` and `removeAttributeNS` go by namespace and local name (they ignored it), Attr objects have theirs,
