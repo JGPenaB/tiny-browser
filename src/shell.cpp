@@ -2771,6 +2771,8 @@ public:
                 fireEvent(*t, old, "blur", false, false);
                 fireEvent(*t, old, "focusout", true, false);
             }
+        if (Tab* t = n ? tabOfNode(n) : nullptr; t && t->page && t->page->doc && editingHostOf(*t->page->doc, n) == n)
+            caretToStart(*t->page, n);
         if (n && focus == n)
             if (Tab* t = tabOfNode(n)) {
                 fireEvent(*t, n, "focus", false, false);
@@ -3381,10 +3383,14 @@ public:
         paintPage = &fp;
         paintTab = &f;
         SelPaint outerSel = std::move(selPaint);
+        Caret outerCaret = caretPaint;
         prepareSelection(fp);
+        prepareCaret(fp, f);
         bool running = paint_items(rt, brush.Get(), fp.lo, fp.images, f.scroll, f.scroll + it.h, paintGen, this);
+        paintBoxCaret(rt);
         wantFrame(running || fp.animEventsPending, fp);
         selPaint = std::move(outerSel);
+        caretPaint = outerCaret;
         paintPage = savedPage;
         paintTab = savedTab;
         rt->SetTransform(was);
@@ -3692,11 +3698,13 @@ public:
         return IDC_ARROW;  // default, and the ones Windows has no cursor for (context-menu, alias, copy, zoom-in, zoom-out)
     }
     // The text position at a point of the page: in the text there, or on the nearest line (CSSOM View's caret position)
-    bool textAt(Page& p, float dx, float dy, const Node*& node, uint32_t& off) {
+    // (only in the text inside `within`, when given; `cost` is how far it is, a line counting more than any width)
+    bool textAt(Page& p, float dx, float dy, const Node*& node, uint32_t& off, const Node* within = nullptr, float* cost = nullptr) {
         const DItem* best = nullptr;
         float bestCost = FLT_MAX;
         for (const DItem& d : p.lo.items) {
             if (d.k != DItem::K::Text || !d.pieceCount || !d.tl) continue;
+            if (within && (d.pieceFirst >= p.lo.textPieces.size() || !insideOf(p.lo.textPieces[d.pieceFirst].node, within))) continue;
             float top = d.lineHeight > 0 ? d.y + d.lineTop : d.y, bottom = d.lineHeight > 0 ? top + d.lineHeight : d.y + d.h;
             float vy = dy < top ? top - dy : dy >= bottom ? dy - bottom : 0, vx = dx < d.x ? d.x - dx : dx > d.x + d.w ? dx - d.x - d.w : 0;
             float cost = vy * 1000 + vx;
@@ -3706,6 +3714,7 @@ public:
             }
         }
         if (!best || best->pieceFirst + best->pieceCount > p.lo.textPieces.size()) return false;
+        if (cost) *cost = bestCost;
         BOOL trailing = FALSE, inside = FALSE;
         DWRITE_HIT_TEST_METRICS m{};
         if (FAILED(best->tl->HitTestPoint(dx - best->x, std::clamp(dy - best->y, 0.f, best->h - 1), &trailing, &inside, &m))) return false;
@@ -3717,6 +3726,234 @@ public:
         node = pc[k].node;
         off = std::min(pc[k].off + std::min(at, pc[k + 1].at) - pc[k].at, nodeLength(node));
         return true;
+    }
+    // ------------------------------------------------------------------ editing (HTML 6.8)
+    // Whether a node is editable (6.8.1): as the nearest contenteditable attribute round it says, else as designMode
+    static bool editableNode(const Document& d, const Node* n) {
+        for (; n; n = n->parent) {
+            if (n->type != Node::T::Element) continue;
+            if (const std::string* ce = n->attr("contenteditable")) {
+                std::string v = lower(*ce);
+                if (v.empty() || v == "true" || v == "plaintext-only") return true;
+                if (v == "false") return false;
+            }
+        }
+        return d.designMode;
+    }
+    // The editing host round an editable node: its topmost editable element (the root element in designMode)
+    static Node* editingHostOf(const Document& d, Node* n) {
+        if (!n || !editableNode(d, n)) return nullptr;
+        Node* host = n->type == Node::T::Element ? n : n->parent;
+        while (host && host->parent && host->parent->type == Node::T::Element && editableNode(d, host->parent)) host = host->parent;
+        return host;
+    }
+    static bool insideOf(const Node* n, const Node* a) {
+        for (; n; n = n->parent)
+            if (n == a) return true;
+        return false;
+    }
+    // An editing host focused (as other browsers do it): the caret at the start of its first text, or of the host, when
+    // the selection is not in it already
+    void caretToStart(Page& p, Node* host) {
+        if (p.hasSelection)
+            if (Node* f = nodeAtPos(*p.doc, p.selFocus); f && insideOf(f, host)) return;
+        std::vector<Node*> st{host};
+        while (!st.empty()) {
+            Node* n = st.back();
+            st.pop_back();
+            bool seen = n->type == Node::T::Text && n->text.find_first_not_of(" \t\n\r") != std::string::npos;
+            if (seen || n->is("br")) {
+                Node* at = seen ? n : n->parent;
+                uint32_t off = 0;
+                if (!seen)
+                    while (at->kids[off].get() != n) ++off;
+                select(p, at, off, at, off);
+                return;
+            }
+            for (auto k = n->kids.rbegin(); k != n->kids.rend(); ++k) st.push_back(k->get());
+        }
+        select(p, host, 0, host, 0);
+    }
+    // Where a caret at a boundary point shows: in the text item it is in, before character `at` (at a piece's end, a
+    // line's end or white space that is not shown, the end of the last piece before it); else at the start of the box
+    // after it (a <br>'s: where its line ends) or of the empty element it is in, x y and h tall
+    struct Caret {
+        const DItem* item = nullptr;
+        uint32_t at = 0;
+        bool box = false;
+        float x = 0, y = 0, h = 0;
+        Color c;
+    } caretPaint;
+    Caret caretAt(Page& p, const Node* n, uint32_t off) {
+        Caret k;
+        const Node* text = nullptr;
+        uint32_t to = 0;
+        if (n->type == Node::T::Text) text = n, to = off;
+        else if (off < n->kids.size() && n->kids[off]->type == Node::T::Text && !n->kids[off]->text.empty()) text = n->kids[off].get();
+        else if (off > 0 && off <= n->kids.size() && n->kids[off - 1]->type == Node::T::Text) text = n->kids[off - 1].get(), to = nodeLength(text);
+        if (text) {
+            uint32_t lastOff = 0;
+            for (const DItem& d : p.lo.items) {
+                if (d.k != DItem::K::Text || !d.pieceCount || d.pieceFirst + d.pieceCount > p.lo.textPieces.size()) continue;
+                const TextPiece* pc = p.lo.textPieces.data() + d.pieceFirst;
+                for (uint32_t i = 0; i + 1 < d.pieceCount; ++i) {
+                    if (pc[i].node != text || pc[i].off > to) continue;
+                    uint32_t len = pc[i + 1].at - pc[i].at;
+                    if (to < pc[i].off + len) {
+                        k.item = &d, k.at = pc[i].at + (to - pc[i].off), k.c = d.c;
+                        return k;
+                    }
+                    if (!k.item || pc[i].off >= lastOff) k.item = &d, k.at = pc[i].at + len, k.c = d.c, lastOff = pc[i].off;
+                }
+            }
+            if (k.item) return k;
+        }
+        const Node* at = off < n->kids.size() ? n->kids[off].get() : nullptr;
+        const Node* holder = n->type == Node::T::Element ? n : n->parent;
+        if (holder && holder->style) k.c = holder->style->color;
+        if (at && at->type == Node::T::Element && at->hasBox) {
+            k.box = true, k.x = at->bx, k.y = at->by, k.h = at->bh;
+        } else if (n->type == Node::T::Element && n->hasBox && n->style && n->kids.empty()) {
+            const Style& s = *n->style;
+            k.box = true;
+            k.x = n->bx + s.border[3] + std::max(0.f, s.padding[3].resolve(n->bw));
+            k.y = n->by + s.border[0] + std::max(0.f, s.padding[0].resolve(n->bw));
+            k.h = s.lh();
+        }
+        return k;
+    }
+    // The caret painted: a collapsed selection in an editable region of the document that has the focus, inside the
+    // focused element unless the whole document is editable
+    void prepareCaret(Page& p, const Tab& t) {
+        caretPaint = {};
+        if (!p.hasSelection || !p.doc || p.selAnchor.off != p.selFocus.off || p.selAnchor.path != p.selFocus.path) return;
+        Node* n = nodeAtPos(*p.doc, p.selFocus);
+        if (!n || (focus ? tabOfNode(focus) : cur()) != &t || !editableNode(*p.doc, n)) return;
+        if (!p.doc->designMode && !(focus && insideOf(n, focus))) return;
+        caretPaint = caretAt(p, n, p.selFocus.off);
+    }
+    bool caretIn(const DItem& d, uint32_t& at) override {
+        if (caretPaint.item != &d) return false;
+        at = caretPaint.at;
+        return true;
+    }
+    void paintBoxCaret(ID2D1RenderTarget* rt) {  // (one in text is painted with it)
+        if (!caretPaint.box) return;
+        brush->SetColor(colf(caretPaint.c));
+        rt->FillRectangle(D2D1::RectF(caretPaint.x, caretPaint.y, caretPaint.x + 1, caretPaint.y + caretPaint.h), brush.Get());
+    }
+    // The caret's x and the top and height of its line
+    static bool caretLine(const Caret& k, float& x, float& top, float& h) {
+        if (k.box) {
+            x = k.x, top = k.y, h = k.h;
+            return true;
+        }
+        if (!k.item || !k.item->tl) return false;
+        float px = 0, py = 0;
+        DWRITE_HIT_TEST_METRICS m{};
+        if (FAILED(k.item->tl->HitTestTextPosition(k.at, FALSE, &px, &py, &m))) return false;
+        x = k.item->x + px;
+        top = k.item->lineHeight > 0 ? k.item->y + k.item->lineTop : k.item->y + m.top;
+        h = k.item->lineHeight > 0 ? k.item->lineHeight : m.height;
+        return true;
+    }
+    // The caret position nearest a point in an editing host: in its text, or before one of its <br>s (which stands for
+    // the line it ends); in an empty host, its start
+    void caretAtPoint(Page& p, Node* host, float dx, float dy, const Node*& node, uint32_t& off) {
+        float best = FLT_MAX;
+        bool found = textAt(p, dx, dy, node, off, host, &best);
+        std::vector<Node*> st{host};
+        while (!st.empty()) {
+            Node* n = st.back();
+            st.pop_back();
+            if (n->type != Node::T::Element) continue;
+            if (n->is("br") && n->hasBox && n->parent) {
+                float vy = dy < n->by ? n->by - dy : dy >= n->by + n->bh ? dy - n->by - n->bh : 0, vx = std::fabs(dx - n->bx);
+                if (vy * 1000 + vx < best) {  // (text wins a tie: the same place)
+                    best = vy * 1000 + vx;
+                    node = n->parent;
+                    auto& sib = n->parent->kids;
+                    off = (uint32_t)(std::find_if(sib.begin(), sib.end(), [&](auto& k) { return k.get() == n; }) - sib.begin());
+                    found = true;
+                }
+            }
+            for (auto& k : n->kids) st.push_back(k.get());
+        }
+        if (!found) node = host, off = 0;
+    }
+    // Moving the caret a line up or down, or to the start or end of its line (Home, End), in its editing host; with
+    // shift the selection's focus moves and its anchor stays
+    void caretLineMove(Tab& t, WPARAM vk, bool extend) {
+        Page* p = t.page.get();
+        Node* fn = p && p->doc && p->hasSelection ? nodeAtPos(*p->doc, p->selFocus) : nullptr;
+        Node* host = fn ? editingHostOf(*p->doc, fn) : nullptr;
+        float x, top, h;
+        if (!host || !caretLine(caretAt(*p, fn, p->selFocus.off), x, top, h)) return;
+        float tx = x, ty = top + h / 2;
+        if (vk == VK_UP) ty = top - 1;
+        else if (vk == VK_DOWN) ty = top + h + 1;
+        else tx = vk == VK_HOME ? -1e6f : 1e6f;
+        const Node* nn;
+        uint32_t no;
+        caretAtPoint(*p, host, tx, ty, nn, no);
+        if (!extend) {
+            select(*p, nn, no, nn, no);
+        } else if (auto f = posOf(nn, no)) {
+            p->selFocus = *f;
+            invalidate();
+        }
+        selectionChanged(t);
+    }
+    // What a key does where the selection is in an editable region (Input Events 2): Backspace and Enter type (their
+    // WM_CHAR does the work), Delete deletes forward, the arrows and Home and End move the caret. 0: not editing
+    // there; 1: done.
+    int editKey(Tab& t, WPARAM vk, bool shift) {
+        if (!t.page || !t.page->script) return 0;
+        ScriptHost& s = *t.page->script;
+        switch (vk) {
+            case VK_BACK:
+            case VK_RETURN:
+            case VK_SPACE: return s.editAction("query") ? 1 : 0;
+            case VK_DELETE:
+            case VK_LEFT:
+            case VK_RIGHT: {
+                bool done = s.editAction(vk == VK_DELETE ? "deleteContentForward" : vk == VK_LEFT ? "left" : "right", shift ? "extend" : "");
+                afterScript(t);
+                return done ? 1 : 0;
+            }
+            case VK_UP:
+            case VK_DOWN:
+            case VK_HOME:
+            case VK_END:
+                if (!s.editAction("query")) return 0;
+                ensureLayout(t);
+                caretLineMove(t, vk, shift);
+                return 1;
+        }
+        return 0;
+    }
+    // Typing where the selection is in an editable region: a character (the two halves of one outside the BMP
+    // together), Backspace, Enter (with shift, a line break). False when it is not in one.
+    wchar_t typedHigh = 0;
+    bool editChar(wchar_t ch) {
+        Tab* t = cur();
+        if (!t || !t->page || !t->page->script || (ch < 32 && ch != 8 && ch != 13) || ch == 127) return false;
+        ScriptHost& s = *t->page->script;
+        if (IS_HIGH_SURROGATE(ch)) {
+            typedHigh = ch;
+            return s.editAction("query");
+        }
+        std::wstring typed(1, ch);
+        if (IS_LOW_SURROGATE(ch)) {
+            if (!typedHigh) return false;
+            typed.insert(typed.begin(), typedHigh);
+        }
+        typedHigh = 0;
+        bool done = ch == 8 ? s.editAction("deleteContentBackward")
+                  : ch == 13 ? s.editAction(charMods.shift ? "insertLineBreak" : "insertParagraph")
+                             : s.editAction("insertText", narrow(typed));
+        if (done) afterScript(*t);
+        return done;
     }
     // The activation behaviour of a focused element from the keyboard (HTML 6.6.?: a synthetic click): a link follows
     // its href on Enter, a button or a summary is pressed
@@ -3746,6 +3983,14 @@ public:
         lastPressY = dy;
         const Node* n;
         uint32_t off;
+        Node* host = p.doc ? editingHostOf(*p.doc, nodeAt(p, dx, dy)) : nullptr;
+        if (host && pressCount == 1) {  // (in an editing host: the caret, at the nearest place in it)
+            caretAtPoint(p, host, dx, dy, n, off);
+            select(p, n, off, n, off);
+            selTabId = t.id;
+            selectionChanged(t);
+            return;
+        }
         if (!textAt(p, dx, dy, n, off) || unselectable(n)) {  // (a press on text that cannot be selected starts none)
             select(p, nullptr, 0, nullptr, 0);
             selectionChanged(t);
@@ -3913,8 +4158,10 @@ public:
             paintTab = t;
             paintGen = gen;
             prepareSelection(p);
+            prepareCaret(p, *t);
             advance_animation_clock();  // (a frame: what is painted is the animations as they are now)
             bool running = paint_items(rt, brush.Get(), p.lo, p.images, t->scroll, t->scroll + cr.h(), gen, this);
+            paintBoxCaret(rt);
             paintTab = nullptr;
             wantFrame(running || p.animEventsPending, p);
             if (frameDue >= 0 && hwnd) SetTimer(hwnd, kAnimTimer, (UINT)std::max(1.0, frameDue), nullptr);  // the next frame
@@ -5382,7 +5629,7 @@ public:
             invalidate();
             return true;
         }
-        return onKey(vk, alt);
+        return onKey(vk, alt, m);
     }
     void keyUp(WPARAM vk, LPARAM lp, KeyMods m) {
         Tab* t = nullptr;
@@ -5395,8 +5642,11 @@ public:
         }
         Tab* t = nullptr;
         if (Node* target = keyTarget(t); target && (ch >= 32 || ch == 13) && !dispatchKey(*t, target, "keypress", 0, 0, ch, m)) return;
+        charMods = m;
         onChar(ch);
+        charMods = {};
     }
+    KeyMods charMods;  // (those of the character being typed)
     // A key pressed and let go as a scripted run's type: and key: steps make it: its keydown, the character it types,
     // its keyup
     void pressKey(WPARAM vk, wchar_t ch, KeyMods m) {
@@ -5422,6 +5672,7 @@ public:
             return;
         }
         if (!addrFocus) {
+            if (!focusText() && editChar(ch)) return;
             Node* typedInto = focus;
             Tab* typedTab = cur();
             onFormChar(ch);
@@ -5507,14 +5758,14 @@ public:
         return true;
     }
 
-    bool onKey(WPARAM vk, bool alt) {
-        bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+    bool onKey(WPARAM vk, bool alt, KeyMods m) {
+        bool ctrl = m.ctrl, shift = m.shift;
         if (!routeTab && !alt && !ctrl && !addrFocus && !conFocus && focus)  // (the browser's own shortcuts stay with the window)
             if (Tab* f = tabOfNode(focus); f && f->parent) {
                 RectF fr;
                 if (frameRect(*f, fr)) {
                     FrameRoute route(*this, f, fr);
-                    return onKey(vk, alt);
+                    return onKey(vk, alt, m);
                 }
             }
         Tab* t = cur();
@@ -5611,6 +5862,7 @@ public:
             moveFocus(shift ? -1 : 1);
             return true;
         }
+        if (t && !focusText() && editKey(*t, vk, shift)) return true;
         if (focus) {
             if (onFormKey(vk, shift, false)) return true;
             if (focusText()) return false;  // typing: keep page-scroll keys out of text fields
@@ -5859,16 +6111,20 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
             static const std::pair<const wchar_t*, std::pair<WPARAM, wchar_t>> named[] = {
                 {L"enter", {VK_RETURN, 13}}, {L"backspace", {VK_BACK, 8}}, {L"delete", {VK_DELETE, 0}}, {L"left", {VK_LEFT, 0}},
                 {L"right", {VK_RIGHT, 0}}, {L"up", {VK_UP, 0}}, {L"down", {VK_DOWN, 0}}, {L"home", {VK_HOME, 0}}, {L"end", {VK_END, 0}},
-                {L"escape", {VK_ESCAPE, 27}}, {L"shift", {VK_SHIFT, 0}}};
+                {L"escape", {VK_ESCAPE, 27}}, {L"shift", {VK_SHIFT, 0}}, {L"tab", {VK_TAB, 9}}};
             bool done = false;
+            App::KeyMods m;
+            if (arg.rfind(L"shift+", 0) == 0) {  // key:shift+name, with shift held
+                m.shift = true;
+                arg = arg.substr(6);
+            }
             for (auto& [name, key] : named)
                 if (arg == name) {
-                    app.pressKey(key.first, key.second, {});
+                    app.pressKey(key.first, key.second, m);
                     done = true;
                 }
             if (done) {
-            } else if (arg == L"tab") app.moveFocus(1);
-            else if (arg == L"save") app.answerSave(true);
+            } else if (arg == L"save") app.answerSave(true);
             else if (arg == L"dismiss") app.answerSave(false);
         } else if (op == L"scroll") {
             app.scrollBy((float)_wtof(arg.c_str()));

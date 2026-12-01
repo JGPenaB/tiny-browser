@@ -160,6 +160,8 @@ struct WidgetPainter {
     virtual void paintFrame(ID2D1RenderTarget*, const DItem&) {}  // the nested document of an iframe
     // The characters [a, b) of a text item that are in the document's selection; false when none are
     virtual bool selectedText(const DItem&, uint32_t& a, uint32_t& b) { return false; }
+    // Whether the caret is in a text item, and before which of its characters (`at`, its text's length at the end)
+    virtual bool caretIn(const DItem&, uint32_t& at) { return false; }
 };
 
 // A picture's bitmap on this render target, holding the frame it shows now (render.cpp)

@@ -1,0 +1,64 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Editing by click test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#e1,#e2{position:absolute;left:10px;width:300px;height:44px;font:16px monospace;border:1px solid #999}#e1{top:10px}#e2{top:70px}#results{margin-top:140px}</style></head>
+<body><div id="e1" contenteditable></div><div id="e2" contenteditable>hello<br>world</div>
+<div id="results"></div>
+<script>
+// A press in an editing host puts the caret where it was (HTML 6.8, CSSOM View's caret position): in an empty host at
+// its start, past a line's end at that line's end; and the keys go there. The run presses in the empty host (20, 20)
+// and types a, Backspace (the host keeps a <br> to hold its line), Backspace (nothing to delete: a beforeinput and no
+// input); then presses past the end of the second host's first line (250, 80) and presses Right (over the <br>, into
+// the next line's text), Right, Left, b, Escape. After each key, the focused host's content and the selection are
+// noted, as a reference browser has them.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var states = [];
+function where(host, node, offset) {
+  var path = [];
+  for (var n = node; n && n !== host; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+  return path.join('.') + '@' + offset;
+}
+function note(what) {
+  var s = getSelection(), h = document.activeElement;
+  states.push(what + ' ' + h.id + ' ' + h.innerHTML + ' ' + (s.rangeCount ? where(h, s.anchorNode, s.anchorOffset) : 'none'));
+}
+var events = [];
+['beforeinput', 'input'].forEach(function (type) {
+  document.addEventListener(type, function (e) { events.push(e.type[0] + ':' + e.inputType + ':' + e.target.id); });
+});
+document.addEventListener('keyup', function (e) {
+  note(e.key);
+  if (e.key === 'Escape') setTimeout(summary, 0);
+});
+var summarized = false;
+setTimeout(summary, 30000);
+function summary() {
+  if (summarized) return;
+  summarized = true;
+  var want = [
+    'a e1 a 0@1',
+    'Backspace e1 <br> @0',
+    'Backspace e1 <br> @0',
+    'ArrowRight e2 hello<br>world 2@0',
+    'ArrowRight e2 hello<br>world 2@1',
+    'ArrowLeft e2 hello<br>world 2@0',
+    'b e2 hello<br>bworld 2@1',
+    'Escape e2 hello<br>bworld 2@1'
+  ];
+  t('steps', states.length, want.length);
+  states.forEach(function (s, i) { t('step ' + (i + 1), s, want[i]); });
+  t('events', events.join(' '), 'b:insertText:e1 i:insertText:e1 b:deleteContentBackward:e1 i:deleteContentBackward:e1 b:deleteContentBackward:e1 ' +
+    'b:insertText:e2 i:insertText:e2');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Editing by click test: ' + pass + ' passed, ' + fail + ' failed';
+}
+</script></body></html>

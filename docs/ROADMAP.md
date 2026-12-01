@@ -354,6 +354,16 @@ and the new pages pass in a reference browser too.
   the body, with key (the character typed with shift, or the key's name), code (the physical key), keyCode,
   charCode, which, location, repeat and the modifiers; a cancelled keydown or keypress types nothing and runs no
   shortcut but the browser's own (new tab, close tab, next tab).
+- **Editing** (HTML 6.8, Input Events 2): `contenteditable` elements and `designMode` documents can be typed in (they
+  were only reported editable). Typing, Backspace, Delete, Enter (a new paragraph: the block split, or a `<div>` in a
+  host of plain text) and Shift+Enter (a `<br>`) each come with a trusted, cancelable `beforeinput` and an `input`
+  with `inputType` and `data` at the editing host (the body in designMode). The results match Chrome's DOM key by
+  key: blocks join across their edge as one text, the white space formatting the source between them is passed over
+  and removed, an emptied block or host keeps a `<br>` to hold its line, typed spaces alternate no-break and normal
+  ones where they would collapse, and the caret goes into text where text is either side. Left and Right move by a
+  character (Shift extends the selection), Up, Down, Home and End by the lines laid out; a press in a host puts the
+  caret at the nearest place in it, and focusing a host puts it at its start. The caret is drawn in the text's colour,
+  also on an empty line. A `<br>` now has a box (where it ends its line), as in Chrome.
 - **Namespaces** (DOM 1.5, 4.9): `createElementNS` in any namespace keeps the prefix and the name's case (another
   namespace's element is an `Element`), with validate and extract's errors; `getAttributeNS`, `setAttributeNS`,
   `hasAttributeNS` and `removeAttributeNS` go by namespace and local name (they ignored it), Attr objects have theirs,
@@ -397,9 +407,12 @@ What the audit found still missing or approximate, roughly by how often pages me
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
 - **Pseudo-elements.** `::file-selector-button` is not styled, `::first-letter` is not found inside a child
   element, and other highlight pseudo-elements (`::target-text`, `::spelling-error`, `::highlight()`) are not there.
-- **DOM.** The selection is not live (a change to the tree does not move it the way it moves a Range); selection keyboard extension (Shift+arrows) and `Selection.modify()` are not there;
+- **DOM.** The selection is not live (a change to the tree does not move it the way it moves a Range); `Selection.modify()` is not there;
   `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML).
-- **Editing.** `contenteditable` and `designMode` are reported but not editable.
+- **Editing.** No formatting commands (`execCommand`, Ctrl+B and the like), no cut and paste into editable content,
+  no word-wise moves or deletes (Ctrl+arrows, Ctrl+Backspace), no IME composition, and `plaintext-only` edits as
+  `true` does. The caret does not blink, Up and Down do not keep the column they started from, and typing does not
+  scroll the caret into view.
 - **Forms.** Time inputs are plain text fields (date ones have a calendar); a chosen file is not restored on history
   traversal.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"

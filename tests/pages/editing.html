@@ -1,0 +1,77 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Editing test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#ed{position:absolute;left:10px;top:10px;width:300px;font:16px monospace;border:1px solid #999}#ed p{margin:0}#results{margin-top:140px}</style></head>
+<body><div id="ed" contenteditable><p>one</p><p>two</p></div>
+<div id="results"></div>
+<script>
+// Editing (HTML 6.8, Input Events 2): keys pressed where the selection is in a contenteditable element type there,
+// each a beforeinput (cancelled: nothing happens) and an input event at the editing host, and move the caret. The run
+// presses: x, Right, Backspace, Enter, End, Up, Delete, Delete, Space, Space, z, Home, Shift+Enter, Left, q, c (whose
+// beforeinput is cancelled), Escape; after each, the host's content and where the caret is are noted, as a reference
+// browser has them.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var ed = document.getElementById('ed'), events = [], states = [];
+function where(node, offset) {  // a point as the child indexes from ed, then the offset
+  var path = [];
+  for (var n = node; n && n !== ed; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+  return path.join('.') + '@' + offset;
+}
+ed.addEventListener('beforeinput', function (e) {
+  events.push('b:' + e.inputType + ':' + e.data + (e.isTrusted ? '' : '!untrusted') + (e.cancelable ? '' : '!uncancelable') + (e.target === ed ? '' : '!target'));
+  if (e.data === 'c') e.preventDefault();
+});
+ed.addEventListener('input', function (e) {
+  events.push('i:' + e.inputType + ':' + e.data + (e.isTrusted ? '' : '!untrusted') + (e.cancelable ? '!cancelable' : '') + (e instanceof InputEvent ? '' : '!notInputEvent'));
+});
+document.addEventListener('keyup', function (e) {
+  if (e.key === 'Shift') return;
+  var s = getSelection();
+  states.push(e.key + ' ' + ed.innerHTML.replace(/ /g, '&nbsp;') + ' ' + where(s.anchorNode, s.anchorOffset) + (s.isCollapsed ? '' : '-' + where(s.focusNode, s.focusOffset)));
+  if (e.key === 'Escape') setTimeout(summary, 0);
+});
+ed.focus();
+getSelection().collapse(ed.firstChild.firstChild, 3);
+var summarized = false;
+setTimeout(summary, 30000);
+function summary() {
+  if (summarized) return;
+  summarized = true;
+  var want = [
+    'x <p>onex</p><p>two</p> 0.0@4',
+    'ArrowRight <p>onex</p><p>two</p> 1.0@0',
+    'Backspace <p>onextwo</p> 0.0@4',
+    'Enter <p>onex</p><p>two</p> 1.0@0',
+    'End <p>onex</p><p>two</p> 1.0@3',
+    'ArrowUp <p>onex</p><p>two</p> 0.0@3',
+    'Delete <p>one</p><p>two</p> 0.0@3',
+    'Delete <p>onetwo</p> 0.0@3',
+    '  <p>one two</p> 0.0@4',
+    '  <p>one&nbsp; two</p> 0.0@5',
+    'z <p>one&nbsp; ztwo</p> 0.0@6',
+    'Home <p>one&nbsp; ztwo</p> 0.0@0',
+    'Enter <p><br>one&nbsp; ztwo</p> 0.1@0',
+    'ArrowLeft <p><br>one&nbsp; ztwo</p> 0@0',
+    'q <p>q<br>one&nbsp; ztwo</p> 0.0@1',
+    'c <p>q<br>one&nbsp; ztwo</p> 0.0@1',
+    'Escape <p>q<br>one&nbsp; ztwo</p> 0.0@1'
+  ];
+  t('steps', states.length, want.length);
+  states.forEach(function (s, i) { t('step ' + (i + 1), s, want[i]); });
+  t('events', events.join(' '), 'b:insertText:x i:insertText:x b:deleteContentBackward:null i:deleteContentBackward:null b:insertParagraph:null ' +
+    'i:insertParagraph:null b:deleteContentForward:null i:deleteContentForward:null b:deleteContentForward:null i:deleteContentForward:null ' +
+    'b:insertText:  i:insertText:  b:insertText:  i:insertText:  b:insertText:z i:insertText:z b:insertLineBreak:null i:insertLineBreak:null ' +
+    'b:insertText:q i:insertText:q b:insertText:c');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Editing test: ' + pass + ' passed, ' + fail + ' failed';
+}
+</script></body></html>

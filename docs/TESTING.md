@@ -36,7 +36,8 @@ messages between windows), `frames-same.html` (same-origin frames reached as the
 `sandbox.html` (sandboxed frames, link targets), `windows.html` (window.open and javascript: URLs; the reference
 browser's pane does not block popups, so its first check differs there), `webcrypto.html` (crypto.subtle with the standard test vectors, and
 public keys, signatures and ciphertexts a reference browser made), `formdata.html` (form entry lists, FormData,
-the formdata event, a submission into a frame), `xpath.html` (XPath 1.0), `urlpattern.html` (URLPattern), `url.html` (URL parsing, setters, URLSearchParams), `ranges.html` (live ranges), `doctype.html` (DocumentType, insertion validity), `documents.html` (DOMParser, createHTMLDocument, adoption), `imagebitmap.html` (createImageBitmap, pixel-exact), `offscreen.html` (OffscreenCanvas), `files.html` (file inputs, FileList, DataTransfer, multipart and text/plain bodies), `colorinput.html` (color inputs, showPicker), `namespaces.html` (createElementNS, the *AttributeNS methods), `dateinput.html` (the calendar of date inputs), `keyboard.html` (keyboard events), `transitions.html` (transitions of lengths and colours), `keyframes.html` (keyframe animations of lengths and colours), `cssanimations.html` (CSSAnimation and CSSTransition objects, seeking), `internals.html` (ElementInternals, custom states, form-associated
+the formdata event, a submission into a frame), `xpath.html` (XPath 1.0), `urlpattern.html` (URLPattern), `url.html` (URL parsing, setters, URLSearchParams), `ranges.html` (live ranges), `doctype.html` (DocumentType, insertion validity), `documents.html` (DOMParser, createHTMLDocument, adoption), `imagebitmap.html` (createImageBitmap, pixel-exact), `offscreen.html` (OffscreenCanvas), `files.html` (file inputs, FileList, DataTransfer, multipart and text/plain bodies), `colorinput.html` (color inputs, showPicker), `namespaces.html` (createElementNS, the *AttributeNS methods), `dateinput.html` (the calendar of date inputs), `keyboard.html` (keyboard events), `editing.html`, `editlines.html`, `editclick.html` and `designmode.html` (editing,
+key by key as a reference browser has it), `transitions.html` (transitions of lengths and colours), `keyframes.html` (keyframe animations of lengths and colours), `cssanimations.html` (CSSAnimation and CSSTransition objects, seeking), `internals.html` (ElementInternals, custom states, form-associated
 custom elements), `properties.html` (`@property` and
 `CSS.registerProperty()`), `compression.html` and `filter-syntax.html` (the
 `filter` and `backdrop-filter` grammar, their computed values, and the containing block they make; `filters.html`
@@ -76,8 +77,15 @@ Some want scripted input with `--do`:
 | `files.html?pick=1` (served) | `wait:3000;files:E:/tiny browser/tests/pages/upload/note.txt\|E:/tiny browser/tests/pages/upload/data.json;click:90,137;wait:1500;files:;click:90,137;wait:2000` |
 | `colorinput.html?pick=1` (served) | `wait:800;color:#12AB34;click:30,132;wait:700;color:#12ab34;click:30,132;wait:300;color:;click:30,132;wait:1500` |
 | `dateinput.html?pick=1` (served) | `wait:300;date:2026-12-25;click:155,132;date:2026-12-25;click:155,167;date:2026-12-25;click:155,202;date:2026-12-25;click:155,237;wait:3500` |
+| `keyboard.html` | `wait:200;type:aB1;key:enter;key:backspace;type:xx;wait:300` |
+| `editing.html` | `wait:200;type:x;key:right;key:backspace;key:enter;key:end;key:up;key:delete;key:delete;type: ;type: ;type:z;key:home;key:shift+enter;key:left;type:q;type:c;key:escape;wait:300` |
+| `editlines.html` | `wait:200;key:backspace;key:enter;key:enter;key:up;type:e;key:down;key:end;key:shift+left;key:shift+left;type:f;key:down;key:tab;key:end;key:enter;type:g;key:backspace;key:backspace;key:escape;wait:300` |
+| `editclick.html` | `wait:200;click:20,132;type:a;key:backspace;key:backspace;click:250,192;key:right;key:right;key:left;type:b;key:escape;wait:300` |
+| `designmode.html` | `wait:200;type:k;key:enter;type:x;key:backspace;key:backspace;key:escape;wait:300` |
 
-The `color:#rrggbb` op answers the next colour picker the same way. The `date:yyyy-mm-dd` op answers the next calendar. The `files:path|path` op gives the next file picker those files instead of opening the Windows dialog (`files:` with none
+The `type:text` op presses the key of each character (keydown, the character, keyup); `key:name` presses enter,
+backspace, delete, tab, escape, shift, left, right, up, down, home or end, and `key:shift+name` the same with shift
+held. In the reference browser the editing pages are run with the same keys pressed one by one. The `color:#rrggbb` op answers the next colour picker the same way. The `date:yyyy-mm-dd` op answers the next calendar. The `files:path|path` op gives the next file picker those files instead of opening the Windows dialog (`files:` with none
 cancels it); `files.html` checks the rest against a reference browser through `DataTransfer`. The `size:w,h` op resizes the window, as a user would. The `cursor` op moves the pointer and logs the cursor shown there; `cursor.html` must log `CURSOR` move, crosshair,
 wait, none, default, text, pointer, text and default, in that order.
 

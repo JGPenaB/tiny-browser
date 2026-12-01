@@ -1,0 +1,60 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>designMode test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}p{font:16px monospace}</style></head>
+<body><p id="p" class="c">hi</p><div id="results"></div>
+<script>
+// designMode (HTML 6.8.2): with it on, the whole document is editable, its body the editing host that beforeinput and
+// input come to, and the caret goes where the selection is without any element focused. Enter splits the paragraph
+// into a copy of it (attributes and all). The run types k, presses Enter, types x, presses Backspace twice and Escape; after
+// each, the document's paragraphs and where the caret is are noted, as a reference browser has them.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var states = [], events = [];
+function where(node, offset) {
+  var path = [];
+  for (var n = node; n && n !== document.body; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+  return path.join('.') + '@' + offset;
+}
+['beforeinput', 'input'].forEach(function (type) {
+  document.addEventListener(type, function (e) { events.push(e.type[0] + ':' + e.inputType + ':' + e.target.nodeName); });
+});
+document.addEventListener('keyup', function (e) {
+  var s = getSelection();
+  if (e.key === 'Shift') return;
+  states.push(e.key + ' ' + Array.from(document.querySelectorAll('p')).map(function (p) { return p.outerHTML; }).join('') + ' ' + where(s.anchorNode, s.anchorOffset));
+  if (e.key === 'Escape') summary();
+});
+document.designMode = 'on';
+t('designMode', document.designMode + ' ' + document.body.isContentEditable + ' ' + document.getElementById('p').isContentEditable, 'on true true');
+getSelection().collapse(document.getElementById('p').firstChild, 2);
+document.body.focus();  // (the selection stays; a reference browser types only once the document has had a focus step)
+var summarized = false;
+setTimeout(summary, 30000);
+function summary() {
+  if (summarized) return;
+  summarized = true;
+  var want = [
+    'k <p id="p" class="c">hik</p> 0.0@3',
+    'Enter <p id="p" class="c">hik</p><p id="p" class="c"><br></p> 1@0',
+    'x <p id="p" class="c">hik</p><p id="p" class="c">x</p> 1.0@1',
+    'Backspace <p id="p" class="c">hik</p><p id="p" class="c"><br></p> 1@0',
+    'Backspace <p id="p" class="c">hik</p> 0.0@3',
+    'Escape <p id="p" class="c">hik</p> 0.0@3'
+  ];
+  t('steps', states.length, want.length);
+  states.forEach(function (s, i) { t('step ' + (i + 1), s, want[i]); });
+  t('events', events.join(' '), 'b:insertText:BODY i:insertText:BODY b:insertParagraph:BODY i:insertParagraph:BODY b:insertText:BODY i:insertText:BODY ' +
+    'b:deleteContentBackward:BODY i:deleteContentBackward:BODY b:deleteContentBackward:BODY i:deleteContentBackward:BODY');
+  t('the focus', document.activeElement.nodeName, 'BODY');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'designMode test: ' + pass + ' passed, ' + fail + ' failed';
+}
+</script></body></html>

@@ -947,6 +947,12 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
                 }
                 br->SetColor(cf(it.c));
                 rt->DrawTextLayout(D2D1::Point2F(it.x, it.y), it.tl.Get(), br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                if (uint32_t at = 0; wp && it.pieceCount && wp->caretIn(it, at)) {  // (in the text's colour: caret-color auto)
+                    float px = 0, py = 0;
+                    DWRITE_HIT_TEST_METRICS m{};
+                    if (SUCCEEDED(it.tl->HitTestTextPosition(at, FALSE, &px, &py, &m)))
+                        rt->FillRectangle(D2D1::RectF(it.x + px, it.y + m.top, it.x + px + 1, it.y + m.top + m.height), br);
+                }
                 if (!sel.empty()) {
                     COLORREF ht = GetSysColor(COLOR_HIGHLIGHTTEXT);
                     br->SetColor(it.selFg.a >= 0 ? cf(it.selFg) : D2D1::ColorF(GetRValue(ht) / 255.f, GetGValue(ht) / 255.f, GetBValue(ht) / 255.f, 1));

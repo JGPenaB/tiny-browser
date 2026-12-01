@@ -94,7 +94,7 @@ struct Item {
     const Style* st = nullptr;
     Node* link = nullptr;
     Node* inl = nullptr;   // innermost inline element containing the item
-    Node* node = nullptr;  // replaced element (img / form control)
+    Node* node = nullptr;  // replaced element (img / form control), or the <br> of a Break
     Color bg;
     float w = -1, h = 0, base = 0;
     int img = -1;
@@ -778,6 +778,7 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
         Item it;
         it.k = Item::Break;
         it.st = s;
+        it.node = n;
         b.items.push_back(it);
         return;
     }
@@ -2030,7 +2031,14 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
     for (auto& it : b.items) {
         at = (size_t)(&it - b.items.data());
         switch (it.k) {
-            case Item::Break: commit(true); break;
+            case Item::Break: {  // (its box, as other engines give it: where it ends the line, from the line's top as tall
+                                 // as its font; the caret shows there on a line with nothing else)
+                commit(true);
+                float a, de;
+                c.in.ts->metrics(*it.st, a, de);
+                setBox(c, it.node, lastEndX, lastLineY, 0, a + de);
+                break;
+            }
             case Item::Space:
                 if (line.empty()) break;
                 ensureW(c, it);

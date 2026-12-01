@@ -273,6 +273,21 @@
 
   eq('a block-level picture is as tall as itself; an inline one sits on a baseline', [$('blockImg').offsetHeight, $('inlineImg').offsetHeight > 40].join(), '40,true');
 
+  // a <br>'s box (CSSOM View 6, as other engines give it): no width, where it ends its line, from the line's top as tall
+  // as its font
+  (function () {
+    var d = document.createElement('div');
+    d.style.cssText = 'position:absolute;left:100px;top:300px;font:16px monospace;line-height:20px';
+    d.innerHTML = 'abc<br>de<br><br>';
+    document.body.appendChild(d);
+    var at = d.getBoundingClientRect();
+    eq('a <br> has a box where it ends its line', Array.from(d.querySelectorAll('br')).map(function (br) {
+      var r = br.getBoundingClientRect();
+      return [r.x - at.x, r.y - at.y, r.width, r.height].map(Math.round).join(',');
+    }).join(' ') + ' ' + at.height, '26,0,0,19 18,20,0,19 0,40,0,19 60');
+    d.remove();
+  })();
+
   // ---- scrolling the page
   var pageScrolls = [];
   document.addEventListener('scroll', function (e) { pageScrolls.push('document:' + e.bubbles + ':' + scrollY); });

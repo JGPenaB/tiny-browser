@@ -237,6 +237,7 @@ struct ScriptHost::Impl {
     Value entryListHook;  // the prelude's construct-the-entry-list: (form, submitter) -> [[name, value], ...] or null
     // Files the user chose in a picker, by the handle their File objects read them through: a page reads only these
     Value fileHook;  // the prelude's (input, [[handle, name, size, last modified, type], ...], cancelled)
+    Value editHook;  // the prelude's editing: (kind, data) -> whether the selection was in an editable region
     std::unordered_map<int, std::wstring> fileHandles;
     int nextFileHandle = 0;
     Value framesHook;    // the prelude's windows of other tabs: {proxy(id), message(data, origin, source)}
@@ -5560,6 +5561,19 @@ JSFN(multipartFn) {  // __multipart(entries): [the multipart/form-data body as a
     out->elems = {Value::cell(b), val8(vm, boundary)};
     return V(out);
 }
+JSFN(editHookSet) {  // __editHook(fn)
+    I(ci.vm).editHook = ci.arg(0);
+    return Value::undef();
+}
+JSFN(trustedEventFn) {  // __trustedEvent(type, bubbles, cancelable): an event as the browser makes it (isTrusted)
+    return I(ci.vm).makeEvent(str8(ci.vm, ci.arg(0)), ci.vm.toBool(ci.arg(1)), ci.vm.toBool(ci.arg(2)));
+}
+JSFN(designModeSet) {  // __designMode(on): what the engine knows of designMode, for the caret
+    Impl& im = I(ci.vm);
+    im.doc.designMode = ci.vm.toBool(ci.arg(0));
+    im.client.domChanged();
+    return Value::undef();
+}
 JSFN(showPickerFn) {  // __showPicker(input): whether its picker may open (it then does once the script has returned)
     Node* n = toNode(ci.arg(0));
     return Value::boolean(n && I(ci.vm).client.openPicker(n));
@@ -6100,6 +6114,7 @@ void ScriptHost::Impl::setup() {
         g.mark(overlayHooks);
         g.mark(entryListHook);
         g.mark(fileHook);
+        g.mark(editHook);
         g.mark(framesHook);
         g.mark(engineShared);
         g.mark(portsHook);
@@ -6624,6 +6639,9 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__multipart", multipartFn, 1);
     vm.defFn(G, "__fileHook", fileHookSet, 1);
     vm.defFn(G, "__showPicker", showPickerFn, 1);
+    vm.defFn(G, "__editHook", editHookSet, 1);
+    vm.defFn(G, "__trustedEvent", trustedEventFn, 3);
+    vm.defFn(G, "__designMode", designModeSet, 1);
     vm.defFn(G, "__fileBytes", fileBytesFn, 1);
     vm.defFn(G, "__fileState", fileStateFn, 2);
     vm.defFn(G, "__validity", validityFn, 2);
@@ -7143,6 +7161,20 @@ bool ScriptHost::dispatch(Node* target, const std::string& type, bool bubbles, b
     Entry entry(im);
     try {
         return im.fire(target, im.makeEvent(type, bubbles, cancelable));
+    } catch (JSThrow&) {
+        im.reportError();
+        return true;
+    }
+}
+
+bool ScriptHost::editAction(const std::string& kind, const std::string& data) {
+    Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
+    if (im.dead || !im.vm.isCallable(im.editHook)) return false;
+    Entry entry(im);
+    try {
+        Value args[2] = {val8(im.vm, kind), val8(im.vm, data)};
+        return im.vm.toBool(im.vm.call(im.editHook, Value::undef(), args, 2));
     } catch (JSThrow&) {
         im.reportError();
         return true;

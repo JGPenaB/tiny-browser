@@ -574,6 +574,232 @@ class DataTransfer {
 [['DataTransfer', DataTransfer], ['DataTransferItemList', DataTransferItemList], ['DataTransferItem', DataTransferItem]].forEach(function (e) {
   Object.defineProperty(e[1].prototype, Symbol.toStringTag, { value: e[0], configurable: true });
 });
+)JS"
+R"JS(
+// ---- editing (HTML 6.8, Input Events 2): typing, deleting, new paragraphs and line breaks where the selection is in an
+// editable region, each a beforeinput (which can cancel it) and an input event at its editing host; and moving the
+// caret left and right (by lines and to a line's ends the browser moves it, which knows where the lines are)
+var trustedEvent = G.__trustedEvent, designModeNative = G.__designMode;
+delete G.__trustedEvent; delete G.__designMode;
+function editingHost(node) {  // the topmost editable element round a point, or null
+  var el = node && (node.nodeType === 1 ? node : node.parentElement);
+  if (!el || !el.isContentEditable) return null;
+  if (document.designMode === 'on') return document.body;
+  while (el.parentElement && el.parentElement.isContentEditable) el = el.parentElement;
+  return el;
+}
+function isBlock(el) { return el.nodeType === 1 && /^(block|list-item|flex|grid|table)$/.test(getComputedStyle(el).display); }
+function blockOf(node, host) {  // the nearest block round a point inside host, or null
+  for (var n = node.nodeType === 1 ? node : node.parentNode; n && n !== host; n = n.parentNode) if (isBlock(n)) return n;
+  return null;
+}
+function lastLeaf(n) { while (n.lastChild) n = n.lastChild; return n; }
+function firstLeaf(n) { while (n.firstChild) n = n.firstChild; return n; }
+function rawLeafBefore(node, offset, host) {  // the leaf just before a point, within host
+  var n;
+  if (node.nodeType !== 3 && offset > 0) return lastLeaf(node.childNodes[offset - 1]);
+  n = node;
+  while (n !== host && !n.previousSibling) n = n.parentNode;
+  return n === host ? null : lastLeaf(n.previousSibling);
+}
+function rawLeafAfter(node, offset, host) {
+  var n;
+  if (node.nodeType !== 3 && offset < node.childNodes.length) return firstLeaf(node.childNodes[offset]);
+  n = node;
+  while (n !== host && !n.nextSibling) n = n.parentNode;
+  return n === host ? null : firstLeaf(n.nextSibling);
+}
+// (what a caret passes over: not comments, nor text of collapsible white space only, which shows nothing there)
+function unseen(n) { return n.nodeType === 8 || (n.nodeType === 3 && /^[ \t\n\r]*$/.test(n.data) && !/^pre/.test(getComputedStyle(n.parentNode).whiteSpace)); }
+function leafBefore(node, offset, host) {
+  var l = rawLeafBefore(node, offset, host);
+  while (l && unseen(l)) l = rawLeafBefore(l, 0, host);
+  return l;
+}
+function leafAfter(node, offset, host) {
+  var l = rawLeafAfter(node, offset, host);
+  while (l && unseen(l)) l = rawLeafAfter(l, l.nodeType === 3 ? l.length : 0, host);
+  return l;
+}
+function insertTextAt(node, offset, text) {  // [node, offset] after it
+  if (node.nodeType === 3) { node.insertData(offset, text); return [node, offset + text.length]; }
+  var before = node.childNodes[offset - 1], after = node.childNodes[offset];
+  if (before && before.nodeType === 3) { var l = before.length; before.appendData(text); return [before, l + text.length]; }
+  if (after && after.nodeType === 3) { after.insertData(0, text); return [after, text.length]; }
+  var made = document.createTextNode(text);
+  node.insertBefore(made, after || null);
+  if (made.nextSibling && made.nextSibling.nodeName === 'BR' && !made.nextSibling.nextSibling) made.nextSibling.remove();  // (a placeholder)
+  return [made, text.length];
+}
+// The white space round a point in text, where it would collapse, made to show as typed (as other engines do it): a
+// run of spaces alternates no-break and normal ones, starting no-break when longer than one, and is no-break at the
+// start or the end of a paragraph (a block's, or by a <br>)
+function rebalance(node, offset, host) {
+  if (!node || node.nodeType !== 3 || /^(pre|pre-wrap|break-spaces)$/.test(getComputedStyle(node.parentNode).whiteSpace)) return;
+  var d = node.data, a = offset, b = offset, out = '', prev = '';
+  while (a > 0 && (d[a - 1] === ' ' || d[a - 1] === '\u00a0')) a--;
+  while (b < d.length && (d[b] === ' ' || d[b] === '\u00a0')) b++;
+  if (a === b) return;
+  var edge = function (l) { return !l || l.nodeName === 'BR' || blockOf(l, host) !== blockOf(node, host); };
+  var atStart = a === 0 && edge(leafBefore(node, 0, host)), atEnd = b === d.length && edge(leafAfter(node, d.length, host));
+  for (var i = a; i < b; i++) {
+    prev = (i === a && atStart) || (i === b - 1 && atEnd) || prev === ' ' ? '\u00a0' : prev === '\u00a0' ? ' ' : i + 1 < b ? '\u00a0' : ' ';
+    out += prev;
+  }
+  if (out !== d.slice(a, b)) node.replaceData(a, b - a, out);
+}
+// a block left empty keeps a line: a <br> in it (and no empty text)
+function keepLine(block) {
+  Array.from(block.childNodes).forEach(function (k) { if (k.nodeType === 3 && !k.length) k.remove(); });
+  if (!block.textContent && !block.querySelector('br, img')) block.appendChild(document.createElement('br'));
+}
+function editDelete(sel, host, backward) {  // [node, offset] where the caret goes, or null for nothing to delete
+  var node = sel.focusNode, offset = sel.focusOffset;
+  if (node.nodeType === 3 && (backward ? offset > 0 : offset < node.length)) {
+    var n = 1, d = node.data;
+    if (backward && offset > 1 && /[\uDC00-\uDFFF]/.test(d[offset - 1]) && /[\uD800-\uDBFF]/.test(d[offset - 2])) n = 2;
+    if (!backward && /[\uD800-\uDBFF]/.test(d[offset]) && /[\uDC00-\uDFFF]/.test(d[offset + 1] || '')) n = 2;
+    node.deleteData(backward ? offset - n : offset, n);
+    if (node.length) return [node, backward ? offset - n : offset];
+    var up = node.parentNode, k = Array.prototype.indexOf.call(up.childNodes, node), blk = blockOf(up, host);
+    node.remove();  // (text left empty goes; its block, or the host, keeps its line)
+    keepLine(blk || host);
+    return [up, k];
+  }
+  var leaf = backward ? leafBefore(node, offset, host) : leafAfter(node, offset, host);
+  if (!leaf) return null;
+  var here = blockOf(node, host), there = blockOf(leaf, host);
+  if (here !== there) {  // across a block's edge: the two join
+    var first = backward ? there : here, second = backward ? here : there;
+    if (first && second && first.parentNode === second.parentNode)  // (and the white space that formatted the source between them)
+      while (first.nextSibling !== second && unseen(first.nextSibling)) first.nextSibling.remove();
+    var into = first || host, at = first ? first.childNodes.length : Array.prototype.indexOf.call(host.childNodes, second);
+    if (first && first.lastChild && first.lastChild.nodeName === 'BR') { first.lastChild.remove(); at--; }
+    if (second) {
+      var moved = Array.from(second.childNodes).filter(function (k) { return k.nodeName !== 'BR' || second.childNodes.length > 1; });
+      var ref = first ? null : second;
+      moved.forEach(function (k) { into.insertBefore(k, ref); });
+      second.remove();
+    }
+    if (first) keepLine(first);
+    at = Math.min(at, into.childNodes.length);
+    var left = into.childNodes[at - 1], right = into.childNodes[at];
+    if (left && right && left.nodeType === 3 && right.nodeType === 3) {
+      var l = left.length;
+      left.appendData(right.data);
+      right.remove();
+      return [left, l];
+    }
+    return [into, at];
+  }
+  if (leaf.nodeType === 3) {
+    if (!leaf.length) { leaf.remove(); return [node, offset]; }
+    var p = backward ? leaf.length - 1 : 0;
+    leaf.deleteData(p, 1);
+    return [leaf, p];
+  }
+  var parent = leaf.parentNode, i = Array.prototype.indexOf.call(parent.childNodes, leaf);  // (a <br>, a picture)
+  leaf.remove();
+  return [parent, i];
+}
+function editParagraph(sel, host) {  // the content after the caret in its block (or in host) becomes a new block
+  var node = sel.focusNode, offset = sel.focusOffset, block = blockOf(node, host);
+  var r = document.createRange();
+  r.setStart(node, offset);
+  r.setEnd(block || host, (block || host).childNodes.length);
+  var rest = r.extractContents(), made = block ? block.cloneNode(false) : document.createElement('div');
+  made.appendChild(rest);
+  keepLine(made);
+  if (block) { keepLine(block); block.after(made); } else host.appendChild(made);
+  var start = firstLeaf(made);
+  return start.nodeType === 3 ? [start, 0] : [start.parentNode, 0];
+}
+function editLineBreak(sel, host) {
+  var r = sel.getRangeAt(0), br = document.createElement('br');
+  r.insertNode(br);
+  [br.previousSibling, br.nextSibling].forEach(function (k) { if (k && k.nodeType === 3 && !k.length) k.remove(); });  // (a text split at its end)
+  var parent = br.parentNode, i = Array.prototype.indexOf.call(parent.childNodes, br) + 1, block = blockOf(br, host);
+  if (!leafAfter(parent, i, host) || blockOf(leafAfter(parent, i, host), host) !== block) br.after(document.createElement('br'));
+  return [parent, i];
+}
+// Left and right (a character's two halves together; across a block's edge or a <br>, one step for the line break)
+function editMove(sel, host, kind) {
+  var node = sel.focusNode, offset = sel.focusOffset, back = kind === 'left', d = node.data;
+  if (node.nodeType === 3 && (back ? offset > 0 : offset < node.length)) {
+    var n = back ? (/[\uDC00-\uDFFF]/.test(d[offset - 1]) && /[\uD800-\uDBFF]/.test(d[offset - 2] || '') ? 2 : 1)
+                 : (/[\uD800-\uDBFF]/.test(d[offset]) && /[\uDC00-\uDFFF]/.test(d[offset + 1] || '') ? 2 : 1);
+    return [node, offset + (back ? -n : n)];
+  }
+  var here = blockOf(node, host);
+  for (var l = back ? leafBefore(node, offset, host) : leafAfter(node, offset, host); l; l = back ? leafBefore(l, 0, host) : leafAfter(l, l.nodeType === 3 ? l.length : 0, host)) {
+    var crossed = blockOf(l, host) !== here;
+    if (l.nodeType === 3 && l.length) return [l, crossed ? (back ? l.length : 0) : back ? l.length - 1 : 1];
+    if (l.nodeName === 'BR' || l.nodeName === 'IMG' || crossed) {
+      var pa = l.parentNode, ix = Array.prototype.indexOf.call(pa.childNodes, l);
+      return [pa, crossed ? (back ? ix + (l.nodeName === 'BR' ? 0 : 1) : ix) : back ? ix : ix + 1];
+    }
+  }
+  return null;
+}
+// where text is either side of a point between nodes, the caret goes in it (as other engines put it): at the end of
+// the text before, else at the start of the text after
+function inText(at) {
+  if (at[0].nodeType !== 1) return at;
+  var before = at[0].childNodes[at[1] - 1], after = at[0].childNodes[at[1]];
+  return before && before.nodeType === 3 && before.length ? [before, before.length] : after && after.nodeType === 3 && after.length ? [after, 0] : at;
+}
+G.__editHook(function (kind, data) {
+  var sel = document.getSelection();
+  if (!sel.rangeCount && document.activeElement && document.activeElement.isContentEditable) {  // (a focused host: the caret at its start)
+    var a = document.activeElement, first = leafAfter(a, 0, a);
+    first && first.nodeType === 3 ? sel.collapse(first, 0) : sel.collapse(a, 0);
+  }
+  if (!sel.rangeCount) return false;
+  var host = editingHost(sel.focusNode);
+  if (!host || !editingHost(sel.anchorNode)) return false;
+  if (kind === 'query') return true;
+  if (kind === 'left' || kind === 'right') {  // (data "extend": with shift, the focus moves and the anchor stays)
+    var to, r0 = sel.getRangeAt(0);
+    if (data === 'extend' || sel.isCollapsed) to = editMove(sel, host, kind);
+    else to = kind === 'left' ? [r0.startContainer, r0.startOffset] : [r0.endContainer, r0.endOffset];
+    if (to && editingHost(to[0]) === host) sel[data === 'extend' ? 'extend' : 'collapse'].apply(sel, inText(to));
+    return true;
+  }
+  var before = trustedEvent('beforeinput', true, true);
+  Object.defineProperties(before, { inputType: { value: kind, enumerable: true }, data: { value: kind === 'insertText' ? data : null, enumerable: true },
+                                    isComposing: { value: false, enumerable: true }, dataTransfer: { value: null, enumerable: true } });
+  if (!host.dispatchEvent(before)) return true;
+  var range = sel.getRangeAt(0), at;
+  if (!range.collapsed) {  // (what is selected goes first, and is all a delete does)
+    range.deleteContents();
+    sel.collapse(range.startContainer, range.startOffset);
+    if (kind === 'deleteContentBackward' || kind === 'deleteContentForward') at = [range.startContainer, range.startOffset];
+  }
+  if (!at) {
+    if (kind === 'insertText') {
+      at = insertTextAt(sel.focusNode, sel.focusOffset, data);
+      rebalance(at[0], at[1], host);
+      rebalance(at[0], at[1] - data.length, host);
+    } else if (kind === 'deleteContentBackward' || kind === 'deleteContentForward') {
+      at = editDelete(sel, host, kind === 'deleteContentBackward');
+      if (!at) return true;
+      rebalance(at[0], at[1], host);
+    } else if (kind === 'insertParagraph') {
+      at = editParagraph(sel, host);
+    } else if (kind === 'insertLineBreak') {
+      at = editLineBreak(sel, host);
+    }
+  }
+  if (at) sel.collapse.apply(sel, inText(at));
+  var input = trustedEvent('input', true, false);
+  Object.defineProperties(input, { inputType: { value: kind, enumerable: true }, data: { value: kind === 'insertText' ? data : null, enumerable: true },
+                                   isComposing: { value: false, enumerable: true }, dataTransfer: { value: null, enumerable: true } });
+  host.dispatchEvent(input);
+  return true;
+});
+delete G.__editHook;
+)JS"
+R"JS(
 // ---- fetch, Headers, Request, Response, XMLHttpRequest
 class Headers {
   constructor(init) {
@@ -2149,7 +2375,7 @@ Object.defineProperty(HTMLElement.prototype, 'isContentEditable', { get: functio
   return designModeOn;
 }, enumerable: true, configurable: true });
 Object.defineProperty(Document.prototype, 'designMode', { get: function () { return designModeOn ? 'on' : 'off'; },
-  set: function (v) { v = String(v).toLowerCase(); if (v === 'on' || v === 'off') designModeOn = v === 'on'; }, enumerable: true, configurable: true });
+  set: function (v) { v = String(v).toLowerCase(); if (v === 'on' || v === 'off') { designModeOn = v === 'on'; designModeNative(designModeOn); } }, enumerable: true, configurable: true });
 Object.defineProperty(Document.prototype, 'dir', { get: function () { var r = this.documentElement; return r && r.localName === 'html' ? r.dir : ''; },
   set: function (v) { var r = this.documentElement; if (r && r.localName === 'html') r.dir = v; }, enumerable: true, configurable: true });
 // outerText: innerText to read; set, the element is replaced by the text, with a br for each line break

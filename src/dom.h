@@ -149,6 +149,7 @@ struct Document {
     Node* body = nullptr;
     size_t nodeCount = 0;
     bool quirks = false;  // no doctype: legacy rendering quirks apply
+    bool designMode = false;  // the whole document is editable (HTML 6.8.2)
     // The custom properties scripts registered (CSS.registerProperty()), in order; and all the registered ones as the
     // last styling had them, @property rules included (a script's registration wins)
     std::vector<PropertyRegistration> scriptProperties;
