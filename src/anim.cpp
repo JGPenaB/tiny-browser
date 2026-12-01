@@ -208,6 +208,23 @@ V sample(const AnimationDecl& d, double progress, const V& base, Get get, Has ha
 
 bool animation_progress_at(const AnimationDecl& d, double start, double now, double& progress) { return animation_progress(d, start, now, progress); }
 
+double animation_start(const NodeAnim& na, const std::string& name, double now) {
+    if (auto h = na.held.find(name); h != na.held.end()) return now - h->second;
+    for (auto& [n, at] : na.starts)
+        if (n == name) return at;
+    return now;
+}
+uint64_t next_animation_id() {
+    static uint64_t last = 0;
+    return ++last;
+}
+static double g_animationClock = -1;
+double animation_now() {
+    if (g_animationClock < 0) g_animationClock = now_ms();
+    return g_animationClock;
+}
+void advance_animation_clock() { g_animationClock = now_ms(); }
+
 bool animate(const AnimPaint& a, double now, float& opacity, std::shared_ptr<const TransformList>& transform) {
     opacity = a.baseOpacity;
     transform = a.baseTransform;
@@ -223,11 +240,8 @@ bool animate(const AnimPaint& a, double now, float& opacity, std::shared_ptr<con
     }
     if (a.anims)
         for (auto& d : *a.anims) {
-            if (!d.frames || d.paused) continue;
-            double start = now;
-            for (auto& [name, at] : a.state.starts)
-                if (name == d.name) start = at;
-            double progress;
+            if (!d.frames) continue;
+            double start = animation_start(a.state, d.name, now), progress;
             if (d.iterations < 0 || now - start - d.delay < d.duration * d.iterations) running = true;
             if (!animation_progress(d, start, now, progress)) continue;
             if (d.frames->opacity && a.opacity)

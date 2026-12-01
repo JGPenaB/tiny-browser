@@ -6727,7 +6727,7 @@ std::string transition_text(const NodeAnim::Transition& x, double now) {
 }  // namespace
 
 void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
-    double now = now_ms();
+    double now = animation_now();
     std::shared_ptr<NodeAnim>& na = e->anim;
     if (s.animLists && s.animated) {
         const AnimLists& L = *s.animLists;
@@ -6747,6 +6747,7 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
             std::string fill = lower(at(L.fills, i, "none"));
             d.fill = fill == "forwards" ? 1 : fill == "backwards" ? 2 : fill == "both" ? 3 : 0;
             d.paused = lower(at(L.states, i, "running")) == "paused";
+            if (na && std::find(na->cancelled.begin(), na->cancelled.end(), d.name) != na->cancelled.end()) continue;  // (by script)
             parse_timing(at(L.timings, i, "ease"), d.timing);
             if (auto kf = keyframes_.find(d.name); kf != keyframes_.end()) d.frames = kf->second;
             if (d.frames) {
@@ -6755,17 +6756,29 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
             }
             list->push_back(std::move(d));
         }
+        if (na)  // (a cancelled one stays so while its name is still listed; listed again later, it starts again)
+            std::erase_if(na->cancelled, [&](const std::string& c) { return std::find(L.names.begin(), L.names.end(), c) == L.names.end(); });
         if (!list->empty()) {
             if (!na) na = std::make_shared<NodeAnim>();
             std::vector<std::pair<std::string, double>> starts;
             for (auto& d : *list) {
                 double start = now;
+                bool known = false;
                 for (auto& [name, t] : na->starts)
-                    if (name == d.name) start = t;
+                    if (name == d.name) start = t, known = true;
+                if (!known) na->ids[d.name] = next_animation_id();
+                // paused (by animation-play-state, unless script played or paused it): its current time held
+                auto po = na->playOverride.find(d.name);
+                bool hold = po != na->playOverride.end() ? po->second : d.paused;
+                auto h = na->held.find(d.name);
+                if (hold && h == na->held.end()) h = na->held.emplace(d.name, now - start).first;
+                if (hold) start = now - h->second;
+                else if (h != na->held.end()) na->held.erase(h);
                 starts.push_back({d.name, start});
             }
             if (starts.size() != na->starts.size()) na->seen.clear();
             na->starts = std::move(starts);
+            std::erase_if(na->ids, [&](const auto& kv) { return std::none_of(list->begin(), list->end(), [&](const AnimationDecl& d) { return d.name == kv.first; }); });
             s.animations = std::move(list);
         } else if (na) {
             na->starts.clear();
@@ -6808,12 +6821,14 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
             std::erase_if(na->transitions, [](const NodeAnim::Transition& x) { return !x.transform; });
             NodeAnim::Transition tr;
             tr.fromOpacity = nowOpacity, tr.toOpacity = s.opacity, tr.start = now, tr.duration = t.duration, tr.delay = t.delay, tr.timing = t.timing;
+            tr.id = next_animation_id();
             na->transitions.push_back(tr);
         }
         if (!same_transform(s.transform, na->lastTransform) && find("transform", t)) {
             std::erase_if(na->transitions, [](const NodeAnim::Transition& x) { return x.transform; });
             NodeAnim::Transition tr;
             tr.transform = true, tr.from = nowTransform, tr.to = s.transform, tr.start = now, tr.duration = t.duration, tr.delay = t.delay, tr.timing = t.timing;
+            tr.id = next_animation_id();
             na->transitions.push_back(tr);
         }
     }
@@ -6844,12 +6859,13 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
         if (!listed || !interpolable(from, value) || from == value) continue;
         NodeAnim::Transition tr;
         tr.property = P.name, tr.fromText = from, tr.toText = value, tr.start = now, tr.duration = t.duration, tr.delay = t.delay, tr.timing = t.timing;
+        tr.id = next_animation_id();
         na->transitions.push_back(tr);
     }
     // finished transitions are done with; a value that changed with none running ends them too
+    // (a finished one stays until its transitionend has been sent: the shell takes it away then)
     std::erase_if(na->transitions, [&](const NodeAnim::Transition& x) {
-        if (now >= x.start + x.delay + x.duration) return true;
-        if (!x.property.empty()) return false;
+        if (now >= x.start + x.delay + x.duration || !x.property.empty()) return false;
         return x.transform ? !same_transform(x.to, s.transform) : std::fabs(x.toOpacity - s.opacity) > 1e-4f;
     });
     na->generic = false;
@@ -6859,11 +6875,9 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
     if (s.animations) {
         std::unordered_map<std::string, std::string> values;
         for (const AnimationDecl& d : *s.animations) {
-            if (!d.frames || !d.frames->others || d.paused) continue;
-            double start = now, progress;
-            for (auto& [name, at] : na->starts)
-                if (name == d.name) start = at;
-            if (d.iterations < 0 || now - start - d.delay < d.duration * d.iterations) na->generic = true;
+            if (!d.frames || !d.frames->others) continue;
+            double start = animation_start(*na, d.name, now), progress;
+            if (!na->held.count(d.name) && (d.iterations < 0 || now - start - d.delay < d.duration * d.iterations)) na->generic = true;
             if (!animation_progress_at(d, start, now, progress)) continue;
             const auto& frames = d.frames->frames;
             std::vector<std::unordered_map<std::string, std::string>> set(frames.size());  // each keyframe's values

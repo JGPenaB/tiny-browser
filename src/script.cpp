@@ -1333,6 +1333,7 @@ struct Entry {
         if (im.depth++ == 0) {
             im.vm.deadlineTick = GetTickCount64() + limit;
             im.taskStart = GetTickCount64();
+            advance_animation_clock();  // (a task: its animations' time stays this through it)
         }
     }
     ~Entry() {
@@ -5716,6 +5717,111 @@ JSFN(rangeHookFn) {  // __rangeHook(fn, live): the function told of changes, and
     im.liveRanges = ci.vm.toBool(ci.arg(1));
     return Value::undef();
 }
+// ---- CSS animations and transitions as script sees them (CSSAnimation, CSSTransition: CSS Animations 2, CSS
+// Transitions 2)
+std::string timingText(const Timing& t) {  // an easing function as CSS writes it
+    auto n = [](float v) {
+        char b[32];
+        snprintf(b, sizeof b, "%g", v);
+        return std::string(b);
+    };
+    if (t.k == Timing::Linear) return "linear";
+    if (t.k == Timing::Steps) {
+        static const char* pos[] = {"jump-start", "", "jump-none", "jump-both"};
+        return "steps(" + std::to_string(t.steps) + (t.stepPos == 1 ? std::string() : std::string(", ") + pos[t.stepPos]) + ")";
+    }
+    struct Named {
+        const char* name;
+        float x1, y1, x2, y2;
+    } named[] = {{"ease", 0.25f, 0.1f, 0.25f, 1}, {"ease-in", 0.42f, 0, 1, 1}, {"ease-out", 0, 0, 0.58f, 1}, {"ease-in-out", 0.42f, 0, 0.58f, 1}};
+    for (auto& c : named)
+        if (c.x1 == t.x1 && c.y1 == t.y1 && c.x2 == t.x2 && c.y2 == t.y2) return c.name;
+    return "cubic-bezier(" + n(t.x1) + ", " + n(t.y1) + ", " + n(t.x2) + ", " + n(t.y2) + ")";
+}
+// __cssAnims(root, subtree): the CSS transitions and animations of root (and of its descendants, in tree order), each
+// [element, kind (0 animation, 1 transition), id, name or property, current time ms, duration, delay, iterations
+// (-1 infinite), direction (0-3), fill (0-3), paused, easing], transitions first for each element
+JSFN(cssAnimsFn) {
+    Impl& im = I(ci.vm);
+    Vm& vm = ci.vm;
+    Node* root = toNode(ci.arg(0));
+    JSArray* out = vm.newArray();
+    if (!root) return V(out);
+    layoutForScript(im);  // (styles as they are now)
+    double now = animation_now();
+    auto entry = [&](Node* n, int kind, uint64_t id, const std::string& name, double current, const AnimationDecl* d, const NodeAnim::Transition* t, bool paused) {
+        JSArray* e = vm.newArray();
+        e->elems = {im.wrap(n), Value::i32(kind), Value::dbl((double)id), val8(vm, name), Value::dbl(current), Value::dbl(d ? d->duration : t->duration),
+                    Value::dbl(d ? d->delay : t->delay), Value::dbl(d ? d->iterations : 1), Value::i32(d ? d->direction : 0), Value::i32(d ? d->fill : 2),
+                    Value::boolean(paused), val8(vm, d ? std::string("linear") : timingText(t->timing))};
+        out->elems.push_back(V(e));
+    };
+    auto visit = [&](Node* n) {
+        if (n->type != Node::T::Element || !n->anim || !n->style) return;
+        NodeAnim& na = *n->anim;
+        for (auto& t : na.transitions)
+            entry(n, 1, t.id, !t.property.empty() ? t.property : t.transform ? "transform" : "opacity", now - t.start, nullptr, &t, false);
+        if (n->style->animations)
+            for (const AnimationDecl& d : *n->style->animations)
+                if (auto id = na.ids.find(d.name); id != na.ids.end())
+                    entry(n, 0, id->second, d.name, now - animation_start(na, d.name, now), &d, nullptr, na.held.count(d.name) > 0);
+    };
+    if (vm.toBool(ci.arg(1))) {
+        std::vector<Node*> st{root};
+        while (!st.empty()) {
+            Node* n = st.back();
+            st.pop_back();
+            visit(n);
+            for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
+        }
+    } else {
+        visit(root);
+    }
+    return V(out);
+}
+// __cssAnimOp(element, id, op, value): op 0 cancel, 1 pause, 2 play, 3 set the current time to `value` ms
+JSFN(cssAnimOpFn) {
+    Impl& im = I(ci.vm);
+    Vm& vm = ci.vm;
+    Node* n = toNode(ci.arg(0));
+    if (!n || !n->anim) return Value::undef();
+    NodeAnim& na = *n->anim;
+    uint64_t id = (uint64_t)vm.toNumber(ci.arg(1));
+    int op = vm.toInt32(ci.arg(2));
+    double value = vm.toNumber(ci.arg(3)), now = animation_now();
+    for (auto it = na.transitions.begin(); it != na.transitions.end(); ++it)
+        if (it->id == id) {
+            if (op == 0) na.transitions.erase(it);
+            else if (op == 3) it->start = now - value;
+            im.changed(n);
+            return Value::undef();
+        }
+    for (auto& [name, aid] : na.ids)
+        if (aid == id) {
+            std::string nm = name;
+            if (op == 0) {
+                na.cancelled.push_back(nm);
+                na.held.erase(nm);
+                na.playOverride.erase(nm);
+            } else if (op == 1 || op == 2) {
+                double current = now - animation_start(na, nm, now);
+                na.playOverride[nm] = op == 1;
+                if (op == 1) na.held[nm] = current;
+                else {
+                    na.held.erase(nm);
+                    for (auto& [sn, at] : na.starts)
+                        if (sn == nm) at = now - current;
+                }
+            } else if (op == 3) {
+                if (na.held.count(nm)) na.held[nm] = value;
+                for (auto& [sn, at] : na.starts)
+                    if (sn == nm) at = now - value;
+            }
+            im.changed(n);
+            return Value::undef();
+        }
+    return Value::undef();
+}
 JSFN(treeVersionFn) { return Value::dbl((double)I(ci.vm).treeVersion); }  // __treeVersion()
 JSFN(netStreamFn) {
     Impl& im = I(ci.vm);
@@ -6721,6 +6827,8 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__netAbort", netAbortFn, 1);
     vm.defFn(G, "__netStream", netStreamFn, 6);
     vm.defFn(G, "__treeVersion", treeVersionFn, 0);
+    vm.defFn(G, "__cssAnims", cssAnimsFn, 2);
+    vm.defFn(G, "__cssAnimOp", cssAnimOpFn, 4);
     vm.defFn(G, "__rangeHook", rangeHookFn, 2);
     vm.defFn(G, "__url", urlParse, 2);
     vm.defFn(G, "__urlSet", urlSet, 3);

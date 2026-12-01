@@ -351,6 +351,11 @@ and the new pages pass in a reference browser too.
   between the keyframes that set it (the element's own value for a missing 0% or 100%), with each segment's timing
   function, a shorthand's longhands (margin, padding, inset, border, background), directions, iterations and fill
   modes; script animations of the same property win, and transitions go over them.
+- **CSS animations and transitions in `getAnimations()`** (CSS Animations 2, CSS Transitions 2): `CSSAnimation` and
+  `CSSTransition` with their names, timing, computed timing, `currentTime` (seeking samples there), `pause()`,
+  `play()`, `finish()`, `cancel()` (with its event at the next update) and `finished`; transitions are listed before
+  animations. `animation-play-state: paused` now holds an animation where it is (it showed the element's own value).
+  Animation time stays the same through a task and moves on with each task and frame, as the document timeline's.
 - **URLPattern** (URL Pattern Standard): constructor strings and `URLPatternInit` with a base URL, each component
   normalized the way the URL parser would, named and regexp groups, wildcards and modifiers, `exec()` and `test()`,
   `ignoreCase`, `hasRegExpGroups`.
@@ -384,8 +389,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.
-- **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), CSS animations as
-  `Animation` objects in `getAnimations()`, service and shared workers, `AudioContext`, `OffscreenCanvas` in
+- **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, `AudioContext`, `OffscreenCanvas` in
   workers, the Reporting API.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child, subgrid, SVG filters
   through `filter: url()` (a reference to a `<filter>` element is passed over), writing modes other than horizontal

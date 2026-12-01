@@ -2954,16 +2954,143 @@ Element.prototype.animate = function (keyframes, options) {
   a.play();
   return a;
 };
+)JS"
+R"JS(
+// CSS animations and transitions as Animation objects (CSS Animations 2, CSS Transitions 2): the engine runs them;
+// these read where one is (__cssAnims) and pause, play, seek or cancel it (__cssAnimOp). One object per running
+// animation, by its id; its finished promise settles at its end event, or rejects when it is cancelled.
+var cssAnims = G.__cssAnims, cssAnimOp = G.__cssAnimOp; delete G.__cssAnims; delete G.__cssAnimOp;
+var cssAnimationObjects = new Map(), cssAnimKey = {};
+function CSSAnimation() { throw new TypeError('Illegal constructor'); }
+function CSSTransition() { throw new TypeError('Illegal constructor'); }
+CSSAnimation.prototype = Object.create(Animation.prototype, { constructor: { value: CSSAnimation, writable: true, configurable: true } });
+CSSTransition.prototype = Object.create(Animation.prototype, { constructor: { value: CSSTransition, writable: true, configurable: true } });
+Object.setPrototypeOf(CSSAnimation, Animation); Object.setPrototypeOf(CSSTransition, Animation);
+Object.defineProperty(CSSAnimation.prototype, Symbol.toStringTag, { value: 'CSSAnimation', configurable: true });
+Object.defineProperty(CSSTransition.prototype, Symbol.toStringTag, { value: 'CSSTransition', configurable: true });
+var cssDirections = ['normal', 'reverse', 'alternate', 'alternate-reverse'], cssFills = ['none', 'forwards', 'backwards', 'both'];
+function cssAnimationObject(e) {  // e: [element, kind, id, name, current, duration, delay, iterations, direction, fill, paused, easing]
+  var o = cssAnimationObjects.get(e[2]);
+  if (!o) {
+    o = Object.create(e[1] === 0 ? CSSAnimation.prototype : CSSTransition.prototype);
+    var settle = {};
+    var finished = new Promise(function (resolve, reject) { settle.resolve = resolve; settle.reject = reject; });
+    finished.catch(function () {});
+    Object.defineProperty(o, '_css', { value: { id: e[2], el: e[0], kind: e[1], name: e[3], finished: finished, settle: settle, idle: false, snap: e } });
+    cssAnimationObjects.set(e[2], o);
+  }
+  o._css.snap = e;
+  return o;
+}
+function cssNow(o) {  // the entry as it is now, or null once the engine has it no more
+  var c = o._css;
+  if (c.idle) return null;
+  var list = cssAnims(c.el, false);
+  for (var i = 0; i < list.length; i++) if (list[i][2] === c.id) return (c.snap = list[i]);
+  return null;
+}
+function cssEnd(e) { return e[7] < 0 ? Infinity : e[6] + e[5] * e[7]; }  // (the end of its active time)
+function cssRelevant(e) { return e[4] < cssEnd(e) || (e[9] & 1); }  // (current, or in effect after it through its fill)
+[CSSAnimation.prototype, CSSTransition.prototype].forEach(function (proto) {
+  Object.defineProperties(proto, {
+    currentTime: {
+      get: function () { var e = cssNow(this); return e ? e[4] : null; },
+      set: function (t) { var e = cssNow(this); if (e) cssAnimOp(e[0], e[2], 3, Number(t)); }, enumerable: true, configurable: true },
+    startTime: { get: function () { var e = cssNow(this); return !e || e[10] ? null : documentTimeline.currentTime - e[4]; }, enumerable: true, configurable: true },
+    playState: {
+      get: function () { var e = cssNow(this); return !e ? 'idle' : e[10] ? 'paused' : e[4] >= cssEnd(e) ? 'finished' : 'running'; }, enumerable: true, configurable: true },
+    pending: { get: function () { return false; }, enumerable: true, configurable: true },
+    ready: { get: function () { return Promise.resolve(this); }, enumerable: true, configurable: true },
+    finished: { get: function () { return this._css.finished; }, enumerable: true, configurable: true },
+    playbackRate: { get: function () { return 1; }, enumerable: true, configurable: true },
+    timeline: { get: function () { return documentTimeline; }, enumerable: true, configurable: true },
+    replaceState: { get: function () { return 'active'; }, enumerable: true, configurable: true },
+    effect: {
+      get: function () {
+        var self = this;
+        if (this._css.effect) return this._css.effect;
+        var effect = Object.create(KeyframeEffect.prototype);
+        Object.defineProperties(effect, {
+          target: { get: function () { return self._css.el; }, enumerable: true },
+          pseudoElement: { value: null },
+          getTiming: { value: function () {
+            var e = self._css.snap;
+            return { delay: e[6], endDelay: 0, fill: cssFills[e[9]], iterationStart: 0, iterations: e[7] < 0 ? Infinity : e[7], duration: e[5], direction: cssDirections[e[8]], easing: e[11] };
+          } },
+          getComputedTiming: { value: function () {
+            var e = cssNow(self) || self._css.snap, t = this.getTiming(), current = cssNow(self) ? e[4] : null;
+            var active = e[5] * t.iterations, out = Object.assign(t, { activeDuration: active, endTime: e[6] + active, localTime: current, progress: null, currentIteration: null });
+            if (current === null || e[5] <= 0) return out;
+            var local = current - e[6];
+            if (local < 0 && !(e[9] & 2)) return out;
+            if (local >= active && !(e[9] & 1)) return out;
+            var into = Math.min(Math.max(local, 0), active), iteration = Math.min(Math.floor(into / e[5]), t.iterations - 1);
+            if (!isFinite(iteration)) iteration = Math.floor(into / e[5]);
+            var p = (into - iteration * e[5]) / e[5];
+            if (local >= active) p = t.iterations % 1 || 1;
+            var reverse = e[8] === 1 || (e[8] === 2 && iteration % 2 === 1) || (e[8] === 3 && iteration % 2 === 0);
+            out.progress = reverse ? 1 - p : p;
+            out.currentIteration = iteration;
+            return out;
+          } },
+          getKeyframes: { value: function () { return []; } }
+        });
+        return (this._css.effect = effect);
+      }, enumerable: true, configurable: true }
+  });
+  proto.pause = function () { var e = cssNow(this); if (e) cssAnimOp(e[0], e[2], 1, 0); };
+  proto.play = function () { var e = cssNow(this); if (e) cssAnimOp(e[0], e[2], 2, 0); };
+  proto.finish = function () {
+    var e = cssNow(this);
+    if (!e) return;
+    if (!isFinite(cssEnd(e))) throw new DOMException("Failed to execute 'finish' on 'Animation': Cannot finish Animation with an infinite target effect end.", 'InvalidStateError');
+    cssAnimOp(e[0], e[2], 3, cssEnd(e));
+  };
+  proto.cancel = function () {
+    var e = cssNow(this), c = this._css;
+    if (!e) return;
+    cssAnimOp(e[0], e[2], 0, 0);
+    c.idle = true;
+    c.settle.reject(new DOMException('The user aborted a request.', 'AbortError'));
+    var init = { bubbles: true, elapsedTime: Math.max(0, Math.min(e[4] - e[6], cssEnd(e) - e[6])) / 1000 };
+    var event = c.kind === 0 ? new AnimationEvent('animationcancel', Object.assign(init, { animationName: c.name })) : new TransitionEvent('transitioncancel', Object.assign(init, { propertyName: c.name }));
+    setTimeout(function () { e[0].dispatchEvent(event); }, 0);  // (sent with the next update of the animations)
+  };
+  proto.reverse = function () { throw new DOMException("Failed to execute 'reverse' on 'Animation': CSS animations and transitions are not reversed here.", 'NotSupportedError'); };
+  proto.updatePlaybackRate = function () {};
+});
+Object.defineProperty(CSSAnimation.prototype, 'animationName', { get: function () { return this._css.name; }, enumerable: true, configurable: true });
+Object.defineProperty(CSSTransition.prototype, 'transitionProperty', { get: function () { return this._css.name; }, enumerable: true, configurable: true });
+// an end event settles the finished promise of the object for it
+['animationend', 'transitionend'].forEach(function (type) {
+  document.addEventListener(type, function (ev) {
+    cssAnimationObjects.forEach(function (o, id) {
+      var c = o._css;
+      if (c.el === ev.target && c.name === (type === 'animationend' ? ev.animationName : ev.propertyName) && !c.idle) {
+        c.settle.resolve(o);
+        if (type === 'transitionend') { c.idle = true; cssAnimationObjects.delete(id); }
+      }
+    });
+  }, true);
+});
+function cssAnimationsOf(root, subtree) {  // (transitions before animations, each kind in tree order: the composite order)
+  var list = cssAnims(root, subtree).filter(cssRelevant);
+  return list.filter(function (e) { return e[1] === 1; }).concat(list.filter(function (e) { return e[1] === 0; })).map(cssAnimationObject);
+}
+)JS"
+R"JS(
+// getAnimations (Web Animations 1, 5.23, with CSS Animations 2 and CSS Transitions 2): the CSS transitions, then
+// the CSS animations, then the script ones
 Element.prototype.getAnimations = function (options) {
-  var el = this, subtree = options && options.subtree;
-  return liveAnimations.filter(function (a) { var t = a._effect && a._effect._target; return t && a.playState !== 'idle' && (t === el || (subtree && el.contains(t))); });
+  var el = this, subtree = !!(options && options.subtree);
+  return cssAnimationsOf(el, subtree).concat(liveAnimations.filter(function (a) { var t = a._effect && a._effect._target; return t && a.playState !== 'idle' && (t === el || (subtree && el.contains(t))); }));
 };
 Document.prototype.getAnimations = function () {
-  var doc = this;
-  return liveAnimations.filter(function (a) { var t = a._effect && a._effect._target; return t && t.isConnected && t.ownerDocument === doc && a.playState !== 'idle'; });
+  var doc = this, css = this === document && document.documentElement ? cssAnimationsOf(document.documentElement, true) : [];
+  return css.concat(liveAnimations.filter(function (a) { var t = a._effect && a._effect._target; return t && t.isConnected && t.ownerDocument === doc && a.playState !== 'idle'; }));
 };
 Object.defineProperty(Document.prototype, 'timeline', { get: function () { return documentTimeline; }, enumerable: true, configurable: true });
-G.Animation = Animation; G.AnimationEffect = AnimationEffect; G.KeyframeEffect = KeyframeEffect;
+G.Animation = Animation; G.AnimationEffect = AnimationEffect; G.KeyframeEffect = KeyframeEffect; G.CSSAnimation = CSSAnimation; G.CSSTransition = CSSTransition;
 G.AnimationTimeline = AnimationTimeline; G.DocumentTimeline = DocumentTimeline; G.AnimationPlaybackEvent = AnimationPlaybackEvent;
 )JS"
 R"JS(

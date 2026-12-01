@@ -1709,7 +1709,8 @@ public:
             return;
         }
         Page& p = *t.page;
-        double now = now_ms();
+        advance_animation_clock();  // (a frame)
+        double now = animation_now();
         std::vector<std::tuple<Node*, std::string, std::string, double>> events;  // node, type, name, elapsed seconds
         bool pending = false;
         for (Node* n : p.animatedNodes) {
@@ -1719,9 +1720,7 @@ public:
                 if (na.seen.size() != list.size()) na.seen.assign(list.size(), {-1, -1});
                 for (size_t i = 0; i < list.size(); ++i) {
                     const AnimationDecl& d = list[i];
-                    double start = now;
-                    for (auto& [name, at] : na.starts)
-                        if (name == d.name) start = at;
+                    double start = animation_start(na, d.name, now);
                     int phase, iteration;
                     double elapsed;
                     animation_phase(d, start, now, phase, iteration, elapsed);
@@ -3749,6 +3748,7 @@ public:
             paintTab = t;
             paintGen = gen;
             prepareSelection(p);
+            advance_animation_clock();  // (a frame: what is painted is the animations as they are now)
             bool running = paint_items(rt, brush.Get(), p.lo, p.images, t->scroll, t->scroll + cr.h(), gen, this);
             paintTab = nullptr;
             wantFrame(running || p.animEventsPending, p);

@@ -798,7 +798,7 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
             const AnimPaint& a = *it.anim;
             float opacity;
             std::shared_ptr<const TransformList> list;
-            running = animate(a, now_ms(), opacity, list) || running;
+            running = animate(a, animation_now(), opacity, list) || running;
             D2D1_MATRIX_3X2_F now;
             rt->GetTransform(&now);
             outer.push_back(now);

@@ -1,0 +1,79 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>CSS animation objects test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.box{width:100px;height:20px;background-color:rgb(255,0,0)}
+@keyframes grow { from { width: 100px } to { width: 200px } }
+@keyframes spin { to { margin-left: 50px } }
+.go #a{animation:grow 2s linear}
+.go #i{animation:spin 1s linear infinite}
+#t{transition:width 2s linear}
+.go #b{animation:grow 2s linear;transition:background-color 2s linear}</style></head>
+<body><div id="all"><div class="box" id="a"></div><div class="box" id="t"></div><div class="box" id="i"></div><div class="box" id="b"></div></div>
+<div id="results"></div>
+<script>
+// CSS animations and transitions as Animation objects (CSS Animations 2, CSS Transitions 2) in getAnimations():
+// CSSAnimation and CSSTransition, their names, timing and computed timing, seeking with currentTime (which samples the
+// keyframes or the transition there), pause and play, finish, cancel with its event and its rejected finished
+// promise, and the order (transitions, then animations). Seeking makes every value exact. Values a reference
+// browser gives.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function $(id) { return document.getElementById(id); }
+function cs(id, p) { return getComputedStyle($(id))[p]; }
+function later(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+var events = [];
+document.addEventListener('animationcancel', function (e) { events.push('animationcancel:' + e.animationName); });
+(async function () {
+  await later(50);
+  $('all').className = 'go';
+  getComputedStyle($('a')).width;  // (styled: the animations start)
+  var list = $('a').getAnimations(), a = list[0];
+  t('a CSSAnimation', [list.length, a instanceof CSSAnimation, a instanceof Animation, a.animationName, String(a), a.effect.target === $('a'), a.playState].join(), '1,true,true,grow,[object CSSAnimation],true,running');
+  var timing = a.effect.getTiming();
+  t('its timing', [timing.duration, timing.delay, timing.iterations, timing.fill, timing.direction, timing.easing].join(), '2000,0,1,none,normal,linear');
+  a.currentTime = 500;
+  var w1 = cs('a', 'width');
+  a.currentTime = 1500;
+  t('seeking samples the keyframes there', [w1, cs('a', 'width'), Math.round(a.currentTime), a.effect.getComputedTiming().progress, a.effect.getComputedTiming().currentIteration].join(), '125px,175px,1500,0.75,0');
+  a.pause();
+  var held = a.currentTime;
+  await later(150);
+  t('paused: it stays', [a.playState, Math.round(a.currentTime - held), cs('a', 'width')].join(), 'paused,0,175px');
+  a.play();
+  t('played again', a.playState, 'running');
+  a.pause();  // (held for the rest, so that it is still running when it is cancelled)
+  $('t').style.width = '300px';
+  var tr = $('t').getAnimations()[0];
+  tr.currentTime = 1000;
+  t('a CSSTransition', [tr instanceof CSSTransition, tr.transitionProperty, String(tr), tr.effect.getTiming().duration, tr.effect.getTiming().easing, cs('t', 'width')].join(),
+    'true,width,[object CSSTransition],2000,linear,200px');
+  $('b').style.backgroundColor = 'rgb(0, 0, 255)';
+  var both = $('b').getAnimations();
+  t('transitions come before animations', both.map(function (x) { return x.constructor.name + ':' + (x.transitionProperty || x.animationName); }).join(' '),
+    'CSSTransition:background-color CSSAnimation:grow');
+  t('the document lists them all, transitions first', document.getAnimations().map(function (x) { return x.constructor.name; }).join(' '),
+    'CSSTransition CSSTransition CSSAnimation CSSAnimation CSSAnimation');
+  var finishedOk = tr.finished.then(function (x) { return x === tr; });
+  tr.finish();
+  t('finish(): the end value', cs('t', 'width'), '300px');
+  t('finish(): its finished promise', await Promise.race([finishedOk, later(1500).then(function () { return 'not settled'; })]), 'true');
+  var infinite = $('i').getAnimations()[0], finishErr;
+  try { infinite.finish(); } catch (e) { finishErr = e.name; }
+  var rejected = a.finished.then(function () { return 'resolved'; }, function (e) { return e.name; });
+  a.cancel();
+  t('cancel()', [cs('a', 'width'), $('a').getAnimations().length, a.playState, await rejected, events.length, finishErr].join(), '100px,0,idle,AbortError,0,InvalidStateError');
+  // (its event goes out with the next update of the animations, which a page that is not shown does not get)
+  await later(200);
+  t('animationcancel, with the next update', events.join(' '), 'animationcancel:grow');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'CSS animation objects test: ' + pass + ' passed, ' + fail + ' failed';
+})();
+</script></body></html>

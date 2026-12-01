@@ -58,6 +58,7 @@ struct NodeAnim {
         std::shared_ptr<const TransformList> from, to;
         // a property of the others: its values as computed-value text, which styling interpolates (not painting)
         std::string property, fromText, toText;
+        uint64_t id = 0;  // (as script knows it: CSSTransition)
         double start = 0;
         float duration = 0, delay = 0;
         Timing timing;
@@ -68,11 +69,25 @@ struct NodeAnim {
     bool styled = false;
     std::unordered_map<std::string, std::string> lastBase;
     bool generic = false;  // a transition of one of the others runs: the element is styled again each frame
+    // what script did to the animations (CSSAnimation, by id): the current time of those that are paused (by
+    // animation-play-state or by script), script's pause (true) or play (false) over animation-play-state, and those
+    // cancelled, which stay so while their name is in animation-name
+    std::unordered_map<std::string, uint64_t> ids;
+    std::unordered_map<std::string, double> held;
+    std::unordered_map<std::string, bool> playOverride;
+    std::vector<std::string> cancelled;
     float lastOpacity = 1;
     std::shared_ptr<const TransformList> lastTransform;
     // for the events: each animation's last iteration seen and phase (0 before, 1 active, 2 after), -1 when not yet
     std::vector<std::pair<int, int>> seen;
 };
+// When an animation of that name started, as far as its progress goes: one that is paused keeps its current time
+double animation_start(const NodeAnim& na, const std::string& name, double now);
+uint64_t next_animation_id();
+// The animation clock (the document timeline's time, Web Animations 1, 4.4): it stays the same through a task, so that
+// what a script sets and then reads agree, and moves on at each task and each frame
+double animation_now();
+void advance_animation_clock();
 // What a PushAnim display item paints with (see DItem)
 struct AnimPaint {
     std::shared_ptr<const std::vector<AnimationDecl>> anims;
