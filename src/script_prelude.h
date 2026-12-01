@@ -4900,6 +4900,410 @@ class XPathEvaluator {
 G.XPathEvaluator = XPathEvaluator; G.XPathExpression = XPathExpression; G.XPathResult = XPathResult;
 )JS"
 R"JS(
+// ---- URLPattern (WHATWG URL Pattern Standard): a pattern for each URL component, compiled to a regular expression
+// (2: tokenizing, parsing a pattern string, generating its regular expression and its normalized pattern string),
+// made from a constructor string (1.6) or a URLPatternInit (1.4), and matched against URLs with test() and exec()
+var UP_COMPONENTS = ['protocol', 'username', 'password', 'hostname', 'port', 'pathname', 'search', 'hash'];
+var upNameStart = /[A-Za-z_$]|[^\x00-\x7f]/, upNamePart = /[A-Za-z0-9_$]|[^\x00-\x7f]/;
+function upTypeError(m) { return new TypeError("Failed to construct 'URLPattern': " + m); }
+// 2.1: the tokens, strict (an invalid one is a TypeError) or lenient (an invalid-char token)
+function upTokenize(input, lenient) {
+  var out = [], i = 0, cp = Array.from(input);
+  var bad = function (from, to, why) { if (!lenient) throw upTypeError(why); out.push({ type: 'invalid-char', index: from, value: cp.slice(from, to).join('') }); };
+  while (i < cp.length) {
+    var c = cp[i];
+    if (c === '*') { out.push({ type: 'asterisk', index: i, value: c }); i++; continue; }
+    if (c === '+' || c === '?') { out.push({ type: 'other-modifier', index: i, value: c }); i++; continue; }
+    if (c === '\\') {
+      if (i === cp.length - 1) { bad(i, i + 1, 'A trailing backslash escapes nothing.'); i++; continue; }
+      out.push({ type: 'escaped-char', index: i, value: cp[i + 1] }); i += 2; continue;
+    }
+    if (c === '{') { out.push({ type: 'open', index: i, value: c }); i++; continue; }
+    if (c === '}') { out.push({ type: 'close', index: i, value: c }); i++; continue; }
+    if (c === ':') {
+      var j = i + 1;
+      while (j < cp.length && (j === i + 1 ? upNameStart : upNamePart).test(cp[j])) j++;
+      if (j === i + 1) { bad(i, j, 'A name is missing after ":".'); i = j; continue; }
+      out.push({ type: 'name', index: i, value: cp.slice(i + 1, j).join('') }); i = j; continue;
+    }
+    if (c === '(') {
+      var depth = 1, k = i + 1, ok = true, rx = '';
+      while (k < cp.length) {
+        var d = cp[k];
+        if (!/^[\x00-\x7f]$/.test(d)) { bad(i, k, 'A regular expression may hold only ASCII.'); ok = false; break; }
+        if (k === i + 1 && d === '?') { bad(i, k, 'A regular expression group may not start with "?".'); ok = false; break; }
+        if (d === '\\') {
+          if (k === cp.length - 1 || !/^[\x00-\x7f]$/.test(cp[k + 1])) { bad(i, k, 'A bad escape in a regular expression.'); ok = false; break; }
+          rx += d + cp[k + 1]; k += 2; continue;
+        }
+        if (d === ')') { if (--depth === 0) { k++; break; } }
+        else if (d === '(') {
+          depth++;
+          if (k === cp.length - 1 || cp[k + 1] !== '?') { bad(i, k, 'A capturing group inside a regular expression.'); ok = false; break; }
+        }
+        rx += d; k++;
+      }
+      if (!ok) { i = k; continue; }
+      if (depth !== 0) { bad(i, k, 'A regular expression is not closed.'); i = k; continue; }
+      if (!rx) { bad(i, k, 'A regular expression is empty.'); i = k; continue; }
+      out.push({ type: 'regexp', index: i, value: rx }); i = k; continue;
+    }
+    out.push({ type: 'char', index: i, value: c }); i++;
+  }
+  out.push({ type: 'end', index: cp.length, value: '' });
+  return out;
+}
+function upEscapeRegexp(s) { return s.replace(/[.+*?^${}()[\]|/\\]/g, '\\$&'); }
+function upEscapePattern(s) { return s.replace(/[+*?:{}()\\]/g, '\\$&'); }
+function upSegmentWildcard(opts) { return opts.delimiter ? '[^' + upEscapeRegexp(opts.delimiter) + ']+?' : '.+?'; }
+var upModifiers = { '?': 'optional', '*': 'zero-or-more', '+': 'one-or-more' }, upModifierText = { none: '', optional: '?', 'zero-or-more': '*', 'one-or-more': '+' };
+// 2.2: a pattern string as a list of parts
+function upParse(input, opts, encode) {
+  var tokens = upTokenize(input, false), at = 0, parts = [], pending = '', nextName = 0;
+  var tryTake = function (type) { var t = tokens[at]; if (t.type !== type) return null; at++; return t; };
+  var mustTake = function (type) { var t = tryTake(type); if (!t) throw upTypeError("'" + tokens[at].value + "' is not expected here."); return t; };
+  var regexpOrWildcard = function (name) { var t = tryTake('regexp'); if (!name && !t) t = tryTake('asterisk'); return t; };
+  var modifierToken = function () { return tryTake('other-modifier') || tryTake('asterisk'); };
+  var takeText = function () { var s = ''; for (var t; (t = tryTake('char') || tryTake('escaped-char')); ) s += t.value; return s; };
+  var flush = function () {
+    if (!pending) return;
+    var encoded = encode(pending);
+    pending = '';
+    if (encoded) parts.push({ type: 'fixed-text', value: encoded, modifier: 'none', name: '', prefix: '', suffix: '' });
+  };
+  var addPart = function (prefix, nameTok, rxTok, suffix, modTok) {
+    var modifier = modTok ? upModifiers[modTok.value] : 'none';
+    if (!nameTok && !rxTok && modifier === 'none') { pending += prefix; return; }
+    flush();
+    if (!nameTok && !rxTok) {
+      if (!prefix) return;
+      parts.push({ type: 'fixed-text', value: encode(prefix), modifier: modifier, name: '', prefix: '', suffix: '' });
+      return;
+    }
+    var value = !rxTok ? upSegmentWildcard(opts) : rxTok.type === 'asterisk' ? '.*' : rxTok.value, type = 'regexp';
+    if (value === upSegmentWildcard(opts)) { type = 'segment-wildcard'; value = ''; }
+    else if (value === '.*') { type = 'full-wildcard'; value = ''; }
+    var name = nameTok ? nameTok.value : String(nextName++);
+    if (parts.some(function (p) { return p.name === name; })) throw upTypeError("The name '" + name + "' is used twice.");
+    parts.push({ type: type, value: value, modifier: modifier, name: name, prefix: encode(prefix), suffix: encode(suffix) });
+  };
+  while (at < tokens.length) {
+    var charTok = tryTake('char'), nameTok = tryTake('name'), rxTok = regexpOrWildcard(nameTok);
+    if (nameTok || rxTok) {
+      var prefix = charTok ? charTok.value : '';
+      if (prefix && prefix !== opts.prefix) { pending += prefix; prefix = ''; }
+      flush();
+      addPart(prefix, nameTok, rxTok, '', modifierToken());
+      continue;
+    }
+    var fixed = charTok || tryTake('escaped-char');
+    if (fixed) { pending += fixed.value; continue; }
+    if (tryTake('open')) {
+      var pre = takeText(), n2 = tryTake('name'), r2 = regexpOrWildcard(n2), suf = takeText();
+      mustTake('close');
+      addPart(pre, n2, r2, suf, modifierToken());
+      continue;
+    }
+    flush();
+    mustTake('end');
+  }
+  return parts;
+}
+)JS"
+R"JS(
+// 2.3: the regular expression of a part list, and the names of its groups
+function upRegexp(parts, opts) {
+  var out = '^', names = [];
+  for (var p of parts) {
+    var mod = upModifierText[p.modifier];
+    if (p.type === 'fixed-text') { out += p.modifier === 'none' ? upEscapeRegexp(p.value) : '(?:' + upEscapeRegexp(p.value) + ')' + mod; continue; }
+    names.push(p.name);
+    var v = p.type === 'segment-wildcard' ? upSegmentWildcard(opts) : p.type === 'full-wildcard' ? '.*' : p.value;
+    if (!p.prefix && !p.suffix) { out += p.modifier === 'none' || p.modifier === 'optional' ? '(' + v + ')' + mod : '((?:' + v + ')' + mod + ')'; continue; }
+    var pre = upEscapeRegexp(p.prefix), suf = upEscapeRegexp(p.suffix);
+    if (p.modifier === 'none' || p.modifier === 'optional') { out += '(?:' + pre + '(' + v + ')' + suf + ')' + mod; continue; }
+    out += '(?:' + pre + '((?:' + v + ')(?:' + suf + pre + '(?:' + v + '))*)' + suf + ')' + (p.modifier === 'zero-or-more' ? '?' : '');
+  }
+  return { source: out + '$', names: names };
+}
+// 2.4: the pattern string a part list normalizes to
+function upPatternString(parts, opts) {
+  var out = '';
+  for (var i = 0; i < parts.length; i++) {
+    var p = parts[i], prev = parts[i - 1], next = parts[i + 1], mod = upModifierText[p.modifier];
+    if (p.type === 'fixed-text') { out += p.modifier === 'none' ? upEscapePattern(p.value) : '{' + upEscapePattern(p.value) + '}' + mod; continue; }
+    var custom = !/^\d/.test(p.name);
+    var group = p.suffix !== '' || (p.prefix !== '' && p.prefix !== opts.prefix);
+    if (!group && custom && p.type === 'segment-wildcard' && p.modifier === 'none' && next && !next.prefix && !next.suffix)
+      group = next.type === 'fixed-text' ? upNamePart.test(Array.from(next.value)[0] || '') : /^\d/.test(next.name);
+    if (!group && !p.prefix && prev && prev.type === 'fixed-text' && prev.value.slice(-1) === opts.prefix && opts.prefix) group = true;
+    if (group) out += '{';
+    out += upEscapePattern(p.prefix);
+    if (custom) out += ':' + p.name;
+    if (p.type === 'regexp') out += '(' + p.value + ')';
+    else if (p.type === 'segment-wildcard' && !custom) out += '(' + upSegmentWildcard(opts) + ')';
+    else if (p.type === 'full-wildcard')
+      out += !custom && (!prev || prev.type === 'fixed-text' || prev.modifier !== 'none' || group || p.prefix !== '') ? '*' : '(.*)';
+    if (p.type === 'segment-wildcard' && custom && p.suffix && upNamePart.test(Array.from(p.suffix)[0])) out += '\\';
+    out += upEscapePattern(p.suffix);
+    if (group) out += '}';
+    out += mod;
+  }
+  return out;
+}
+// 1.7: the canonical forms the components' fixed text is encoded to
+var upDefaultPorts = { 'http:': '80', 'https:': '443', 'ws:': '80', 'wss:': '443', 'ftp:': '21' };
+var upSpecial = ['ftp', 'file', 'http', 'https', 'ws', 'wss'];
+function upURL(s, base) { try { return base === undefined ? new URL(s) : new URL(s, base); } catch (e) { throw upTypeError("'" + s + "' is not valid here."); } }
+// UTF-8 percent-encoding (URL 1.3) of C0 controls, what is past ~, and the characters `set` holds
+function upPercentEncode(s, set) {
+  var out = '';
+  for (var ch of s) {
+    var c = ch.codePointAt(0);
+    if (c < 0x20 || c > 0x7e || set.indexOf(ch) >= 0) {
+      try { out += encodeURIComponent(ch); } catch (e) { out += '%EF%BF%BD'; }  // (a lone surrogate is U+FFFD)
+    } else out += ch;
+  }
+  return out;
+}
+var upUserinfoSet = ' "#<>?`{}/:;=@[\\]^|', upSpecialQuerySet = ' "#<>\'', upFragmentSet = ' "<>`';
+var upEncoders = {
+  protocol: function (v) { if (!v) return v; if (!/^[A-Za-z][A-Za-z0-9+.-]*$/.test(v)) throw upTypeError('Invalid protocol.'); return v.toLowerCase(); },
+  username: function (v) { return upPercentEncode(v, upUserinfoSet); },
+  password: function (v) { return upPercentEncode(v, upUserinfoSet); },
+  hostname: function (v) {
+    if (!v) return v;
+    if (/[\s#%/:<>?@[\\\]^|]/.test(v) && !/^\[[0-9A-Fa-f:.]*\]?$/.test(v)) throw upTypeError("Invalid hostname '" + v + "'.");
+    return /^\[/.test(v) ? v.toLowerCase() : upURL('https://' + v + '/').hostname;
+  },
+  port: function (v, protocol) {
+    if (!v) return v;
+    if (!/^\d+$/.test(v) || +v > 65535) throw upTypeError("Invalid port '" + v + "'.");
+    var p = String(+v);
+    return protocol !== undefined && upDefaultPorts[protocol + ':'] === p ? '' : p;
+  },
+  pathname: function (v) {
+    if (!v) return v;
+    var lead = v[0] === '/', path = upURL((lead ? '' : '/-') + v, 'https://dummy.test').pathname;
+    return lead ? path : path.slice(2);
+  },
+  opaquePathname: function (v) { return v ? upURL('a:' + v).pathname : v; },
+  search: function (v) { return upPercentEncode(v, upSpecialQuerySet); },
+  hash: function (v) { return upPercentEncode(v, upFragmentSet); }
+};
+)JS"
+R"JS(
+// 1.4: a URLPatternInit made complete: from a base URL the components before the first given one, and the given ones
+// stripped of their separators (and for a URL, canonical)
+function upProcessInit(init, type) {
+  var r = {};
+  var baseOf = function (s) { return type === 'pattern' ? upEscapePattern(s) : s; };
+  var has = function (names) { return names.some(function (n) { return init[n] !== undefined; }); };
+  var base = null;
+  if (init.baseURL !== undefined) {
+    base = upURL(String(init.baseURL));
+    if (!has(['protocol'])) r.protocol = baseOf(base.protocol.slice(0, -1));
+    if (type !== 'pattern' && !has(['protocol', 'hostname', 'port', 'username'])) r.username = baseOf(base.username);
+    if (type !== 'pattern' && !has(['protocol', 'hostname', 'port', 'username', 'password'])) r.password = baseOf(base.password);
+    if (!has(['protocol', 'hostname'])) r.hostname = baseOf(base.hostname);
+    if (!has(['protocol', 'hostname', 'port'])) r.port = baseOf(base.port);
+    if (!has(['protocol', 'hostname', 'port', 'pathname'])) r.pathname = baseOf(base.pathname);
+    if (!has(['protocol', 'hostname', 'port', 'pathname', 'search'])) r.search = baseOf(base.search.slice(1));
+    if (!has(['protocol', 'hostname', 'port', 'pathname', 'search', 'hash'])) r.hash = baseOf(base.hash.slice(1));
+  }
+  var given = function (name, strip) { var v = String(init[name]); return strip && v[0] === strip ? v.slice(1) : v; };
+  if (init.protocol !== undefined) { var pr = given('protocol'); if (pr.slice(-1) === ':') pr = pr.slice(0, -1); r.protocol = type === 'pattern' ? pr : upEncoders.protocol(pr); }
+  if (init.username !== undefined) r.username = type === 'pattern' ? given('username') : upEncoders.username(given('username'));
+  if (init.password !== undefined) r.password = type === 'pattern' ? given('password') : upEncoders.password(given('password'));
+  if (init.hostname !== undefined) r.hostname = type === 'pattern' ? given('hostname') : upEncoders.hostname(given('hostname'));
+  if (init.port !== undefined) r.port = type === 'pattern' ? given('port') : upEncoders.port(given('port'), r.protocol);
+  if (init.pathname !== undefined) {
+    var path = given('pathname');
+    // (a relative path goes on from the base URL's directory, when there is one)
+    if (base && !/^\//.test(path) && !(type === 'pattern' && /^(\\\/|\{\/)/.test(path)) && base.pathname[0] === '/') {
+      var dir = base.pathname.slice(0, base.pathname.lastIndexOf('/') + 1);
+      path = baseOf(dir) + path;
+    }
+    var hierarchical = r.protocol === undefined || r.protocol === '' || upSpecial.indexOf(r.protocol) >= 0;
+    r.pathname = type === 'pattern' ? path : hierarchical ? upEncoders.pathname(path) : upEncoders.opaquePathname(path);
+  }
+  if (init.search !== undefined) r.search = type === 'pattern' ? given('search', '?') : upEncoders.search(given('search', '?'));
+  if (init.hash !== undefined) r.hash = type === 'pattern' ? given('hash', '#') : upEncoders.hash(given('hash', '#'));
+  return r;
+}
+// 1.6: a constructor string, split into its components by a lenient tokenizing and a walk through its states
+function upParseConstructorString(input) {
+  var tokens = upTokenize(input, true), cps = Array.from(input);
+  var p = { result: {}, start: 0, index: 0, inc: 1, group: 0, ipv6: 0, special: false, state: 'init' };
+  var tokAt = function (i) { return tokens[Math.min(i, tokens.length - 1)]; };
+  var plain = function (i, v) { var t = tokAt(i); return t.value === v && (t.type === 'char' || t.type === 'escaped-char' || t.type === 'invalid-char'); };
+  var searchPrefix = function (i) {  // (a ? after a name, a group, a regexp or * is their modifier)
+    if (plain(i, '?')) return true;
+    if (tokAt(i).value !== '?') return false;
+    if (i < 1) return true;
+    var prev = tokAt(i - 1).type;
+    return !(prev === 'name' || prev === 'regexp' || prev === 'close' || prev === 'asterisk');
+  };
+  var text = function () { return cps.slice(tokAt(p.start).index, tokAt(p.index).index).join(''); };
+  var among = function (s, list) { return list.indexOf(s) >= 0; };
+  var change = function (next, skip) {
+    var s = p.state, r = p.result;
+    if (s !== 'init' && s !== 'authority' && s !== 'done') r[s] = text();
+    if (s !== 'init' && next !== 'done') {  // (what was skipped over is empty)
+      if (among(s, ['protocol', 'authority', 'username', 'password']) && among(next, ['port', 'pathname', 'search', 'hash']) && r.hostname === undefined) r.hostname = '';
+      if (among(s, ['protocol', 'authority', 'username', 'password', 'hostname', 'port']) && among(next, ['search', 'hash']) && r.pathname === undefined) r.pathname = p.special ? '/' : '';
+      if (among(s, ['protocol', 'authority', 'username', 'password', 'hostname', 'port', 'pathname']) && next === 'hash' && r.search === undefined) r.search = '';
+    }
+    p.state = next; p.index += skip; p.start = p.index; p.inc = 0;
+  };
+  var rewind = function () { p.index = p.start; p.inc = 0; };
+  for (;;) {
+    p.inc = 1;
+    var t = tokAt(p.index), i = p.index;
+    if (t.type === 'end') {
+      if (p.state === 'init') {
+        rewind();
+        if (plain(p.index, '#')) change('hash', 1);
+        else if (searchPrefix(p.index)) change('search', 1);
+        else change('pathname', 0);
+        p.index += p.inc;
+        continue;
+      }
+      if (p.state === 'authority') { rewind(); p.state = 'hostname'; p.index += p.inc; continue; }
+      change('done', 0);
+      break;
+    }
+    if (t.type === 'open') { p.group++; p.index += p.inc; continue; }
+    if (p.group > 0) {
+      if (t.type === 'close') p.group--;
+      else { p.index += p.inc; continue; }
+    }
+    switch (p.state) {
+      case 'init': if (plain(i, ':')) { rewind(); p.state = 'protocol'; } break;
+      case 'protocol':
+        if (plain(i, ':')) {
+          var proto = text(), none = { delimiter: '', prefix: '' };
+          var re = new RegExp(upRegexp(upParse(proto, none, upEncoders.protocol), none).source, 'u');
+          p.special = upSpecial.some(function (s) { return re.test(s); });
+          var next = 'pathname', skip = 1;
+          if (plain(i + 1, '/') && plain(i + 2, '/')) { next = 'authority'; skip = 3; }
+          else if (p.special) next = 'authority';
+          change(next, skip);
+        }
+        break;
+      case 'authority':
+        if (plain(i, '@')) { rewind(); p.state = 'username'; }
+        else if (plain(i, '/') || searchPrefix(i) || plain(i, '#')) { rewind(); p.state = 'hostname'; }
+        break;
+      case 'username':
+        if (plain(i, ':')) change('password', 1);
+        else if (plain(i, '@')) change('hostname', 1);
+        break;
+      case 'password': if (plain(i, '@')) change('hostname', 1); break;
+      case 'hostname':
+        if (plain(i, '[')) p.ipv6++;
+        else if (plain(i, ']')) p.ipv6--;
+        else if (plain(i, ':') && !p.ipv6) change('port', 1);
+        else if (plain(i, '/')) change('pathname', 0);
+        else if (searchPrefix(i)) change('search', 1);
+        else if (plain(i, '#')) change('hash', 1);
+        break;
+      case 'port':
+        if (plain(i, '/')) change('pathname', 0);
+        else if (searchPrefix(i)) change('search', 1);
+        else if (plain(i, '#')) change('hash', 1);
+        break;
+      case 'pathname':
+        if (searchPrefix(i)) change('search', 1);
+        else if (plain(i, '#')) change('hash', 1);
+        break;
+      case 'search': if (plain(i, '#')) change('hash', 1); break;
+    }
+    p.index += p.inc;
+  }
+  if (p.result.hostname !== undefined && p.result.port === undefined) p.result.port = '';
+  return p.result;
+}
+)JS"
+R"JS(
+var upKey = {}, upState = new WeakMap();
+class URLPattern {
+  constructor(input, baseURL, options) {
+    // (WebIDL overloads: (input, baseURL, options) with three arguments or a second that is not a dictionary, else
+    // (input, options))
+    var n = arguments.length;
+    if (n >= 3 || (n === 2 && baseURL !== undefined && (baseURL === null || typeof baseURL !== 'object'))) baseURL = String(baseURL);
+    else { options = baseURL; baseURL = undefined; }
+    if (options !== undefined && options !== null && typeof options !== 'object') throw upTypeError('The options are not a URLPatternOptions dictionary.');
+    if (input === undefined) input = {};
+    if (typeof input !== 'string' && (input === null || typeof input !== 'object')) throw upTypeError('The input is not a string or a URLPatternInit.');
+    if (typeof input === 'object' && baseURL !== undefined) throw upTypeError('A base URL goes in the URLPatternInit.');
+    var ignoreCase = !!(options && options.ignoreCase), init;
+    if (typeof input === 'string') {
+      init = upParseConstructorString(input);
+      if (baseURL === undefined && init.protocol === undefined) throw upTypeError('A relative constructor string needs a base URL.');
+      if (baseURL !== undefined) init.baseURL = String(baseURL);
+    } else init = input;
+    var processed = upProcessInit(init, 'pattern'), comps = {}, hasGroups = false;
+    for (var name of UP_COMPONENTS) if (processed[name] === undefined) processed[name] = '*';
+    if (upSpecial.indexOf(processed.protocol) >= 0 && processed.port === upDefaultPorts[processed.protocol + ':']) processed.port = '';
+    var self = this;
+    var compile = function (name, opts, encode) {
+      var parts = upParse(processed[name], opts, encode), rx = upRegexp(parts, opts), re;
+      try { re = new RegExp(rx.source, ignoreCase ? 'ui' : 'u'); } catch (e) { throw upTypeError("The pattern for the " + name + " is not a valid regular expression."); }
+      if (parts.some(function (p) { return p.type === 'regexp'; })) hasGroups = true;
+      comps[name] = { pattern: upPatternString(parts, opts), re: re, names: rx.names };
+    };
+    var none = { delimiter: '', prefix: '' };
+    compile('protocol', none, upEncoders.protocol);
+    compile('username', none, upEncoders.username);
+    compile('password', none, upEncoders.password);
+    compile('hostname', { delimiter: '.', prefix: '' }, processed.hostname[0] === '[' ? function (v) { return v.toLowerCase(); } : upEncoders.hostname);
+    compile('port', none, function (v) { return upEncoders.port(v); });
+    var special = upSpecial.some(function (s) { return comps.protocol.re.test(s); });
+    compile('pathname', special ? { delimiter: '/', prefix: '/' } : none, special ? upEncoders.pathname : upEncoders.opaquePathname);
+    compile('search', none, upEncoders.search);
+    compile('hash', none, upEncoders.hash);
+    upState.set(this, { comps: comps, hasGroups: hasGroups });
+  }
+  test(input, baseURL) { return !!upMatch(this, input, baseURL); }
+  exec(input, baseURL) { return upMatch(this, input, baseURL); }
+  get hasRegExpGroups() { return upState.get(this).hasGroups; }
+}
+UP_COMPONENTS.forEach(function (name) {
+  Object.defineProperty(URLPattern.prototype, name, { get: function () { return upState.get(this).comps[name].pattern; }, enumerable: true, configurable: true });
+});
+// 1.3 match: the input as components (a URL that does not parse matches nothing), each against its expression
+function upMatch(pattern, input, baseURL) {
+  var st = upState.get(pattern);
+  if (!st) throw new TypeError('Illegal invocation');
+  var values, inputs = [input];
+  if (typeof input === 'object' && input !== null && !(input instanceof URL)) {
+    if (baseURL !== undefined) throw new TypeError("Failed to execute 'exec' on 'URLPattern': A base URL goes in the URLPatternInit.");
+    try { values = upProcessInit(input, 'url'); } catch (e) { return null; }
+  } else {
+    if (baseURL !== undefined) inputs.push(String(baseURL));
+    var url;
+    try { url = baseURL !== undefined ? new URL(String(input), String(baseURL)) : new URL(String(input)); } catch (e) { return null; }
+    values = { protocol: url.protocol.slice(0, -1), username: url.username, password: url.password, hostname: url.hostname, port: url.port,
+               pathname: url.pathname, search: url.search.slice(1), hash: url.hash.slice(1) };
+  }
+  var found = {};
+  for (var name of UP_COMPONENTS) {
+    var c = st.comps[name], v = values[name] === undefined ? '' : values[name], m = c.re.exec(v);
+    if (!m) return null;
+    var groups = {};
+    c.names.forEach(function (n, i) { groups[n] = m[i + 1]; });
+    found[name] = { groups: groups, input: v };
+  }
+  // (a dictionary's members come in lexicographic order)
+  return { hash: found.hash, hostname: found.hostname, inputs: inputs, password: found.password, pathname: found.pathname, port: found.port,
+           protocol: found.protocol, search: found.search, username: found.username };
+}
+Object.defineProperty(URLPattern.prototype, Symbol.toStringTag, { value: 'URLPattern', configurable: true });
+G.URLPattern = URLPattern;
+)JS"
+R"JS(
 // ---- the visual viewport (CSSOM View, 7.1). With no pinch zoom it is the layout viewport, at no offset and scale 1:
 // it gets a resize event after the window's (the resize steps) and never scrolls apart from the page
 var vvKey = {};

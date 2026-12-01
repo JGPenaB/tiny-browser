@@ -1,0 +1,60 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>URLPattern test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div>
+<script>
+// URLPattern (WHATWG URL Pattern Standard): constructor strings and URLPatternInit, the normalized component
+// patterns, names, regexp groups, modifiers and wildcards, exec() and test(), the options, and the errors. Values a
+// reference browser gives.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function err(f) { try { f(); return 'ok'; } catch (e) { return e.name; } }
+function comps(p) { return ['protocol', 'username', 'password', 'hostname', 'port', 'pathname', 'search', 'hash'].map(function (k) { return p[k]; }).join(' | '); }
+t('a constructor string', function () { return comps(new URLPattern('https://example.com/books/:id')); }, 'https | * | * | example.com |  | /books/:id | * | *');
+t('an init: what it leaves out is *', function () { return comps(new URLPattern({ pathname: '/books/:id' })); }, '* | * | * | * | * | /books/:id | * | *');
+t('a relative string and a base URL', function () { return comps(new URLPattern('/books/:id?', 'https://example.com')); }, 'https | * | * | example.com |  | /books/:id? | * | *');
+t('wildcards, a port, groups, an empty search, a hash', function () { return comps(new URLPattern('https://*.example.com:8080/a/*/b{/c}?#frag')); }, 'https | * | * | *.example.com | 8080 | /a/*/b{/c}? |  | frag');
+t('the default port goes', function () { return comps(new URLPattern('http://example.com:80/x')); }, 'http | * | * | example.com |  | /x | * | *');
+t('canonical forms of an init', function () { return comps(new URLPattern({ protocol: 'HTTPS', hostname: 'EXAMPLE.com', pathname: '/A/./b/../c' })); }, 'https | * | * | example.com | * | /A/c | * | *');
+t('regexps, modifiers and a nameless group', function () { return comps(new URLPattern('https://example.com/:a(\\d+)/:b+/(foo)*')); }, 'https | * | * | example.com |  | /:a(\\d+)/:b+/(foo)* | * | *');
+t('the search and hash of a string, user info', function () { return [comps(new URLPattern('https://example.com/a/:b?c=:d#:e')), comps(new URLPattern('https://user:pass@example.com/'))].join(' / '); },
+  'https | * | * | example.com |  | /a/:b?c=:d |  | :e / https | user:pass | * | example.com |  | / | * | *');
+t('a relative pathname goes on from the base URL\'s directory', function () { return comps(new URLPattern({ pathname: ':id', baseURL: 'https://example.com/x/y' })); }, 'https | * | * | example.com |  | /x/:id | * | *');
+t('exec: groups, inputs, components in a dictionary\'s order', function () {
+  var r = new URLPattern('/books/:id', 'https://example.com').exec('https://example.com/books/abc?x=1#h');
+  return JSON.stringify([Object.keys(r), r.pathname, r.search, r.inputs]);
+}, '[["hash","hostname","inputs","password","pathname","port","protocol","search","username"],{"groups":{"id":"abc"},"input":"/books/abc"},{"groups":{"0":"x=1"},"input":"x=1"},["https://example.com/books/abc?x=1#h"]]');
+t('optional, zero or more, one or more', function () {
+  var opt = new URLPattern({ pathname: '/a/:x?' });
+  return [opt.test('https://e.com/a'), opt.test('https://e.com/a/b'), opt.test('https://e.com/a/b/c'), JSON.stringify(new URLPattern({ pathname: '/f/:rest*' }).exec('https://e.com/f/a/b/c').pathname.groups),
+          new URLPattern({ pathname: '/f/:rest+' }).test('https://e.com/f')].join();
+}, 'true,true,false,{"rest":"a/b/c"},false');
+t('regexp groups and wildcards', function () {
+  return [JSON.stringify(new URLPattern({ pathname: '/:n(\\d+)' }).exec('https://e.com/42').pathname.groups), new URLPattern({ pathname: '/:n(\\d+)' }).test('https://e.com/x'),
+          JSON.stringify(new URLPattern({ pathname: '/*.png' }).exec('https://e.com/a/b.png').pathname.groups), new URLPattern({ hostname: '*.e.com' }).test('https://x.y.e.com/')].join();
+}, '{"n":"42"},false,{"0":"a/b"},true');
+t('ignoreCase, hasRegExpGroups', function () {
+  return [new URLPattern({ pathname: '/FOO' }, { ignoreCase: true }).test('https://e.com/foo'), new URLPattern({ pathname: '/FOO' }).test('https://e.com/foo'),
+          new URLPattern({ pathname: '/a' }).hasRegExpGroups, new URLPattern({ pathname: '/(\\d+)' }).hasRegExpGroups].join();
+}, 'true,false,false,true');
+t('matching an init, a search, a URL that does not parse', function () {
+  return [new URLPattern({ pathname: '/a' }).exec({ pathname: '/a', baseURL: 'https://e.com' }) !== null, JSON.stringify(new URLPattern({ search: 'q=:query' }).exec('https://e.com/?q=cats').search.groups),
+          new URLPattern('https://example.com/a').test('not a url')].join();
+}, 'true,{"query":"cats"},false');
+t('errors', function () {
+  return [err(function () { new URLPattern('/no-base'); }), err(function () { new URLPattern({ pathname: '/:x/:x' }); }), err(function () { new URLPattern({ pathname: '/(?:a)' }); }),
+          err(function () { new URLPattern({ pathname: '/(a' }); }), err(function () { new URLPattern({ pathname: '/:' }); }), err(function () { new URLPattern('data:text/:type'); }),
+          err(function () { new URLPattern('/a', undefined, undefined); }), err(function () { new URLPattern({ pathname: '/a' }, 'https://e.com'); })].join();
+}, 'TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

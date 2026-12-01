@@ -315,6 +315,9 @@ and the new pages pass in a reference browser too.
 - **XPath 1.0** (`document.evaluate`, `XPathEvaluator`, `XPathExpression`, `XPathResult`): every axis, node test,
   operator and function, the four value types and their conversions, the ten result types, HTML's lower-case names.
   Not yet: variables, and iterators that notice a changed document.
+- **URLPattern** (URL Pattern Standard): constructor strings and `URLPatternInit` with a base URL, each component
+  normalized the way the URL parser would, named and regexp groups, wildcards and modifiers, `exec()` and `test()`,
+  `ignoreCase`, `hasRegExpGroups`.
 
 ## Known gaps
 
@@ -335,7 +338,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), CSS animations as
   `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
-  `createImageBitmap`, the Reporting API, `URLPattern`.
+  `createImageBitmap`, the Reporting API.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child, `@scope` proximity, subgrid, SVG filters
   through `filter: url()` (a reference to a `<filter>` element is passed over), writing modes other than horizontal
   left to right. Opacity and masks are not backdrop roots yet (what lies behind them shows in a backdrop filter).
