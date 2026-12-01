@@ -53,4 +53,4 @@ add_executable(tinybrowser WIN32
 target_compile_definitions(tinybrowser PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 target_compile_options(tinybrowser PRIVATE /W3 /utf-8 /permissive- /EHsc /MP /Zi $<$<CONFIG:Release>:/O2 /GL /Gy>)
 target_link_options(tinybrowser PRIVATE /STACK:67108864 /DEBUG $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF>)  # /Zi and /DEBUG: a program database beside the exe, for the profiler and crash stacks
-target_link_libraries(tinybrowser PRIVATE d3d11 dxgi d2d1 dxguid dwrite opengl32 windowscodecs winhttp crypt32 bcrypt ole32 user32 gdi32 shell32 comdlg32 icu)
+target_link_libraries(tinybrowser PRIVATE d3d11 dxgi d2d1 dxguid dwrite opengl32 windowscodecs winhttp crypt32 bcrypt ole32 user32 gdi32 shell32 comdlg32 comctl32 icu)

@@ -1,0 +1,40 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Date input test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+input{position:absolute;left:10px;width:150px;height:20px;padding:1px;border:2px solid #999;box-sizing:border-box}
+#d{top:10px}#m{top:45px}#w{top:80px}#l{top:115px}#results{margin-top:160px}</style></head>
+<body><input type="date" id="d" value="2026-12-01"><input type="month" id="m" value="2026-01"><input type="week" id="w"><input type="datetime-local" id="l" value="2026-12-01T09:30">
+<div id="results"></div>
+<script>
+// The calendar of date, month, week and datetime-local inputs (HTML 4.10.5.1.7-.12): a click on the field's end opens
+// it, and the day chosen there is the value as each type writes it (a week is the ISO week the day is in; a local
+// date and time keeps its time), with input and change events. The run's date: step chooses the day (a reference
+// browser's picker cannot be driven); showPicker() without a user's activation is refused as in a reference browser.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var seen = [];
+['d', 'm', 'w', 'l'].forEach(function (id) {
+  var el = document.getElementById(id);
+  el.addEventListener('input', function (e) { seen.push(id + ':input' + (e.bubbles ? '^' : '')); });
+  el.addEventListener('change', function (e) { seen.push(id + ':change' + (e.bubbles ? '^' : '')); });
+});
+(async function () {
+  var err;
+  try { document.getElementById('d').showPicker(); } catch (e) { err = e.name; }
+  t('showPicker() without a user\'s activation', err, 'NotAllowedError');
+  if (/[?&]pick=1/.test(location.search)) {
+    await new Promise(function (r) { setTimeout(r, 3000); });
+    t('the day chosen, as each type writes it', ['d', 'm', 'w', 'l'].map(function (id) { return document.getElementById(id).value; }).join(' '), '2026-12-25 2026-12 2026-W52 2026-12-25T09:30');
+    t('input and change events', seen.join(' '), 'd:input^ d:change^ m:input^ m:change^ w:input^ w:change^ l:input^ l:change^');
+  }
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+})();
+</script></body></html>

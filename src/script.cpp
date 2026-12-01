@@ -2725,7 +2725,7 @@ JSFN(elementClick) {
         Value hook = im.vm.get(im.overlayHooks, "activated"), arg = im.wrap(n);  // a reset, or a popovertarget
         if (im.vm.isCallable(hook)) im.vm.call(hook, Value::undef(), &arg, 1);
     } else if (n->is("input") && (input_type(n) == "file" || input_type(n) == "color") && im.connected(n)) {
-        im.client.openPicker(n);
+        im.client.openPicker(n);  // (a date input's calendar opens from its ▾ or showPicker(), as in other browsers)
     } else if (n->is("input") && (input_type(n) == "checkbox" || input_type(n) == "radio") && im.connected(n)) {
         bool radio = input_type(n) == "radio";
         if (radio) uncheck_radio_group(n);

@@ -347,6 +347,9 @@ and the new pages pass in a reference browser too.
   value, with input and change events); the value takes any CSS colour as `#rrggbb` (it took only `#rrggbb`).
   `showPicker()` (4.10.5.4) opens a file or color input's picker with a user's activation (NotAllowedError without,
   InvalidStateError on a control that cannot change).
+- **A calendar for date inputs** (HTML 4.10.5.1.7-.12): date, month, week and datetime-local fields have a ▾ that
+  opens the Windows month calendar (so does `showPicker()`); the day chosen is the value as the type writes it (the
+  ISO week for week, the time kept for datetime-local), with input and change events. Typing still works.
 - **Namespaces** (DOM 1.5, 4.9): `createElementNS` in any namespace keeps the prefix and the name's case (another
   namespace's element is an `Element`), with validate and extract's errors; `getAttributeNS`, `setAttributeNS`,
   `hasAttributeNS` and `removeAttributeNS` go by namespace and local name (they ignored it), Attr objects have theirs,
@@ -393,7 +396,8 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **DOM.** The selection is not live (a change to the tree does not move it the way it moves a Range); selection keyboard extension (Shift+arrows) and `Selection.modify()` are not there;
   `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML).
 - **Editing.** `contenteditable` and `designMode` are reported but not editable.
-- **Forms.** Date and time inputs are plain text fields; a chosen file is not restored on history traversal.
+- **Forms.** Time inputs are plain text fields (date ones have a calendar); a chosen file is not restored on history
+  traversal.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.

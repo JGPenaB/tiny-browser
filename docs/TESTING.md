@@ -36,7 +36,7 @@ messages between windows), `frames-same.html` (same-origin frames reached as the
 `sandbox.html` (sandboxed frames, link targets), `windows.html` (window.open and javascript: URLs; the reference
 browser's pane does not block popups, so its first check differs there), `webcrypto.html` (crypto.subtle with the standard test vectors, and
 public keys, signatures and ciphertexts a reference browser made), `formdata.html` (form entry lists, FormData,
-the formdata event, a submission into a frame), `xpath.html` (XPath 1.0), `urlpattern.html` (URLPattern), `url.html` (URL parsing, setters, URLSearchParams), `ranges.html` (live ranges), `doctype.html` (DocumentType, insertion validity), `documents.html` (DOMParser, createHTMLDocument, adoption), `imagebitmap.html` (createImageBitmap, pixel-exact), `offscreen.html` (OffscreenCanvas), `files.html` (file inputs, FileList, DataTransfer, multipart and text/plain bodies), `colorinput.html` (color inputs, showPicker), `namespaces.html` (createElementNS, the *AttributeNS methods), `transitions.html` (transitions of lengths and colours), `keyframes.html` (keyframe animations of lengths and colours), `cssanimations.html` (CSSAnimation and CSSTransition objects, seeking), `internals.html` (ElementInternals, custom states, form-associated
+the formdata event, a submission into a frame), `xpath.html` (XPath 1.0), `urlpattern.html` (URLPattern), `url.html` (URL parsing, setters, URLSearchParams), `ranges.html` (live ranges), `doctype.html` (DocumentType, insertion validity), `documents.html` (DOMParser, createHTMLDocument, adoption), `imagebitmap.html` (createImageBitmap, pixel-exact), `offscreen.html` (OffscreenCanvas), `files.html` (file inputs, FileList, DataTransfer, multipart and text/plain bodies), `colorinput.html` (color inputs, showPicker), `namespaces.html` (createElementNS, the *AttributeNS methods), `dateinput.html` (the calendar of date inputs), `transitions.html` (transitions of lengths and colours), `keyframes.html` (keyframe animations of lengths and colours), `cssanimations.html` (CSSAnimation and CSSTransition objects, seeking), `internals.html` (ElementInternals, custom states, form-associated
 custom elements), `properties.html` (`@property` and
 `CSS.registerProperty()`), `compression.html` and `filter-syntax.html` (the
 `filter` and `backdrop-filter` grammar, their computed values, and the containing block they make; `filters.html`
@@ -75,8 +75,9 @@ Some want scripted input with `--do`:
 | `video.html` | `wait:14000` |
 | `files.html?pick=1` (served) | `wait:3000;files:E:/tiny browser/tests/pages/upload/note.txt\|E:/tiny browser/tests/pages/upload/data.json;click:90,137;wait:1500;files:;click:90,137;wait:2000` |
 | `colorinput.html?pick=1` (served) | `wait:800;color:#12AB34;click:30,132;wait:700;color:#12ab34;click:30,132;wait:300;color:;click:30,132;wait:1500` |
+| `dateinput.html?pick=1` (served) | `wait:300;date:2026-12-25;click:155,132;date:2026-12-25;click:155,167;date:2026-12-25;click:155,202;date:2026-12-25;click:155,237;wait:3500` |
 
-The `color:#rrggbb` op answers the next colour picker the same way. The `files:path|path` op gives the next file picker those files instead of opening the Windows dialog (`files:` with none
+The `color:#rrggbb` op answers the next colour picker the same way. The `date:yyyy-mm-dd` op answers the next calendar. The `files:path|path` op gives the next file picker those files instead of opening the Windows dialog (`files:` with none
 cancels it); `files.html` checks the rest against a reference browser through `DataTransfer`. The `size:w,h` op resizes the window, as a user would. The `cursor` op moves the pointer and logs the cursor shown there; `cursor.html` must log `CURSOR` move, crosshair,
 wait, none, default, text, pointer, text and default, in that order.
 

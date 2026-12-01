@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commdlg.h>
+#include <commctrl.h>
 #include <d2d1_1.h>
 #include <dwrite.h>
 #include <psapi.h>
@@ -1665,7 +1666,7 @@ public:
         }
         if (Node* input = t.pickFor) {
             t.pickFor = nullptr;
-            if (&t == cur() && t.page) input_type(input) == "color" ? pickColor(t, input) : pickFiles(t, input);
+            if (&t == cur() && t.page) input_type(input) == "color" ? pickColor(t, input) : calendarInput(input) ? pickDate(t, input) : pickFiles(t, input);
         }
         if (t.navPending) {
             t.navPending = false;
@@ -3063,6 +3064,118 @@ public:
         t.page->script->filesChosen(input, paths, cancelled);
         afterScript(t);
     }
+    // The inputs whose picker is a calendar (HTML 4.10.5.1.7-.12): the day chosen gives a date, a month, a week or (with
+    // its time kept) a local date and time
+    static bool calendarInput(const Node* n) {
+        if (!n->is("input")) return false;
+        std::string type = input_type(n);
+        return type == "date" || type == "month" || type == "week" || type == "datetime-local";
+    }
+    // The calendar: the Windows month calendar in a popup by the pointer, showing the input's day; Esc or a click
+    // elsewhere closes it unchosen. A scripted run takes the day its date: step named (yyyy-mm-dd) instead.
+    std::wstring pendingDate;
+    bool pendingDateSet = false;
+    struct DatePopup {
+        bool done = false, chosen = false;
+        SYSTEMTIME day{};
+    };
+    static LRESULT CALLBACK datePopupProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+        auto* d = (DatePopup*)GetWindowLongPtrW(h, GWLP_USERDATA);
+        if (d && m == WM_NOTIFY && ((NMHDR*)l)->code == MCN_SELECT) {
+            d->day = ((NMSELCHANGE*)l)->stSelStart;
+            d->chosen = d->done = true;
+        }
+        if (d && ((m == WM_ACTIVATE && LOWORD(w) == WA_INACTIVE) || m == WM_CLOSE)) {
+            d->done = true;
+            return 0;
+        }
+        return DefWindowProcW(h, m, w, l);
+    }
+    bool calendarDay(const std::wstring& value, SYSTEMTIME& out) {  // (the popup, run until it closes)
+        static bool registered = false;
+        if (!registered) {
+            INITCOMMONCONTROLSEX icc{sizeof icc, ICC_DATE_CLASSES};
+            InitCommonControlsEx(&icc);
+            WNDCLASSW wc{};
+            wc.lpfnWndProc = datePopupProc;
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.lpszClassName = L"TinyBrowserCalendar";
+            RegisterClassW(&wc);
+            registered = true;
+        }
+        DatePopup d;
+        POINT at;
+        GetCursorPos(&at);
+        HWND popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"TinyBrowserCalendar", L"", WS_POPUP | WS_BORDER, at.x, at.y, 10, 10, hwnd, nullptr,
+                                     GetModuleHandleW(nullptr), nullptr);
+        if (!popup) return false;
+        SetWindowLongPtrW(popup, GWLP_USERDATA, (LONG_PTR)&d);
+        HWND cal = CreateWindowExW(0, MONTHCAL_CLASSW, L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, popup, nullptr, GetModuleHandleW(nullptr), nullptr);
+        RECT need{};
+        MonthCal_GetMinReqRect(cal, &need);
+        SetWindowPos(cal, nullptr, 0, 0, need.right, need.bottom, SWP_NOZORDER);
+        SetWindowPos(popup, nullptr, at.x, at.y, need.right + 2, need.bottom + 2, SWP_NOZORDER);
+        int y = 0, mo = 0, dd = 0;
+        if (swscanf_s(value.c_str(), L"%d-%d-%d", &y, &mo, &dd) >= 2) {
+            SYSTEMTIME st{};
+            st.wYear = (WORD)y, st.wMonth = (WORD)mo, st.wDay = (WORD)std::max(1, dd);
+            MonthCal_SetCurSel(cal, &st);
+        }
+        ShowWindow(popup, SW_SHOW);
+        SetFocus(cal);
+        MSG msg;
+        while (!d.done && GetMessageW(&msg, nullptr, 0, 0)) {
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) break;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        DestroyWindow(popup);
+        out = d.day;
+        return d.chosen;
+    }
+    void pickDate(Tab& t, Node* input) {
+        std::wstring value = control_value(input), chosen;
+        SYSTEMTIME day{};
+        bool got;
+        if (pendingDateSet || headless) {
+            int y = 0, mo = 0, dd = 0;
+            got = swscanf_s(pendingDate.c_str(), L"%d-%d-%d", &y, &mo, &dd) == 3;
+            day.wYear = (WORD)y, day.wMonth = (WORD)mo, day.wDay = (WORD)dd;
+            pendingDate.clear();
+            pendingDateSet = false;
+        } else {
+            got = calendarDay(value, day);
+        }
+        if (!got || !t.page) return;
+        std::string type = input_type(input);
+        wchar_t b[40];
+        if (type == "month") {
+            swprintf(b, 40, L"%04d-%02d", day.wYear, day.wMonth);
+        } else if (type == "week") {  // (the ISO week the day is in: the week of that year's Thursday)
+            std::tm tm{};
+            tm.tm_year = day.wYear - 1900, tm.tm_mon = day.wMonth - 1, tm.tm_mday = day.wDay, tm.tm_hour = 12;
+            std::time_t when = _mkgmtime(&tm);
+            int weekday = (int)(((when / 86400) + 3) % 7);  // (0 Monday)
+            std::time_t thursday = when + (3 - weekday) * 86400;
+            std::tm th{};
+            gmtime_s(&th, &thursday);
+            swprintf(b, 40, L"%04d-W%02d", th.tm_year + 1900, th.tm_yday / 7 + 1);
+        } else if (type == "datetime-local") {  // (the time it had, or midnight)
+            size_t tpos = value.find(L'T');
+            swprintf(b, 40, L"%04d-%02d-%02dT%s", day.wYear, day.wMonth, day.wDay, tpos == std::wstring::npos ? L"00:00" : value.substr(tpos + 1).c_str());
+        } else {
+            swprintf(b, 40, L"%04d-%02d-%02d", day.wYear, day.wMonth, day.wDay);
+        }
+        chosen = b;
+        set_control_value(input, chosen);  // (sanitized as its type says)
+        if (control_value(input) == value) return;
+        if (input == focus) focusValue = oldFocusValue = control_value(input);  // (its change event is this one, not another on blur)
+        set_user_validity(input, true);
+        t.page->formGen++;
+        fireEvent(t, input, "input", true, false);
+        fireEvent(t, input, "change", true, false);
+        invalidate();
+    }
     // A color input's picker (HTML 4.10.5.1.16): the Windows colour dialog from its colour; a scripted run takes the
     // colour its color: step named instead. A new colour is its value, with input and change events.
     std::wstring pendingColor;
@@ -3154,6 +3267,10 @@ public:
             case WidgetKind::TextArea: {
                 bool was = focus == n;
                 focusWidget(n, false);
+                if (calendarInput(n) && dx >= w.x + w.w - 22) {  // (its ▾: the calendar)
+                    if (Tab* t = cur()) pickDate(*t, n);
+                    break;
+                }
                 if (dx >= 0) {
                     fCaret = fAnchor = textHit(w, dx, dy, was ? fScroll : 0);
                 }
@@ -3414,6 +3531,10 @@ public:
                 if (focused) {
                     brush->SetColor(colf(st.color));
                     rt->FillRectangle(D2D1::RectF(il - scroll + caretX, ty, il - scroll + caretX + 1.2f, ty + th), brush.Get());
+                }
+                if (calendarInput(n)) {  // (where a click opens the calendar)
+                    brush->SetColor(colf(st.color));
+                    if (auto A = ts.layout(st, L"▾", false, false)) rt->DrawTextLayout(D2D1::Point2F(ir - 11, ty), A.Get(), brush.Get(), opt);
                 }
             }
         }
@@ -5537,6 +5658,9 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
             swscanf_s(arg.c_str(), L"%f,%f", &x, &y);
             app.onMouseDown(x, y, false, false);
             app.onMouseUp(x, y);
+        } else if (op == L"date") {  // date:yyyy-mm-dd, the day the next calendar gives (none: closed unchosen)
+            app.pendingDate = arg;
+            app.pendingDateSet = true;
         } else if (op == L"color") {  // color:#rrggbb, what the next colour picker gives (none: cancelled)
             app.pendingColor = arg;
             app.pendingColorSet = true;
