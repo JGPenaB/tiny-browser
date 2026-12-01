@@ -1,0 +1,79 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>ImageBitmap test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div>
+<script>
+// createImageBitmap and ImageBitmap (HTML 8.10.6): sources (canvas, image, ImageData, Blob, ImageBitmap), the
+// source rectangle (also past the edges, also with a negative size), resizing (pixelated), flipY, close(), drawing
+// a bitmap, and the failures, which reject the promise. Pixels compared exactly: no case blends or scales smoothly.
+// Values a reference browser gives.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+// a 4x4 canvas in four 2x2 quadrants: red, green / blue, white
+function quadrants() {
+  var c = document.createElement('canvas'); c.width = c.height = 4;
+  var x = c.getContext('2d');
+  x.fillStyle = '#f00'; x.fillRect(0, 0, 2, 2); x.fillStyle = '#0f0'; x.fillRect(2, 0, 2, 2);
+  x.fillStyle = '#00f'; x.fillRect(0, 2, 2, 2); x.fillStyle = '#fff'; x.fillRect(2, 2, 2, 2);
+  return c;
+}
+// a bitmap's pixels as letters per pixel: r g b w, . for transparent black, ? for anything else
+function pixels(bitmap) {
+  var c = document.createElement('canvas'); c.width = bitmap.width; c.height = bitmap.height;
+  var x = c.getContext('2d'); x.drawImage(bitmap, 0, 0);
+  var d = x.getImageData(0, 0, c.width, c.height).data, out = '';
+  for (var i = 0; i < d.length; i += 4) {
+    var p = [d[i], d[i + 1], d[i + 2], d[i + 3]].join();
+    out += p === '255,0,0,255' ? 'r' : p === '0,255,0,255' ? 'g' : p === '0,0,255,255' ? 'b' : p === '255,255,255,255' ? 'w' : p === '0,0,0,0' ? '.' : '?';
+    if ((i / 4 + 1) % c.width === 0) out += '/';
+  }
+  return bitmap.width + 'x' + bitmap.height + ' ' + out;
+}
+function outcome(p) { return p.then(function (b) { return pixels(b); }, function (e) { return e.name; }); }
+(async function () {
+  var q = quadrants();
+  t('a whole canvas', await outcome(createImageBitmap(q)), '4x4 rrgg/rrgg/bbww/bbww/');
+  t('a source rectangle', await outcome(createImageBitmap(q, 1, 1, 2, 2)), '2x2 rg/bw/');
+  t('a rectangle past the edges is transparent there', await outcome(createImageBitmap(q, 3, -1, 2, 2)), '2x2 ../g./');
+  t('a negative width and height reach left and up', await outcome(createImageBitmap(q, 3, 3, -2, -2)), '2x2 rg/bw/');
+  t('flipY', await outcome(createImageBitmap(q, { imageOrientation: 'flipY' })), '4x4 bbww/bbww/rrgg/rrgg/');
+  t('pixelated resizing, and a height made to keep the proportions', [await outcome(createImageBitmap(q, { resizeWidth: 2, resizeHeight: 2, resizeQuality: 'pixelated' })),
+    await outcome(createImageBitmap(q, 0, 0, 4, 2, { resizeWidth: 8, resizeQuality: 'pixelated' }))].join(' | '), '2x2 rg/bw/ | 8x4 rrrrgggg/rrrrgggg/rrrrgggg/rrrrgggg/');
+  var data = new ImageData(new Uint8ClampedArray([255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255]), 2, 2);
+  t('ImageData', await outcome(createImageBitmap(data)), '2x2 r./bw/');
+  var blob = await new Promise(function (r) { q.toBlob(r, 'image/png'); });
+  t('a Blob of a PNG', await outcome(createImageBitmap(blob)), '4x4 rrgg/rrgg/bbww/bbww/');
+  var img = new Image();
+  await new Promise(function (r) { img.onload = r; img.src = q.toDataURL(); });
+  var fromImg = await createImageBitmap(img, 2, 0, 2, 4);
+  t('an image, then a bitmap of that bitmap', [pixels(fromImg), await outcome(createImageBitmap(fromImg, 0, 2, 2, 2))].join(' | '), '2x4 gg/gg/ww/ww/ | 2x2 ww/ww/');
+  var b = await createImageBitmap(q);
+  var pattern = document.createElement('canvas').getContext('2d').createPattern(b, 'repeat');
+  b.close();
+  var drawErr; try { document.createElement('canvas').getContext('2d').drawImage(b, 0, 0); } catch (e) { drawErr = e.name; }
+  t('close()', [b.width, b.height, drawErr, await outcome(createImageBitmap(b)), pattern instanceof CanvasPattern, String(b), typeof ImageBitmap, (function () { try { new ImageBitmap(); } catch (e) { return e.name; } })()].join(),
+    '0,0,InvalidStateError,InvalidStateError,true,[object ImageBitmap],function,TypeError');
+  var gl = document.createElement('canvas').getContext('webgl'), live = await createImageBitmap(q, 0, 0, 2, 2);
+  if (gl) {
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, live);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, live);
+  }
+  t('a WebGL texture from a bitmap', gl ? gl.getError() : 'no WebGL', 0);
+  var empty = document.createElement('canvas'); empty.width = 0;
+  t('failures reject', [await outcome(createImageBitmap(q, 0, 0, 0, 2)), await outcome(createImageBitmap(q, { resizeWidth: 0 })), await outcome(createImageBitmap(empty)),
+                         await outcome(createImageBitmap(new Image())), await outcome(createImageBitmap(new Blob(['not a picture']))), await outcome(createImageBitmap('x')),
+                         await outcome(createImageBitmap(q, { imageOrientation: 'sideways' })), await outcome(createImageBitmap(q, 0, 0))].join(),
+    'RangeError,InvalidStateError,InvalidStateError,InvalidStateError,InvalidStateError,TypeError,TypeError,TypeError');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'ImageBitmap test: ' + pass + ' passed, ' + fail + ' failed';
+})();
+</script></body></html>

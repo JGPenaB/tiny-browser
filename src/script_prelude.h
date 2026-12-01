@@ -794,6 +794,115 @@ HTMLCanvasElement.prototype.toBlob = function (callback, type, quality) {
     callback(new Blob([data], { type: url.slice(5, url.indexOf(';')) }));
   }, 0);
 };
+// ImageBitmap and createImageBitmap (HTML 8.10.6): a bitmap keeps its pixels in a canvas of its own, made from the
+// source cropped to the source rectangle and formatted (resized, flipped); drawImage, createPattern and WebGL's
+// texture uploads take it as that canvas. Any failure, a wrong argument's included, rejects the promise.
+var bitmapKey = {};
+class ImageBitmap {
+  constructor(key) { if (key !== bitmapKey) throw new TypeError('Illegal constructor'); }
+  get width() { return this._c ? this._c.width : 0; }
+  get height() { return this._c ? this._c.height : 0; }
+  close() { this._c = null; }
+}
+Object.defineProperty(ImageBitmap.prototype, Symbol.toStringTag, { value: 'ImageBitmap', configurable: true });
+function bitmapCanvas(v, what) {
+  if (!(v instanceof ImageBitmap)) return v;
+  if (!v._c) throw new DOMException('Failed to execute ' + what + ': The image source is detached.', 'InvalidStateError');
+  return v._c;
+}
+function takesBitmaps(proto, iface, names, at) {
+  names.forEach(function (name) {
+    var native = proto[name];
+    if (typeof native !== 'function') return;
+    var wrapped = function () {
+      var args = Array.prototype.slice.call(arguments), i = at(name, args.length);
+      if (i >= 0 && i < args.length) args[i] = bitmapCanvas(args[i], "'" + name + "' on '" + iface + "'");
+      return Reflect.apply(native, this, args);
+    };
+    Object.defineProperty(wrapped, 'name', { value: name });
+    Object.defineProperty(wrapped, 'length', { value: native.length });
+    Object.defineProperty(proto, name, { value: wrapped, writable: true, configurable: true, enumerable: true });
+  });
+}
+takesBitmaps(CanvasRenderingContext2D.prototype, 'CanvasRenderingContext2D', ['drawImage', 'createPattern'], function () { return 0; });
+if (typeof WebGLRenderingContext === 'function')  // (the source of texImage2D's 6-argument form and texSubImage2D's 7)
+  takesBitmaps(WebGLRenderingContext.prototype, 'WebGLRenderingContext', ['texImage2D', 'texSubImage2D'], function (name, n) { return name === 'texImage2D' ? (n === 6 ? 5 : -1) : (n === 7 ? 6 : -1); });
+function createImageBitmap(image, sx, sy, sw, sh, options) {
+  var fail = function (name, message) { return Promise.reject(name === 'TypeError' ? new TypeError(message) : name === 'RangeError' ? new RangeError(message) : new DOMException(message, name)); };
+  var what = "Failed to execute 'createImageBitmap' on 'Window': ";
+  if (arguments.length < 1) return fail('TypeError', what + '1 argument required, but only 0 present.');
+  var crop = arguments.length > 2;
+  if (!crop) options = sx;
+  if (crop && arguments.length < 5) return fail('TypeError', what + 'Valid arities are: [1, 2, 5, 6], but ' + arguments.length + ' arguments provided.');
+  options = options === undefined || options === null ? {} : options;
+  if (typeof options !== 'object') return fail('TypeError', what + "The provided value is not of type 'ImageBitmapOptions'.");
+  var enums = { imageOrientation: ['from-image', 'flipY', 'none'], premultiplyAlpha: ['none', 'premultiply', 'default'], colorSpaceConversion: ['none', 'default'],
+                resizeQuality: ['pixelated', 'low', 'medium', 'high'] };
+  for (var key in enums)
+    if (options[key] !== undefined && enums[key].indexOf(String(options[key])) < 0)
+      return fail('TypeError', what + "The provided value '" + options[key] + "' is not a valid enum value of type " + key + '.');
+  var resizeW = options.resizeWidth === undefined ? undefined : options.resizeWidth >>> 0, resizeH = options.resizeHeight === undefined ? undefined : options.resizeHeight >>> 0;
+  if (crop) {
+    sx = Math.trunc(Number(sx)) || 0; sy = Math.trunc(Number(sy)) || 0; sw = Math.trunc(Number(sw)) || 0; sh = Math.trunc(Number(sh)) || 0;
+    if (!sw || !sh) return fail('RangeError', what + 'The crop rect ' + (sw ? 'height' : 'width') + ' is 0.');
+  }
+  if (resizeW === 0 || resizeH === 0) return fail('InvalidStateError', what + 'The resize width or height is 0.');
+  var bad = function (why) { return fail('InvalidStateError', what + why); };
+  // the source as something drawImage takes, and its size
+  var made = function (source, w, h) {
+    var x = crop ? sx : 0, y = crop ? sy : 0, cw = crop ? sw : w, ch = crop ? sh : h;
+    if (cw < 0) { x += cw; cw = -cw; }  // (a negative width or height reaches left of or above the point)
+    if (ch < 0) { y += ch; ch = -ch; }
+    var outW = resizeW !== undefined ? resizeW : resizeH !== undefined ? Math.ceil(cw * resizeH / ch) : cw;
+    var outH = resizeH !== undefined ? resizeH : resizeW !== undefined ? Math.ceil(ch * resizeW / cw) : ch;
+    var c = document.createElement('canvas');
+    c.width = outW; c.height = outH;
+    var ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = options.resizeQuality !== 'pixelated';
+    if (options.imageOrientation === 'flipY') { ctx.translate(0, outH); ctx.scale(1, -1); }
+    ctx.drawImage(source, x, y, cw, ch, 0, 0, outW, outH);  // (what lies outside the source stays transparent black)
+    var bitmap = new ImageBitmap(bitmapKey);
+    bitmap._c = c;
+    return bitmap;
+  };
+  try {
+    if (image instanceof HTMLImageElement) {
+      if (!image.complete || !image.naturalWidth) return bad('The image element contains no image data.');
+      return Promise.resolve(made(image, image.naturalWidth, image.naturalHeight));
+    }
+    if (image instanceof HTMLCanvasElement) {
+      if (!image.width || !image.height) return bad('The image source has a width or height of 0.');
+      return Promise.resolve(made(image, image.width, image.height));
+    }
+    if (image instanceof HTMLVideoElement) {
+      if (image.readyState < 2) return bad('The provided element has not retrieved data.');
+      return Promise.resolve(made(image, image.videoWidth, image.videoHeight));
+    }
+    if (image instanceof ImageBitmap) {
+      if (!image._c) return bad('The image source is detached.');
+      return Promise.resolve(made(image._c, image.width, image.height));
+    }
+    if (image instanceof ImageData) {
+      var holder = document.createElement('canvas');
+      holder.width = image.width; holder.height = image.height;
+      holder.getContext('2d').putImageData(image, 0, 0);
+      return Promise.resolve(made(holder, image.width, image.height));
+    }
+    if (image instanceof Blob) {  // its bytes decoded as a picture
+      return image.arrayBuffer().then(function (buffer) {
+        var bytes = new Uint8Array(buffer), binary = '';
+        for (var i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        return new Promise(function (resolve, reject) {
+          var img = new Image();
+          img.onload = function () { resolve(made(img, img.naturalWidth, img.naturalHeight)); };
+          img.onerror = function () { reject(new DOMException(what + 'The source image could not be decoded.', 'InvalidStateError')); };
+          img.src = 'data:' + (image.type || 'application/octet-stream') + ';base64,' + btoa(binary);
+        });
+      });
+    }
+  } catch (e) { return Promise.reject(e); }
+  return fail('TypeError', what + "The provided value is not of type '(Blob or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or ImageData)'.");
+}
 // DOMMatrix (Geometry Interfaces 1, 6), the 2D part a canvas uses: a b c d e f, also named m11 m12 m21 m22 m41 m42
 class DOMMatrixReadOnly {
   constructor(init) {
@@ -3609,7 +3718,7 @@ class WebSocket extends EventTarget {
 WebSocket.CONNECTING = 0; WebSocket.OPEN = 1; WebSocket.CLOSING = 2; WebSocket.CLOSED = 3;
 class Notification { constructor() { throw new TypeError('Notifications are not supported'); } static requestPermission() { return Promise.resolve('denied'); } }
 Notification.permission = 'denied';
-var more = { ImageData: ImageData, DOMRect: DOMRect, DOMRectReadOnly: DOMRect, DOMPoint: DOMPoint, FileReader: FileReader, WebSocket: WebSocket, Notification: Notification };
+var more = { ImageData: ImageData, ImageBitmap: ImageBitmap, createImageBitmap: createImageBitmap, DOMRect: DOMRect, DOMRectReadOnly: DOMRect, DOMPoint: DOMPoint, FileReader: FileReader, WebSocket: WebSocket, Notification: Notification };
 for (var key of Object.keys(more)) Object.defineProperty(G, key, { value: more[key], writable: true, configurable: true });
 
 )JS"
