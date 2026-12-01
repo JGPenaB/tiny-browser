@@ -42,6 +42,9 @@ public:
         virtual void elementScrolled() = 0;     // an element's scroll offset changed: lay out again
         // A script changed a control's value, checkedness or selectedness (which live on the node): draw it again
         virtual void controlChanged(Node* n) = 0;
+        // A file input's picker (HTML 4.10.5.1.18), asked for by its activation: when the page may open it, it opens
+        // once the script has returned, and the choice comes back through filesChosen()
+        virtual void chooseFiles(Node* input) {}
         // A FontFace of the document's FontFaceSet loaded (CSS Font Loading 3): text in that family takes it
         virtual void addFontFace(const std::string& family, const std::string& bytes) {}
         virtual void focusNode(Node* n) = 0;
@@ -177,6 +180,9 @@ public:
     // The entry list a form submits (HTML 4.10.21.4), after its formdata event: false when there is none (the form
     // is constructing one already)
     bool submissionEntries(Node* form, Node* submitter, std::vector<FormEntry>& out);
+    // What a file input's picker gave: the paths chosen (their files become the input's selected files, with input and
+    // change events), or `cancelled` (a cancel event)
+    void filesChosen(Node* input, const std::vector<std::wstring>& paths, bool cancelled);
     // A message from another window (HTML 9.3.3): a message event at this window, from the proxy of window `source`
     void windowMessage(const std::string& data, const std::string& origin, int source);
     std::string origin() const;  // this document's origin, serialized

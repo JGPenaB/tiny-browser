@@ -325,8 +325,97 @@ class Blob {
   slice(a, b, type) { return new Blob([this._d.slice(a, b)], { type: type }); }
 }
 class File extends Blob {
-  constructor(parts, name, opts) { super(parts, opts); this.name = String(name); this.lastModified = Date.now(); }
+  constructor(parts, name, opts) {
+    if (arguments.length < 2) throw new TypeError("Failed to construct 'File': 2 arguments required, but only " + arguments.length + ' present.');
+    super(parts, opts);
+    this.name = String(name);
+    this.lastModified = opts && opts.lastModified !== undefined ? Math.trunc(Number(opts.lastModified)) || 0 : Date.now();
+    this.webkitRelativePath = '';
+  }
 }
+// A file the user chose in a picker ([handle, name, size, last modified, type]): its bytes are read when first
+// needed, through its handle, as the file is then
+var fileBytes = G.__fileBytes, fileState = G.__fileState, multipart = G.__multipart;
+delete G.__fileBytes; delete G.__fileState; delete G.__multipart;
+function chosenFile(c) {
+  var f = Object.create(File.prototype), bytes = null;
+  Object.assign(f, { type: c[4], name: c[1], lastModified: c[3], size: c[2], webkitRelativePath: '' });
+  Object.defineProperty(f, '_d', { get: function () { if (!bytes) bytes = new Uint8Array(fileBytes(c[0])); return bytes; } });
+  return f;
+}
+// FileList (File API 5)
+var fileListKey = {};
+class FileList {  // (an input's or a DataTransfer's, which can change it in place: _set)
+  constructor(key, files) {
+    if (key !== fileListKey) throw new TypeError('Illegal constructor');
+    Object.defineProperty(this, '_f', { value: [] });
+    this._set(files);
+  }
+  _set(files) {
+    for (var i = 0; i < this._f.length; i++) delete this[i];
+    this._f.length = 0;
+    for (var j = 0; j < files.length; j++) { this._f.push(files[j]); Object.defineProperty(this, j, { value: files[j], enumerable: true, configurable: true }); }
+  }
+  get length() { return this._f.length; }
+  item(i) { return this._f[i >>> 0] || null; }
+  [Symbol.iterator]() { return this._f[Symbol.iterator](); }
+}
+Object.defineProperty(FileList.prototype, Symbol.toStringTag, { value: 'FileList', configurable: true });
+)JS"
+R"JS(
+// A file input's selected files (HTML 4.10.5.1.18): a FileList, which the files setter shares with what it was given
+// and emptying empties in place. The engine knows their names (for the validity and the button), and counts the
+// resets that empty them.
+var inputFiles = new WeakMap();  // input: { list, resets seen }
+function filesOf(input) {
+  var s = inputFiles.get(input), resets = fileState(input);
+  if (!s) inputFiles.set(input, s = { list: new FileList(fileListKey, []), resets: resets });
+  else if (s.resets !== resets) { s.resets = resets; s.list._set([]); }
+  return s.list;
+}
+function setFiles(input, list) {
+  inputFiles.set(input, { list: list, resets: fileState(input) });
+  fileState(input, Array.from(list, function (f) { return f.name; }));
+}
+Object.defineProperty(HTMLInputElement.prototype, 'files', {
+  get: function () { return this.type === 'file' ? filesOf(this) : null; },
+  set: function (v) { if (this.type === 'file' && v instanceof FileList) setFiles(this, v); },
+  enumerable: true, configurable: true
+});
+(function () {  // a file input's value: its first file's name after C:\fakepath\ (4.10.5.1, filename mode); '' empties it
+  var d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  Object.defineProperty(HTMLInputElement.prototype, 'value', {
+    get: function () { if (this.type !== 'file') return d.get.call(this); var f = filesOf(this); return f.length ? 'C:\\fakepath\\' + f[0].name : ''; },
+    set: function (v) { d.set.call(this, v); if (this.type === 'file') { filesOf(this)._set([]); fileState(this, []); } },
+    enumerable: true, configurable: true
+  });
+})();
+// What the picker gave: the input's new files, with input and change events when they are not the same files; a
+// cancel event when it was closed without a choice
+G.__fileHook(function (input, chosen, cancelled) {
+  if (cancelled) { input.dispatchEvent(new Event('cancel', { bubbles: true })); return; }
+  var before = filesOf(input), files = chosen.map(chosenFile);
+  var same = before.length === files.length && files.every(function (f, i) { return f.name === before[i].name && f.size === before[i].size && f.lastModified === before[i].lastModified; });
+  setFiles(input, new FileList(fileListKey, files));
+  if (same) return;
+  input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+});
+delete G.__fileHook;
+// An entry as the engine takes it: [name, string], or a file's [name, file name, type, bytes]
+function engineEntry(p) { return p[1] instanceof Blob ? [p[0], String(p[1].name), String(p[1].type), p[1]._d] : [p[0], String(p[1])]; }
+// An entry's value (XHR 4.3, create an entry): a Blob that is no File, or one given a file name, is a File of that
+// name ("blob" by default)
+function formEntryValue(v, filename, argc, what) {
+  if (v instanceof Blob) {
+    if (v instanceof File && filename === undefined) return v;
+    return new File([v], filename === undefined ? 'blob' : String(filename), { type: v.type, lastModified: v.lastModified });
+  }
+  if (argc > 2) throw new TypeError("Failed to execute '" + what + "' on 'FormData': parameter 2 is not of type 'Blob'.");
+  return String(v);
+}
+)JS"
+R"JS(
 class FormData {
   // XHR 4.3: with a form, its entry list (HTML 4.10.21.4) as a submission by `submitter` would make it
   constructor(form, submitter) {
@@ -342,13 +431,17 @@ class FormData {
     if (!list) throw new DOMException("Failed to construct 'FormData': The form is constructing an entry list already.", 'InvalidStateError');
     this._l = list._l;
   }
-  append(k, v) { this._l.push([String(k), v instanceof Blob ? v : String(v)]); }
+  append(k, v, filename) {
+    if (arguments.length < 2) throw new TypeError("Failed to execute 'append' on 'FormData': 2 arguments required, but only " + arguments.length + ' present.');
+    this._l.push([String(k), formEntryValue(v, filename, arguments.length, 'append')]);
+  }
   delete(k) { k = String(k); this._l = this._l.filter(function (p) { return p[0] !== k; }); }
   get(k) { k = String(k); var p = this._l.find(function (p) { return p[0] === k; }); return p ? p[1] : null; }
   getAll(k) { k = String(k); return this._l.filter(function (p) { return p[0] === k; }).map(function (p) { return p[1]; }); }
   has(k) { k = String(k); return this._l.some(function (p) { return p[0] === k; }); }
-  set(k, v) {  // (the first entry of that name takes the value, in its place; the others go)
-    k = String(k); v = v instanceof Blob ? v : String(v);
+  set(k, v, filename) {  // (the first entry of that name takes the value, in its place; the others go)
+    if (arguments.length < 2) throw new TypeError("Failed to execute 'set' on 'FormData': 2 arguments required, but only " + arguments.length + ' present.');
+    k = String(k); v = formEntryValue(v, filename, arguments.length, 'set');
     var i = this._l.findIndex(function (p) { return p[0] === k; });
     if (i < 0) { this._l.push([k, v]); return; }
     this._l[i] = [k, v];
@@ -373,7 +466,12 @@ function constructEntryList(form, submitter) {
     var data = new FormData();
     for (var e of formEntries(form, submitter || null)) {
       if (e[0] === null) faceEntries(e[1], data);  // (a form-associated custom element)
-      else data._l.push([e[0], e[2] ? new File([], '', { type: 'application/octet-stream' }) : e[1]]);
+      else if (!e[2]) data._l.push([e[0], e[1]]);
+      else {  // (a file input: an entry for each of its files, or an empty one)
+        var files = e[3] ? filesOf(e[3]) : null;
+        if (!files || !files.length) data._l.push([e[0], new File([], '', { type: 'application/octet-stream' })]);
+        else for (var f of files) data._l.push([e[0], f]);
+      }
     }
     form.dispatchEvent(new FormDataEvent('formdata', { bubbles: true, formData: data }));
     return data;
@@ -391,11 +489,83 @@ G.FormDataEvent = FormDataEvent;
 // (a submission's entries, for the engine: a file's name stands for it)
 G.__entryListHook(function (form, submitter) {
   var data = constructEntryList(form, submitter);
-  return data && data._l.map(function (p) { return [p[0], p[1] instanceof Blob ? String(p[1].name || '') : String(p[1])]; });
+  return data && data._l.map(engineEntry);
 });
 delete G.__entryListHook;
 )JS"
 R"JS(
+// DataTransfer (HTML 6.11.3) as script makes it: its items, strings by type and files, and its files as a FileList
+// (what drag and drop would fill)
+var dataTransferKey = {};
+class DataTransferItem {
+  constructor(key, kind, type, data) { if (key !== dataTransferKey) throw new TypeError('Illegal constructor'); Object.defineProperties(this, { _kind: { value: kind }, _type: { value: type }, _data: { value: data } }); }
+  get kind() { return this._kind; }
+  get type() { return this._type; }
+  getAsFile() { return this._kind === 'file' ? this._data : null; }
+  getAsString(callback) { var data = this._data; if (this._kind === 'string' && typeof callback === 'function') setTimeout(function () { callback(data); }, 0); }
+}
+class DataTransferItemList {
+  constructor(key, items, files) {
+    if (key !== dataTransferKey) throw new TypeError('Illegal constructor');
+    Object.defineProperties(this, { _items: { value: items }, _files: { value: files } });
+  }
+  get length() { return this._items.length; }
+  _index() {  // (the items as indexed properties, and the files in the files list, as they now are)
+    for (var i = 0; this.hasOwnProperty(i); i++) delete this[i];
+    for (var j = 0; j < this._items.length; j++) Object.defineProperty(this, j, { value: this._items[j], enumerable: true, configurable: true });
+    this._files._set(this._items.filter(function (it) { return it.kind === 'file'; }).map(function (it) { return it._data; }));
+  }
+  add(data, type) {
+    if (arguments.length < 1) throw new TypeError("Failed to execute 'add' on 'DataTransferItemList': 1 argument required, but only 0 present.");
+    var item;
+    if (data instanceof File) item = new DataTransferItem(dataTransferKey, 'file', data.type, data);
+    else {
+      if (arguments.length < 2) throw new TypeError("Failed to execute 'add' on 'DataTransferItemList': parameter 1 is not of type 'File'.");
+      type = String(type).toLowerCase();
+      if (this._items.some(function (i) { return i.kind === 'string' && i.type === type; })) throw new DOMException("Failed to execute 'add' on 'DataTransferItemList': An item already exists for type '" + type + "'.", 'NotSupportedError');
+      item = new DataTransferItem(dataTransferKey, 'string', type, String(data));
+    }
+    this._items.push(item);
+    this._index();
+    return item;
+  }
+  remove(i) { i = i >>> 0; if (i < this._items.length) { this._items.splice(i, 1); this._index(); } }
+  clear() { this._items.length = 0; this._index(); }
+}
+class DataTransfer {
+  constructor() {
+    var items = [], files = new FileList(fileListKey, []);
+    Object.defineProperties(this, { _items: { value: items }, _files: { value: files }, _list: { value: new DataTransferItemList(dataTransferKey, items, files) } });
+    this.dropEffect = 'none'; this.effectAllowed = 'all';
+  }
+  get items() { return this._list; }
+  get files() { return this._files; }  // (the same list, live)
+  get types() {
+    var t = this._items.filter(function (i) { return i.kind === 'string'; }).map(function (i) { return i.type; });
+    if (this._items.some(function (i) { return i.kind === 'file'; })) t.push('Files');
+    return Object.freeze(t);
+  }
+  _format(f) { f = String(f).toLowerCase(); return f === 'text' ? 'text/plain' : f === 'url' ? 'text/uri-list' : f; }
+  getData(format) {
+    var f = this._format(format), item = this._items.find(function (i) { return i.kind === 'string' && i.type === f; });
+    if (!item) return '';
+    return String(format).toLowerCase() === 'url' ? (item._data.split(/\r?\n/).find(function (l) { return l && l[0] !== '#'; }) || '') : item._data;
+  }
+  setData(format, data) {
+    var f = this._format(format);
+    this.clearData(f);
+    this._list.add(String(data), f);
+  }
+  clearData(format) {
+    var f = format === undefined ? null : this._format(format);
+    for (var i = this._items.length - 1; i >= 0; i--) if (this._items[i].kind === 'string' && (f === null || this._items[i].type === f)) this._items.splice(i, 1);
+    this._list._index();
+  }
+  setDragImage() {}
+}
+[['DataTransfer', DataTransfer], ['DataTransferItemList', DataTransferItemList], ['DataTransferItem', DataTransferItem]].forEach(function (e) {
+  Object.defineProperty(e[1].prototype, Symbol.toStringTag, { value: e[0], configurable: true });
+});
 // ---- fetch, Headers, Request, Response, XMLHttpRequest
 class Headers {
   constructor(init) {
@@ -426,7 +596,7 @@ function bodyOf(b) {
   if (b == null) return [null, null];
   if (typeof b === 'string') return [b, 'text/plain;charset=UTF-8'];
   if (b instanceof URLSearchParams) return [b.toString(), 'application/x-www-form-urlencoded;charset=UTF-8'];
-  if (b instanceof FormData) return [new URLSearchParams(b._l.filter(function (p) { return typeof p[1] === 'string'; })).toString(), 'application/x-www-form-urlencoded;charset=UTF-8'];
+  if (b instanceof FormData) { var m = multipart(b._l.map(engineEntry)); return [new Uint8Array(m[0]), 'multipart/form-data; boundary=' + m[1]]; }
   if (b instanceof Blob) return [b._d, b.type || null];
   if (b instanceof ArrayBuffer || ArrayBuffer.isView(b)) return [b, null];
   return [String(b), 'text/plain;charset=UTF-8'];
@@ -3761,7 +3931,7 @@ function named(name, instance) {
 named('Navigator', navigator); named('Location', location); named('Screen', screen); named('Performance', performance);
 named('Window').prototype = windowProto;
 ['NamedNodeMap', 'Attr', 'ProcessingInstruction', 'CDATASection', 'XMLDocument', 'MediaQueryList',
- 'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'DOMRectList', 'DataTransfer', 'FileList', 'Touch',
+ 'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'DOMRectList', 'Touch',
  'DOMImplementation', 'DOMStringMap', 'NodeIterator', 'Plugin', 'MimeType', 'PluginArray', 'MimeTypeArray'].forEach(function (n) { named(n); });
 // ImageData (HTML 4.12.5.1.15): width by height RGBA pixels in a Uint8ClampedArray
 class ImageData {
@@ -9135,7 +9305,7 @@ var exported = { IntersectionObserver: IntersectionObserver, IntersectionObserve
   CSSSupportsRule: CSSSupportsRule, CSSContainerRule: CSSContainerRule, CSSLayerBlockRule: CSSLayerBlockRule, CSSLayerStatementRule: CSSLayerStatementRule, CSSPropertyRule: CSSPropertyRule,
   CSSImportRule: CSSImportRule, CSSNamespaceRule: CSSNamespaceRule, CSSFontFaceRule: CSSFontFaceRule, CSSPageRule: CSSPageRule,
   CSSKeyframeRule: CSSKeyframeRule, CSSKeyframesRule: CSSKeyframesRule, DOMException: DOMException, EventTarget: EventTarget, AbortController: AbortController, AbortSignal: AbortSignal, URL: URL, URLSearchParams: URLSearchParams,
-  Blob: Blob, File: File, FormData: FormData, Headers: Headers, Request: Request, Response: Response, fetch: fetch, XMLHttpRequest: XMLHttpRequest, EventSource: EventSource,
+  Blob: Blob, File: File, FileList: FileList, FormData: FormData, DataTransfer: DataTransfer, DataTransferItemList: DataTransferItemList, DataTransferItem: DataTransferItem, Headers: Headers, Request: Request, Response: Response, fetch: fetch, XMLHttpRequest: XMLHttpRequest, EventSource: EventSource,
   NodeFilter: NodeFilter, TreeWalker: TreeWalker, MessageChannel: MessageChannel, DOMParser: DOMParser, XMLSerializer: XMLSerializer,
   Navigation: Navigation, NavigateEvent: NavigateEvent, NavigationHistoryEntry: NavigationHistoryEntry, NavigationDestination: NavigationDestination,
   NavigationTransition: NavigationTransition, NavigationCurrentEntryChangeEvent: NavigationCurrentEntryChangeEvent };

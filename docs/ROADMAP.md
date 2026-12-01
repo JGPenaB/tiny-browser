@@ -337,6 +337,12 @@ and the new pages pass in a reference browser too.
   `OffscreenCanvasRenderingContext2D` of its own), `transferToImageBitmap()`, `convertToBlob()`, drawing one, and
   `transferControlToOffscreen()` (the placeholder shows what is drawn at once, where browsers wait for the next
   frame). Not in workers yet: they have no canvas.
+- **File inputs** (HTML 4.10.5.1.18): activating one opens the Windows file dialog (several files with `multiple`, the
+  `accept` types first; a script's `click()` needs a user's activation), then input and change events, or cancel.
+  `files` is a `FileList` of `File` objects read from disk when their bytes are wanted, shared as the spec says with
+  a `DataTransfer` it was set from; `value` is `C:\fakepath\` and the name; required, reset. Forms submit
+  `multipart/form-data` and `text/plain` as well as urlencoded, and `fetch()` sends a `FormData` body as multipart
+  (it was urlencoded, without its files). FormData makes a Blob entry a File (`blob` or the name given).
 - **URLPattern** (URL Pattern Standard): constructor strings and `URLPatternInit` with a base URL, each component
   normalized the way the URL parser would, named and regexp groups, wildcards and modifiers, `exec()` and `test()`,
   `ignoreCase`, `hasRegExpGroups`.
@@ -366,7 +372,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **DOM.** The selection is not live (a change to the tree does not move it the way it moves a Range); selection keyboard extension (Shift+arrows) and `Selection.modify()` are not there;
   `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML); namespaced attribute methods ignore the namespace.
 - **Editing.** `contenteditable` and `designMode` are reported but not editable.
-- **Forms.** No file picker; date and color inputs are plain text fields.
+- **Forms.** Date and color inputs are plain text fields; a chosen file is not restored on history traversal.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.

@@ -1,5 +1,7 @@
 #include "html.h"
 
+#include <random>
+
 #include <algorithm>
 #include <climits>
 #include <cstring>
@@ -219,7 +221,9 @@ std::vector<FormEntry> form_entries(Node* form, const Node* submitter) {
         } else if (type == "checkbox" || type == "radio") {
             out.push_back({name, e->attr("value") ? *e->attr("value") : "on"});
         } else if (type == "file") {
-            out.push_back({name, "", true});
+            FormEntry f{name, "", true};
+            f.control = e;
+            out.push_back(f);
         } else if (type == "hidden" && lower(name) == "_charset_") {
             out.push_back({name, "UTF-8"});
         } else if (e->is("button")) {
@@ -516,7 +520,12 @@ bool focusable(const Node* n) {
 }
 void reset_control(Node* n) {
     n->userValidity = false;
+    uint32_t resets = n->control ? n->control->fileResets + 1 : 1;
     n->control.reset();
+    if (n->is("input") && input_type(n) == "file") {  // (its files are emptied: script, which holds them, is to see that)
+        n->control = std::make_unique<ControlState>();
+        n->control->fileResets = resets;
+    }
     if (n->is("select"))
         for (Node* o : select_options(n)) o->control.reset();
 }
@@ -703,7 +712,7 @@ uint16_t control_validity(const Node* e) {
             }
             if (!any) v |= V_ValueMissing;
         } else if (type == "file") {
-            v |= V_ValueMissing;  // (no file is ever chosen)
+            if (!e->control || e->control->fileNames.empty()) v |= V_ValueMissing;
         } else if (e->is("textarea") || readonly_applies(type)) {
             if (value.empty()) v |= V_ValueMissing;
         }
@@ -932,6 +941,46 @@ void finalize_document(Document& d) {
     }
     d.nodeCount = count;
     if (d.baseUrl.empty()) d.baseUrl = d.url;
+}
+
+// ---- form submission bodies (HTML 4.10.21.8)
+std::string crlf_normalize(std::string_view v) {
+    std::string out;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i] == '\r' || v[i] == '\n') {
+            out += "\r\n";
+            if (v[i] == '\r' && i + 1 < v.size() && v[i + 1] == '\n') ++i;
+        } else {
+            out += v[i];
+        }
+    }
+    return out;
+}
+std::string multipart_form_data(const std::vector<FormEntry>& entries, const std::string& boundary) {
+    auto escape = [](const std::string& s) {  // (a name or a file name: LF, CR and " as %0A, %0D and %22)
+        std::string out;
+        for (char c : s) out += c == '\n' ? std::string("%0A") : c == '\r' ? std::string("%0D") : c == '"' ? std::string("%22") : std::string(1, c);
+        return out;
+    };
+    std::string out;
+    for (const FormEntry& e : entries) {
+        out += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + escape(crlf_normalize(e.name)) + "\"";
+        if (e.file) out += "; filename=\"" + escape(e.fileName) + "\"\r\nContent-Type: " + (e.fileType.empty() ? "application/octet-stream" : e.fileType);
+        out += "\r\n\r\n" + (e.file ? e.value : crlf_normalize(e.value)) + "\r\n";
+    }
+    return out + "--" + boundary + "--\r\n";
+}
+std::string text_plain_form(const std::vector<FormEntry>& entries) {
+    std::string out;
+    for (const FormEntry& e : entries) out += crlf_normalize(e.name) + "=" + crlf_normalize(e.file ? e.fileName : e.value) + "\r\n";
+    return out;
+}
+std::string form_boundary() {
+    static const char chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    std::random_device rd;
+    std::string b = "----TinyBrowserFormBoundary";
+    for (int i = 0; i < 16; ++i) b += chars[rd() % 62];
+    return b;
 }
 
 }  // namespace tb

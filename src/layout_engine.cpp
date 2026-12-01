@@ -62,7 +62,10 @@ std::wstring widget_label(const Node* n) {
         std::string type = t ? lower(*t) : "text";
         if (auto v = n->attr("value")) label = *v;
         else if (type == "reset") label = "Reset";
-        else if (type == "file") label = "Choose file";
+        else if (type == "file") {  // (once files are chosen, their name or how many)
+            size_t count = n->control ? n->control->fileNames.size() : 0;
+            label = count == 0 ? "Choose file" : count == 1 ? narrow(n->control->fileNames[0]) : std::to_string(count) + " files";
+        }
         else if (type == "image") label = n->attr("alt") ? *n->attr("alt") : "Submit";
         else if (type == "submit") label = "Submit";
     } else {

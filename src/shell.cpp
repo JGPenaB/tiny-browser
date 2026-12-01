@@ -5,6 +5,7 @@
 #include <d2d1_1.h>
 #include <dwrite.h>
 #include <psapi.h>
+#include <shobjidl.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 
@@ -358,6 +359,7 @@ struct Tab {
     double scriptDue = -1;  // when the page's script timers next need service (-1: nothing scheduled)
     bool navPending = false, navReplace = false;
     Node* submitForm = nullptr;  // form a script asked to submit
+    Node* pickFiles = nullptr;   // a file input whose picker a script's click() opened; shown once it has returned
     Node* submitBy = nullptr;
     std::string navRequest;  // navigation asked for by script; done once the script has returned
     std::vector<std::string> jsUrls;  // javascript: URLs navigated to by script, to run in turn when it has returned
@@ -1094,6 +1096,9 @@ public:
         Tab& tab;
         PageClient(App& a, Tab& t) : app(a), tab(t) {}
         Page* page() { return tab.page.get(); }
+        void chooseFiles(Node* input) override {  // (only with a user's activation, as other browsers)
+            if (hasTransientActivation(tab)) tab.pickFiles = input;
+        }
         void domChanged() override {  // the document's restyleAll / restyleSome say what styling it needs
             if (Page* p = page()) {
                 p->domDirty = true;
@@ -1655,6 +1660,10 @@ public:
             Node* by = t.submitBy;
             t.submitForm = t.submitBy = nullptr;
             if (&t == cur() && t.page) submitForm(form, by, false);
+        }
+        if (Node* input = t.pickFiles) {
+            t.pickFiles = nullptr;
+            if (&t == cur() && t.page) pickFiles(t, input);
         }
         if (t.navPending) {
             t.navPending = false;
@@ -2857,21 +2866,10 @@ public:
             entries = form_entries(form, submitter);
         }
         // application/x-www-form-urlencoded (4.10.21.8): line breaks as CR LF, a file as its name
-        auto crlf = [](const std::string& v) {
-            std::string out;
-            for (size_t i = 0; i < v.size(); ++i) {
-                if (v[i] == '\r' || v[i] == '\n') {
-                    out += "\r\n";
-                    if (v[i] == '\r' && i + 1 < v.size() && v[i + 1] == '\n') ++i;
-                } else
-                    out += v[i];
-            }
-            return out;
-        };
         std::string body, passVal, userVal, lastText;
         for (const FormEntry& e : entries) {
             if (!body.empty()) body += '&';
-            body += form_encode(crlf(e.name)) + "=" + form_encode(crlf(e.value));
+            body += form_encode(crlf_normalize(e.name)) + "=" + form_encode(crlf_normalize(e.file ? e.fileName : e.value));
         }
         // a login form: the first password, and the text before it, offered to be saved
         bool sawPass = false;
@@ -2922,6 +2920,17 @@ public:
             o.method = "POST";
             o.body = body;
             o.contentType = "application/x-www-form-urlencoded";
+            std::string enctype = lower(pick("formenctype", "enctype"));  // (4.10.18.6: its other two keywords)
+            if (enctype == "multipart/form-data") {
+                std::string boundary = form_boundary();
+                secure_wipe(o.body);
+                o.body = multipart_form_data(entries, boundary);
+                o.contentType = "multipart/form-data; boundary=" + boundary;
+            } else if (enctype == "text/plain") {
+                secure_wipe(o.body);
+                o.body = text_plain_form(entries);
+                o.contentType = "text/plain";
+            }
             if (to) navigate(*to, url, true, &o, true);
             else if (popupAllowed(*t, url, activated)) conAdd(2, L"A form posted to a new window is not supported: it was not sent.");
             secure_wipe(o.body);
@@ -3002,9 +3011,76 @@ public:
 
     // The activation behaviour of a button (HTML 4.10.6): submit or reset its form. <input> buttons are widgets;
     // a <button> is laid out like any element, so a click anywhere inside it reaches it here.
+    // A file input's picker (HTML 4.10.5.1.18): the Windows dialog, with several files when the input is multiple and
+    // its accept attribute's types first; a scripted run takes the files its files: step named instead. What was
+    // chosen goes to the page, which makes the files its input's.
+    std::vector<std::wstring> pendingFiles;
+    bool pendingFilesSet = false;
+    void pickFiles(Tab& t, Node* input) {
+        std::vector<std::wstring> paths;
+        bool cancelled = true;
+        if (pendingFilesSet || headless) {
+            paths = std::move(pendingFiles);
+            pendingFiles.clear();
+            pendingFilesSet = false;
+            cancelled = paths.empty();
+        } else if (ComPtr<IFileOpenDialog> dlg; SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) {
+            FILEOPENDIALOGOPTIONS opts = 0;
+            dlg->GetOptions(&opts);
+            dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | (input->attr("multiple") ? FOS_ALLOWMULTISELECT : 0));
+            std::wstring patterns = acceptPatterns(input);
+            COMDLG_FILTERSPEC types[2] = {{L"Accepted files", patterns.c_str()}, {L"All files", L"*.*"}};
+            if (!patterns.empty()) dlg->SetFileTypes(2, types);
+            ComPtr<IShellItemArray> items;
+            if (SUCCEEDED(dlg->Show(hwnd)) && SUCCEEDED(dlg->GetResults(&items))) {
+                DWORD count = 0;
+                items->GetCount(&count);
+                for (DWORD i = 0; i < count; ++i) {
+                    ComPtr<IShellItem> item;
+                    PWSTR path = nullptr;
+                    if (SUCCEEDED(items->GetItemAt(i, &item)) && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                        paths.push_back(path);
+                        CoTaskMemFree(path);
+                    }
+                }
+                cancelled = paths.empty();
+            }
+        }
+        if (!input->attr("multiple") && paths.size() > 1) paths.resize(1);  // (one file unless the input takes several)
+        if (!t.page || !t.page->script) return;
+        t.page->script->filesChosen(input, paths, cancelled);
+        afterScript(t);
+    }
+    // An accept attribute as dialog patterns: its extensions, and those of the types it names ("*.png;*.jpg")
+    static std::wstring acceptPatterns(const Node* input) {
+        const std::string* accept = input->attr("accept");
+        if (!accept) return {};
+        static const std::pair<const char*, const char*> kinds[] = {
+            {"image/", "*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp;*.svg;*.ico;*.avif"}, {"video/", "*.mp4;*.webm;*.mov;*.avi;*.mkv"},
+            {"audio/", "*.mp3;*.wav;*.ogg;*.flac;*.m4a;*.aac;*.opus"}, {"text/", "*.txt;*.csv;*.html;*.htm;*.css;*.js;*.md"},
+            {"application/pdf", "*.pdf"}, {"application/json", "*.json"}, {"application/zip", "*.zip"}};
+        std::string out;
+        size_t i = 0;
+        while (i <= accept->size()) {
+            size_t e = accept->find(',', i);
+            std::string token = lower(std::string(trim(accept->substr(i, e == std::string::npos ? std::string::npos : e - i))));
+            i = e == std::string::npos ? accept->size() + 1 : e + 1;
+            std::string add;
+            if (token.size() > 1 && token[0] == '.') add = "*" + token;
+            else
+                for (auto& [prefix, ext] : kinds)
+                    if (token.rfind(prefix, 0) == 0) add = ext;
+            if (!add.empty()) out += (out.empty() ? "" : ";") + add;
+        }
+        return widen(out);
+    }
     void pressButton(Page& p, Node* n) {
         if (n->attr("disabled")) return;
         changeFocus(n);
+        if (n->is("input") && input_type(n) == "file") {  // (a user's click: its picker opens now)
+            if (Tab* t = cur()) pickFiles(*t, n);
+            return;
+        }
         std::string type = n->attr("type") ? lower(*n->attr("type")) : (n->name == "button" ? "submit" : "");
         if (n->name == "button" && type != "reset" && type != "button") type = "submit";  // an invalid type means submit
         if ((type == "submit" || type == "image") && form_of(n)) submitForm(n, n);
@@ -5406,6 +5482,17 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
             swscanf_s(arg.c_str(), L"%f,%f", &x, &y);
             app.onMouseDown(x, y, false, false);
             app.onMouseUp(x, y);
+        } else if (op == L"files") {  // files:path|path, what the next file picker gives (none: cancelled)
+            app.pendingFiles.clear();
+            for (size_t s = 0; s < arg.size();) {
+                size_t bar = arg.find(L'|', s);
+                std::wstring path = arg.substr(s, bar == std::wstring::npos ? std::wstring::npos : bar - s);
+                for (auto& ch : path)
+                    if (ch == L'/') ch = L'\\';
+                if (!path.empty()) app.pendingFiles.push_back(path);
+                s = bar == std::wstring::npos ? arg.size() : bar + 1;
+            }
+            app.pendingFilesSet = true;
         } else if (op == L"down" || op == L"up") {  // a press held, and its release
             float x = 0, y = 0;
             swscanf_s(arg.c_str(), L"%f,%f", &x, &y);

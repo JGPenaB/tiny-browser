@@ -23,10 +23,19 @@ Node* details_of_summary(const Node* n);
 Node* form_owner(Node* n);
 // An entry of a form's entry list: a name and a value, or a file input's empty file (no files are chosen here)
 struct FormEntry {
-    std::string name, value;
-    bool emptyFile = false;
+    std::string name, value;  // a file's value is its bytes
+    bool emptyFile = false;  // (form_entries: a file input's entry, which its chosen files take the place of)
     const Node* face = nullptr;  // a form-associated custom element, whose submission value its script knows
+    const Node* control = nullptr;  // the file input of an emptyFile entry
+    bool file = false;
+    std::string fileName, fileType;
 };
+// The bodies a form's entry list is sent as (HTML 4.10.21.8): multipart/form-data with the boundary (RFC 7578),
+// and text/plain; a random boundary for the first
+std::string multipart_form_data(const std::vector<FormEntry>& entries, const std::string& boundary);
+std::string text_plain_form(const std::vector<FormEntry>& entries);
+std::string form_boundary();
+std::string crlf_normalize(std::string_view v);  // line breaks (CR, LF, CRLF) as CRLF
 // A form-associated custom element (HTML 4.13.7)
 bool form_associated_custom(const Node* e);
 // Constructing the entry list (HTML 4.10.21.4) from the controls whose form owner is `form`, in tree order, with the

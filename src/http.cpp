@@ -870,6 +870,8 @@ FetchResult fetch(const std::string& url, const FetchOpts& opts) {
     return r;
 }
 
+std::string file_content_type(const std::string& path) { return content_type_for(path); }
+
 std::string stylesheet_href(const Node* n) {
     const std::string* rel = n->attr("rel");
     const std::string* href = n->attr("href");

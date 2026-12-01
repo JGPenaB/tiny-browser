@@ -20,6 +20,10 @@ struct ControlState {
     // UTF-16 offsets into its value, and the direction (0 none, 1 forward, 2 backward)
     uint32_t selStart = 0, selEnd = 0;
     uint8_t selDirection = 0;
+    // a file input's selected files (4.10.5.1.18), by name: the files themselves are script's (File objects); and how
+    // many times a reset emptied them, which script goes by
+    std::vector<std::wstring> fileNames;
+    uint32_t fileResets = 0;
 };
 
 struct Node;

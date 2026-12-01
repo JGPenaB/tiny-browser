@@ -235,6 +235,10 @@ struct ScriptHost::Impl {
     Value validityHook;  // the prelude's: interactively validates a form's controls (HTML 4.10.20.2), true when all are valid
     Value overlayHooks;  // the prelude's dialogs and popovers: {closeRequest(), activated(button), closeDialog(dialog, result)}
     Value entryListHook;  // the prelude's construct-the-entry-list: (form, submitter) -> [[name, value], ...] or null
+    // Files the user chose in a picker, by the handle their File objects read them through: a page reads only these
+    Value fileHook;  // the prelude's (input, [[handle, name, size, last modified, type], ...], cancelled)
+    std::unordered_map<int, std::wstring> fileHandles;
+    int nextFileHandle = 0;
     Value framesHook;    // the prelude's windows of other tabs: {proxy(id), message(data, origin, source)}
     Value engineShared;  // of the page whose engine this is: what the preludes of all its windows share
     Value portsHook;     // the prelude's: (id, side, data) a message for a port entangled across environments
@@ -2622,6 +2626,8 @@ JSFN(elementClick) {
                im.overlayHooks.isObject()) {
         Value hook = im.vm.get(im.overlayHooks, "activated"), arg = im.wrap(n);  // a reset, or a popovertarget
         if (im.vm.isCallable(hook)) im.vm.call(hook, Value::undef(), &arg, 1);
+    } else if (n->is("input") && input_type(n) == "file" && im.connected(n)) {
+        im.client.chooseFiles(n);
     } else if (n->is("input") && (input_type(n) == "checkbox" || input_type(n) == "radio") && im.connected(n)) {
         bool radio = input_type(n) == "radio";
         if (radio) uncheck_radio_group(n);
@@ -5391,7 +5397,7 @@ JSFN(formEntriesFn) {  // __formEntries(form, submitter or null): the controls' 
     for (const FormEntry& e : form_entries(form, toNode(ci.arg(1)))) {
         JSArray* one = vm.newArray();
         if (e.face) one->elems = {Value::null(), im.wrap(const_cast<Node*>(e.face))};
-        else one->elems = {val8(vm, e.name), val8(vm, e.value), Value::boolean(e.emptyFile)};
+        else one->elems = {val8(vm, e.name), val8(vm, e.value), Value::boolean(e.emptyFile), e.control ? im.wrap(const_cast<Node*>(e.control)) : Value::null()};
         out->elems.push_back(V(one));
     }
     return V(out);
@@ -5417,6 +5423,74 @@ JSFN(internalsFn) {
         }
     }
     I(vm).changed(n);
+    return Value::undef();
+}
+// The entries script gives (__entryListHook's, __multipart's list): [name, string], or [name, file name, type, bytes]
+std::vector<FormEntry> scriptEntries(Vm& vm, Value list) {
+    std::vector<FormEntry> out;
+    uint32_t n = vm.lengthOf(list);
+    for (uint32_t i = 0; i < n; ++i) {
+        Value pair = vm.get(list, PropKey::index(i));
+        FormEntry e;
+        e.name = str8(vm, vm.get(pair, PropKey::index(0)));
+        if (vm.lengthOf(pair) >= 4) {
+            e.file = true;
+            e.fileName = str8(vm, vm.get(pair, PropKey::index(1)));
+            e.fileType = str8(vm, vm.get(pair, PropKey::index(2)));
+            std::vector<uint8_t> bytes = bytesArg(vm.get(pair, PropKey::index(3)));
+            e.value.assign(bytes.begin(), bytes.end());
+        } else {
+            e.value = str8(vm, vm.get(pair, PropKey::index(1)));
+        }
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+JSFN(multipartFn) {  // __multipart(entries): [the multipart/form-data body as an ArrayBuffer, its boundary]
+    Vm& vm = ci.vm;
+    std::string boundary = form_boundary(), body = multipart_form_data(scriptEntries(vm, ci.arg(0)), boundary);
+    JSArrayBuffer* b = vm.alloc<JSArrayBuffer>();
+    b->proto = vm.arrayBufferProto;
+    b->bytes.assign(body.begin(), body.end());
+    JSArray* out = vm.newArray();
+    out->elems = {Value::cell(b), val8(vm, boundary)};
+    return V(out);
+}
+JSFN(fileHookSet) {  // __fileHook(fn)
+    I(ci.vm).fileHook = ci.arg(0);
+    return Value::undef();
+}
+JSFN(fileBytesFn) {  // __fileBytes(handle): a chosen file's bytes as they are now, as an ArrayBuffer
+    Vm& vm = ci.vm;
+    Impl& im = I(vm);
+    auto it = im.fileHandles.find(vm.toInt32(ci.arg(0)));
+    if (it == im.fileHandles.end()) vm.throwError(Err::TypeError, "Not a chosen file");
+    std::string bytes;
+    if (FILE* f = _wfopen(it->second.c_str(), L"rb")) {
+        char buf[1 << 16];
+        for (size_t got; (got = fread(buf, 1, sizeof buf, f)) > 0;) bytes.append(buf, got);
+        fclose(f);
+    } else {
+        throwDom(im, "NotReadableError", "The file could not be read.");
+    }
+    JSArrayBuffer* b = vm.alloc<JSArrayBuffer>();
+    b->proto = vm.arrayBufferProto;
+    b->bytes.assign(bytes.begin(), bytes.end());
+    return Value::cell(b);
+}
+JSFN(fileStateFn) {  // __fileState(input, names): its selected files' names, for its validity and its button; with
+                     // the input alone, how many times a reset emptied them
+    Vm& vm = ci.vm;
+    Impl& im = I(vm);
+    Node* n = toNode(ci.arg(0));
+    if (!n || !n->is("input")) return Value::undef();
+    if (!n->control) n->control = std::make_unique<ControlState>();
+    if (ci.argc < 2) return Value::i32((int32_t)n->control->fileResets);
+    n->control->fileNames.clear();
+    uint32_t count = vm.lengthOf(ci.arg(1));
+    for (uint32_t i = 0; i < count; ++i) n->control->fileNames.push_back(widen(str8(vm, vm.get(ci.arg(1), PropKey::index(i)))));
+    im.client.controlChanged(n);
+    im.changed(n);
     return Value::undef();
 }
 JSFN(entryListHookSet) {
@@ -5812,6 +5886,7 @@ void ScriptHost::Impl::setup() {
         g.mark(validityHook);
         g.mark(overlayHooks);
         g.mark(entryListHook);
+        g.mark(fileHook);
         g.mark(framesHook);
         g.mark(engineShared);
         g.mark(portsHook);
@@ -6331,6 +6406,10 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__formEntries", formEntriesFn, 2);
     vm.defFn(G, "__internals", internalsFn, 3);
     vm.defFn(G, "__entryListHook", entryListHookSet, 1);
+    vm.defFn(G, "__multipart", multipartFn, 1);
+    vm.defFn(G, "__fileHook", fileHookSet, 1);
+    vm.defFn(G, "__fileBytes", fileBytesFn, 1);
+    vm.defFn(G, "__fileState", fileStateFn, 2);
     vm.defFn(G, "__validity", validityFn, 2);
     vm.defFn(G, "__mediaPseudo", mediaPseudoFn, 2);
     vm.defFn(G, "__fontFace", fontFaceFn, 2);
@@ -7027,16 +7106,43 @@ bool ScriptHost::submissionEntries(Node* form, Node* submitter, std::vector<Form
         Value args[2] = {im.wrap(form), submitter ? im.wrap(submitter) : Value::null()};
         Value list = im.vm.call(im.entryListHook, Value::undef(), args, 2);
         if (!list.isObject()) return false;
-        uint32_t n = im.vm.lengthOf(list);
-        for (uint32_t i = 0; i < n; ++i) {
-            Value pair = im.vm.get(list, PropKey::index(i));
-            out.push_back({str8(im.vm, im.vm.get(pair, PropKey::index(0))), str8(im.vm, im.vm.get(pair, PropKey::index(1)))});
-        }
+        out = scriptEntries(im.vm, list);
         return true;
     } catch (JSThrow&) {
         im.reportError();
         out = form_entries(form, submitter);
         return true;
+    }
+}
+
+void ScriptHost::filesChosen(Node* input, const std::vector<std::wstring>& paths, bool cancelled) {
+    Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
+    if (im.dead || !im.vm.isCallable(im.fileHook)) return;
+    Entry entry(im);
+    Vm& vm = im.vm;
+    JSArray* list = vm.newArray();
+    for (const std::wstring& path : paths) {
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        int handle = ++im.nextFileHandle;
+        im.fileHandles[handle] = path;
+        size_t slash = path.find_last_of(L"\\/");
+        std::wstring name = slash == std::wstring::npos ? path : path.substr(slash + 1);
+        double size = (double)(((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow);
+        // (FILETIME counts 100 ns from 1601; the epoch is 11644473600 s later)
+        uint64_t ft = ((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32) | info.ftLastWriteTime.dwLowDateTime;
+        double modified = std::floor((double)ft / 10000.0 - 11644473600000.0);
+        std::string type = file_content_type(lower(narrow(name)));
+        JSArray* one = vm.newArray();
+        one->elems = {Value::i32(handle), val8(vm, narrow(name)), Value::dbl(size), Value::dbl(modified), val8(vm, type == "application/octet-stream" ? "" : type)};
+        list->elems.push_back(V(one));
+    }
+    try {
+        Value args[3] = {im.wrap(input), V(list), Value::boolean(cancelled)};
+        vm.call(im.fileHook, Value::undef(), args, 3);
+    } catch (JSThrow&) {
+        im.reportError();
     }
 }
 

@@ -1,0 +1,82 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Files test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#pick{position:absolute;left:10px;top:10px;width:160px;height:30px}#results{margin-top:40px}</style></head>
+<body><input type="file" id="pick" multiple>
+<form id="f" action="/api/echo" method="post" enctype="multipart/form-data" target="sink">
+  <textarea name="note">line one
+line two</textarea><input type="file" name="up" id="up" required><input type="file" name="none"><input type="text" id="plain">
+</form>
+<iframe name="sink" id="sink" style="width:10px;height:10px"></iframe>
+<div id="results"></div>
+<script>
+// File inputs (HTML 4.10.5.1.18) and what they give: FileList and File (File API), DataTransfer (HTML 6.11.3) to set
+// them as script may, their value, validity and reset, the form entry list's file entries (4.10.21.4), FormData's
+// Blob entries, and the bodies: multipart/form-data from fetch() and from a submission, and text/plain. Values a
+// reference browser gives, with each multipart boundary written as BOUNDARY. With ?pick=1 the page also takes the
+// files its run's files: step gives the picker (not something a reference browser can be driven to do).
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function e(f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } }
+function boundaryOut(body, type) { var m = /boundary=(.+)$/.exec(type); return m ? body.split(m[1]).join('BOUNDARY') : body; }
+function sinkEcho(form, enctype) {
+  return new Promise(function (resolve) {
+    var sink = document.getElementById('sink');
+    sink.onload = function () { var j = JSON.parse(sink.contentDocument.body.textContent); resolve(boundaryOut(j.body, j.contentType) + ' || ' + j.contentType.replace(/boundary=.+$/, 'boundary=BOUNDARY')); };
+    form.enctype = enctype;
+    form.submit();
+  });
+}
+(async function () {
+  var up = document.getElementById('up'), plain = document.getElementById('plain'), form = document.getElementById('f');
+  t('an empty file input', [typeof FileList, up.files instanceof FileList, up.files.length, JSON.stringify(up.value), plain.files, up.validity.valueMissing, up.files === up.files, String(up.files)].join(),
+    'function,true,0,"",,true,true,[object FileList]');
+  var dt = new DataTransfer(), a = new File(['hello'], 'a.txt', { type: 'text/plain', lastModified: 5 });
+  dt.items.add(a); dt.items.add('some text', 'text/plain');
+  t('DataTransfer', [dt.items.length, dt.items[0].kind, dt.items[1].type, dt.types.join('+'), dt.getData('text'), dt.files.length, dt.files[0] === a, e(function () { dt.items.add('again', 'text/plain'); }),
+                     (dt.setData('text/html', '<b>'), dt.types.join('+')), (dt.clearData('text/plain'), dt.types.join('+')), a.lastModified, String(dt)].join(),
+    '2,file,text/plain,text/plain+Files,some text,1,true,NotSupportedError,text/plain+text/html+Files,text/html+Files,5,[object DataTransfer]');
+  up.files = dt.files;
+  t('files set from a DataTransfer', [up.files.length, up.files[0] === a, up.value, up.validity.valueMissing, up.files.item(0).name, up.files.item(1)].join(), '1,true,C:\\fakepath\\a.txt,false,a.txt,');
+  var fd = new FormData(form), entries = [];
+  fd.forEach(function (v, k) { entries.push(k + '=' + (v instanceof File ? 'File(' + JSON.stringify(v.name) + ' ' + v.type + ' ' + v.size + ')' : JSON.stringify(v))); });
+  t('the entry list: a file, and an empty file input', entries.join(' '), 'note="line one\\nline two" up=File("a.txt" text/plain 5) none=File("" application/octet-stream 0)');
+  var g = new FormData();
+  g.append('b', new Blob(['xy'], { type: 'text/csv' })); g.append('c', new Blob(['z']), 'named.bin'); g.set('d', a, 'renamed.txt');
+  t('FormData: Blob entries become files', [g.get('b') instanceof File, g.get('b').name, g.get('b').type, g.get('c').name, g.get('d').name, g.get('d').type, e(function () { g.append('x', 'y', 'z'); }), e(function () { g.append('x'); })].join(),
+    'true,blob,text/csv,named.bin,renamed.txt,text/plain,TypeError,TypeError');
+  var echo = await (await fetch('/api/echo', { method: 'POST', body: fd })).json();
+  t('fetch() sends FormData as multipart/form-data', boundaryOut(echo.body, echo.contentType) + ' || ' + echo.contentType.replace(/boundary=.+$/, 'boundary=BOUNDARY'),
+    '--BOUNDARY\r\nContent-Disposition: form-data; name="note"\r\n\r\nline one\r\nline two\r\n--BOUNDARY\r\nContent-Disposition: form-data; name="up"; filename="a.txt"\r\nContent-Type: text/plain\r\n\r\nhello\r\n' +
+    '--BOUNDARY\r\nContent-Disposition: form-data; name="none"; filename=""\r\nContent-Type: application/octet-stream\r\n\r\n\r\n--BOUNDARY--\r\n || multipart/form-data; boundary=BOUNDARY');
+  t('a form submitted as multipart/form-data', await sinkEcho(form, 'multipart/form-data'),
+    '--BOUNDARY\r\nContent-Disposition: form-data; name="note"\r\n\r\nline one\r\nline two\r\n--BOUNDARY\r\nContent-Disposition: form-data; name="up"; filename="a.txt"\r\nContent-Type: text/plain\r\n\r\nhello\r\n' +
+    '--BOUNDARY\r\nContent-Disposition: form-data; name="none"; filename=""\r\nContent-Type: application/octet-stream\r\n\r\n\r\n--BOUNDARY--\r\n || multipart/form-data; boundary=BOUNDARY');
+  t('a form submitted as text/plain', await sinkEcho(form, 'text/plain'), 'note=line one\r\nline two\r\nup=a.txt\r\nnone=\r\n || text/plain');
+  t('a form submitted urlencoded: a file as its name', await sinkEcho(form, ''), 'note=line+one%0D%0Aline+two&up=a.txt&none= || application/x-www-form-urlencoded');
+  form.reset();
+  // (the files setter shares the list it is given, and emptying the input empties that list: here, the DataTransfer's)
+  t('reset empties it, and the list it shares; value takes only the empty string', [up.files.length, up.value === '', dt.files.length, dt.files === dt.files,
+    (dt.items.add(a), up.files = dt.files, up.files.length), (up.value = '', up.files.length), dt.files.length, e(function () { up.value = 'x'; })].join(), '0,true,0,true,2,0,0,InvalidStateError');
+  if (/[?&]pick=1/.test(location.search)) {  // (what the picker gave: two files, then a cancel)
+    var pick = document.getElementById('pick'), seen = [];
+    ['input', 'change', 'cancel'].forEach(function (type) { pick.addEventListener(type, function (ev) { seen.push(type + (ev.bubbles ? '^' : '')); }); });
+    await new Promise(function (r) { var n = 0; pick.addEventListener('change', r); pick.addEventListener('cancel', r); setTimeout(r, 4000); });
+    var f = pick.files;
+    t('the picker\'s files', [seen.join(' '), f.length, f[0] && f[0].name, f[0] && f[0].size, f[0] && f[0].type, f[1] && f[1].type, f[0] && await f[0].text(), pick.value].join(' | '),
+      'input^ change^ | 2 | note.txt | 12 | text/plain | application/json | hello, file\n | C:\\fakepath\\note.txt');
+    await new Promise(function (r) { pick.addEventListener('cancel', r); setTimeout(r, 4000); });
+    t('closed without a choice: a cancel event, the files kept', [seen.join(' '), pick.files.length].join(' | '), 'input^ change^ cancel^ | 2');
+  }
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Files test: ' + pass + ' passed, ' + fail + ' failed';
+})();
+</script></body></html>

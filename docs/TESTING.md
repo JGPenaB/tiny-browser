@@ -36,7 +36,7 @@ messages between windows), `frames-same.html` (same-origin frames reached as the
 `sandbox.html` (sandboxed frames, link targets), `windows.html` (window.open and javascript: URLs; the reference
 browser's pane does not block popups, so its first check differs there), `webcrypto.html` (crypto.subtle with the standard test vectors, and
 public keys, signatures and ciphertexts a reference browser made), `formdata.html` (form entry lists, FormData,
-the formdata event, a submission into a frame), `xpath.html` (XPath 1.0), `urlpattern.html` (URLPattern), `url.html` (URL parsing, setters, URLSearchParams), `ranges.html` (live ranges), `doctype.html` (DocumentType, insertion validity), `documents.html` (DOMParser, createHTMLDocument, adoption), `imagebitmap.html` (createImageBitmap, pixel-exact), `offscreen.html` (OffscreenCanvas), `internals.html` (ElementInternals, custom states, form-associated
+the formdata event, a submission into a frame), `xpath.html` (XPath 1.0), `urlpattern.html` (URLPattern), `url.html` (URL parsing, setters, URLSearchParams), `ranges.html` (live ranges), `doctype.html` (DocumentType, insertion validity), `documents.html` (DOMParser, createHTMLDocument, adoption), `imagebitmap.html` (createImageBitmap, pixel-exact), `offscreen.html` (OffscreenCanvas), `files.html` (file inputs, FileList, DataTransfer, multipart and text/plain bodies), `internals.html` (ElementInternals, custom states, form-associated
 custom elements), `properties.html` (`@property` and
 `CSS.registerProperty()`), `compression.html` and `filter-syntax.html` (the
 `filter` and `backdrop-filter` grammar, their computed values, and the containing block they make; `filters.html`
@@ -73,8 +73,10 @@ Some want scripted input with `--do`:
 | `cursor.html` | `wait:200;cursor:70,147;cursor:190,147;cursor:290,147;cursor:430,147;cursor:70,207;cursor:150,207;cursor:270,207;cursor:400,207;cursor:520,207` |
 | `frames-input.html` | `wait:1500;click:150,234;type:abc;click:140,274;wheel:200,350,-120;wait:500` |
 | `video.html` | `wait:14000` |
+| `files.html?pick=1` (served) | `wait:3000;files:E:/tiny browser/tests/pages/upload/note.txt\|E:/tiny browser/tests/pages/upload/data.json;click:90,137;wait:1500;files:;click:90,137;wait:2000` |
 
-The `size:w,h` op resizes the window, as a user would. The `cursor` op moves the pointer and logs the cursor shown there; `cursor.html` must log `CURSOR` move, crosshair,
+The `files:path|path` op gives the next file picker those files instead of opening the Windows dialog (`files:` with none
+cancels it); `files.html` checks the rest against a reference browser through `DataTransfer`. The `size:w,h` op resizes the window, as a user would. The `cursor` op moves the pointer and logs the cursor shown there; `cursor.html` must log `CURSOR` move, crosshair,
 wait, none, default, text, pointer, text and default, in that order.
 
 `--do` coordinates are in the window, so a page point is about 112 px lower with the default rows. In `layout.html`

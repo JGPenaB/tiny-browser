@@ -50,6 +50,7 @@ FetchResult fetch(const std::string& url, const FetchOpts& opts = {});
 // WIC: PNG, JPEG, GIF, BMP, ICO, TIFF, WebP. An SVG file is kept as text in out.svgSource, for the UI thread to draw.
 bool decode_image(const std::string& bytes, ImageRes& out);
 std::string bytes_to_utf8(const std::string& body, const std::string& contentType);
+std::string file_content_type(const std::string& path);  // by its extension; application/octet-stream when unknown
 std::string site_of(const std::string& host);  // approximate registrable domain (eTLD+1)
 
 // Browser-owned cookie store. Third-party cookies are blocked, SameSite is enforced on cross-site
