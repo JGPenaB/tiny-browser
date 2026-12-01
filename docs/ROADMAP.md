@@ -318,6 +318,9 @@ and the new pages pass in a reference browser too.
   operator and function, the four value types and their conversions, the ten result types, HTML's lower-case names.
   An iterator stops (InvalidStateError) once a node of the document changes. A variable reference is an error:
   DOM XPath has no way to bind one, and XPath 1.0 makes an unbound one an error (Chrome lets them through).
+- **Live ranges** (DOM 5.5): a `Range` moves with the tree as insert, remove, replace data, `splitText` and
+  `normalize` say, also for the changes ranges make themselves. Ranges are held weakly; while any is alive each
+  change to a child list or to text is told to script (about 9 microseconds a change with 20 ranges).
 - **URLPattern** (URL Pattern Standard): constructor strings and `URLPatternInit` with a base URL, each component
   normalized the way the URL parser would, named and regexp groups, wildcards and modifiers, `exec()` and `test()`,
   `ignoreCase`, `hasRegExpGroups`.
@@ -344,8 +347,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
 - **Pseudo-elements.** `::file-selector-button` is not styled, `::first-letter` is not found inside a child
   element, and other highlight pseudo-elements (`::target-text`, `::spelling-error`, `::highlight()`) are not there.
-- **DOM.** Ranges are not live (a change to the tree does not move them), nor is the selection's (a change before it
-  can shift it); selection keyboard extension (Shift+arrows) and `Selection.modify()` are not there;
+- **DOM.** The selection is not live (a change to the tree does not move it the way it moves a Range); selection keyboard extension (Shift+arrows) and `Selection.modify()` are not there;
   `document.doctype` and `Attr` nodes are approximations; namespaced attribute methods ignore the namespace.
 - **Editing.** `contenteditable` and `designMode` are reported but not editable.
 - **Forms.** No file picker; date and color inputs are plain text fields.

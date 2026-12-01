@@ -1,0 +1,109 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Live ranges test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div>
+<script>
+// Live ranges (DOM 5.5): a Range's boundary points move with the tree as the insert (4.2.3), remove (4.2.3),
+// replace data (4.10), split a Text node (4.11) and normalize (4.4) steps say, also for the changes a Range makes
+// itself. Values a reference browser gives.
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+// a point as text: the container (its id, or #text "data", or the tag) and the offset
+function name(n) { return n.nodeType === 3 ? '"' + n.data + '"' : n.id || n.nodeName.toLowerCase(); }
+function pts(r) { return name(r.startContainer) + ':' + r.startOffset + '-' + name(r.endContainer) + ':' + r.endOffset; }
+function tree(html) { var d = document.createElement('div'); d.id = 'd'; d.innerHTML = html; document.body.appendChild(d); return d; }
+function range(sc, so, ec, eo) { var r = new Range(); r.setStart(sc, so); r.setEnd(ec, eo); return r; }
+t('insert: offsets after the new child move on', function () {
+  var d = tree('<b id="b1"></b><b id="b2"></b>'), r = range(d, 0, d, 2), r2 = range(d, 1, d, 1);
+  d.insertBefore(document.createElement('i'), d.childNodes[1]);
+  var f = document.createDocumentFragment(); f.append('x', 'y'); d.insertBefore(f, d.firstChild);
+  var out = [pts(r), pts(r2)];
+  d.remove();
+  return out.join(' ');
+}, 'd:0-d:5 d:3-d:3');
+t('remove: points inside go to where the child was, those after move back', function () {
+  var d = tree('<b id="b1">one</b><b id="b2"><i id="i1">two</i></b><b id="b3"></b>'), r = range(d.querySelector('#i1').firstChild, 1, d, 3), r2 = range(d, 2, d, 3);
+  d.querySelector('#b2').remove();
+  var out = [pts(r), pts(r2)];
+  d.firstChild.remove();
+  out.push(pts(r), pts(r2));
+  d.remove();
+  return out.join(' ');
+}, 'd:1-d:2 d:1-d:2 d:0-d:1 d:0-d:1');
+t('replace data: insertData, deleteData, replaceData, appendData', function () {
+  var d = tree('abcdef'), x = d.firstChild, r = range(x, 2, x, 5), r2 = range(x, 4, x, 6);
+  x.insertData(1, 'XY');   // abcdef -> aXYbcdef
+  var out = [pts(r)];
+  x.deleteData(3, 3);      // aXYbcdef -> aXYef: the points in what went go to its start
+  out.push(pts(r), pts(r2));
+  x.replaceData(0, 2, 'Q'); x.appendData('Z');
+  out.push(pts(r), pts(r2));
+  d.remove();
+  return out.join(' ');
+}, '"aXYbcdef":4-"aXYbcdef":7 "aXYef":3-"aXYef":4 "aXYef":3-"aXYef":5 "QYefZ":2-"QYefZ":3 "QYefZ":2-"QYefZ":4');
+t('setting data, nodeValue or textContent: the points go to 0', function () {
+  var d = tree('abc'), x = d.firstChild, r = range(x, 1, x, 3);
+  x.data = 'xyz';
+  var out = [pts(r)];
+  r.setEnd(x, 2); x.textContent = 'q';
+  out.push(pts(r));
+  d.remove();
+  return out.join(' ');
+}, '"xyz":0-"xyz":0 "q":0-"q":0');
+t('splitText: points past the split go with the new node', function () {
+  var d = tree('abcdef<b id="b1"></b>'), x = d.firstChild, r = range(x, 1, x, 5), r2 = range(d, 1, d, 2), r3 = range(x, 3, x, 3);
+  var rest = x.splitText(3), out = [pts(r), pts(r2), pts(r3), rest.data];
+  d.remove();
+  return out.join(' ');
+}, '"abc":1-"def":2 d:2-d:3 "abc":3-"abc":3 def');
+t('normalize: points in the merged nodes and between them move into the first', function () {
+  var d = tree('<b id="b1"></b>'), b = d.firstChild;
+  d.append('ab', 'cd', '', 'ef');
+  var r = range(d.childNodes[2], 1, d.childNodes[4], 2), r2 = range(d, 2, d, 4), r3 = range(d, 5, d, 5);
+  d.normalize();
+  var out = [pts(r), pts(r2), pts(r3), d.childNodes.length];
+  d.remove();
+  return out.join(' ');
+}, '"abcdef":3-"abcdef":6 "abcdef":2-"abcdef":4 d:2-d:2 2');
+t('innerHTML and textContent of an element: points inside go to its start', function () {
+  var d = tree('<b id="b1">one</b>two'), r = range(d.querySelector('#b1').firstChild, 1, d, 2), r2 = range(d, 1, d, 1);
+  d.innerHTML = '<i id="i1">new</i>';
+  var out = [pts(r), pts(r2)];
+  r.setStart(d.firstChild.firstChild, 1); r.setEnd(d, 1);
+  d.textContent = 'plain';
+  out.push(pts(r));
+  d.remove();
+  return out.join(' ');
+}, 'd:0-d:0 d:0-d:0 d:0-d:0');
+t("a range's own changes, and another range over the same nodes", function () {
+  var d = tree('abcdef<b id="b1">x</b>'), x = d.firstChild, r = range(x, 1, x, 4), other = range(x, 5, d, 2);
+  r.deleteContents();
+  var out = [pts(r), pts(other)];
+  r.insertNode(document.createElement('hr'));
+  out.push(pts(r), pts(other));
+  var r3 = range(d, 0, d, 1); r3.surroundContents(document.createElement('em'));
+  out.push(pts(r3), pts(other));
+  d.remove();
+  return out.join(' ');
+}, '"aef":1-"aef":1 "aef":2-d:2 "a":1-d:2 "ef":1-d:4 d:0-d:1 "ef":1-d:4');
+t('moving a node out, then removing where it was; a StaticRange does not move', function () {
+  var d = tree('<b id="b1"><i id="i1"></i></b><b id="b2"></b>'), i1 = d.querySelector('#i1'), r = range(i1, 0, i1, 0);
+  var s = new StaticRange({ startContainer: d, startOffset: 1, endContainer: d, endOffset: 2 });
+  d.querySelector('#b2').appendChild(i1);
+  d.firstChild.remove();
+  var out = [pts(r), pts(s)];
+  d.remove();
+  return out.join(' ');
+}, 'd:0-d:0 d:1-d:2');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

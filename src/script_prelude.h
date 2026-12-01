@@ -1815,8 +1815,41 @@ Element.prototype.setHTMLUnsafe = ShadowRoot.prototype.setHTMLUnsafe = function 
 Document.parseHTMLUnsafe = function (html) { return new DOMParser().parseFromString(String(html), 'text/html'); };
 )JS"
 R"JS(
-// ---- Range and StaticRange (DOM 5): boundary points in the tree. These ranges are not live: a change to the tree
-// does not move their boundary points.
+// ---- Range and StaticRange (DOM 5): boundary points in the tree. Every Range is live (5.5): a change to the tree
+// moves its boundary points as insert, remove and replace data say. They are held weakly; the engine tells of the
+// changes (__rangeHook) while there are any.
+var liveRanges = [], rangeHook = G.__rangeHook, rangesTold = false, rangeDataMuted = false;
+delete G.__rangeHook;
+function liveRange(r) { liveRanges.push(new WeakRef(r)); if (!rangesTold) { rangesTold = true; rangeHook(null, true); } }
+function eachLiveRange(f) {
+  var kept = 0;
+  for (var i = 0; i < liveRanges.length; i++) { var r = liveRanges[i].deref(); if (r) { liveRanges[kept++] = liveRanges[i]; f(r); } }
+  liveRanges.length = kept;
+  if (!kept && rangesTold) { rangesTold = false; rangeHook(null, false); }
+}
+// replace data's steps for live ranges (4.10): `length` is the new data's
+function rangesReplaceData(node, offset, count, length) {
+  eachLiveRange(function (r) {
+    if (r._sc === node && r._so > offset && r._so <= offset + count) r._so = offset;
+    if (r._ec === node && r._eo > offset && r._eo <= offset + count) r._eo = offset;
+    if (r._sc === node && r._so > offset + count) r._so += length - count;
+    if (r._ec === node && r._eo > offset + count) r._eo += length - count;
+  });
+}
+rangeHook(function (kind, a, b, index) {
+  if (kind === 0) {  // inserted into a at index (4.2.3, insert)
+    eachLiveRange(function (r) { if (r._sc === a && r._so > index) r._so++; if (r._ec === a && r._eo > index) r._eo++; });
+  } else if (kind === 1) {  // a is about to leave b, where it is at index (4.2.3, remove)
+    eachLiveRange(function (r) {
+      if (a.contains(r._sc)) { r._sc = b; r._so = index; }
+      if (a.contains(r._ec)) { r._ec = b; r._eo = index; }
+      if (r._sc === b && r._so > index) r._so--;
+      if (r._ec === b && r._eo > index) r._eo--;
+    });
+  } else if (!rangeDataMuted) {  // a's whole data replaced: replace data from 0 over all of it
+    eachLiveRange(function (r) { if (r._sc === a) r._so = 0; if (r._ec === a) r._eo = 0; });
+  }
+}, false);
 function nodeLength(n) { return n.nodeType === 10 ? 0 : n.nodeType === 3 || n.nodeType === 8 || n.nodeType === 4 || n.nodeType === 7 ? n.data.length : n.childNodes.length; }
 function rootOf(n) { while (n.parentNode) n = n.parentNode; return n; }
 function indexOf(n) { var i = 0; while ((n = n.previousSibling)) i++; return i; }
@@ -1855,7 +1888,7 @@ function checkPoint(node, offset) {
   if (offset > nodeLength(node)) throw domError('IndexSizeError', 'The offset ' + offset + ' is larger than the node\'s length (' + nodeLength(node) + ').');
 }
 class Range extends AbstractRange {
-  constructor() { super(rangeKey); this._sc = this._ec = document; this._so = this._eo = 0; }
+  constructor() { super(rangeKey); this._sc = this._ec = document; this._so = this._eo = 0; liveRange(this); }
   get commonAncestorContainer() { var c = this._sc; while (!c.contains(this._ec)) c = c.parentNode; return c; }
   setStart(node, offset) {
     offset = offset >>> 0; checkPoint(node, offset);
@@ -3427,10 +3460,23 @@ Node.prototype.normalize = function normalize() {
   }
   for (var node = root.firstChild; node; ) {
     if (node.nodeType !== 3) { node = following(node); continue; }
-    if (node.data.length === 0) { var after = following(node); node.remove(); node = after; continue; }
-    var data = node.data, sib = node.nextSibling;
-    while (sib && sib.nodeType === 3) { data += sib.data; var nx = sib.nextSibling; sib.remove(); sib = nx; }
-    if (data !== node.data) node.data = data;
+    var length = node.data.length;
+    if (length === 0) { var after = following(node); node.remove(); node = after; continue; }
+    var data = '', cur;
+    for (cur = node.nextSibling; cur && cur.nodeType === 3; cur = cur.nextSibling) data += cur.data;
+    if (data) replaceData(node, length, 0, data, 'normalize');
+    // live ranges in the Text nodes that follow, or between them, move into this one
+    for (cur = node.nextSibling; cur && cur.nodeType === 3; cur = cur.nextSibling) {
+      var parent = cur.parentNode, index = indexOf(cur), at = length, gone = cur, into = node;
+      eachLiveRange(function (r) {
+        if (r._sc === gone) { r._sc = into; r._so += at; }
+        if (r._ec === gone) { r._ec = into; r._eo += at; }
+        if (r._sc === parent && r._so === index) { r._sc = into; r._so = at; }
+        if (r._ec === parent && r._eo === index) { r._ec = into; r._eo = at; }
+      });
+      length += cur.data.length;
+    }
+    while (node.nextSibling && node.nextSibling.nodeType === 3) node.nextSibling.remove();
     node = following(node);
   }
 };
@@ -3448,17 +3494,35 @@ function dataRange(node, offset, count, what) {
   if (offset > node.data.length) throw new DOMException("Failed to execute '" + what + "' on 'CharacterData': The offset " + offset + " is greater than the node's length (" + node.data.length + ").", 'IndexSizeError');
   return [offset, Math.min(count, node.data.length - offset)];
 }
+function replaceData(node, offset, count, data, what) {
+  var r = dataRange(node, offset, count, what), old = node.data;
+  data = String(data);
+  rangeDataMuted = true;
+  try { node.data = old.slice(0, r[0]) + data + old.slice(r[0] + r[1]); } finally { rangeDataMuted = false; }
+  rangesReplaceData(node, r[0], r[1], data.length);
+}
 Object.assign(CharacterData.prototype, {
-  appendData(data) { this.data += String(data); },
-  insertData(offset, data) { var r = dataRange(this, offset, 0, 'insertData'); this.data = this.data.slice(0, r[0]) + String(data) + this.data.slice(r[0]); },
-  deleteData(offset, count) { var r = dataRange(this, offset, count, 'deleteData'); this.data = this.data.slice(0, r[0]) + this.data.slice(r[0] + r[1]); },
-  replaceData(offset, count, data) { var r = dataRange(this, offset, count, 'replaceData'); this.data = this.data.slice(0, r[0]) + String(data) + this.data.slice(r[0] + r[1]); },
+  appendData(data) { replaceData(this, this.data.length, 0, data, 'appendData'); },
+  insertData(offset, data) { replaceData(this, offset, 0, data, 'insertData'); },
+  deleteData(offset, count) { replaceData(this, offset, count, '', 'deleteData'); },
+  replaceData(offset, count, data) { replaceData(this, offset, count, data, 'replaceData'); },
   substringData(offset, count) { var r = dataRange(this, offset, count, 'substringData'); return this.data.slice(r[0], r[0] + r[1]); }
 });
+// split a Text node (DOM 4.11): the rest goes after it, and live ranges in that part go with it
 Text.prototype.splitText = function (at) {
-  var r = dataRange(this, at, 0, 'splitText'), rest = document.createTextNode(this.data.slice(r[0]));
-  this.data = this.data.slice(0, r[0]);
-  if (this.parentNode) this.parentNode.insertBefore(rest, this.nextSibling);
+  var self = this, offset = dataRange(this, at, 0, 'splitText')[0], count = this.data.length - offset;
+  var rest = document.createTextNode(this.data.slice(offset)), parent = this.parentNode;
+  if (parent) {
+    parent.insertBefore(rest, this.nextSibling);
+    var index = indexOf(this);
+    eachLiveRange(function (r) {
+      if (r._sc === self && r._so > offset) { r._sc = rest; r._so -= offset; }
+      if (r._ec === self && r._eo > offset) { r._ec = rest; r._eo -= offset; }
+      if (r._sc === parent && r._so === index + 1) r._so++;
+      if (r._ec === parent && r._eo === index + 1) r._eo++;
+    });
+  }
+  replaceData(this, offset, count, '', 'splitText');
   return rest;
 };
 // the data of the contiguous Text nodes around this one, in tree order

@@ -421,10 +421,26 @@ struct ScriptHost::Impl {
         n->text = text;
         return adopt(std::move(n));
     }
+    // Live ranges (DOM 5.5): while script holds any Range, the changes that move boundary points are told to it, so it
+    // can apply the steps of insert, remove and replace data: rangeChange(0, parent, null, index) a child inserted
+    // there, (1, node, parent, index) a child about to be removed, (2, node) the whole data of a Text or Comment
+    // replaced. Script keeps the ranges; this only says what happened.
+    Value rangeHook;
+    bool liveRanges = false;
+    void rangeChange(int kind, Node* a, Node* b, int index) {
+        if (!liveRanges || !rangeHook.isObject()) return;
+        Value args[4] = {Value::i32(kind), wrap(a), b ? wrap(b) : Value::null(), Value::i32(index)};
+        try {
+            vm.call(rangeHook, Value::undef(), args, 4);
+        } catch (JSThrow&) {
+            reportError();
+        }
+    }
     std::unique_ptr<Node> take(Node* n) {
         if (Node* p = n->parent) {
             for (size_t i = 0; i < p->kids.size(); ++i)
                 if (p->kids[i].get() == n) {
+                    rangeChange(1, n, p, (int)i);
                     std::unique_ptr<Node> u = std::move(p->kids[i]);
                     p->kids.erase(p->kids.begin() + i);
                     n->parent = nullptr;
@@ -466,6 +482,7 @@ struct ScriptHost::Impl {
                 }
         parent->kids.insert(parent->kids.begin() + pos, std::move(u));
         reindex(parent);
+        rangeChange(0, parent, nullptr, (int)pos);
         changed(holdsSheet(child) ? nullptr : parent);
         record("childList", parent, child, nullptr, nullptr);
         if (connected(parent)) {
@@ -488,6 +505,7 @@ struct ScriptHost::Impl {
     }
     void clearChildren(Node* el) {
         bool wasConnected = connected(el);
+        for (auto& k : el->kids) rangeChange(1, k.get(), el, 0);  // (each goes from the front, in tree order)
         std::vector<Node*> gone;
         for (auto& k : el->kids) {
             Node* raw = k.get();
@@ -954,6 +972,7 @@ struct ScriptHost::Impl {
     void setText(Node* n, const std::string& text) {
         bool sheets = n->type == Node::T::Element && holdsSheet(n);
         if (n->type == Node::T::Text || n->type == Node::T::Comment) {
+            rangeChange(2, n, nullptr, 0);
             n->text = text;
         } else if (n->type == Node::T::Element) {
             clearChildren(n);
@@ -5381,6 +5400,12 @@ JSFN(netStart) {
 }
 // __netStream(method, url, headers, body, flags, callback): a stream, its pieces as callback(0, status, content type,
 // URL), callback(1, ArrayBuffer) and at last callback(2, error or null)
+JSFN(rangeHookFn) {  // __rangeHook(fn, live): the function told of changes, and whether any live range is left
+    Impl& im = I(ci.vm);
+    if (ci.vm.isCallable(ci.arg(0))) im.rangeHook = ci.arg(0);
+    im.liveRanges = ci.vm.toBool(ci.arg(1));
+    return Value::undef();
+}
 JSFN(treeVersionFn) { return Value::dbl((double)I(ci.vm).treeVersion); }  // __treeVersion()
 JSFN(netStreamFn) {
     Impl& im = I(ci.vm);
@@ -5565,6 +5590,7 @@ void ScriptHost::Impl::setup() {
         for (auto& tp : tagProtos) g.mark(tp.second);
         g.mark(observerProto);
         for (auto& n : netJs) g.mark(n.second);
+        g.mark(rangeHook);
         for (auto& ob : observers) {
             g.mark(ob->object);
             g.mark(ob->callback);
@@ -6371,6 +6397,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__netAbort", netAbortFn, 1);
     vm.defFn(G, "__netStream", netStreamFn, 6);
     vm.defFn(G, "__treeVersion", treeVersionFn, 0);
+    vm.defFn(G, "__rangeHook", rangeHookFn, 2);
     vm.defFn(G, "__url", urlParse, 2);
     vm.defFn(G, "__urlSet", urlSet, 3);
     vm.defFn(G, "__reportError", reportErrorFn, 1);
