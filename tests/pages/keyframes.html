@@ -10,15 +10,17 @@
 .go #t{animation:tint 2s steps(2, jump-end)}
 .go #p{animation:pad 2s steps(2, jump-end)}
 .go #s{animation:slide 1s steps(4, jump-end) infinite alternate}
-.go #w{animation:grow 2s steps(4, jump-end)}</style></head>
-<body><div id="all"><div class="box" id="g"></div><div class="box" id="t"></div><div class="box" id="p"></div><div class="box" id="s"></div><div class="box" id="w"></div></div>
+.go #w{animation:grow 2s steps(4, jump-end)}
+#sk.on{animation:tint 2s linear, pad 2s linear}</style></head>
+<body><div id="all"><div class="box" id="g"></div><div class="box" id="t"></div><div class="box" id="p"></div><div class="box" id="s"></div><div class="box" id="w"></div><div class="box" id="sk"></div></div>
 <div id="results"></div>
 <script>
 // CSS Animations 1 of properties beyond opacity and transform: each property sampled between the keyframes that set
 // it (the element's own value for a missing 0% or 100%), the timing function per keyframe segment, a shorthand's
 // longhands, infinite alternate iterations, fill-mode forwards, and a script animation of the same property winning.
-// steps() timing keeps each sample exact whatever the timers do. The values are the standard's arithmetic (a
-// reference browser gives the first; in a page it does not show, its animations do not advance).
+// steps() timing keeps each sample exact whatever the timers do. The timed values are the standard's arithmetic (in
+// a page it does not show, a reference browser's animations do not advance); the seeked ones at the end are a
+// reference browser's.
 var pass = 0, fail = 0;
 function t(name, got, want) {
   var ok = String(got) === String(want);
@@ -43,6 +45,11 @@ function sample() { return [cs('g', 'width'), cs('t', 'backgroundColor'), cs('p'
   t('at 1.4 s', sample(), '150px | rgb(0, 0, 255) | 10px | 10px | 50px | 300px');
   await later(1400);  // (2.8 s: the finite ones over)
   t('at the end: forwards holds, the others are back', [cs('g', 'width'), cs('t', 'backgroundColor'), cs('p', 'paddingTop')].join(' | '), '200px | rgb(255, 0, 0) | 0px');
+  // seeked through their CSSAnimation objects: exact in a page that is not shown as well
+  document.getElementById('sk').className = 'box on';
+  var sk = document.getElementById('sk').getAnimations(), at = function (ms) { sk.forEach(function (a) { a.currentTime = ms; }); return [cs('sk', 'backgroundColor'), cs('sk', 'paddingTop')].join(' '); };
+  t('seeked: between the keyframes that set each property', [sk.map(function (a) { return a.animationName; }).join('+'), at(500), at(1000), at(1500)].join(' | '),
+    'tint+pad | rgb(128, 0, 128) 5px | rgb(0, 0, 255) 10px | rgb(128, 0, 128) 15px');
   console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
   document.title = 'Keyframe animations test: ' + pass + ' passed, ' + fail + ' failed';
 })();

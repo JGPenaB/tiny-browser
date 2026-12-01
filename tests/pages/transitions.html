@@ -7,15 +7,17 @@
 #all{transition:all 2s steps(2, jump-end)}
 #auto{transition:width 2s linear}
 #off{transition:height 2s linear}
-#r{transition:margin-left 2s steps(4, jump-end)}</style></head>
-<body><div class="box" id="w"></div><div class="box" id="c"></div><div class="box" id="all"></div><div class="box" id="auto"></div><div class="box" id="off"></div><div class="box" id="r"></div>
+#r{transition:margin-left 2s steps(4, jump-end)}
+#sk{transition:width 2s linear, background-color 2s linear}</style></head>
+<body><div class="box" id="w"></div><div class="box" id="c"></div><div class="box" id="all"></div><div class="box" id="auto"></div><div class="box" id="off"></div><div class="box" id="r"></div><div class="box" id="sk"></div>
 <div id="results"></div>
 <script>
 // CSS Transitions 1 of properties beyond opacity and transform: lengths and colours interpolate from where the value
 // is shown to the new one, a transition that is reversed starts from where it got to, "all" covers each changed
 // property, a value that does not interpolate (auto) and a property not named do not transition, and transitionend
-// names the property. steps() timing keeps each sample exact whatever the timers do. The values are the standard's
-// arithmetic (a reference browser gives the first; in a page it does not show, its transitions do not advance).
+// names the property. steps() timing keeps each sample exact whatever the timers do. The timed values are the
+// standard's arithmetic (in a page it does not show, a reference browser's transitions do not advance); the seeked
+// ones at the end are a reference browser's.
 var pass = 0, fail = 0;
 function t(name, got, want) {
   var ok = String(got) === String(want);
@@ -54,6 +56,11 @@ document.addEventListener('transitionend', function (e) { ended.push(e.target.id
     '200px | rgb(0, 0, 255) | 300px | rgb(0, 200, 0) | 0px');
   t('transitionend: the property and the time it took', ended.filter(function (e) { return !/^r:/.test(e); }).sort().join(' '),
     'all:border-left-color:2 all:width:2 c:background-color:2 w:width:2');
+  // seeked through their CSSTransition objects: exact in a page that is not shown as well
+  document.getElementById('sk').style.width = '300px'; document.getElementById('sk').style.backgroundColor = 'rgb(0, 0, 255)';
+  var sk = document.getElementById('sk').getAnimations();
+  sk.forEach(function (a) { a.currentTime = 500; });
+  t('seeked a quarter of the way', [sk.length, cs('sk', 'width'), cs('sk', 'backgroundColor')].join(' | '), '2 | 150px | rgb(191, 0, 64)');
   console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
   document.title = 'Transitions test: ' + pass + ' passed, ' + fail + ' failed';
 })();
