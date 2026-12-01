@@ -311,7 +311,8 @@ and the new pages pass in a reference browser too.
   going gives.
 - **@scope** (CSS Cascading 6, 2.5): its rules apply only in the subtrees of their scoping roots, down to and not
   into their limits; `:scope` is the root, relative selectors and `&` start from it, scopes nest, and one with no
-  start is the `<style>`'s parent. Its rules applied everywhere before. Not yet: scope proximity in the cascade.
+  start is the `<style>`'s parent. Its rules applied everywhere before. Scope proximity
+  is in the cascade (after specificity, before order of appearance: the nearer scoping root wins).
 - **XPath 1.0** (`document.evaluate`, `XPathEvaluator`, `XPathExpression`, `XPathResult`): every axis, node test,
   operator and function, the four value types and their conversions, the ten result types, HTML's lower-case names.
   Not yet: variables, and iterators that notice a changed document.
@@ -346,7 +347,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), CSS animations as
   `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
   `createImageBitmap`, the Reporting API.
-- **CSS not there yet.** A spanner deeper than a multi-column container's child, `@scope` proximity, subgrid, SVG filters
+- **CSS not there yet.** A spanner deeper than a multi-column container's child, subgrid, SVG filters
   through `filter: url()` (a reference to a `<filter>` element is passed over), writing modes other than horizontal
   left to right. Opacity and masks are not backdrop roots yet (what lies behind them shows in a backdrop filter).
 - **Rendering.** SVG `<image>` and SVG text, `clip-path: url()`.

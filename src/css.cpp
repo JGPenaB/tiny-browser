@@ -3375,14 +3375,19 @@ bool in_scope(const ScopeRule& sc, const Node* e, const Node* implicit, const st
     }
     return false;
 }
-// A rule of an @scope: its selector matched with :scope as a scoping root that the element is in scope of
-bool scoped_rule_matches(const Rule& r, const Node* e, const Node* owner) {
+// A rule of an @scope: its selector matched with :scope as a scoping root that the element is in scope of. `hops`
+// gets the generations from e up to the nearest such root, its scope proximity (CSS Cascading 6, 6.1.2).
+bool scoped_rule_matches(const Rule& r, const Node* e, const Node* owner, int& hops) {
     const Node* implicit = owner && owner->parent && owner->parent->type == Node::T::Element ? owner->parent : nullptr;
     return in_scope(*r.scope, e, implicit, [&](const Node* root) {
         const Node* saved = g_queryScope;
         g_queryScope = root;
         bool hit = match_at(r.sel, (int)r.sel.parts.size() - 1, e);
         g_queryScope = saved;
+        if (hit) {
+            hops = 0;
+            for (const Node* x = e; x != root; x = x->parent) ++hops;
+        }
         return hit;
     });
 }
@@ -5379,11 +5384,17 @@ const Node* g_selectorScope = nullptr;
 UserState g_userState;
 const Node* g_queryScope = nullptr;
 namespace {
-// The cascade's order of precedence (CSS Cascade 5, 6): origin and importance, then the layer, then specificity,
-// then order of appearance. Important declarations of a layer beat those of later layers and unlayered ones.
-uint64_t key(int lvl, uint32_t spec, uint32_t order, uint8_t layerRank = 0) {
+// The cascade's order of precedence (CSS Cascade 6, 6.1): origin and importance, then the layer, then specificity,
+// then scope proximity, then order of appearance. Important declarations of a layer beat those of later layers and
+// unlayered ones. Each part of the specificity counts up to 127 here; `hops` is the generations from the element up
+// to its scoping root, and -1 (no scoping root) the weakest proximity. Bits: 60 level, 52 layer, 31 specificity,
+// 22 proximity, 0 order.
+uint64_t key(int lvl, uint32_t spec, uint32_t order, uint8_t layerRank = 0, int hops = -1) {
     if (lvl == 3) layerRank = (uint8_t)(255 - layerRank);
-    return (uint64_t(lvl) << 60) | (uint64_t(layerRank) << 52) | (uint64_t(spec & 0x3FFFFFFF) << 22) | uint64_t(order & 0x3FFFFF);
+    auto part = [&](int shift) { return uint64_t(std::min<uint32_t>((spec >> shift) & 0x3FF, 127)); };
+    uint64_t specificity = (part(20) << 14) | (part(10) << 7) | part(0);
+    uint64_t proximity = hops < 0 ? 0 : uint64_t(255 - std::min(hops, 254));
+    return (uint64_t(lvl) << 60) | (uint64_t(layerRank) << 52) | (specificity << 31) | (proximity << 22) | uint64_t(order & 0x3FFFFF);
 }
 
 // The buckets a compound can be found by (0 id, 1 class, 2 tag, 3 attribute name, 4 the root): an element that the
@@ -6110,7 +6121,8 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         if (role < 0) continue;
         g_selectorScope = ir.ua ? own : ir.scope;
         g_scopeRole = role;
-        bool hit = (ir.r->scope ? scoped_rule_matches(*ir.r, e, ir.owner) : match_at(ir.r->sel, (int)ir.r->sel.parts.size() - 1, e)) &&
+        int hops = -1;
+        bool hit = (ir.r->scope ? scoped_rule_matches(*ir.r, e, ir.owner, hops) : match_at(ir.r->sel, (int)ir.r->sel.parts.size() - 1, e)) &&
                    (!ir.r->container || container_matches(*ir.r->container, e, &containersUsed_));
         g_selectorScope = nullptr;
         g_scopeRole = 0;
@@ -6118,7 +6130,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         for (const Decl& d : *ir.r->decls) {
             int lvl = d.important ? (ir.ua ? 5 : 3) : (ir.ua ? 0 : 1);
             // rules that reach out of a shadow tree give way to the outer tree's own rules for the element (CSS Scoping 3.4)
-            L.push_back({key(lvl, role ? 0 : ir.r->sel.spec, role ? 0 : ir.order, role ? 0 : ir.layerRank), &d});
+            L.push_back({key(lvl, role ? 0 : ir.r->sel.spec, role ? 0 : ir.order, role ? 0 : ir.layerRank, role ? -1 : hops), &d});
         }
     }
     std::vector<Decl> IL;
@@ -6236,7 +6248,8 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         if (role < 0) continue;
         g_selectorScope = ir.ua ? own : ir.scope;
         g_scopeRole = role;
-        bool hit = (ir.r->scope ? scoped_rule_matches(*ir.r, e, ir.owner) : match_at(ir.r->sel, (int)ir.r->sel.parts.size() - 1, e)) &&
+        int hops = -1;
+        bool hit = (ir.r->scope ? scoped_rule_matches(*ir.r, e, ir.owner, hops) : match_at(ir.r->sel, (int)ir.r->sel.parts.size() - 1, e)) &&
                    (!ir.r->container || container_matches(*ir.r->container, e, &containersUsed_));
         g_selectorScope = nullptr;
         g_scopeRole = 0;
@@ -6244,7 +6257,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         for (const Decl& d : *ir.r->decls) {
             int lvl = d.important ? (ir.ua ? 5 : 3) : (ir.ua ? 0 : 1);
             P[ir.r->sel.parts.back().pseudoElement].push_back(
-                {key(lvl, role ? 0 : ir.r->sel.spec, role ? 0 : ir.order, role ? 0 : ir.layerRank), &d});
+                {key(lvl, role ? 0 : ir.r->sel.spec, role ? 0 : ir.order, role ? 0 : ir.layerRank, role ? -1 : hops), &d});
         }
     }
     if (listItem) makeMarker(e, P[5]);

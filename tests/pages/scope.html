@@ -6,6 +6,11 @@ i{font-style:normal}
 @scope (.card) { i { border: 0 solid; border-left-width: 3px } :scope { outline: 0 solid; outline-width: 2px } > b { letter-spacing: 2px } & u { word-spacing: 4px } }
 @scope (.card) to (.content) { i { margin-left: 5px } .content { padding-left: 7px } }
 @scope (.outer) { @scope (.inner) { i { margin-top: 9px } } }
+@scope (.light) { p { color: rgb(1, 1, 1); text-indent: 1px !important; letter-spacing: 1px } }
+@scope (.dark) { p { color: rgb(2, 2, 2); text-indent: 2px !important } }
+p { color: rgb(3, 3, 3); text-indent: 3px }
+div p.spec { letter-spacing: 3px }
+/* (an unclosed parenthesis takes the rest of the sheet with it: these stay last) */
 @scope (.card { i { color: red } }
 @scope (.card) nonsense { i { color: red } }
 </style></head>
@@ -15,10 +20,14 @@ i{font-style:normal}
 <i id="out1">d</i><u id="u2">u</u>
 <div class="outer"><div class="inner"><i id="both">e</i></div></div><div class="inner"><i id="innerOnly">f</i></div>
 <div id="host"><style>@scope { em { text-indent: 11px } }</style><em id="em1">in</em></div><em id="em2">out</em>
+<div class="dark"><div class="light"><p id="p1" class="spec">p</p></div></div>
+<div class="light"><div class="dark"><p id="p2">p</p></div></div>
+<div class="light dark"><p id="p3">p</p></div><p id="p4">p</p>
 <div id="results"></div>
 <script>
 // @scope (CSS Cascading 6, 2.5): scoping roots, limits, :scope, relative selectors and &, nesting, the implicit
-// root of a <style>, and preludes that do not parse. Values a reference browser gives.
+// root of a <style>, preludes that do not parse, and scope proximity in the cascade (6.1.2: after specificity and
+// before order of appearance, the nearer scoping root wins). Values a reference browser gives.
 var pass = 0, fail = 0;
 function t(name, f, want) {
   var got;
@@ -39,5 +48,9 @@ t('not at or below a limit', function () { return [cs('in1', 'marginLeft'), cs('
 t('nested: an inner root inside an outer one', function () { return [cs('both', 'marginTop'), cs('innerOnly', 'marginTop')].join(); }, '9px,0px');
 t('no start: the <style>\'s parent', function () { return [cs('em1', 'textIndent'), cs('em2', 'textIndent')].join(); }, '11px,0px');
 t('a prelude that does not parse drops its rules', function () { return [cs('in1', 'color'), cs('out1', 'color')].join(); }, 'rgb(0, 0, 0),rgb(0, 0, 0)');
+t('proximity: the nearer root wins over the later rule', function () { return [cs('p1', 'color'), cs('p2', 'color')].join(' '); }, 'rgb(1, 1, 1) rgb(2, 2, 2)');
+t('proximity: the same root, then order of appearance; no root at all is the farthest', function () { return [cs('p3', 'color'), cs('p4', 'color')].join(' '); }, 'rgb(2, 2, 2) rgb(3, 3, 3)');
+t('proximity does not turn around for !important', function () { return [cs('p1', 'textIndent'), cs('p2', 'textIndent')].join(' '); }, '1px 2px');
+t('specificity comes before proximity', function () { return cs('p1', 'letterSpacing'); }, '3px');
 console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
 </script></body></html>
