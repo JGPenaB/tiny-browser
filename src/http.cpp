@@ -537,6 +537,7 @@ struct Hop {
     int status = 0;
     std::string body, contentType, location, error, rawHeaders;
 };
+bool cors_allowed(const Hop& response, const FetchOpts& o);
 
 Hop http_once(const Url& u, const std::string& method, const std::string& body, const FetchOpts& o) {
     Hop r;
@@ -615,7 +616,24 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
         bool redirect = (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && !r.location.empty();
         std::string type = lower(r.contentType);
         bool media = istarts(type, "video/") || istarts(type, "audio/");
-        if (!redirect && !(o.skipMediaBody && media)) {
+        if (!redirect && o.onBody) {
+            FetchResult head;
+            head.status = (int)status;
+            head.contentType = r.contentType;
+            head.finalUrl = u.str();
+            if (!(o.sendOrigin && !cors_allowed(r, o)) && o.onBody(head, {})) {
+                std::vector<char> buf(1 << 16);
+                for (;;) {  // (what has arrived, as soon as it has: a read alone waits for its buffer to fill)
+                    DWORD ready = 0, got = 0;
+                    if (!WinHttpQueryDataAvailable(rq, &ready) ||
+                        (ready && !WinHttpReadData(rq, buf.data(), std::min<DWORD>(ready, (DWORD)buf.size()), &got))) {
+                        r.error = net_error(GetLastError());
+                        break;
+                    }
+                    if (got == 0 || !o.onBody(head, std::string_view(buf.data(), got))) break;
+                }
+            }
+        } else if (!redirect && !(o.skipMediaBody && media)) {
             std::vector<char> buf(1 << 16);
             for (;;) {
                 DWORD got = 0;

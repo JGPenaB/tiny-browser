@@ -540,6 +540,109 @@ class XMLHttpRequest extends EventTarget {
   abort() { if (this._id) { netAbort(this._id); this._id = 0; this._set(4); this._fire('abort'); this._fire('loadend'); } this.readyState = 0; }
 }
 ['UNSENT', 'OPENED', 'HEADERS_RECEIVED', 'LOADING', 'DONE'].forEach(function (n, i) { XMLHttpRequest[n] = XMLHttpRequest.prototype[n] = i; });
+)JS"
+R"JS(
+// ---- EventSource (HTML 9.2): server-sent events, read from a stream as it arrives (__netStream)
+var netStream = G.__netStream; delete G.__netStream;
+class EventSource extends EventTarget {
+  constructor(url, init) {
+    if (arguments.length < 1) throw new TypeError("Failed to construct 'EventSource': 1 argument required, but only 0 present.");
+    super();
+    var record;
+    try { record = new URL(url, document.baseURI); } catch (e) { throw new DOMException("Failed to construct 'EventSource': Cannot open an EventSource to '" + url + "'. The URL is invalid.", 'SyntaxError'); }
+    // the state: the stream's id, the last event ID string, the reconnection time (ms) and the timer waiting on it
+    Object.defineProperty(this, '_s', { value: { url: record.href, credentials: !!(init && init.withCredentials), state: 0, id: 0, lastId: '', retry: 3000, timer: 0 } });
+    esConnect(this);
+  }
+  get url() { return this._s.url; }
+  get withCredentials() { return this._s.credentials; }
+  get readyState() { return this._s.state; }
+  close() {
+    var s = this._s;
+    s.state = 2;
+    if (s.id) { netAbort(s.id); s.id = 0; }
+    if (s.timer) { clearTimeout(s.timer); s.timer = 0; }
+  }
+}
+['CONNECTING', 'OPEN', 'CLOSED'].forEach(function (n, i) {
+  Object.defineProperty(EventSource, n, { value: i, enumerable: true });
+  Object.defineProperty(EventSource.prototype, n, { value: i, enumerable: true });
+});
+['onopen', 'onmessage', 'onerror'].forEach(function (name) { eventHandler(EventSource.prototype, name); });
+// 9.2.2: a GET of text/event-stream, with the last event ID after a reconnection, CORS with or without credentials
+function esConnect(es) {
+  var s = es._s, headers = [['Accept', 'text/event-stream']], parse = null;
+  if (s.lastId !== '') headers.push(['Last-Event-ID', s.lastId]);
+  var id = s.id = netStream('GET', s.url, headers, null, s.credentials ? 1 : 0, function (kind, a, b, c) {
+    if (s.id !== id) return;
+    if (kind === 0) {  // the response: a 200 of text/event-stream opens the connection; anything else fails it
+      var type = String(b).split(';')[0].trim().toLowerCase();
+      if (a !== 200 || type !== 'text/event-stream') { netAbort(id); s.id = 0; esFail(es); return; }
+      parse = esParser(es, new URL(c).origin);
+      s.state = 1;
+      es.dispatchEvent(new Event('open'));
+    } else if (kind === 1) {
+      if (parse) parse(a);
+    } else {
+      s.id = 0;
+      // (a request refused here or blocked by CORS will not do better a second time: the error says "blocked" or
+      // "cannot be requested"; any other end, a network error or the body's end, is reconnected)
+      if (!parse && a !== null && /^blocked|cannot be requested/i.test(a)) esFail(es);
+      else esReestablish(es);
+    }
+  });
+}
+function esFail(es) {  // 9.2.3: fail the connection
+  if (es._s.state === 2) return;
+  es._s.state = 2;
+  es.dispatchEvent(new Event('error'));
+}
+function esReestablish(es) {  // 9.2.3: reestablish the connection, after the reconnection time
+  var s = es._s;
+  if (s.state === 2) return;
+  s.state = 0;
+  es.dispatchEvent(new Event('error'));
+  if (s.state !== 0) return;
+  s.timer = setTimeout(function () { s.timer = 0; if (s.state === 0) esConnect(es); }, s.retry);
+}
+// 9.2.6: the stream as UTF-8 (a leading BOM dropped), in lines that end at CRLF, LF or CR, each a field and a value; a
+// blank line dispatches the event made so far, and what is left when the stream ends is dropped
+function esParser(es, origin) {
+  var decoder = new TextDecoder('utf-8'), rest = '', crLast = false, data = '', type = '', lastId = '';
+  function line(l) {
+    if (l === '') return dispatch();
+    if (l[0] === ':') return;
+    var i = l.indexOf(':'), field = i < 0 ? l : l.slice(0, i), value = i < 0 ? '' : l.slice(i + 1);
+    if (value[0] === ' ') value = value.slice(1);
+    if (field === 'event') type = value;
+    else if (field === 'data') data += value + '\n';
+    else if (field === 'id') { if (value.indexOf('\0') < 0) lastId = value; }
+    else if (field === 'retry') { if (/^[0-9]+$/.test(value)) es._s.retry = parseInt(value, 10); }
+  }
+  function dispatch() {
+    es._s.lastId = lastId;
+    if (data === '') { type = ''; return; }
+    var event = new MessageEvent(type || 'message', { data: data.slice(0, -1), origin: origin, lastEventId: lastId });
+    data = ''; type = '';
+    if (es._s.state !== 2) es.dispatchEvent(event);
+  }
+  return function (bytes) {
+    var text = decoder.decode(new Uint8Array(bytes), { stream: true }), start = 0;
+    if (crLast && text[0] === '\n') start = 1;  // (a CRLF split between two pieces)
+    crLast = false;
+    for (var i = start; i < text.length; i++) {
+      var c = text[i];
+      if (c !== '\r' && c !== '\n') continue;
+      var l = rest + text.slice(start, i);
+      rest = '';
+      if (c === '\r') { if (i + 1 === text.length) crLast = true; else if (text[i + 1] === '\n') i++; }
+      start = i + 1;
+      line(l);
+      if (es._s.state === 2) return;
+    }
+    rest += text.slice(start);
+  };
+}
 
 // ---- TreeWalker / NodeIterator
 var NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_ATTRIBUTE: 2, SHOW_TEXT: 4, SHOW_COMMENT: 128, SHOW_DOCUMENT: 256, SHOW_DOCUMENT_FRAGMENT: 1024 };
@@ -8729,7 +8832,7 @@ var exported = { IntersectionObserver: IntersectionObserver, IntersectionObserve
   CSSSupportsRule: CSSSupportsRule, CSSContainerRule: CSSContainerRule, CSSLayerBlockRule: CSSLayerBlockRule, CSSLayerStatementRule: CSSLayerStatementRule, CSSPropertyRule: CSSPropertyRule,
   CSSImportRule: CSSImportRule, CSSNamespaceRule: CSSNamespaceRule, CSSFontFaceRule: CSSFontFaceRule, CSSPageRule: CSSPageRule,
   CSSKeyframeRule: CSSKeyframeRule, CSSKeyframesRule: CSSKeyframesRule, DOMException: DOMException, EventTarget: EventTarget, AbortController: AbortController, AbortSignal: AbortSignal, URL: URL, URLSearchParams: URLSearchParams,
-  Blob: Blob, File: File, FormData: FormData, Headers: Headers, Request: Request, Response: Response, fetch: fetch, XMLHttpRequest: XMLHttpRequest,
+  Blob: Blob, File: File, FormData: FormData, Headers: Headers, Request: Request, Response: Response, fetch: fetch, XMLHttpRequest: XMLHttpRequest, EventSource: EventSource,
   NodeFilter: NodeFilter, TreeWalker: TreeWalker, MessageChannel: MessageChannel, DOMParser: DOMParser, XMLSerializer: XMLSerializer,
   Navigation: Navigation, NavigateEvent: NavigateEvent, NavigationHistoryEntry: NavigationHistoryEntry, NavigationDestination: NavigationDestination,
   NavigationTransition: NavigationTransition, NavigationCurrentEntryChangeEvent: NavigationCurrentEntryChangeEvent };

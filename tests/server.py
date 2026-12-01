@@ -5,7 +5,7 @@ import os
 import struct
 import time
 import zlib
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 STYLE = """<style>
@@ -122,6 +122,8 @@ class H(BaseHTTPRequestHandler):
             if "delay" in q:
                 time.sleep(int(q["delay"][0]) / 1000)
             self.send_raw(q.get("css", [""])[0], "text/css")
+        elif u.path == "/sse":
+            self.sse(q)
         elif u.path.startswith("/api/"):
             self.api("GET", u, "")
         else:
@@ -136,6 +138,34 @@ class H(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
+
+    # Server-sent events for the EventSource test, written in pieces that split lines, a CRLF and a UTF-8 sequence.
+    # ?case=status answers 404 and ?case=type text/plain; ?cors=1 lets other origins read it. The stream ends (and the
+    # client reconnects) after an event left unfinished; a reconnection gets its Last-Event-ID back and an "end" event.
+    def sse(self, q):
+        case = q.get("case", [""])[0]
+        self.send_response(404 if case == "status" else 200)
+        self.send_header("Content-Type", "text/plain" if case == "type" else "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        if "cors" in q:
+            self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        last = self.headers.get("Last-Event-ID")
+        if last is not None:
+            pieces = [b"data: again " + last.encode() + b"\n\n", b"event: end\ndata: x\n\n"]
+        else:
+            pieces = [b"\xef\xbb\xbfretry: 50\n: a comment\n", b"data: one\n\n", b"data: two\r", b"\ndata:lines\r\n\r", b"\n",
+                      b"event: custom\ndata: x\nid: 7\n\n", b"data\n\n", b"id: 8\n\n", b"data: \xc3", b"\xa9t\xc3\xa9\rfoo: bar\r\r",
+                      b"data: unfinished"]
+        try:
+            for p in pieces:
+                self.wfile.write(p)
+                self.wfile.flush()
+                time.sleep(0.03)
+            if last is not None:
+                time.sleep(5)  # (held open: the page closes it)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     # JSON endpoints for fetch/XMLHttpRequest tests. /api/cors allows any origin, /api/preflight allows custom
     # methods and headers, everything else is same-origin only.
@@ -184,4 +214,4 @@ class H(BaseHTTPRequestHandler):
         else:
             self.send(page("Not found", ""), 404)
 
-HTTPServer(("127.0.0.1", 8765), H).serve_forever()
+ThreadingHTTPServer(("127.0.0.1", 8765), H).serve_forever()

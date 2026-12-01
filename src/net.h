@@ -37,6 +37,11 @@ struct FetchOpts {
     // What the request is for decides its Accept header (Fetch 4.4, step 15): servers answer by it, and some send
     // a page instead of the picture when a picture was not asked for.
     enum class For : uint8_t { Document, Image, Style, Other } purpose = For::Document;
+    // Streaming (an EventSource): the final HTTP response's body is not kept but handed over as it arrives, on the
+    // fetching thread: first an empty piece (the head: status, content type and URL), then each piece. Returning
+    // false stops the reading. A cross-origin response the script may not read streams nothing (fetch() reports the
+    // error), and the body of a file: or data: URL comes whole in FetchResult::body.
+    std::function<bool(const FetchResult& head, std::string_view piece)> onBody;
 };
 
 // Synchronous fetch for http(s) (WinHTTP: TLS via SChannel, HTTP/2, gzip/deflate/brotli), file: and data: URLs.

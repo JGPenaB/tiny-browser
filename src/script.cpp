@@ -52,6 +52,14 @@ struct NetShared {
     std::atomic<int> inflight{0};
     std::function<void()> wake;
     bool alive = true;
+    // What streams (EventSource requests) brought: kind 0 the head (`data` the content type), 1 a piece of the body,
+    // 2 the end (`data` an error, or empty). A stream is not in flight: it may never end.
+    struct Piece {
+        int id, kind, status;
+        std::string data, url;
+    };
+    std::vector<Piece> pieces;
+    std::unordered_set<int> cancelled;  // streams that script closed
 };
 struct ObserveTarget {
     Node* node;
@@ -206,6 +214,7 @@ struct ScriptHost::Impl {
     std::shared_ptr<NetShared> net = std::make_shared<NetShared>();
     std::unordered_map<int, std::function<void(FetchResult&)>> netCallbacks;
     std::unordered_map<int, Value> netJs;  // JavaScript callbacks of requests in flight
+    std::unordered_set<int> streams;        // the ids of those that are streams
     int nextNet = 1;
     std::unordered_set<Node*> startedScripts;
     std::unordered_map<std::string, JSObject*> tagProtos;  // HTMLInputElement.prototype for <input>, and so on
@@ -768,6 +777,43 @@ struct ScriptHost::Impl {
                 if (sh->alive) sh->done.push_back({id, std::move(r)});
             }
             sh->inflight--;
+            if (sh->wake) sh->wake();
+        }).detach();
+        return id;
+    }
+    // A request whose body comes in pieces as it arrives (NetShared::Piece), until it ends or is cancelled
+    int startStream(const std::string& u, FetchOpts opts) {
+        int id = nextNet++;
+        streams.insert(id);
+        std::shared_ptr<NetShared> sh = net;
+        auto push = [sh](NetShared::Piece p) {
+            {
+                std::lock_guard<std::mutex> lk(sh->mu);
+                if (!sh->alive || sh->cancelled.count(p.id)) return false;
+                sh->pieces.push_back(std::move(p));
+            }
+            if (sh->wake) sh->wake();
+            return true;
+        };
+        auto headSent = std::make_shared<bool>(false);
+        opts.onBody = [push, id, headSent](const FetchResult& head, std::string_view piece) {
+            if (piece.empty()) {
+                *headSent = true;
+                return push({id, 0, head.status, head.contentType, head.finalUrl});
+            }
+            return push({id, 1, head.status, std::string(piece), {}});
+        };
+        std::thread([sh, id, u, opts, push, headSent] {
+            FetchResult r = fetch(u, opts);
+            if (!*headSent && r.error.empty()) {  // (a file: or data: URL: its whole body at once)
+                push({id, 0, r.status ? r.status : 200, r.contentType, r.finalUrl});
+                if (!r.body.empty()) push({id, 1, r.status, r.body, {}});
+            }
+            {
+                std::lock_guard<std::mutex> lk(sh->mu);
+                if (sh->alive && !sh->cancelled.count(id)) sh->pieces.push_back({id, 2, r.status, r.error, r.finalUrl});
+                sh->cancelled.erase(id);
+            }
             if (sh->wake) sh->wake();
         }).detach();
         return id;
@@ -5331,6 +5377,28 @@ JSFN(netStart) {
     im.startFetch(rq.url, rq.opts, [self, id, binary](FetchResult& r) { self->finishNet(id, binary, r); });
     return Value::i32(id);
 }
+// __netStream(method, url, headers, body, flags, callback): a stream, its pieces as callback(0, status, content type,
+// URL), callback(1, ArrayBuffer) and at last callback(2, error or null)
+JSFN(netStreamFn) {
+    Impl& im = I(ci.vm);
+    NetRequest rq;
+    buildRequest(ci, rq);
+    if (!ci.vm.isCallable(ci.arg(5))) return Value::i32(0);
+    int id;
+    if (!rq.error.empty()) {  // refused before it starts: it ends with the error, later
+        id = im.nextNet++;
+        im.streams.insert(id);
+        {
+            std::lock_guard<std::mutex> lk(im.net->mu);
+            im.net->pieces.push_back({id, 2, 0, rq.error, rq.url});
+        }
+        im.client.wake(0);
+    } else {
+        id = im.startStream(rq.url, rq.opts);
+    }
+    im.netJs[id] = ci.arg(5);
+    return Value::i32(id);
+}
 JSFN(netSyncFn) {
     Vm& vm = ci.vm;
     NetRequest rq;
@@ -5349,6 +5417,10 @@ JSFN(netAbortFn) {
     int id = ci.vm.toInt32(ci.arg(0));
     im.netJs.erase(id);
     im.netCallbacks.erase(id);
+    if (im.streams.erase(id)) {
+        std::lock_guard<std::mutex> lk(im.net->mu);
+        im.net->cancelled.insert(id);
+    }
     return Value::undef();
 }
 // A URL's parts as the URL class reads them: [href, protocol, username, password, host, hostname, port, pathname,
@@ -5395,6 +5467,41 @@ void drainNet(Impl& im) {
         im.netCallbacks.erase(it);
         Entry entry(im);
         cb(d.second);
+    }
+    std::vector<NetShared::Piece> pieces;
+    {
+        std::lock_guard<std::mutex> lk(im.net->mu);
+        pieces.swap(im.net->pieces);
+    }
+    Vm& vm = im.vm;
+    for (auto& p : pieces) {
+        if (im.dead) break;
+        auto it = im.netJs.find(p.id);
+        if (it == im.netJs.end()) continue;
+        Value cb = it->second;
+        if (p.kind == 2) {
+            im.netJs.erase(it);
+            im.streams.erase(p.id);
+        }
+        Entry entry(im);
+        Value args[4] = {Value::i32(p.kind), Value::undef(), Value::undef(), Value::undef()};
+        if (p.kind == 0) {
+            args[1] = Value::i32(p.status);
+            args[2] = vm.strv(utf8to16(p.data));
+            args[3] = vm.strv(utf8to16(p.url));
+        } else if (p.kind == 1) {
+            JSArrayBuffer* b = vm.alloc<JSArrayBuffer>();
+            b->proto = vm.arrayBufferProto;
+            b->bytes.assign(p.data.begin(), p.data.end());
+            args[1] = Value::cell(b);
+        } else {
+            args[1] = p.data.empty() ? Value::null() : vm.strv(utf8to16(p.data));
+        }
+        try {
+            vm.call(cb, Value::undef(), args, 4);
+        } catch (JSThrow&) {
+            im.reportError();
+        }
     }
 }
 
@@ -6259,6 +6366,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__net", netStart, 6);
     vm.defFn(G, "__netSync", netSyncFn, 5);
     vm.defFn(G, "__netAbort", netAbortFn, 1);
+    vm.defFn(G, "__netStream", netStreamFn, 6);
     vm.defFn(G, "__url", urlParse, 2);
     vm.defFn(G, "__urlSet", urlSet, 3);
     vm.defFn(G, "__reportError", reportErrorFn, 1);
@@ -6342,7 +6450,7 @@ bool ScriptHost::busy() const {
     if (impl_->loadPending || impl_->loadDue || impl_->windowLoadDue) return true;
     if (impl_->net->inflight.load() > 0) return true;
     std::lock_guard<std::mutex> lk(impl_->net->mu);
-    return !impl_->net->done.empty();
+    return !impl_->net->done.empty() || !impl_->net->pieces.empty();
 }
 
 bool ScriptHost::stopped() const { return impl_->dead; }

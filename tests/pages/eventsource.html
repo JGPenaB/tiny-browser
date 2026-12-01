@@ -1,0 +1,56 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>EventSource test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div>
+<script>
+// EventSource (HTML 9.2): the interface, the event stream's parsing (a BOM, CR, LF and CRLF line ends split between
+// pieces, comments, fields with and without a space, event, id, retry, a UTF-8 sequence split between pieces, an
+// event left unfinished), reconnection with Last-Event-ID, a response that is not 200 or not text/event-stream, CORS,
+// and close(). Served by tests/server.py (/sse). Values a reference browser gives.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function thrown(f) { try { f(); return 'ok'; } catch (e) { return e.name; } }
+// What a source does until it ends or `stop` says so: its events as text, then how it ended
+function record(url, init, stop) {
+  return new Promise(function (resolve) {
+    var es = new EventSource(url, init), log = [];
+    var done = function (why) { es.close(); resolve(log.join(' | ') + ' || ' + why + ' ' + es.readyState); };
+    es.onopen = function () { log.push('open ' + es.readyState); };
+    es.onmessage = function (e) { log.push('message ' + JSON.stringify(e.data) + ' #' + e.lastEventId + ' ' + e.origin); if (stop && stop(e)) done('stopped'); };
+    es.addEventListener('custom', function (e) { log.push('custom ' + JSON.stringify(e.data) + ' #' + e.lastEventId); });
+    es.addEventListener('end', function () { done('end'); });
+    es.onerror = function () { log.push('error ' + es.readyState); if (es.readyState === EventSource.CLOSED) done('closed'); };
+    setTimeout(function () { done('timeout'); }, 4000);
+  });
+}
+(async function () {
+  var es = new EventSource('/sse?case=type');
+  t('the interface', [es.url, es.withCredentials, es.readyState, EventSource.CONNECTING, EventSource.OPEN, es.CLOSED, new EventSource('/sse?case=type', { withCredentials: true }).withCredentials,
+                      thrown(function () { new EventSource('http://['); }), thrown(function () { new EventSource(); }), 'onmessage' in es].join(),
+    'http://localhost:8765/sse?case=type,false,0,0,1,2,true,SyntaxError,TypeError,true');
+  es.close();
+  t('close() before it opens', [es.readyState, await new Promise(function (r) { var n = 0; es.onopen = es.onerror = function () { n++; }; setTimeout(function () { r(n); }, 300); })].join(), '2,0');
+  var stream = await record('/sse'), again = /message "again 8" #(\d*) /.exec(stream);
+  t('the stream, then a reconnection with Last-Event-ID', stream.replace(/(message "again 8" #)\d*/, '$1'),
+    'open 1 | message "one" # http://localhost:8765 | message "two\\nlines" # http://localhost:8765 | custom "x" #7 | message "" #7 http://localhost:8765 | ' +
+    'message "été" #8 http://localhost:8765 | error 0 | open 1 | message "again 8" # http://localhost:8765 || end 2');
+  // (where the reference browser departs from the standard: each stream's last event ID buffer starts empty (9.2.6),
+  // so an event after a reconnection with no id of its own has none, while the Last-Event-ID header sent the old one)
+  t('the last event ID buffer starts empty on a reconnection', again && again[1], '');
+  t('a response that is not 200 fails the connection', await record('/sse?case=status'), 'error 2 || closed 2');
+  t('a response that is not text/event-stream fails the connection', await record('/sse?case=type'), 'error 2 || closed 2');
+  t('another origin without CORS fails it', await record('http://127.0.0.1:8765/sse'), 'error 2 || closed 2');
+  t('another origin with CORS', await record('http://127.0.0.1:8765/sse?cors=1', undefined, function (e) { return e.data === 'one'; }), 'open 1 | message "one" # http://127.0.0.1:8765 || stopped 2');
+  t('close() in a handler: nothing more', await record('/sse', undefined, function (e) { return true; }), 'open 1 | message "one" # http://localhost:8765 || stopped 2');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'EventSource test: ' + pass + ' passed, ' + fail + ' failed';
+})();
+</script></body></html>

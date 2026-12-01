@@ -327,6 +327,12 @@ and the new pages pass in a reference browser too.
   application/x-www-form-urlencoded as the standard does. Where Chrome departs from the standard (`localhost` as a
   file host, a space in a host, the protocol setter across special schemes) we follow the standard. A query is always
   encoded as UTF-8, also in a document with a legacy encoding.
+- **EventSource** (HTML 9.2): server-sent events read as they arrive (a request can now stream its body to script),
+  the event stream parsed as the standard says (BOM, CR/LF/CRLF split anywhere, comments, `event`, `data`, `id`,
+  `retry`), reconnection after the reconnection time with `Last-Event-ID`, failure on a status other than 200 or a
+  type other than `text/event-stream`, CORS with and without credentials. Each stream's last event ID buffer starts
+  empty as the standard says (Chrome carries the previous one). A stream silent for 30 seconds is reconnected (the
+  network layer's receive timeout).
 
 ## Known gaps
 
@@ -346,7 +352,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), CSS animations as
-  `Animation` objects in `getAnimations()`, service and shared workers, `EventSource`, `AudioContext`, `OffscreenCanvas`,
+  `Animation` objects in `getAnimations()`, service and shared workers, `AudioContext`, `OffscreenCanvas`,
   `createImageBitmap`, the Reporting API.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child, subgrid, SVG filters
   through `filter: url()` (a reference to a `<filter>` element is passed over), writing modes other than horizontal
