@@ -8,6 +8,8 @@
 #include "css.h"
 #include "html.h"
 #include "layout.h"
+
+#include <icu.h>
 #include "url.h"
 #include "text.h"
 
@@ -103,6 +105,8 @@ struct Item {
     float edge[4] = {};        // Image: border plus padding on each side (top right bottom left), inside w and h
     std::shared_ptr<Box> box;  // Atomic: inline-block / inline-flex
     Mark m0, m1;
+    uint8_t level = 0;  // its bidi embedding level (UAX #9): odd reads right to left
+    uint8_t override = 0;  // inside unicode-bidi: bidi-override (or isolate-override): 1 left to right, 2 right to left
 };
 
 struct Box {
@@ -999,15 +1003,95 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
         gi.bg = nbg;
         b.items.push_back(std::move(gi));
     };
-    gap(3);
+    gap(s->rtl ? 1 : 3);  // (its start: the right side when it reads right to left)
     for (Node* k : BoxKids(n)) walk(c, b, k, s, nlink, n, nbg);
-    gap(1);
+    gap(s->rtl ? 3 : 1);
 }
 
 Node* enclosingLink(Node* n) {
     for (; n; n = n->parent)
         if (n->type == Node::T::Element && n->name == "a" && n->attr("href")) return n;
     return nullptr;
+}
+
+// Characters that are strongly right to left (Hebrew, Arabic and the scripts near them, their presentation forms, and
+// the right-to-left blocks past the BMP), whose presence asks for the bidi algorithm
+bool rightToLeftChar(wchar_t ch) {
+    return (ch >= 0x0590 && ch <= 0x08FF) || (ch >= 0xFB1D && ch <= 0xFDFF) || (ch >= 0xFE70 && ch <= 0xFEFF) || ch == 0xD802 || ch == 0xD803 ||
+           ch == 0xD83A || ch == 0xD83B;
+}
+// The bidi levels of a block's inline content (Unicode Bidirectional Algorithm, UAX #9, as CSS Writing Modes 4, 2.4
+// applies it): over the text of its items in order, with an object replacement character for each atomic one, a
+// paragraph separator for each forced break, and round each inline element whose unicode-bidi asks for it the
+// controls that stand for that; the paragraphs at the block's direction (plaintext: their first strong character's).
+// Each item takes its first character's level. Left all 0 when nothing in it reads right to left.
+void bidiLevels(Box& b) {
+    std::wstring text;
+    std::vector<size_t> at(b.items.size());
+    std::vector<Node*> open;  // the inline elements the item before was in, outermost first
+    bool any = b.st->rtl || b.st->unicodeBidi == 5;
+    auto chainOf = [&](const Item& it) {
+        std::vector<Node*> chain;
+        Node* p = it.inl;
+        if (p && (it.k == Item::Image || it.k == Item::Widget || it.k == Item::Atomic)) p = p->parent;
+        for (; p && p != b.node && p->type == Node::T::Element && p->style && p->style->display == Display::Inline; p = p->parent) chain.push_back(p);
+        std::reverse(chain.begin(), chain.end());
+        return chain;
+    };
+    auto opening = [&](const Style& s) {
+        wchar_t iso = s.rtl ? L'\u2067' : L'\u2066', emb = s.rtl ? L'\u202B' : L'\u202A', over = s.rtl ? L'\u202E' : L'\u202D';
+        switch (s.unicodeBidi) {
+            case 1: text += emb; break;
+            case 2: text += iso; break;
+            case 3: text += over; break;
+            case 4: text += iso, text += over; break;
+            case 5: text += L'\u2068'; break;
+        }
+        any = any || (s.unicodeBidi && s.rtl) || s.unicodeBidi >= 3;
+    };
+    auto closing = [&](const Style& s) {
+        switch (s.unicodeBidi) {
+            case 1:
+            case 3: text += L'\u202C'; break;
+            case 2:
+            case 5: text += L'\u2069'; break;
+            case 4: text += L"\u202C\u2069"; break;
+        }
+    };
+    for (size_t i = 0; i < b.items.size(); ++i) {
+        Item& it = b.items[i];
+        std::vector<Node*> chain = chainOf(it);
+        size_t same = 0;
+        while (same < open.size() && same < chain.size() && open[same] == chain[same]) ++same;
+        for (; open.size() > same; open.pop_back()) closing(*open.back()->style);
+        for (size_t k = same; k < chain.size(); ++k) {
+            opening(*chain[k]->style);
+            open.push_back(chain[k]);
+        }
+        at[i] = text.size();
+        for (auto e = chain.rbegin(); e != chain.rend(); ++e)  // (the innermost element that sets how it reads)
+            if (uint8_t ub = (*e)->style->unicodeBidi; ub && ub != 5) {
+                b.items[i].override = ub == 3 || ub == 4 ? ((*e)->style->rtl ? 2 : 1) : 0;
+                break;
+            }
+        if (it.k == Item::Word || it.k == Item::Space) {
+            text += it.text.empty() ? std::wstring(1, L'\u2060') : it.text;
+            for (wchar_t ch : it.text) any = any || rightToLeftChar(ch);
+        } else {
+            text += it.k == Item::Break ? L'\u2029' : it.k == Item::Gap ? L'\u2060' : L'\uFFFC';
+        }
+    }
+    for (; !open.empty(); open.pop_back()) closing(*open.back()->style);
+    if (!any || text.empty()) return;
+    UErrorCode err = U_ZERO_ERROR;
+    UBiDi* bidi = ubidi_openSized((int32_t)text.size(), 0, &err);
+    if (U_FAILURE(err)) return;
+    UBiDiLevel para = b.st->unicodeBidi == 5 ? (b.st->rtl ? UBIDI_DEFAULT_RTL : UBIDI_DEFAULT_LTR) : b.st->rtl ? 1 : 0;
+    ubidi_setPara(bidi, reinterpret_cast<const UChar*>(text.data()), (int32_t)text.size(), para, nullptr, &err);
+    const UBiDiLevel* levels = U_SUCCESS(err) ? ubidi_getLevels(bidi, &err) : nullptr;
+    if (levels && U_SUCCESS(err))
+        for (size_t i = 0; i < b.items.size(); ++i) b.items[i].level = levels[at[i]];
+    ubidi_close(bidi);
 }
 
 void buildItems(Ctx& c, Box& b) {
@@ -1018,6 +1102,7 @@ void buildItems(Ctx& c, Box& b) {
         Node* from = (n == b.node) ? n->parent : b.node;
         walk(c, b, n, b.st, enclosingLink(from), nullptr, Color{});
     }
+    bidiLevels(b);
 }
 
 void ensureW(Ctx& c, Item& it) {
@@ -1725,7 +1810,7 @@ void intrinsic(Ctx& c, Box& b) {
 void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center = false);
 
 void emitText(Ctx& c, float x, float y, float w, float h, const Style& st, const std::wstring& txt, float lineTop = 0, float lineHeight = 0,
-              const std::vector<TextPiece>* pieces = nullptr) {
+              const std::vector<TextPiece>* pieces = nullptr, bool rtl = false) {
     DItem d;
     d.k = DItem::K::Text;
     d.lineTop = lineTop - y;
@@ -1744,7 +1829,7 @@ void emitText(Ctx& c, float x, float y, float w, float h, const Style& st, const
         d.selFg = st.selColor.a >= 0 ? st.selColor : st.color;
         d.selBg = st.selBg.a >= 0 ? st.selBg : Color{0, 0, 0, 0};
     }
-    d.tl = c.in.ts->layout(st, txt, st.underline, st.strike);
+    d.tl = c.in.ts->layout(st, txt, st.underline, st.strike, rtl);
     if (d.tl && pieces && !pieces->empty()) {  // (and after them one for where the text ends)
         d.pieceFirst = (uint32_t)c.out.textPieces.size();
         d.pieceCount = (uint32_t)pieces->size() + 1;
@@ -1968,9 +2053,44 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
             int edge = lineEdge(*line[k].it);
             return edge == 1 ? y : edge == 3 ? y + lineH - line[k].it->h : baseline + shifts[k] - bse;
         };
+        // in the order it shows in (UAX #9, L2): from the highest level to the lowest odd one, each run of items at
+        // that level or higher reversed; a line that reads right to left starts at its right end (its text-indent
+        // there), and text-align's start and end are its right and left
+        bool rtlLine = bs.rtl;
+        uint8_t top = 0, lowOdd = 255;
+        for (auto& p : line) {
+            top = std::max(top, p.it->level);
+            if (p.it->level & 1) lowOdd = std::min(lowOdd, p.it->level);
+        }
+        if (top > 0 || rtlLine) {
+            std::vector<float> w(line.size());
+            for (size_t k = 0; k < line.size(); ++k) w[k] = k + 1 < line.size() ? line[k + 1].x - line[k].x : line[k].it->w;
+            std::vector<size_t> order(line.size());
+            for (size_t k = 0; k < order.size(); ++k) order[k] = k;
+            for (int lv = top; lv >= (int)lowOdd && lv > 0; --lv)
+                for (size_t k = 0; k < order.size();) {
+                    if (line[order[k]].it->level < lv) {
+                        ++k;
+                        continue;
+                    }
+                    size_t e = k;
+                    while (e < order.size() && line[order[e]].it->level >= lv) ++e;
+                    std::reverse(order.begin() + k, order.begin() + e);
+                    k = e;
+                }
+            std::vector<Placed> shown;
+            float px = rtlLine || line.empty() ? 0 : line[0].x;
+            for (size_t k : order) {
+                shown.push_back({line[k].it, px});
+                px += w[k];
+            }
+            line = std::move(shown);
+        }
+        uint8_t align = bs.textAlign;
+        if (rtlLine) align = align == 0 || align == 4 ? 1 : align == 5 ? 3 : align;
         float off = 0;
-        if (bs.textAlign == 1 || bs.textAlign == 5) off = lineAvail - lineW;
-        else if (bs.textAlign == 2) off = (lineAvail - lineW) / 2;
+        if (align == 1 || align == 5) off = lineAvail - lineW;
+        else if (align == 2) off = (lineAvail - lineW) / 2;
         if (off < 0) off = 0;
         size_t i = 0;
         while (i < line.size()) {
@@ -2082,20 +2202,25 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                 ++i;
                 continue;
             }
-            std::wstring txt = it.text;
             float wsum = it.w;
             size_t j = i + 1;
-            std::vector<TextPiece> srcs;  // where its characters come from
-            if (it.src) srcs.push_back({0, it.src, it.srcOff});
             while (j < line.size()) {
                 Item& n = *line[j].it;
                 if (n.k != Item::Word && n.k != Item::Space) break;
-                if (n.st != it.st || n.link != it.link || n.inl != it.inl) break;
-                if (n.src) srcs.push_back({(uint32_t)txt.size(), n.src, n.srcOff});
-                txt += n.text;
+                if (n.st != it.st || n.link != it.link || n.inl != it.inl || n.level != it.level || n.override != it.override) break;
                 wsum = line[j].x + n.w - line[i].x;
                 ++j;
             }
+            bool rtlRun = it.level & 1;  // (its items show in the reverse of their order in the text)
+            std::wstring txt;
+            std::vector<TextPiece> srcs;  // where its characters come from
+            if (it.override) txt = it.override == 2 ? L'\u202E' : L'\u202D';  // (its characters in the order of the override)
+            for (size_t k = 0; k < j - i; ++k) {
+                Item& n = *line[rtlRun ? j - 1 - k : i + k].it;
+                if (n.src) srcs.push_back({(uint32_t)txt.size(), n.src, n.srcOff});
+                txt += n.text;
+            }
+            if (it.override) txt += L'\u202C';
             float a, de;
             c.in.ts->metrics(*it.st, a, de);
             float ty = baseline - a + shifts[i];
@@ -2109,7 +2234,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                 d.c = faded(it.bg, *it.st);
                 push(c, std::move(d));
             }
-            if (!it.st->hidden) emitText(c, fx, ty, wsum, a + de, *it.st, txt, y, lineH, &srcs);
+            if (!it.st->hidden) emitText(c, fx, ty, wsum, a + de, *it.st, txt, y, lineH, &srcs, rtlRun);
             if (it.link) addLink(c, fx, ty, wsum, a + de, it.link);
             for (Node* p = it.inl; p && p != b.node; p = p->parent) unionBox(c, p, fx, ty, wsum, a + de);
             i = j;
@@ -2304,7 +2429,9 @@ float layoutTable(Ctx& c, Box& t, float ix, float iy, float availW, float minHei
             d.c = faded(r.st->bg, *r.st);
             rowPaint = push(c, std::move(d));
         }
-        float x = ix + sp, rowH = 0;
+        // (the columns go from the right when the table reads right to left: CSS 2 17.5, CSS Tables 3)
+        bool rtl = t.st && t.st->rtl;
+        float x = rtl ? ix + availW - sp : ix + sp, rowH = 0;
         int col = 0;
         std::vector<CI> infos;
         for (auto& cp : r.kids) {
@@ -2314,10 +2441,10 @@ float layoutTable(Ctx& c, Box& t, float ix, float iy, float availW, float minHei
             float cwid = sp * (span - 1);
             for (int i = col; i < col + span; ++i) cwid += w[i];
             Mark a = mark(c);
-            layoutBox(c, cell, x, y, cwid);
+            layoutBox(c, cell, rtl ? x - cwid : x, y, cwid);
             infos.push_back({&cell, a, mark(c)});
             rowH = std::max(rowH, cell.h);
-            x += cwid + sp;
+            x += rtl ? -(cwid + sp) : cwid + sp;
             col += span;
         }
         if (r.st && r.st->height.u == Len::Px) rowH = std::max(rowH, r.st->height.v);
@@ -2388,6 +2515,14 @@ bool dependsOnHeight(const Box& b) {
 // Flexbox: single- and multi-line rows, columns, grow/shrink, gaps, justify-content, align-items, auto margins.
 // `lower` is the main (column) or cross (row) size the container must reach and `upper` the one it may not pass; -1
 // stands for none. They are equal when the container's height is definite.
+// A flex or grid container whose inline direction is right to left lays its items out left to right and then mirrors
+// them: each one's margin box goes to the other side of the content box, x to ix + W (CSS Writing Modes 4, 2.1: its
+// inline axis starts on the right, and with it flex rows and grid columns)
+void mirrorItem(Ctx& c, Box& it, const Mark& m0, const Mark& m1, float ix, float W) {
+    float left = it.x - it.m[3], right = it.x + it.w + it.m[1];
+    moveBox(c, it, m0, m1, (2 * ix + W - right) - left, 0);
+}
+
 float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float upper) {
     const Style& s = *b.st;
     bool col = s.flexDir >= 2, rev = s.flexDir == 1 || s.flexDir == 3;
@@ -2543,6 +2678,8 @@ float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float
             }
             total -= cut;
         }
+        if (s.rtl)
+            for (auto& e : ci) mirrorItem(c, *e.b, e.m0, e.m1, ix, W);
         return std::max(0.f, total);
     }
 
@@ -2739,6 +2876,8 @@ float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float
         }
         y += lineH + gapCross;
     }
+    if (s.rtl)
+        for (auto& f : fi) mirrorItem(c, *f.b, f.m0, f.m1, ix, W);
     return std::max(0.f, y - gapCross - iy);
 }
 
@@ -2907,6 +3046,8 @@ float layoutGrid(Ctx& c, Box& b, float ix, float iy, float W, float H, float min
         if (r0 == 0 && b.firstBaseline < 0 && it->firstBaseline >= 0) b.firstBaseline = it->firstBaseline;
     }
 
+    if (s.rtl)
+        for (size_t i = 0; i < n; ++i) mirrorItem(c, *plan.items[i].b, placed[i].m0, placed[i].m1, ix, W);
     if (b.node) {
         auto used = std::make_shared<GridUsed>();
         used->size[0] = rows;
@@ -3337,6 +3478,8 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         if (ml && mr) b.m[3] = b.m[1] = std::max(0.f, freeSpace / 2);
         else if (ml) b.m[3] = std::max(0.f, freeSpace - b.m[1]);
         else if (center && !mr) b.m[3] += std::max(0.f, freeSpace - b.m[3] - b.m[1]) / 2;
+        else if (!mr && b.node && b.node->parent && b.node->parent->style && b.node->parent->style->rtl)
+            b.m[3] = freeSpace - b.m[1];  // over-constrained in a right-to-left containing block: margin-left gives (CSS 2 10.3.3)
     }
     b.x = cx + b.m[3];
     b.y = top;
@@ -3633,7 +3776,9 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         float base = b.firstBaseline >= 0 ? b.firstBaseline : iy + la;
         Style ms = mst;
         ms.underline = ms.strike = false;
-        emitText(c, ix - mw - mst.fontSize * 0.45f, base - a, mw, a + d, ms, m);
+        float gap = mst.fontSize * 0.45f;  // (on the side the lines start on: the right when they read right to left)
+        float mx = s->rtl ? b.x + b.w - b.b[1] - b.p[1] + gap : ix - mw - gap;
+        emitText(c, mx, base - a, mw, a + d, ms, m, 0, 0, nullptr, s->rtl);
     }
 
     for (size_t i = 0; i < b.abs.size(); ++i) layoutAbs(c, b, *b.abs[i]);

@@ -246,6 +246,10 @@ struct Style {
     std::wstring family = L"Times New Roman";
     float lhPx = -1, lhFactor = 1.2f;
     uint8_t textAlign = 0;      // 0 start, 1 right, 2 center, 3 left, 4 justify (laid out as start), 5 end
+    // direction: rtl (CSS Writing Modes 4, 2.1; inherited): the inline direction is right to left. unicode-bidi (2.2,
+    // not inherited): 0 normal, 1 embed, 2 isolate, 3 bidi-override, 4 isolate-override, 5 plaintext
+    bool rtl = false;
+    uint8_t unicodeBidi = 0;
     bool underline = false, strike = false;
     uint8_t whiteSpace = 0;     // 0 normal, 1 pre, 2 nowrap, 3 pre-wrap, 4 pre-line
     // 0 disc 1 circle 2 square 3 decimal 4 none 5 lower-alpha 6 upper-alpha 7 lower-roman 8 upper-roman

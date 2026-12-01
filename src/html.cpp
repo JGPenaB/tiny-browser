@@ -829,6 +829,7 @@ int auto_direction(const Node* e) {  // dir=auto: the first strong character of 
 bool rtl_directionality(const Node* e) {
     for (const Node* n = e; n && n->type == Node::T::Element; n = n->parent) {
         const std::string* d = n->attr("dir");
+        if (!d && n->is("bdi")) return auto_direction(n) == 1;  // (a bdi's dir is auto when it has none: 4.5.24)
         if (!d) continue;
         std::string v = lower(*d);
         if (v == "rtl") return true;

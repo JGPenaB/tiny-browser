@@ -1,0 +1,75 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Bidi test</title>
+<style>body{font:16px Arial;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.t{width:300px;margin:0 0 8px;background:#eef}#results{margin-top:20px}</style></head>
+<body>
+<p class="t" id="p1" dir="rtl"><span>שלום</span> <span>עולם</span></p>
+<p class="t" id="p2" dir="rtl"><span>abc</span> <span>שלום</span> <span>def</span></p>
+<p class="t" id="p3"><span>one</span> <span>אחת</span> <span>שתיים</span> <span>two</span></p>
+<p class="t" id="p4" dir="rtl"><span>שלום</span> <span>123</span> <span>456</span></p>
+<p class="t" id="p5" dir="rtl"><span dir="ltr"><span>abc</span> <span>def</span></span> <span>שלום</span></p>
+<p class="t" id="p6" dir="rtl" style="text-indent:20px"><span>שלום</span></p>
+<p class="t" id="p7" dir="rtl" style="text-align:left"><span>שלום</span></p>
+<p class="t" id="p8"><bdo dir="rtl" id="bdo"><span>a</span><span>b</span><span>c</span></bdo></p>
+<div class="t" id="b1" dir="rtl"><div id="c1" style="width:100px;height:10px;background:#cdf"></div><div id="c2" style="width:100px;height:10px;margin-right:30px;background:#cdf"></div></div>
+<ul class="t" id="u1" dir="rtl"><li id="li1">x</li></ul>
+<ol class="t" dir="rtl"><li>שלום</li></ol>
+<div class="t" id="b2" dir="rtl"><div id="c3" style="margin-inline-start:30px;margin-inline-end:5px;padding-inline-start:7px">x</div><div id="c4" style="float:inline-start;width:50px;height:10px;background:#cdf"></div></div>
+<div class="t" id="f1" dir="rtl" style="display:flex"><div id="f1a" style="width:50px">a</div><div id="f1b" style="width:60px;margin-left:5px">b</div></div>
+<div class="t" id="f2" dir="rtl" style="display:flex;flex-direction:row-reverse"><div id="f2a" style="width:50px">a</div><div id="f2b" style="width:60px">b</div></div>
+<div class="t" id="f3" dir="rtl" style="display:flex;flex-direction:column;align-items:flex-start"><div id="f3a" style="width:50px">a</div></div>
+<div class="t" id="g1" dir="rtl" style="display:grid;grid-template-columns:100px 50px;gap:10px"><div id="g1a">a</div><div id="g1b">b</div></div>
+<table class="t" id="tb" dir="rtl" style="border-spacing:4px"><tr><td id="td1" style="width:50px">a</td><td id="td2" colspan="2" style="width:80px">b</td></tr><tr><td>c</td><td>d</td><td id="td3">e</td></tr></table>
+<div id="results"></div>
+<script>
+// Right-to-left text (CSS Writing Modes 4, 2; HTML 15.3.5; the Unicode Bidirectional Algorithm): a paragraph's
+// direction from dir, its words in the order the bidi algorithm gives (right-to-left runs reversed, numbers and
+// left-to-right words kept left to right), isolated inline elements, bdo's override, text-align's start on the right
+// with text-indent there, a block over-constrained in a right-to-left container at the right, lists padded on the
+// right, flex rows, grid and table columns from the right, and the flow-relative properties, floats and computed
+// values by the direction. Positions are as a reference browser lays them out.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function lefts(id) {  // each innermost span's left edge and the right edge of the first, from the paragraph's left
+  var p = document.getElementById(id), at = p.getBoundingClientRect().left;
+  var spans = Array.from(p.querySelectorAll('span')).filter(function (s) { return !s.querySelector('span'); });
+  return spans.map(function (s) { return Math.round(s.getBoundingClientRect().left - at); }).join(',') + ' / ' + Math.round(spans[0].getBoundingClientRect().right - at);
+}
+function order(id) {  // the innermost spans, by where they show, left to right
+  var p = document.getElementById(id);
+  var spans = Array.from(p.querySelectorAll('span')).filter(function (s) { return !s.querySelector('span'); });
+  return spans.slice().sort(function (a, b) { return a.getBoundingClientRect().left - b.getBoundingClientRect().left; }).map(function (s) { return s.textContent; }).join(' ');
+}
+var want = {
+  p1: 'עולם שלום', p2: 'def שלום abc', p3: 'one שתיים אחת two', p4: '456 123 שלום', p5: 'שלום abc def', p6: 'שלום', p7: 'שלום',
+  p1place: '268,234 / 300', p6place: '248 / 280', p7place: '0 / 32'
+};
+['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'].forEach(function (id) { t(id + ' order', order(id), want[id]); });
+['p1', 'p6', 'p7'].forEach(function (id) { t(id + ' place', lefts(id), want[id + 'place']); });
+t('bdo', order('p8'), 'c b a');
+function box(id) {
+  var e = document.getElementById(id), r = e.getBoundingClientRect(), at = e.parentNode.getBoundingClientRect();
+  return [r.left - at.left, r.width].map(Math.round).join(',');
+}
+t('blocks', [box('c1'), box('c2'), box('li1'), box('c3'), box('c4')].join(' '), '200,100 170,100 0,300 5,265 250,50');
+t('flex and grid', [box('f1a'), box('f1b'), box('f2a'), box('f2b'), box('f3a'), box('g1a'), box('g1b')].join(' '), '250,50 190,60 0,50 50,60 250,50 200,100 140,50');
+function tbox(id) {
+  var r = document.getElementById(id).getBoundingClientRect(), at = document.getElementById('tb').getBoundingClientRect();
+  return [r.left - at.left, r.width].map(Math.round).join(',');
+}
+t('table', [tbox('td1'), tbox('td2'), tbox('td3')].join(' '), '244,52 4,236 4,116');
+var cs = function (id) { return getComputedStyle(document.getElementById(id)); };
+t('computed', [cs('u1').paddingRight, cs('u1').paddingLeft, cs('c3').marginRight, cs('c3').marginLeft, cs('c3').paddingRight, cs('p1').direction,
+  cs('p1').unicodeBidi, cs('bdo').unicodeBidi, cs('c1').direction, cs('c1').unicodeBidi, getComputedStyle(document.querySelector('#p1 span')).unicodeBidi,
+  document.querySelector('#p5 > span').matches(':dir(ltr)')].join(' '), '40px 0px 30px 5px 7px rtl isolate isolate-override rtl isolate normal true');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Bidi test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

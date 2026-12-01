@@ -1862,6 +1862,7 @@ bool value_valid(std::string_view prop, const std::string& v) {
         {"flex-wrap", {"nowrap", "wrap", "wrap-reverse"}},
         {"text-transform", {"none", "capitalize", "uppercase", "lowercase"}},
         {"direction", {"ltr", "rtl"}},
+        {"unicode-bidi", {"normal", "embed", "isolate", "bidi-override", "isolate-override", "plaintext"}},
         {"table-layout", {"auto", "fixed"}},
         {"border-collapse", {"separate", "collapse"}},
         {"list-style-position", {"inside", "outside"}},
@@ -3632,6 +3633,7 @@ void inherit(Style& s, const Style& p) {
     s.lhPx = p.lhPx;
     s.lhFactor = p.lhFactor;
     s.textAlign = p.textAlign;
+    s.rtl = p.rtl;
     s.centerBlocks = p.centerBlocks;
     s.underline = p.underline;
     s.strike = p.strike;
@@ -3666,7 +3668,7 @@ const KeptKeyword kKeptKeywords[] = {
     {"list-style-position", true, "outside"}, {"border-collapse", true, "separate"}, {"user-select", false, "auto"},
     {"table-layout", false, "auto"}, {"isolation", false, "auto"}, {"mix-blend-mode", false, "normal"},
     {"overflow-x", false, "visible"}, {"overflow-y", false, "visible"},
-    {"container-type", false, "normal"}, {"container-name", false, "none"}};
+    {"container-type", false, "normal"}, {"container-name", false, "none"}, {"unicode-bidi", false, "normal"}};
 const KeptKeyword* kept_keyword(std::string_view prop) {
     for (const KeptKeyword& k : kKeptKeywords)
         if (prop == k.name) return &k;
@@ -4563,7 +4565,8 @@ bool parse_clip_path(std::string_view v, float fs, std::shared_ptr<const ClipSha
 }
 
 // CSS Logical Properties 1: a flow-relative property is applied as the physical one it maps to. Writing is taken as
-// horizontal-tb and left to right: inline-start is left, inline-end right, block-start top, block-end bottom.
+// horizontal-tb: inline-start is left (right when the direction is rtl), inline-end the other side, block-start top,
+// block-end bottom.
 // Returns false for a property that is not one of them.
 void apply(Style& s, const Style& parent, std::string_view prop, std::string_view raw);
 bool apply_logical(Style& s, const Style& parent, std::string_view prop, std::string_view raw) {
@@ -4575,7 +4578,9 @@ bool apply_logical(Style& s, const Style& parent, std::string_view prop, std::st
         if (prop == l) { apply(s, parent, ph, raw); return true; }
     static const std::pair<const char*, const char*> corners[] = {{"border-start-start-radius", "border-top-left-radius"}, {"border-start-end-radius", "border-top-right-radius"},
                                                                    {"border-end-start-radius", "border-bottom-left-radius"}, {"border-end-end-radius", "border-bottom-right-radius"}};
-    for (auto& [l, ph] : corners)
+    static const std::pair<const char*, const char*> cornersRtl[] = {{"border-start-start-radius", "border-top-right-radius"}, {"border-start-end-radius", "border-top-left-radius"},
+                                                                      {"border-end-start-radius", "border-bottom-right-radius"}, {"border-end-end-radius", "border-bottom-left-radius"}};
+    for (auto& [l, ph] : s.rtl ? cornersRtl : corners)
         if (prop == l) { apply(s, parent, ph, raw); return true; }
     // margin, padding, inset and border, with a side (-inline-start ...) or an axis (-inline, -block)
     std::string p(prop), base, rest;
@@ -4586,8 +4591,8 @@ bool apply_logical(Style& s, const Style& parent, std::string_view prop, std::st
         base = p.substr(0, at);
         rest = p.substr(at + strlen(axes[axis]));  // "", "-start", "-end", "-width", "-start-color", ...
         if (base != "margin" && base != "padding" && base != "inset" && base != "border" && base != "scroll-margin" && base != "scroll-padding") return false;
-        const char* first = axis == 0 ? "left" : "top";
-        const char* second = axis == 0 ? "right" : "bottom";
+        const char* first = axis == 0 ? (s.rtl ? "right" : "left") : "top";
+        const char* second = axis == 0 ? (s.rtl ? "left" : "right") : "bottom";
         std::string side, suffix;
         if (istarts(rest, "-start")) side = first, suffix = rest.substr(6);
         else if (istarts(rest, "-end")) side = second, suffix = rest.substr(4);
@@ -4631,6 +4636,14 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
             set_keyword(s, *k, &v);
         }
         if (k->name == std::string_view("overflow-x") || k->name == std::string_view("overflow-y")) s.overflow = overflow_of(s);
+        if (k->name == std::string_view("direction")) s.rtl = *style_keyword(s, "direction") == "rtl";
+        if (k->name == std::string_view("unicode-bidi")) {
+            static const char* const kinds[] = {"normal", "embed", "isolate", "bidi-override", "isolate-override", "plaintext"};
+            const std::string& v = *style_keyword(s, "unicode-bidi");
+            s.unicodeBidi = 0;
+            for (uint8_t i = 0; i < 6; ++i)
+                if (v == kinds[i]) s.unicodeBidi = i;
+        }
         if (prop != "font-family") return;
     }
     if (lv == "inherit") {
@@ -4908,9 +4921,12 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         set_keyword(s, *kept_keyword("overflow-y"), &T[T.size() - 1]);
         s.overflow = overflow_of(s);
     } else if (prop == "float") {
-        s.floatSide = (lv == "left" || lv == "inline-start") ? 1 : (lv == "right" || lv == "inline-end") ? 2 : 0;
+        // (inline-start is the side the line starts on: left, or right when the direction is rtl)
+        bool left = lv == "left" || lv == (s.rtl ? "inline-end" : "inline-start"), right = lv == "right" || lv == (s.rtl ? "inline-start" : "inline-end");
+        s.floatSide = left ? 1 : right ? 2 : 0;
     } else if (prop == "clear") {
-        s.clear = (lv == "left" || lv == "inline-start") ? 1 : (lv == "right" || lv == "inline-end") ? 2 : lv == "both" ? 3 : 0;
+        bool left = lv == "left" || lv == (s.rtl ? "inline-end" : "inline-start"), right = lv == "right" || lv == (s.rtl ? "inline-start" : "inline-end");
+        s.clear = left ? 1 : right ? 2 : lv == "both" ? 3 : 0;
     } else if (prop == "fill" || prop == "stroke") {
         // <paint> (SVG 2, section 13.2). A paint server (url()) is not drawn yet: its fallback colour is used, or none.
         Paint& paint = prop == "fill" ? s.fill : s.stroke;
@@ -6188,14 +6204,15 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         s->vars = VarMap::over(s->vars, std::move(set));
     }
     s->ownLine = own_line_props(L);
-    // Pass 1: font properties (em units elsewhere depend on font-size). Pass 2: the rest.
+    // Pass 1: font properties (em units elsewhere depend on font-size) and direction (which flow-relative properties
+    // map by: CSS Logical 1, 2). Pass 2: the rest.
     for (auto& p : L)
-        if (istarts(p.second->prop, "font")) apply(*s, parent, p.second->prop, p.second->val);
+        if (istarts(p.second->prop, "font") || p.second->prop == "direction") apply(*s, parent, p.second->prop, p.second->val);
     resolve_keyword_font_size(*s);
     computeRegistered(*s, parent, declared);
     for (auto& p : L) {
         const std::string& pr = p.second->prop;
-        if (!istarts(pr, "font") && !(pr.size() > 1 && pr[0] == '-' && pr[1] == '-')) apply(*s, parent, pr, p.second->val);
+        if (!istarts(pr, "font") && pr != "direction" && !(pr.size() > 1 && pr[0] == '-' && pr[1] == '-')) apply(*s, parent, pr, p.second->val);
     }
     for (int i = 0; i < 4; ++i) {
         if (s->borderStyle[i] == 0) s->border[i] = 0;

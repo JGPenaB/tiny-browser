@@ -373,6 +373,15 @@ and the new pages pass in a reference browser too.
   Chrome lays them out, but for an automatic span, which comes from the line names as the standard says (Chrome spans
   one track). `getComputedStyle` gives a subgrid's own line names and, for any grid, its tracks as laid out in pixels
   with their line names (it gave nothing); `row-gap` reads `normal` only when it is.
+- **Right-to-left text** (CSS Writing Modes 4, 2; HTML 15.3.5; the Unicode Bidirectional Algorithm through ICU):
+  `direction` and `unicode-bidi` lay text out (they were only reported). The `dir` attribute, `bdi` and `bdo` get the
+  standard's styles. Each line shows its words in the order the bidi algorithm gives: right-to-left runs reversed,
+  numbers and left-to-right words kept, isolated or embedded inline elements, and overrides. A right-to-left line
+  starts at the right, `text-align` start and end follow it, and so does `text-indent`. In a right-to-left container,
+  an over-constrained block goes to the right, list markers go right, and flex rows and grid and table columns run
+  from the right. Flow-relative margins, padding, borders, insets, corners, floats and clears map by the direction.
+  The positions match Chrome's. Lists and `dd` now indent with `padding-inline-start`/`margin-inline-start`, as in
+  Chrome.
 - **Namespaces** (DOM 1.5, 4.9): `createElementNS` in any namespace keeps the prefix and the name's case (another
   namespace's element is an `Element`), with validate and extract's errors; `getAttributeNS`, `setAttributeNS`,
   `hasAttributeNS` and `removeAttributeNS` go by namespace and local name (they ignored it), Attr objects have theirs,
@@ -430,8 +439,10 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, `AudioContext`, `OffscreenCanvas` in
   workers, the Reporting API.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child, SVG filters
-  through `filter: url()` (a reference to a `<filter>` element is passed over), writing modes other than horizontal
-  left to right. Opacity and masks are not backdrop roots yet (what lies behind them shows in a backdrop filter).
+  through `filter: url()` (a reference to a `<filter>` element is passed over), vertical writing modes. In right-to-left
+  content, a scroll container still starts at its left and keeps its scrollbar on the right, an absolutely
+  positioned box's static position is on the left, and multi-column columns run left to right. Opacity and masks are
+  not backdrop roots yet (what lies behind them shows in a backdrop filter).
 - **Rendering.** SVG `<image>` and SVG text, `clip-path: url()`.
 
 ## Milestone 5 - performance, security, graphics

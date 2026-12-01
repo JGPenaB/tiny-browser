@@ -208,7 +208,7 @@ void TextSystem::metrics(const Style& s, float& asc, float& desc) {
 }
 float TextSystem::xHeight(const Style& s) { return entry(s).xh; }
 
-ComPtr<IDWriteTextLayout> TextSystem::layout(const Style& s, std::wstring_view t, bool underline, bool strike) {
+ComPtr<IDWriteTextLayout> TextSystem::layout(const Style& s, std::wstring_view t, bool underline, bool strike, bool rtl) {
     Entry& e = entry(s);
     ComPtr<IDWriteTextLayout> l;
     if (!e.fmt) return l;
@@ -224,6 +224,9 @@ ComPtr<IDWriteTextLayout> TextSystem::layout(const Style& s, std::wstring_view t
                 for (UINT32 i = 0; i < (UINT32)t.size(); ++i)
                     if (t[i] == L' ' || t[i] == 0xA0) l1->SetCharacterSpacing(0, s.letterSpacing + s.wordSpacing, 0, DWRITE_TEXT_RANGE{i, 1});
         }
+        DWRITE_TEXT_METRICS m{};
+        if (rtl && SUCCEEDED(l->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT)) && SUCCEEDED(l->GetMetrics(&m)))
+            l->SetMaxWidth(std::max(m.widthIncludingTrailingWhitespace, 0.01f));  // (it starts at the box's right edge)
     }
     return l;
 }

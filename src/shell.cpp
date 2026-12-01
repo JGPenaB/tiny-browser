@@ -79,13 +79,18 @@ h5{font-size:.83em;margin:1.67em 0;font-weight:bold}
 h6{font-size:.67em;margin:2.33em 0;font-weight:bold}
 p,dl,pre,menu,ol,ul,dir,listing,plaintext,xmp{margin:1em 0}
 blockquote,figure{margin:1em 40px}
-ul,ol,menu,dir{padding-left:40px}
+ul,ol,menu,dir{padding-inline-start:40px}
 :is(dir,dl,menu,ol,ul) :is(dir,dl,menu,ol,ul){margin-top:0;margin-bottom:0}
 ol{list-style-type:decimal}
 ol,ul,menu{counter-reset:list-item}
 :is(dir,menu,ol,ul) :is(dir,menu,ul){list-style-type:circle}
 :is(dir,menu,ol,ul) :is(dir,menu,ol,ul) :is(dir,menu,ul){list-style-type:square}
-dd{margin-left:40px}
+dd{margin-inline-start:40px}
+[dir]:dir(ltr),bdi:dir(ltr),input[type=tel i]:dir(ltr){direction:ltr}
+[dir]:dir(rtl),bdi:dir(rtl){direction:rtl}
+address,blockquote,center,div,figure,figcaption,footer,form,header,hr,legend,listing,main,p,plaintext,pre,summary,xmp,article,aside,h1,h2,h3,h4,h5,h6,hgroup,nav,search,section,table,caption,colgroup,col,thead,tbody,tfoot,tr,td,th,dir,dd,dl,dt,menu,ol,ul,li,bdi,output,[dir=ltr i],[dir=rtl i],[dir=auto i]{unicode-bidi:isolate}
+bdo,bdo[dir]{unicode-bidi:isolate-override}
+input[dir=auto i]:is([type=search i],[type=tel i],[type=url i],[type=email i]),textarea[dir=auto i],pre[dir=auto i]{unicode-bidi:plaintext}
 b,strong{font-weight:bolder}
 i,em,cite,var,dfn,address{font-style:italic}
 pre,code,kbd,samp,tt,listing,xmp,plaintext{font-family:monospace}
@@ -3720,6 +3725,7 @@ public:
         if (FAILED(best->tl->HitTestPoint(dx - best->x, std::clamp(dy - best->y, 0.f, best->h - 1), &trailing, &inside, &m))) return false;
         uint32_t at = m.textPosition + (trailing ? m.length : 0);
         const TextPiece* pc = p.lo.textPieces.data() + best->pieceFirst;
+        at = std::max(at, pc[0].at);  // (not on a bidi control the text begins with)
         uint32_t k = 0;
         while (k + 2 < best->pieceCount && pc[k + 1].at <= at) ++k;
         if (!pc[k].node) return false;

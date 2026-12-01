@@ -19,7 +19,8 @@ public:
     float width(const Style& s, std::wstring_view t);
     void metrics(const Style& s, float& asc, float& desc);
     float xHeight(const Style& s);
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout(const Style& s, std::wstring_view t, bool underline, bool strike);
+    // (rtl: the text reads right to left, in a box as wide as it is)
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout(const Style& s, std::wstring_view t, bool underline, bool strike, bool rtl = false);
     std::wstring resolveFamily(std::string_view list);
     bool hasFamily(const std::wstring& name);
     // Web fonts (CSS Fonts 4, 4): a font file's faces join the family `name` (a name of the page's own, which no
