@@ -316,7 +316,8 @@ and the new pages pass in a reference browser too.
   is in the cascade (after specificity, before order of appearance: the nearer scoping root wins).
 - **XPath 1.0** (`document.evaluate`, `XPathEvaluator`, `XPathExpression`, `XPathResult`): every axis, node test,
   operator and function, the four value types and their conversions, the ten result types, HTML's lower-case names.
-  Not yet: variables, and iterators that notice a changed document.
+  An iterator stops (InvalidStateError) once a node of the document changes. A variable reference is an error:
+  DOM XPath has no way to bind one, and XPath 1.0 makes an unbound one an error (Chrome lets them through).
 - **URLPattern** (URL Pattern Standard): constructor strings and `URLPatternInit` with a base URL, each component
   normalized the way the URL parser would, named and regexp groups, wildcards and modifiers, `exec()` and `test()`,
   `ignoreCase`, `hasRegExpGroups`.

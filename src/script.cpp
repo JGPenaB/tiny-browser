@@ -692,7 +692,9 @@ struct ScriptHost::Impl {
     }
 
     // ---- MutationObserver
+    uint64_t treeVersion = 0;  // mutations of nodes so far (children, attributes, text): XPath iterators check it
     void record(const char* type, Node* target, Node* added, Node* removed, const std::string* attrName) {
+        ++treeVersion;
         noteSlots(type, target, attrName);
         if (removed && doc.fullscreen) {  // the fullscreen element left the tree: fullscreen ends (Fullscreen 3, removing steps)
             for (Node* n = doc.fullscreen; n; n = n->parent)
@@ -5379,6 +5381,7 @@ JSFN(netStart) {
 }
 // __netStream(method, url, headers, body, flags, callback): a stream, its pieces as callback(0, status, content type,
 // URL), callback(1, ArrayBuffer) and at last callback(2, error or null)
+JSFN(treeVersionFn) { return Value::dbl((double)I(ci.vm).treeVersion); }  // __treeVersion()
 JSFN(netStreamFn) {
     Impl& im = I(ci.vm);
     NetRequest rq;
@@ -6367,6 +6370,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__netSync", netSyncFn, 5);
     vm.defFn(G, "__netAbort", netAbortFn, 1);
     vm.defFn(G, "__netStream", netStreamFn, 6);
+    vm.defFn(G, "__treeVersion", treeVersionFn, 0);
     vm.defFn(G, "__url", urlParse, 2);
     vm.defFn(G, "__urlSet", urlSet, 3);
     vm.defFn(G, "__reportError", reportErrorFn, 1);

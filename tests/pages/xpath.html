@@ -7,7 +7,7 @@
 <div id="results"></div>
 <script>
 // XPath 1.0 through document.evaluate() (DOM XPath): paths, axes, predicates, the functions, the value types and
-// their conversions, HTML's case rules for names, and the errors. Values a reference browser gives, but for a number
+// their conversions, HTML's case rules for names, the errors, and iterators that a changed document stops. Values a reference browser gives, but for a number
 // as a string: XPath 1.0 (4.2) wants as many digits as tell it apart and no exponent, where that browser rounds to six.
 var pass = 0, fail = 0;
 function t(name, f, want) {
@@ -73,5 +73,25 @@ t('expressions and evaluators', function () {
   var e = document.createExpression('count(li)', null), ev = new XPathEvaluator();
   return [e instanceof XPathExpression, e.evaluate(root.firstChild, XPathResult.NUMBER_TYPE, null).numberValue, ev.evaluate('string(//b)', document, null, 2, null).stringValue].join();
 }, 'true,3,bold');
+// (an iterator stops at a change to any node of the document, even one out of the tree; a snapshot does not)
+t('an iterator after the document changes', function () {
+  var sandbox = document.createElement('div');
+  sandbox.innerHTML = '<i id="x1" title="t">one</i><i id="x2">two</i>';
+  root.appendChild(sandbox);
+  var x1 = document.getElementById('x1');
+  function after(change) {
+    var it = document.evaluate('.//i', sandbox, null, XPathResult.ORDERED_NODE_ITERATOR_TYPE, null), first = it.iterateNext().id, next;
+    change();
+    try { var n = it.iterateNext(); next = n && n.id; } catch (e) { next = e.name; }
+    return first + ':' + next + ':' + it.invalidIteratorState;
+  }
+  var out = [after(function () {}), after(function () { x1.setAttribute('title', 'u'); }), after(function () { x1.firstChild.data = 'uno'; }),
+             after(function () { sandbox.appendChild(document.createElement('i')); }), after(function () { document.createElement('p').appendChild(document.createElement('b')); })];
+  var snap = document.evaluate('.//i', sandbox, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null), un = document.evaluate('.//i', sandbox, null, XPathResult.UNORDERED_NODE_ITERATOR_TYPE, null);
+  sandbox.appendChild(document.createElement('i'));
+  out.push(snap.invalidIteratorState + ':' + snap.snapshotLength, err(function () { un.iterateNext(); }));
+  sandbox.remove();
+  return out.join(' ');
+}, 'x1:x2:false x1:InvalidStateError:true x1:InvalidStateError:true x1:InvalidStateError:true x1:InvalidStateError:true false:3 InvalidStateError');
 console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
 </script></body></html>

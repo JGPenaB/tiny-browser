@@ -5007,7 +5007,8 @@ function xpathCall(e, ctx) {
 )JS"
 R"JS(
 // -- the DOM interfaces
-var xpathKey = {};
+var xpathKey = {}, treeVersion = G.__treeVersion; delete G.__treeVersion;
+// (an iterator stops working once a node of the document changes: its children, attributes or text)
 class XPathResult {
   constructor(key) { if (key !== xpathKey) throw new TypeError('Illegal constructor'); }
   get resultType() { return this._type; }
@@ -5015,9 +5016,13 @@ class XPathResult {
   get stringValue() { if (this._type !== 2) throw new TypeError("The result type is not 'STRING_TYPE'."); return this._v; }
   get booleanValue() { if (this._type !== 3) throw new TypeError("The result type is not 'BOOLEAN_TYPE'."); return this._v; }
   get singleNodeValue() { if (this._type !== 8 && this._type !== 9) throw new TypeError("The result type is not a single node."); return this._v[0] || null; }
-  get invalidIteratorState() { return false; }
+  get invalidIteratorState() { return (this._type === 4 || this._type === 5) && treeVersion() !== this._version; }
   get snapshotLength() { if (this._type !== 6 && this._type !== 7) throw new TypeError("The result type is not a snapshot."); return this._v.length; }
-  iterateNext() { if (this._type !== 4 && this._type !== 5) throw new TypeError("The result type is not an iterator."); return this._v[this._at++] || null; }
+  iterateNext() {
+    if (this._type !== 4 && this._type !== 5) throw new TypeError("The result type is not an iterator.");
+    if (this.invalidIteratorState) throw new DOMException('The document has mutated since the result was returned.', 'InvalidStateError');
+    return this._v[this._at++] || null;
+  }
   snapshotItem(i) { if (this._type !== 6 && this._type !== 7) throw new TypeError("The result type is not a snapshot."); return this._v[i >>> 0] || null; }
 }
 ['ANY_TYPE', 'NUMBER_TYPE', 'STRING_TYPE', 'BOOLEAN_TYPE', 'UNORDERED_NODE_ITERATOR_TYPE', 'ORDERED_NODE_ITERATOR_TYPE', 'UNORDERED_NODE_SNAPSHOT_TYPE',
@@ -5031,7 +5036,7 @@ function xpathResult(value, type) {
   if (type > 9) throw new DOMException("The result type " + type + " is not one XPathResult knows.", 'NotSupportedError');
   if (type === 0) type = Array.isArray(value) ? 4 : typeof value === 'number' ? 1 : typeof value === 'string' ? 2 : 3;
   if (type >= 4 && !Array.isArray(value)) throw new TypeError('The value of the expression is not a node-set.');
-  r._type = type; r._at = 0;
+  r._type = type; r._at = 0; r._version = treeVersion();
   r._v = type === 1 ? xpathNumber(value) : type === 2 ? xpathString(value) : type === 3 ? xpathBoolean(value) : value;
   return r;
 }
