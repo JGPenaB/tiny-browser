@@ -1797,19 +1797,9 @@ bool make_registration(const std::string& name, const std::string& syntax, bool 
 }
 // @property <custom-property-name> { syntax; inherits; initial-value } (CSS Properties and Values API 1, 3.2)
 void parse_property_rule(std::string_view prelude, std::string_view body, Sheet& sh) {
-    std::string name(trim(prelude)), syntax;
-    const std::string* initial = nullptr;
-    std::string initialValue;
-    int inherits = -1;
-    for (const Decl& d : parse_decls(body)) {
-        std::string v(trim(d.val));
-        if (d.prop == "syntax" && v.size() >= 2 && (v[0] == '"' || v[0] == '\'') && v.back() == v[0]) syntax = v.substr(1, v.size() - 2);
-        else if (d.prop == "inherits") inherits = lower(v) == "true" ? 1 : lower(v) == "false" ? 0 : inherits;
-        else if (d.prop == "initial-value") initialValue = v, initial = &initialValue;
-    }
+    PropertyRuleDescriptors d;
     PropertyRegistration r;
-    if (syntax.empty() || inherits < 0 || !make_registration(name, syntax, inherits == 1, initial, r)) return;  // (an invalid rule does nothing)
-    sh.properties.push_back(std::move(r));
+    if (property_rule(prelude, body, d, &r)) sh.properties.push_back(std::move(r));  // (an invalid rule does nothing)
 }
 
 
@@ -6717,6 +6707,24 @@ bool parse_font(std::string_view value, const Style& parent, Style& out) {
 }
 
 bool css_supports(std::string_view condition) { return supports_condition(condition); }
+bool property_rule(std::string_view prelude, std::string_view body, PropertyRuleDescriptors& out, PropertyRegistration* registration) {
+    out = PropertyRuleDescriptors{};
+    out.name = std::string(trim(prelude));
+    int inherits = -1;
+    for (const Decl& d : parse_decls(body)) {
+        std::string v(trim(d.val));
+        if (d.prop == "syntax" && v.size() >= 2 && (v[0] == '"' || v[0] == '\'') && v.back() == v[0]) out.syntax = v.substr(1, v.size() - 2);
+        else if (d.prop == "inherits") inherits = lower(v) == "true" ? 1 : lower(v) == "false" ? 0 : inherits;
+        else if (d.prop == "initial-value") out.initial = v, out.hasInitial = true;
+    }
+    out.inherits = inherits == 1;
+    PropertyRegistration r;
+    if (out.syntax.empty() || inherits < 0 ||
+        !make_registration(out.name, out.syntax, out.inherits, out.hasInitial ? &out.initial : nullptr, r))
+        return false;
+    if (registration) *registration = std::move(r);
+    return true;
+}
 int register_property(Document& d, const std::string& name, const std::string& syntax, bool inherits, const std::string* initial) {
     PropertyRegistration r;
     if (!make_registration(name, syntax, inherits, initial, r)) return 1;

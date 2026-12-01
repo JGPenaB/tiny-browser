@@ -8,6 +8,10 @@
 @property --no-inherits { syntax: '<length>'; initial-value: 1px; }
 @property --list { syntax: '<length>+'; inherits: false; initial-value: 1px 2px; }
 @property --any { syntax: '*'; inherits: true; }
+@property --last { syntax: "<length> | auto"; initial-value: auto; inherits: FALSE; foo: bar; syntax: '<number>'; initial-value: 2.50 }
+@property --no-initial { syntax: '<color>'; inherits: false; }
+@property no-dashes { syntax: '*'; inherits: false; }
+@media all { @property --nested { syntax: '<integer>'; inherits: true; initial-value: 3 } }
 #outer{--size:2em;--tint:blue;font-size:10px;--list:1em 3px}
 #inner{--size:nonsense}
 #sized{width:var(--size)}
@@ -18,7 +22,8 @@
 <div id="results"></div>
 <script>
 // CSS Properties and Values API 1: @property (3.2), CSS.registerProperty() (3.1), and what a registration does to
-// a custom property's value: its syntax checked, its value computed, its inheritance and initial value (2, 6).
+// a custom property's value: its syntax checked, its value computed, its inheritance and initial value (2, 6); and
+// CSSPropertyRule in the CSSOM (5.1).
 var pass = 0, fail = 0;
 function t(name, f, want) {
   var got;
@@ -62,5 +67,22 @@ t('more syntaxes', function () {
   CSS.registerProperty({ name: '--k', syntax: 'small | big', inherits: false, initialValue: 'big' });
   return ['--n', '--i', '--a', '--t', '--p', '--k'].map(function (n) { return v('plain', n); }).join(' | ');
 }, '1.5 | 1, 2, 3 | 180deg | 0.25s | 10% | big');
+function propertyRules(list, out) {
+  for (var r of list) {
+    if (r instanceof CSSPropertyRule) out.push([r.name, r.syntax, r.inherits, String(r.initialValue), r.type].join(' '));
+    if (r.cssRules) propertyRules(r.cssRules, out);
+  }
+  return out;
+}
+t('CSSPropertyRule: the valid rules and their descriptors', function () { return propertyRules(document.styleSheets[0].cssRules, []).join(' / '); },
+  '--size <length> false 4px 0 / --tint <color> true red 0 / --list <length>+ false 1px 2px 0 / --any * true null 0 / --last <number> false 2.50 0 / --nested <integer> true 3 0');
+t('CSSPropertyRule: cssText, insertRule, the interface', function () {
+  var s = new CSSStyleSheet(), out = [];
+  s.insertRule('@property --g { initial-value: 5PX; syntax: "<length>"; inherits: true }');
+  out.push(s.cssRules[0].cssText, propertyRules(document.styleSheets[0].cssRules, []).length);
+  [function () { s.insertRule('@property --h { syntax: "<length>"; inherits: false }'); }, function () { new CSSPropertyRule(); }].forEach(function (f) { try { f(); out.push('ok'); } catch (e) { out.push(e.name); } });
+  out.push(Object.getOwnPropertyNames(CSSPropertyRule.prototype).sort().join(), Object.getPrototypeOf(CSSPropertyRule.prototype) === CSSRule.prototype);
+  return out.join(' | ');
+}, '@property --g { syntax: "<length>"; inherits: true; initial-value: 5PX; } | 6 | SyntaxError | TypeError | constructor,inherits,initialValue,name,syntax | true');
 console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
 </script></body></html>

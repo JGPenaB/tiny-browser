@@ -504,6 +504,15 @@ bool css_supports(std::string_view condition);
 // CSS.registerProperty() (CSS Properties and Values API 1, 3.1): 0 when registered, 1 for a SyntaxError (a bad name,
 // syntax or initial value), 2 for an InvalidModificationError (registered already)
 int register_property(Document& d, const std::string& name, const std::string& syntax, bool inherits, const std::string* initial);
+// An @property rule's descriptors (CSS Properties and Values API 1, 2), the last valid value of each; false when the
+// rule is invalid: a name that is not a custom property's, a missing syntax or inherits, or an initial value that the
+// syntax does not allow or needs. `registration` gets what the rule registers.
+struct PropertyRuleDescriptors {
+    std::string name, syntax;
+    bool inherits = false, hasInitial = false;
+    std::string initial;  // as written
+};
+bool property_rule(std::string_view prelude, std::string_view body, PropertyRuleDescriptors& out, PropertyRegistration* registration = nullptr);
 // A custom property's value on an element: its own or inherited one, else a registered property's initial value
 const std::string* custom_property(const Document& d, const Style& s, const std::string& name);
 // Whether a value fits a property's grammar, as far as this engine checks it (true for a property it does not check)

@@ -290,8 +290,9 @@ and the new pages pass in a reference browser too.
   attributes of interfaces made in script run in their place among the listeners (HTML 8.1.8.1).
 - **Registered custom properties** (CSS Properties and Values API 1): `@property` and `CSS.registerProperty()`, with
   the syntaxes' data types, lists and keywords; a registered property's value is checked and computed (lengths in
-  px, colours as `rgb()`), is inherited or not as registered, and falls back to its initial value. Not yet:
-  `CSSPropertyRule` in `cssRules`, and animating them.
+  px, colours as `rgb()`), is inherited or not as registered, and falls back to its initial value. A valid
+  `@property` is a `CSSPropertyRule` in `cssRules` (an invalid one is left out, and `insertRule` refuses it). Not yet:
+  animating them.
 - **crypto.subtle**: AES-KW (RFC 3394) and `wrapKey`/`unwrapKey` with it, AES-GCM, AES-CBC, AES-CTR and RSA-OAEP
   (they always failed); errors in the standard's order; JWK imports of secret keys check `use`, `key_ops`, `ext`
   and `alg`.

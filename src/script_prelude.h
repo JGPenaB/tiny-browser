@@ -6131,6 +6131,7 @@ function cssStyleFor(decls, owner) {  // with camelCase properties as well, as e
 R"JS(
 class CSSRule {
   constructor() { throw new TypeError('Illegal constructor'); }
+  get type() { return 0; }  // (the rules that came after CSSOM's numbered ones have no number: CSSOM 6.4.1)
   get cssText() { return this._text; }
   set cssText(v) {}
   _changed() { this._text = undefined; if (this.parentRule) this.parentRule._changed(); else if (this.parentStyleSheet) this.parentStyleSheet._changed(); }
@@ -6174,9 +6175,9 @@ class CSSGroupingRule extends CSSRule {
 class CSSConditionRule extends CSSGroupingRule { get conditionText() { return this._condition; } }
 class CSSMediaRule extends CSSConditionRule { get type() { return 4; } get media() { return this._media; } }
 class CSSSupportsRule extends CSSConditionRule { get type() { return 12; } }
-class CSSContainerRule extends CSSConditionRule { get type() { return 0; } }
-class CSSLayerBlockRule extends CSSGroupingRule { get type() { return 0; } get name() { return this._name; } }
-class CSSLayerStatementRule extends CSSRule { get type() { return 0; } get nameList() { return this._names; } }
+class CSSContainerRule extends CSSConditionRule {}
+class CSSLayerBlockRule extends CSSGroupingRule { get name() { return this._name; } }
+class CSSLayerStatementRule extends CSSRule { get nameList() { return this._names; } }
 class CSSImportRule extends CSSRule { get type() { return 3; } get href() { return this._href; } get media() { return this._media; } get layerName() { return this._layer; } get styleSheet() { return null; } }
 class CSSNamespaceRule extends CSSRule { get type() { return 10; } get namespaceURI() { return this._uri; } get prefix() { return this._prefix; } }
 class CSSFontFaceRule extends CSSRule { get type() { return 5; } get style() { return this._style; } }
@@ -6202,7 +6203,23 @@ class CSSKeyframesRule extends CSSRule {
     return this._text;
   }
 }
-class CSSOtherRule extends CSSRule { get type() { return 0; } }  // an at-rule kept as written
+class CSSOtherRule extends CSSRule {}  // an at-rule kept as written
+// @property (CSS Properties and Values API 1, 5.1): its descriptors, the initial value as written
+class CSSPropertyRule extends CSSRule {
+  get name() { return this._name; }
+  get syntax() { return this._syntax; }
+  get inherits() { return this._inherits; }
+  get initialValue() { return this._initial; }
+}
+var propertyRule = G.__propertyRule; delete G.__propertyRule;
+// A CSS string (CSSOM 2.1, serialize a string): in double quotes, with " and \ escaped and control characters as
+// hex escapes
+function cssSerializeString(s) {
+  return '"' + s.replace(/[\x00-\x1f\x7f"\\]/g, function (c) {
+    var n = c.charCodeAt(0);
+    return n === 0 ? '\ufffd' : n < 0x20 || n === 0x7f ? '\\' + n.toString(16) + ' ' : '\\' + c;
+  }) + '"';
+}
 function cssKeyframe(text, parent) {
   var parts = cssSplitRules(text)[0];
   if (!parts || parts[1] === null) return null;
@@ -6288,7 +6305,14 @@ function cssRuleFrom(prelude, block, sheet, parent) {
     ls._text = prelude + ';';
     return ls;
   }
-  var other = cssMakeRule(CSSOtherRule, sheet, parent, {});  // @charset, @property, @counter-style, @font-feature-values...
+  if (block !== null && name === 'property') {  // (an invalid one is not in the CSSOM)
+    var d = propertyRule(rest, block);
+    if (!d) return null;
+    var pr = cssMakeRule(CSSPropertyRule, sheet, parent, { _name: d[0], _syntax: d[1], _inherits: d[2], _initial: d[3] });
+    pr._text = '@property ' + d[0] + ' { syntax: ' + cssSerializeString(d[1]) + '; inherits: ' + d[2] + ';' + (d[3] === null ? '' : ' initial-value: ' + d[3] + ';') + ' }';
+    return pr;
+  }
+  var other = cssMakeRule(CSSOtherRule, sheet, parent, {});  // @charset, @counter-style, @font-feature-values...
   other._text = block === null ? prelude + ';' : prelude + ' {' + block + '}';
   if (name === 'charset') return null;  // not kept in the CSSOM (CSS Syntax 3, 8.2)
   return other;
@@ -8702,7 +8726,7 @@ R"JS(
 var exported = { IntersectionObserver: IntersectionObserver, IntersectionObserverEntry: IntersectionObserverEntry, ResizeObserver: ResizeObserver,
   ResizeObserverEntry: ResizeObserverEntry, CSSStyleSheet: CSSStyleSheet, StyleSheet: StyleSheet, CSSRule: CSSRule,
   CSSStyleRule: CSSStyleRule, CSSGroupingRule: CSSGroupingRule, CSSConditionRule: CSSConditionRule, CSSMediaRule: CSSMediaRule,
-  CSSSupportsRule: CSSSupportsRule, CSSContainerRule: CSSContainerRule, CSSLayerBlockRule: CSSLayerBlockRule, CSSLayerStatementRule: CSSLayerStatementRule,
+  CSSSupportsRule: CSSSupportsRule, CSSContainerRule: CSSContainerRule, CSSLayerBlockRule: CSSLayerBlockRule, CSSLayerStatementRule: CSSLayerStatementRule, CSSPropertyRule: CSSPropertyRule,
   CSSImportRule: CSSImportRule, CSSNamespaceRule: CSSNamespaceRule, CSSFontFaceRule: CSSFontFaceRule, CSSPageRule: CSSPageRule,
   CSSKeyframeRule: CSSKeyframeRule, CSSKeyframesRule: CSSKeyframesRule, DOMException: DOMException, EventTarget: EventTarget, AbortController: AbortController, AbortSignal: AbortSignal, URL: URL, URLSearchParams: URLSearchParams,
   Blob: Blob, File: File, FormData: FormData, Headers: Headers, Request: Request, Response: Response, fetch: fetch, XMLHttpRequest: XMLHttpRequest,

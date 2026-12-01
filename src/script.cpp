@@ -2549,6 +2549,13 @@ JSFN(registerPropertyFn) {  // __registerProperty(name, syntax, inherits, initia
     }
     return Value::i32(r);
 }
+JSFN(propertyRuleFn) {  // __propertyRule(prelude, block): [name, syntax, inherits, initial value or null], or null
+    PropertyRuleDescriptors d;
+    if (!property_rule(str8(ci.vm, ci.arg(0)), str8(ci.vm, ci.arg(1)), d)) return Value::null();
+    JSArray* a = ci.vm.newArray();
+    a->elems = {val8(ci.vm, d.name), val8(ci.vm, d.syntax), Value::boolean(d.inherits), d.hasInitial ? val8(ci.vm, d.initial) : Value::null()};
+    return V(a);
+}
 std::vector<uint8_t> bytesArg(Value v);
 JSFN(fontFaceFn) {  // __fontFace(family, bytes): a loaded FontFace of document.fonts, for the page's text
     std::vector<uint8_t> b = bytesArg(ci.arg(1));
@@ -5947,6 +5954,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__mediaPseudo", mediaPseudoFn, 2);
     vm.defFn(G, "__fontFace", fontFaceFn, 2);
     vm.defFn(G, "__registerProperty", registerPropertyFn, 4);
+    vm.defFn(G, "__propertyRule", propertyRuleFn, 2);
     vm.defFn(G, "__topLayer", topLayerFn, 2);
     vm.defFn(G, "__animStyle", animStyleFn, 2);
     {
