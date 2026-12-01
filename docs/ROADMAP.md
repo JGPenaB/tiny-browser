@@ -388,6 +388,10 @@ and the new pages pass in a reference browser too.
   draws its picture in its box as `preserveAspectRatio` says. The font, `text-anchor` and `dominant-baseline`
   presentation attributes count, and a unitless `font-size` is in px. Boxes match Chrome's within a pixel (Chrome
   rounds the font's ascent and descent).
+- **Time inputs** (HTML 4.10.5.1.10): a clock picker (the Windows time picker) from the field's end or `showPicker()`;
+  Enter chooses, and the value has seconds when the step is not whole minutes. Date, month, week, time and local
+  date-time values are now sanitized as their types say (invalid ones become empty, local date-times normalized), as
+  in Chrome.
 - **A live selection** (Selection API 2; DOM 5.5): the selection moves with changes to the tree as a Range does. That
   covers insertions and removals round it, data changes in its text, splitText() and normalize(), and replaced
   content (it stayed on the child indexes it had). Every case in `liveselection.html` matches Chrome.
@@ -460,8 +464,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   no word-wise moves or deletes (Ctrl+arrows, Ctrl+Backspace), no IME composition, and `plaintext-only` edits as
   `true` does. The caret does not blink, Up and Down do not keep the column they started from, and typing does not
   scroll the caret into view.
-- **Forms.** Time inputs are plain text fields (date ones have a calendar); a chosen file is not restored on history
-  traversal.
+- **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,
+  not in the user's locale.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.

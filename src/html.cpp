@@ -351,6 +351,19 @@ std::string sanitize(const Node* input, std::string v) {
             snprintf(buf, sizeof buf, "%.15g", x);
             if (strtod(v.c_str(), nullptr) != x) v = buf;
         }
+    } else if (type == "date" || type == "month" || type == "week" || type == "time" || type == "datetime-local") {
+        // a valid string of the type, else empty (4.10.5.1.7-.12); a local date and time normalized: T between, and its
+        // time as short as it can be
+        if (std::isnan(input_number(input, v))) return "";
+        if (type == "datetime-local") {
+            size_t at = v.find_first_of("T ");
+            std::string time = v.substr(at + 1);
+            if (time.find('.') != std::string::npos)  // (a fraction without its trailing zeros)
+                while (time.back() == '0') time.pop_back();
+            if (time.back() == '.') time.pop_back();
+            if (time.size() == 8 && time.compare(5, 3, ":00") == 0) time.resize(5);  // (no seconds when they are none)
+            v = v.substr(0, at) + "T" + time;
+        }
     } else if (type == "color") {  // (any CSS colour, as #rrggbb without its alpha: the limited-srgb colour space)
         Color c;
         if (!parse_color(trim(v), c) || c.a < 0) return "#000000";

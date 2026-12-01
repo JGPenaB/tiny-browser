@@ -1677,7 +1677,7 @@ public:
         }
         if (Node* input = t.pickFor) {
             t.pickFor = nullptr;
-            if (&t == cur() && t.page) input_type(input) == "color" ? pickColor(t, input) : calendarInput(input) ? pickDate(t, input) : pickFiles(t, input);
+            if (&t == cur() && t.page) input_type(input) == "color" ? pickColor(t, input) : dateTimeInput(input) ? pickDate(t, input) : pickFiles(t, input);
         }
         if (t.navPending) {
             t.navPending = false;
@@ -3078,11 +3078,72 @@ public:
         afterScript(t);
     }
     // The inputs whose picker is a calendar (HTML 4.10.5.1.7-.12): the day chosen gives a date, a month, a week or (with
-    // its time kept) a local date and time
-    static bool calendarInput(const Node* n) {
+    // its time kept) a local date and time; and time inputs, whose picker is a clock (4.10.5.1.10)
+    static bool dateTimeInput(const Node* n) {
         if (!n->is("input")) return false;
         std::string type = input_type(n);
-        return type == "date" || type == "month" || type == "week" || type == "datetime-local";
+        return type == "date" || type == "month" || type == "week" || type == "datetime-local" || type == "time";
+    }
+    // The clock of a time input: the Windows time picker in a popup by the pointer, showing the input's time (else
+    // now), its hours, minutes and seconds typed or stepped with the arrows; Enter chooses, Esc or a click elsewhere
+    // closes it unchosen
+    struct ClockPopup {
+        bool done = false;
+    };
+    static LRESULT CALLBACK clockPopupProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+        auto* d = (ClockPopup*)GetWindowLongPtrW(h, GWLP_USERDATA);
+        if (d && ((m == WM_ACTIVATE && LOWORD(w) == WA_INACTIVE) || m == WM_CLOSE)) {
+            d->done = true;
+            return 0;
+        }
+        return DefWindowProcW(h, m, w, l);
+    }
+    bool clockTime(const std::wstring& value, SYSTEMTIME& out) {
+        static bool registered = false;
+        if (!registered) {
+            INITCOMMONCONTROLSEX icc{sizeof icc, ICC_DATE_CLASSES};
+            InitCommonControlsEx(&icc);
+            WNDCLASSW wc{};
+            wc.lpfnWndProc = clockPopupProc;
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.lpszClassName = L"TinyBrowserClock";
+            RegisterClassW(&wc);
+            registered = true;
+        }
+        ClockPopup d;
+        POINT at;
+        GetCursorPos(&at);
+        HWND popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"TinyBrowserClock", L"", WS_POPUP | WS_BORDER, at.x, at.y, 10, 10, hwnd, nullptr,
+                                     GetModuleHandleW(nullptr), nullptr);
+        if (!popup) return false;
+        SetWindowLongPtrW(popup, GWLP_USERDATA, (LONG_PTR)&d);
+        HWND clock = CreateWindowExW(0, DATETIMEPICK_CLASSW, L"", WS_CHILD | WS_VISIBLE | DTS_TIMEFORMAT | DTS_UPDOWN, 0, 0, 10, 10, popup, nullptr,
+                                     GetModuleHandleW(nullptr), nullptr);
+        SIZE ideal{};
+        DateTime_GetIdealSize(clock, &ideal);
+        int cw = std::max<int>(ideal.cx, 120), ch = std::max<int>(ideal.cy, 24);
+        SetWindowPos(clock, nullptr, 0, 0, cw, ch, SWP_NOZORDER);
+        SetWindowPos(popup, nullptr, at.x, at.y, cw + 2, ch + 2, SWP_NOZORDER);
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        int hh = 0, mm = 0, ss = 0;
+        if (swscanf_s(value.c_str(), L"%d:%d:%d", &hh, &mm, &ss) >= 2) st.wHour = (WORD)hh, st.wMinute = (WORD)mm, st.wSecond = (WORD)ss;
+        DateTime_SetSystemtime(clock, GDT_VALID, &st);
+        ShowWindow(popup, SW_SHOW);
+        SetFocus(clock);
+        bool chosen = false;
+        MSG msg;
+        while (!d.done && GetMessageW(&msg, nullptr, 0, 0)) {
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) break;
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
+                chosen = DateTime_GetSystemtime(clock, &out) == GDT_VALID;
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        DestroyWindow(popup);
+        return chosen;
     }
     // The calendar: the Windows month calendar in a popup by the pointer, showing the input's day; Esc or a click
     // elsewhere closes it unchosen. A scripted run takes the day its date: step named (yyyy-mm-dd) instead.
@@ -3150,19 +3211,30 @@ public:
         std::wstring value = control_value(input), chosen;
         SYSTEMTIME day{};
         bool got;
-        if (pendingDateSet || headless) {
+        std::string type = input_type(input);
+        if (pendingDateSet || headless) {  // (a time: hh:mm or hh:mm:ss)
             int y = 0, mo = 0, dd = 0;
-            got = swscanf_s(pendingDate.c_str(), L"%d-%d-%d", &y, &mo, &dd) == 3;
-            day.wYear = (WORD)y, day.wMonth = (WORD)mo, day.wDay = (WORD)dd;
+            if (type == "time") {
+                got = swscanf_s(pendingDate.c_str(), L"%d:%d:%d", &y, &mo, &dd) >= 2;
+                day.wHour = (WORD)y, day.wMinute = (WORD)mo, day.wSecond = (WORD)dd;
+            } else {
+                got = swscanf_s(pendingDate.c_str(), L"%d-%d-%d", &y, &mo, &dd) == 3;
+                day.wYear = (WORD)y, day.wMonth = (WORD)mo, day.wDay = (WORD)dd;
+            }
             pendingDate.clear();
             pendingDateSet = false;
         } else {
-            got = calendarDay(value, day);
+            got = type == "time" ? clockTime(value, day) : calendarDay(value, day);
         }
         if (!got || !t.page) return;
-        std::string type = input_type(input);
         wchar_t b[40];
-        if (type == "month") {
+        if (type == "time") {  // (with seconds when its step is not whole minutes)
+            const std::string* step = input->attr("step");
+            double s = step ? std::strtod(step->c_str(), nullptr) : 60;
+            bool seconds = step && (lower(*step) == "any" || (s > 0 && std::fmod(s, 60) != 0));
+            if (seconds) swprintf(b, 40, L"%02d:%02d:%02d", day.wHour, day.wMinute, day.wSecond);
+            else swprintf(b, 40, L"%02d:%02d", day.wHour, day.wMinute);
+        } else if (type == "month") {
             swprintf(b, 40, L"%04d-%02d", day.wYear, day.wMonth);
         } else if (type == "week") {  // (the ISO week the day is in: the week of that year's Thursday)
             std::tm tm{};
@@ -3280,7 +3352,7 @@ public:
             case WidgetKind::TextArea: {
                 bool was = focus == n;
                 focusWidget(n, false);
-                if (calendarInput(n) && dx >= w.x + w.w - 22) {  // (its ▾: the calendar)
+                if (dateTimeInput(n) && dx >= w.x + w.w - 22) {  // (its ▾: the calendar)
                     if (Tab* t = cur()) pickDate(*t, n);
                     break;
                 }
@@ -3549,7 +3621,7 @@ public:
                     brush->SetColor(colf(st.color));
                     rt->FillRectangle(D2D1::RectF(il - scroll + caretX, ty, il - scroll + caretX + 1.2f, ty + th), brush.Get());
                 }
-                if (calendarInput(n)) {  // (where a click opens the calendar)
+                if (dateTimeInput(n)) {  // (where a click opens the calendar)
                     brush->SetColor(colf(st.color));
                     if (auto A = ts.layout(st, L"▾", false, false)) rt->DrawTextLayout(D2D1::Point2F(ir - 11, ty), A.Get(), brush.Get(), opt);
                 }
@@ -6142,7 +6214,7 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
             swscanf_s(arg.c_str(), L"%f,%f", &x, &y);
             app.onMouseDown(x, y, false, false);
             app.onMouseUp(x, y);
-        } else if (op == L"date") {  // date:yyyy-mm-dd, the day the next calendar gives (none: closed unchosen)
+        } else if (op == L"date" || op == L"time") {  // date:yyyy-mm-dd, the day the next calendar gives; time:hh:mm[:ss], the time the next clock gives (none: closed unchosen)
             app.pendingDate = arg;
             app.pendingDateSet = true;
         } else if (op == L"color") {  // color:#rrggbb, what the next colour picker gives (none: cancelled)

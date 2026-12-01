@@ -1,0 +1,64 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Time input test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+input{position:absolute;left:10px;width:150px;height:20px;padding:1px;border:2px solid #999;box-sizing:border-box}
+#a{top:10px}#b{top:45px}#results{margin-top:90px}</style></head>
+<body><input type="time" id="a" value="09:30"><input type="time" id="b" step="1">
+<div id="results"></div>
+<script>
+// Time inputs (HTML 4.10.5.1.10): the value is a valid time string or empty, as a number the milliseconds since
+// midnight, as a Date that time on 1 January 1970 (UTC); stepUp() and stepDown() go by the step (60 seconds unless
+// it says), min and max bound it, and the picker's time is the value (with seconds when the step is not whole
+// minutes), with input and change events. The run's time: step chooses the time (a reference browser's picker cannot
+// be driven); showPicker() without a user's activation is refused as in a reference browser.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var a = document.getElementById('a'), b = document.getElementById('b'), seen = [];
+['a', 'b'].forEach(function (id) {
+  var el = document.getElementById(id);
+  el.addEventListener('input', function (e) { seen.push(id + ':input' + (e.bubbles ? '^' : '')); });
+  el.addEventListener('change', function (e) { seen.push(id + ':change' + (e.bubbles ? '^' : '')); });
+});
+var probe = document.createElement('input');
+probe.type = 'time';
+t('sanitized values', ['09:30', '9:30', '25:00', '09:30:15', '09:30:15.5', '09:30:15.123', '23:59:59.999', 'x'].map(function (v) { probe.value = v; return probe.value || '-'; }).join(' '), '09:30 - - 09:30:15 09:30:15.5 09:30:15.123 23:59:59.999 -');
+function sanitized(type, vals) { var i = document.createElement('input'); i.type = type; return vals.map(function (v) { i.value = v; return i.value || '-'; }).join(' '); }
+t('the other date and time types sanitized', [sanitized('datetime-local', ['2026-12-01 09:30', '2026-12-01T09:30:00', '2026-12-01T09:30:00.500', '2026-12-01T09:30:15.000', '2026-12-01T09:30:15.120', '2026-12-01T9:30']),
+  sanitized('date', ['2026-12-01', '2026-13-01', '2026-1-1', '2026-02-29', '2024-02-29']), sanitized('month', ['2026-02', '2026-2', '2026-13']),
+  sanitized('week', ['2026-W53', '2025-W53', '2026-W1'])].join(' || '),
+  '2026-12-01T09:30 2026-12-01T09:30 2026-12-01T09:30:00.5 2026-12-01T09:30:15 2026-12-01T09:30:15.12 - || 2026-12-01 - - - 2024-02-29 || 2026-02 - - || 2026-W53 - -');
+probe.value = '09:30:15.5';
+t('valueAsNumber and valueAsDate', [probe.valueAsNumber, probe.valueAsDate && probe.valueAsDate.toISOString()].join(' '), '34215500 1970-01-01T09:30:15.500Z');
+probe.valueAsNumber = 3600000 * 13 + 60000 * 5;
+t('setting valueAsNumber', probe.value, '13:05');
+probe.value = '10:00';
+probe.stepUp(3);
+var up = probe.value;
+probe.step = '900';
+probe.stepDown();
+t('stepUp and stepDown', up + ' ' + probe.value, '10:03 10:00');
+probe.min = '10:00'; probe.max = '12:00'; probe.value = '09:00';
+var under = probe.validity.rangeUnderflow;
+probe.value = '13:00';
+t('min and max', [under, probe.validity.rangeOverflow, probe.validity.valid].join(' '), 'true true false');
+var err;
+try { a.showPicker(); } catch (e) { err = e.name; }
+t("showPicker() without a user's activation", err, 'NotAllowedError');
+(async function () {
+  if (/[?&]pick=1/.test(location.search)) {
+    await new Promise(function (r) { setTimeout(r, 2000); });
+    t('the time chosen', [a.value, b.value].join(' '), '13:45 07:05:30');
+    t('input and change events', seen.join(' '), 'a:input^ a:change^ b:input^ b:change^');
+  }
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Time input test: ' + pass + ' passed, ' + fail + ' failed';
+})();
+</script></body></html>
