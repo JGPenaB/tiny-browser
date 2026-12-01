@@ -581,7 +581,7 @@ void paintBoxShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DIte
     rt->PopLayer();
 }
 
-void paintTextShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DItem& it) {
+void paintTextShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DItem& it, float ox, float oy) {
     for (size_t k = it.shadows->size(); k-- > 0;) {
         const Shadow& s = (*it.shadows)[k];
         if (s.c.a <= 0) continue;
@@ -590,13 +590,13 @@ void paintTextShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DIt
         int n = s.blur < 0.5f ? 1 : 17;
         br->SetColor(cf(Color{s.c.r, s.c.g, s.c.b, layerAlpha(s.c.a, n) * (n > 1 ? 0.6f : 1.f)}));
         for (int i = 0; i < n; ++i) {
-            float ox = 0, oy = 0;
+            float bx = 0, by = 0;
             if (i > 0) {
                 float t = (float)((i - 1) % 8) * 3.14159265f / 4 + (i > 8 ? 0.39f : 0), r = s.blur * (i > 8 ? 0.6f : 0.3f);
-                ox = std::cos(t) * r;
-                oy = std::sin(t) * r;
+                bx = std::cos(t) * r;
+                by = std::sin(t) * r;
             }
-            rt->DrawTextLayout(D2D1::Point2F(it.x + s.dx + ox, it.y + s.dy + oy), it.tl.Get(), br, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            rt->DrawTextLayout(D2D1::Point2F(ox + s.dx + bx, oy + s.dy + by), it.tl.Get(), br, D2D1_DRAW_TEXT_OPTIONS_NONE);
         }
     }
 }
@@ -1295,7 +1295,17 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
                 rt->FillRectangle(D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h), br);
                 break;
             case DItem::K::Text: {
-                if (it.shadows) paintTextShadows(rt, br, it);
+                // (turned text: drawn from its own origin under a quarter turn that puts it in its box)
+                float ox = it.x, oy = it.y;
+                D2D1_MATRIX_3X2_F was;
+                if (it.turn) {
+                    rt->GetTransform(&was);
+                    D2D1::Matrix3x2F turn = it.turn == 1 ? D2D1::Matrix3x2F::Rotation(90) * D2D1::Matrix3x2F::Translation(it.x + it.w, it.y)
+                                                         : D2D1::Matrix3x2F::Rotation(-90) * D2D1::Matrix3x2F::Translation(it.x, it.y + it.h);
+                    rt->SetTransform(turn * *D2D1::Matrix3x2F::ReinterpretBaseType(&was));
+                    ox = oy = 0;
+                }
+                if (it.shadows) paintTextShadows(rt, br, it, ox, oy);
                 // what of it is selected: on the Highlight system colour, in HighlightText (CSS Pseudo 4, 3.2)
                 uint32_t a = 0, b = 0;
                 std::vector<DWRITE_HIT_TEST_METRICS> sel;
@@ -1306,25 +1316,26 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
                     if (n && FAILED(it.tl->HitTestTextRange(a, b - a, 0, 0, sel.data(), n, &n))) sel.clear();
                     COLORREF hl = GetSysColor(COLOR_HIGHLIGHT);
                     br->SetColor(it.selFg.a >= 0 ? cf(it.selBg) : D2D1::ColorF(GetRValue(hl) / 255.f, GetGValue(hl) / 255.f, GetBValue(hl) / 255.f, 1));
-                    for (auto& m : sel) rt->FillRectangle(D2D1::RectF(it.x + m.left, it.y + m.top, it.x + m.left + m.width, it.y + m.top + m.height), br);
+                    for (auto& m : sel) rt->FillRectangle(D2D1::RectF(ox + m.left, oy + m.top, ox + m.left + m.width, oy + m.top + m.height), br);
                 }
                 br->SetColor(cf(it.c));
-                rt->DrawTextLayout(D2D1::Point2F(it.x, it.y), it.tl.Get(), br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                rt->DrawTextLayout(D2D1::Point2F(ox, oy), it.tl.Get(), br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
                 if (uint32_t at = 0; wp && it.pieceCount && wp->caretIn(it, at)) {  // (in the text's colour: caret-color auto)
                     float px = 0, py = 0;
                     DWRITE_HIT_TEST_METRICS m{};
                     if (SUCCEEDED(it.tl->HitTestTextPosition(at, FALSE, &px, &py, &m)))
-                        rt->FillRectangle(D2D1::RectF(it.x + px, it.y + m.top, it.x + px + 1, it.y + m.top + m.height), br);
+                        rt->FillRectangle(D2D1::RectF(ox + px, oy + m.top, ox + px + 1, oy + m.top + m.height), br);
                 }
                 if (!sel.empty()) {
                     COLORREF ht = GetSysColor(COLOR_HIGHLIGHTTEXT);
                     br->SetColor(it.selFg.a >= 0 ? cf(it.selFg) : D2D1::ColorF(GetRValue(ht) / 255.f, GetGValue(ht) / 255.f, GetBValue(ht) / 255.f, 1));
                     for (auto& m : sel) {
-                        rt->PushAxisAlignedClip(D2D1::RectF(it.x + m.left, it.y + m.top, it.x + m.left + m.width, it.y + m.top + m.height), D2D1_ANTIALIAS_MODE_ALIASED);
-                        rt->DrawTextLayout(D2D1::Point2F(it.x, it.y), it.tl.Get(), br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                        rt->PushAxisAlignedClip(D2D1::RectF(ox + m.left, oy + m.top, ox + m.left + m.width, oy + m.top + m.height), D2D1_ANTIALIAS_MODE_ALIASED);
+                        rt->DrawTextLayout(D2D1::Point2F(ox, oy), it.tl.Get(), br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
                         rt->PopAxisAlignedClip();
                     }
                 }
+                if (it.turn) rt->SetTransform(was);
                 break;
             }
             case DItem::K::Widget:

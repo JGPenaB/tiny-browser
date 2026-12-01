@@ -77,6 +77,9 @@ struct DItem {
     Color selFg{0, 0, 0, -1}, selBg{0, 0, 0, -1};
     // Text: where its characters come from, LayoutOut::textPieces[pieceFirst, + pieceCount), the last one's `at` its end
     uint32_t pieceFirst = 0, pieceCount = 0;
+    // Text in vertical or sideways writing: drawn a quarter turn clockwise (1) or anticlockwise (3), in its box x y w h
+    // (its text laid out w long and h high before the turn)
+    uint8_t turn = 0;
     int img = -1;  // image index, or widget index for K::Widget; for K::Image -1 is a picture that did not come (a grey
                    // box is shown) and -2 an img that represents nothing (HTML 15.4.2), which shows nothing
 };

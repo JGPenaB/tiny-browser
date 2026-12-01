@@ -1,0 +1,53 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Writing modes test</title>
+<style>body{font:16px Arial;margin:0}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.w{position:absolute;line-height:20px;background:#eef}#results{position:absolute;top:300px;left:10px}</style></head>
+<body>
+<div class="w" id="v1" style="left:10px;top:10px;writing-mode:vertical-rl;border:2px solid #999;padding:3px 5px 7px 9px">Hello <span id="s1">world</span></div>
+<div class="w" id="v2" style="left:80px;top:10px;writing-mode:vertical-lr"><div id="b1" style="background:#cdf">one</div><div id="b2" style="margin-left:6px;margin-top:4px;background:#fdc">two</div></div>
+<div class="w" id="v3" style="left:160px;top:10px;height:100px;writing-mode:vertical-rl"><span id="w1">aaaa</span> <span id="w2">bbbb</span> <span id="w3">cccc</span> <span id="w4">dddd</span></div>
+<div class="w" id="v4" style="left:260px;top:10px;writing-mode:vertical-rl">ab<span id="img" style="display:inline-block;width:30px;height:12px;background:#c00"></span>cd</div>
+<div class="w" id="v5" style="left:320px;top:10px;writing-mode:sideways-lr">Hello <span id="s5">world</span></div>
+<div class="w" id="v6" style="left:370px;top:10px;writing-mode:vertical-rl">日本<span id="k">語</span>ab</div>
+<div id="fx" style="position:absolute;left:10px;top:150px;display:flex;line-height:20px"><div id="f1" style="writing-mode:vertical-rl;background:#cdf">flex item</div><div id="f2" style="background:#fdc">x</div></div>
+<div id="results"></div>
+<script>
+// Vertical and sideways writing (CSS Writing Modes 4): an element whose writing-mode is vertical-rl, vertical-lr or
+// sideways-lr in a horizontal page is an orthogonal flow, as long as its content wants (fit-content) and as wide as
+// its lines; its lines are columns, from the right (vertical-rl) or the left, its text runs down (up for
+// sideways-lr), its blocks stack across, physical margins, borders and padding stay on their sides, a definite height
+// wraps the text into more columns, an inline-block stays upright on the central baseline, and so do CJK characters.
+// Positions are as a reference browser has them.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function along(id, of) {  // a text box's top and height in its container: where it is along the column (across it, how wide
+  // a run of text is goes by the font's vertical metrics, a pixel either way)
+  var r = document.getElementById(id).getBoundingClientRect(), at = document.getElementById(of).getBoundingClientRect();
+  return [r.top - at.top, r.height].map(function (v) { return Math.round(v); }).join(',');
+}
+function rect(id, of) {  // x, y, width, height from the container's corner, rounded
+  var r = document.getElementById(id).getBoundingClientRect(), at = of ? document.getElementById(of).getBoundingClientRect() : {left: 0, top: 0};
+  return [r.left - at.left, r.top - at.top, r.width, r.height].map(function (v) { return Math.round(v); }).join(',');
+}
+t('vertical-rl box', rect('v1'), '10,10,38,93');
+t('vertical-rl span', along('s1', 'v1'), '46,38');
+t('vertical-lr blocks', [rect('v2'), rect('b1', 'v2'), rect('b2', 'v2')].join(' '), '80,10,46,29 0,0,20,29 26,4,20,25');
+t('columns', [rect('v3'), along('w1', 'v3'), along('w2', 'v3'), along('w3', 'v3'), along('w4', 'v3')].join(' '), '160,10,40,100 0,36 40,36 0,32 36,36');
+t('columns go right to left', document.getElementById('w1').getBoundingClientRect().left > document.getElementById('w3').getBoundingClientRect().left, true);
+t('upright box', [rect('v4'), rect('img', 'v4')].join(' '), '260,10,30,47 0,18,30,12');
+t('sideways-lr', [rect('v5'), along('s5', 'v5')].join(' '), '320,10,20,79 0,38');
+t('upright CJK', [rect('v6'), along('k', 'v6')].join(' '), '370,10,20,66 32,16');
+t('vertical flex item', [rect('f1', 'fx'), rect('f2', 'fx')].join(' '), '0,0,20,60 20,0,8,60');
+t('computed', ['v1', 'v2', 'v5'].map(function (id) { return getComputedStyle(document.getElementById(id)).writingMode; }).join(' ') + ' ' +
+  getComputedStyle(document.getElementById('v1')).width + ' ' + Math.round(parseFloat(getComputedStyle(document.getElementById('v1')).height)), 'vertical-rl vertical-lr sideways-lr 20px 79');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Writing modes test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

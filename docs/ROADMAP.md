@@ -382,6 +382,15 @@ and the new pages pass in a reference browser too.
   from the right. Flow-relative margins, padding, borders, insets, corners, floats and clears map by the direction.
   The positions match Chrome's. Lists and `dd` now indent with `padding-inline-start`/`margin-inline-start`, as in
   Chrome.
+- **Vertical writing** (CSS Writing Modes 4): `writing-mode` vertical-rl, vertical-lr, sideways-rl and sideways-lr
+  lay content out (they were only reported). Such an element in horizontal content is an orthogonal flow. Its height
+  is the one it has, or else as much as its content wants within the viewport's height (fit-content). Its lines become
+  columns, from the right or from the left, and its blocks stack across. Physical margins, borders, padding and
+  backgrounds stay on their sides. Text runs down (up for sideways-lr). CJK characters, pictures, controls and
+  inline-blocks stay upright on the central baseline. In flex and other containers it is measured by laying it out.
+  This works by laying the content out as if horizontal, with each box's sides and sizes exchanged, and then turning
+  what it painted into place (text a quarter turn). Positions match Chrome's along the columns; across them, a run of
+  text's box is the font's ascent and descent, which can differ from Chrome's by a pixel.
 - **SVG filters** (Filter Effects 1, 9-15): `filter: url(#id)` applies the `<filter>` element it refers to (it was
   passed over). The filter region and primitive subregions work in both kinds of units (objectBoundingBox and
   userSpaceOnUse). Named results and the SourceGraphic and SourceAlpha inputs work, and so does
@@ -446,7 +455,9 @@ What the audit found still missing or approximate, roughly by how often pages me
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, `AudioContext`, `OffscreenCanvas` in
   workers, the Reporting API.
-- **CSS not there yet.** A spanner deeper than a multi-column container's child, vertical writing modes. SVG
+- **CSS not there yet.** A spanner deeper than a multi-column container's child. In vertical writing: a vertical
+  root element (the whole page), horizontal content inside vertical content, `text-orientation`,
+  `text-combine-upright`, and moving the caret by lines; CSS transforms inside it keep their horizontal sense. SVG
   filters lack feImage and the lighting primitives (they pass their input on), and the `filter` of a shape inside an
   `<svg>` is not drawn. In right-to-left
   content, a scroll container still starts at its left and keeps its scrollbar on the right, an absolutely

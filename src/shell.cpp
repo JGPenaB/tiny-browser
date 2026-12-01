@@ -3710,7 +3710,7 @@ public:
         for (const DItem& d : p.lo.items) {
             if (d.k != DItem::K::Text || !d.pieceCount || !d.tl) continue;
             if (within && (d.pieceFirst >= p.lo.textPieces.size() || !insideOf(p.lo.textPieces[d.pieceFirst].node, within))) continue;
-            float top = d.lineHeight > 0 ? d.y + d.lineTop : d.y, bottom = d.lineHeight > 0 ? top + d.lineHeight : d.y + d.h;
+            float top = d.lineHeight > 0 && !d.turn ? d.y + d.lineTop : d.y, bottom = d.lineHeight > 0 && !d.turn ? top + d.lineHeight : d.y + d.h;
             float vy = dy < top ? top - dy : dy >= bottom ? dy - bottom : 0, vx = dx < d.x ? d.x - dx : dx > d.x + d.w ? dx - d.x - d.w : 0;
             float cost = vy * 1000 + vx;
             if (cost <= bestCost) {  // (the last of equals is the one on top)
@@ -3722,7 +3722,10 @@ public:
         if (cost) *cost = bestCost;
         BOOL trailing = FALSE, inside = FALSE;
         DWRITE_HIT_TEST_METRICS m{};
-        if (FAILED(best->tl->HitTestPoint(dx - best->x, std::clamp(dy - best->y, 0.f, best->h - 1), &trailing, &inside, &m))) return false;
+        float lx = dx - best->x, ly = dy - best->y, lh = best->h;  // (in the text's own lines: turned text turned back)
+        if (best->turn == 1) lx = dy - best->y, ly = best->x + best->w - dx, lh = best->w;
+        else if (best->turn == 3) lx = best->y + best->h - dy, ly = dx - best->x, lh = best->w;
+        if (FAILED(best->tl->HitTestPoint(lx, std::clamp(ly, 0.f, lh - 1), &trailing, &inside, &m))) return false;
         uint32_t at = m.textPosition + (trailing ? m.length : 0);
         const TextPiece* pc = p.lo.textPieces.data() + best->pieceFirst;
         at = std::max(at, pc[0].at);  // (not on a bidi control the text begins with)

@@ -174,6 +174,10 @@ struct Box {
 struct Ctx {
     const LayoutInput& in;
     LayoutOut& out;
+    // Laying out content in vertical or sideways writing (layoutTurned): its writing-mode, and the styles turned for it
+    uint8_t turned = 0;
+    std::deque<Style> turnedStyles;
+    std::unordered_map<const Style*, const Style*> turnedOf;
     std::vector<Node*> boxed;
     Box* root = nullptr;
     int layer = 0;
@@ -251,6 +255,7 @@ void shift(Ctx& c, const Mark& a, const Mark& e, float dx, float dy, size_t skip
 
 void rollback(Ctx& c, const Mark& m) {
     while (!c.stickies.empty() && c.stickies.back().m0.d >= m.d) c.stickies.pop_back();
+    while (!c.scrollers.empty() && c.scrollers.back()->clipIdx != SIZE_MAX && c.scrollers.back()->clipIdx >= m.d) c.scrollers.pop_back();
     for (size_t i = m.b; i < c.boxed.size(); ++i) c.boxed[i]->hasBox = false;
     c.boxed.resize(m.b);
     c.out.items.resize(m.d);
@@ -784,13 +789,53 @@ static float replacedSize(const Style* s, const Len& l, float edges) {
     return s->borderBox ? std::max(0.f, l.v - edges) : l.v;
 }
 
+// A style as the layout of vertical or sideways content reads it (CSS Writing Modes 4, 6): that content is laid out as
+// if it were horizontal, block-start on top and inline-start on the left, so each box's sides are exchanged for those
+// (margins, borders, padding, insets) and its width and height for each other; what it lays out is turned back after
+// (layoutTurned)
+const Style* turnedStyle(Ctx& c, const Style* s) {
+    if (!s || !c.turned) return s;
+    if (auto it = c.turnedOf.find(s); it != c.turnedOf.end()) return it->second;
+    // which physical side each laid-out side is (top right bottom left), for each writing mode
+    static const int from[5][4] = {{0, 1, 2, 3}, {1, 2, 3, 0}, {3, 2, 1, 0}, {1, 2, 3, 0}, {3, 0, 1, 2}};
+    const int* q = from[c.turned];
+    Style& t = c.turnedStyles.emplace_back(*s);
+    for (int k = 0; k < 4; ++k) {
+        t.margin[k] = s->margin[q[k]];
+        t.padding[k] = s->padding[q[k]];
+        t.border[k] = s->border[q[k]];
+        t.borderStyle[k] = s->borderStyle[q[k]];
+        t.borderColor[k] = s->borderColor[q[k]];
+        t.inset[k] = s->inset[q[k]];
+    }
+    std::swap(t.width, t.height);
+    std::swap(t.minWidth, t.minHeight);
+    std::swap(t.maxWidth, t.maxHeight);
+    std::swap(t.widthKw, t.heightKw);
+    c.turnedOf[s] = &t;
+    c.turnedOf[&t] = &t;
+    return &t;
+}
+// A box and the boxes in it with their styles turned, and what was measured with the others forgotten
+void turnTree(Ctx& c, Box& b) {
+    b.st = turnedStyle(c, b.st);
+    b.intrinsicDone = false;
+    if (b.itemsBuilt) {
+        b.items.clear();
+        b.inlineAbs.clear();
+        b.itemsBuilt = false;
+    }
+    for (auto& k : b.kids) turnTree(c, *k);
+    for (auto& k : b.abs) turnTree(c, *k);
+}
+
 void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color bg) {
     if (n->type == Node::T::Text) {
         addText(b, n->text, st, link, inl, bg, n);
         return;
     }
     if (n->type != Node::T::Element || !n->style) return;
-    const Style* s = n->style.get();
+    const Style* s = turnedStyle(c, n->style.get());
     if (s->display == Display::None) return;
     if (isAbs(s) && n != b.node) {
         b.inlineAbs.push_back({b.items.size(), addAbs(c, n, b.cb)});
@@ -987,6 +1032,7 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
         it.k = Item::Atomic;
         it.link = nlink;
         it.box = std::shared_ptr<Box>(buildBox(c, n, b.cb).release());
+        if (c.turned) turnTree(c, *it.box);
         it.box->oof = true;
         b.items.push_back(std::move(it));
         return;
@@ -1660,8 +1706,19 @@ std::vector<float> trackLines(const std::vector<float>& size, float start, float
     return lines;
 }
 
+void layoutTurned(Ctx& c, Box& b, float cx, float top, float cw);
+
 void intrinsic(Ctx& c, Box& b) {
     if (b.intrinsicDone) return;
+    if (b.st && b.st->writingMode && !c.turned && b.node && b.kind != BK::Anon && b.kind != BK::Marker && &b != c.root) {
+        // vertical content in horizontal content: as wide as its columns come out, which laying it out tells
+        Mark m = mark(c);
+        layoutTurned(c, b, 0, 0, 0);
+        rollback(c, m);
+        b.minW = b.maxW = b.contentMinW = b.w + b.m[1] + b.m[3];
+        b.intrinsicDone = true;
+        return;
+    }
     b.intrinsicDone = true;
     edges(b, 0);
     float hpb = hpbOf(b) + (b.kind == BK::Cell ? 0 : b.m[1] + b.m[3]);
@@ -1809,6 +1866,18 @@ void intrinsic(Ctx& c, Box& b) {
 
 void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center = false);
 
+// A character that stands upright in vertical writing (UAX #50, Vertical_Orientation U and Tu): the CJK scripts
+// (ideographs, kana, hangul, bopomofo, yi), their symbols, punctuation and full-width forms; but the brackets, the
+// wave dash and the long vowel mark, which turn with the line
+bool uprightChar(uint32_t cp) {
+    if ((cp >= 0x3008 && cp <= 0x3011) || (cp >= 0x3014 && cp <= 0x301C) || cp == 0x30FC || cp == 0xFF08 || cp == 0xFF09 || cp == 0xFF3B ||
+        cp == 0xFF3D || cp == 0xFF5B || cp == 0xFF5D || cp == 0xFF5E || cp == 0xFF0D || cp == 0xFF1C || cp == 0xFF1E)
+        return false;
+    return (cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0x2E80 && cp <= 0x2FFF) || (cp >= 0x3000 && cp <= 0x9FFF) || (cp >= 0xA000 && cp <= 0xA4CF) ||
+           (cp >= 0xA960 && cp <= 0xA97F) || (cp >= 0xAC00 && cp <= 0xD7FF) || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE30 && cp <= 0xFE4F) ||
+           (cp >= 0xFF01 && cp <= 0xFF60) || (cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x20000 && cp <= 0x3FFFF);
+}
+
 void emitText(Ctx& c, float x, float y, float w, float h, const Style& st, const std::wstring& txt, float lineTop = 0, float lineHeight = 0,
               const std::vector<TextPiece>* pieces = nullptr, bool rtl = false) {
     DItem d;
@@ -1830,13 +1899,66 @@ void emitText(Ctx& c, float x, float y, float w, float h, const Style& st, const
         d.selBg = st.selBg.a >= 0 ? st.selBg : Color{0, 0, 0, 0};
     }
     d.tl = c.in.ts->layout(st, txt, st.underline, st.strike, rtl);
-    if (d.tl && pieces && !pieces->empty()) {  // (and after them one for where the text ends)
-        d.pieceFirst = (uint32_t)c.out.textPieces.size();
-        d.pieceCount = (uint32_t)pieces->size() + 1;
-        c.out.textPieces.insert(c.out.textPieces.end(), pieces->begin(), pieces->end());
-        c.out.textPieces.push_back({(uint32_t)txt.size(), nullptr, 0});
+    if (!d.tl) return;
+    // in vertical writing (not sideways), each upright character goes in an item of its own (DItem::turn 2), which is
+    // drawn upright where it shows, and the runs between them in others, which turn
+    std::vector<std::pair<size_t, bool>> cuts;  // where each part starts, and whether it stands upright
+    if (c.turned == 1 || c.turned == 2)
+        for (size_t i = 0; i < txt.size();) {
+            uint32_t cp = txt[i];
+            size_t n = 1;
+            if (cp >= 0xD800 && cp < 0xDC00 && i + 1 < txt.size()) cp = 0x10000 + ((cp - 0xD800) << 10) + (txt[i + 1] - 0xDC00), n = 2;
+            bool up = uprightChar(cp);
+            if (up || cuts.empty() || cuts.back().second) cuts.push_back({i, up});
+            i += n;
+        }
+    bool split = std::any_of(cuts.begin(), cuts.end(), [](auto& k) { return k.second; });
+    if (!split) {
+        if (pieces && !pieces->empty()) {  // (and after them one for where the text ends)
+            d.pieceFirst = (uint32_t)c.out.textPieces.size();
+            d.pieceCount = (uint32_t)pieces->size() + 1;
+            c.out.textPieces.insert(c.out.textPieces.end(), pieces->begin(), pieces->end());
+            c.out.textPieces.push_back({(uint32_t)txt.size(), nullptr, 0});
+        }
+        push(c, std::move(d));
+        return;
     }
-    if (d.tl) push(c, std::move(d));
+    auto offset = [&](size_t at) {
+        float px = 0, py = 0;
+        DWRITE_HIT_TEST_METRICS m{};
+        if (at >= txt.size()) {
+            DWRITE_TEXT_METRICS tm{};
+            d.tl->GetMetrics(&tm);
+            return tm.widthIncludingTrailingWhitespace;
+        }
+        return SUCCEEDED(d.tl->HitTestTextPosition((UINT32)at, FALSE, &px, &py, &m)) ? px : 0.f;
+    };
+    for (size_t k = 0; k < cuts.size(); ++k) {
+        size_t s = cuts[k].first, e = k + 1 < cuts.size() ? cuts[k + 1].first : txt.size();
+        DItem part = d;
+        float x0 = offset(s), x1 = offset(e);
+        part.x = x + x0;
+        part.w = x1 - x0;
+        part.tl = c.in.ts->layout(st, std::wstring_view(txt).substr(s, e - s), st.underline, st.strike, rtl);
+        part.turn = cuts[k].second ? 2 : 0;
+        part.pieceFirst = part.pieceCount = 0;
+        if (pieces && !pieces->empty()) {  // (the pieces it has of the text's, from its own start)
+            std::vector<TextPiece> mine;
+            for (size_t p = 0; p < pieces->size(); ++p) {
+                uint32_t a = (*pieces)[p].at, b = p + 1 < pieces->size() ? (*pieces)[p + 1].at : (uint32_t)txt.size();
+                if (b <= s || a >= e) continue;
+                uint32_t from = std::max<uint32_t>(a, (uint32_t)s);
+                mine.push_back({from - (uint32_t)s, (*pieces)[p].node, (*pieces)[p].off + (from - a)});
+            }
+            if (!mine.empty()) {
+                part.pieceFirst = (uint32_t)c.out.textPieces.size();
+                part.pieceCount = (uint32_t)mine.size() + 1;
+                c.out.textPieces.insert(c.out.textPieces.end(), mine.begin(), mine.end());
+                c.out.textPieces.push_back({(uint32_t)(e - s), nullptr, 0});
+            }
+        }
+        if (part.tl) push(c, std::move(part));
+    }
 }
 
 // How far below `top` the nth line box with text in it ends, among the items laid out from `from` on; FLT_MAX when
@@ -1968,6 +2090,9 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
     auto lineEdge = [](const Item& it) -> int { return atomicLike(it.k) && it.st && (it.st->vAlign == 1 || it.st->vAlign == 3) ? it.st->vAlign : 0; };
     std::vector<float> shifts;  // for each item of the line being committed, how far below the baseline it sits
     auto baseOf = [&](Item& it) -> float {
+        // (in vertical writing a box or a picture sits on the central baseline, its middle halfway up the font's em box:
+        // CSS Writing Modes 4, 4.2)
+        if (c.turned && atomicLike(it.k) && it.st && it.st->vAlign == 0) return it.h / 2 + (sasc - sdesc) / 2;
         if (it.k == Item::Atomic) return it.base;
         if (it.k == Item::Widget) {
             WidgetKind wk = widget_kind(it.node);
@@ -2102,7 +2227,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                 continue;
             }
             if (it.k == Item::Atomic) {
-                float topY = topOf(i, it.base);
+                float topY = topOf(i, baseOf(it));
                 shift(c, it.m0, it.m1, fx, topY);
                 if (it.link) addLink(c, fx, topY, it.w, it.h, it.link);
                 for (Node* p = it.inl ? it.inl->parent : nullptr; p && p != b.node; p = p->parent) unionBox(c, p, fx, topY, it.w, it.h);
@@ -3371,7 +3496,13 @@ std::shared_ptr<const FilterOps> appliedFilter(Ctx& c, const FilterOps& ops, con
     return list->empty() ? nullptr : list;
 }
 
+void layoutTurned(Ctx& c, Box& b, float cx, float top, float cw);
+
 void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
+    if (b.st && b.st->writingMode && !c.turned && b.node && b.kind != BK::Anon && b.kind != BK::Marker && &b != c.root) {
+        layoutTurned(c, b, cx, top, cw);
+        return;
+    }
     edges(b, cw);
     const Style* s = b.st;
     b.paintIdx = b.clipIdx = SIZE_MAX;
@@ -3899,6 +4030,95 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         push(c, std::move(pop));
     }
     c.layer = savedLayer;
+}
+
+// Content in vertical or sideways writing inside horizontal content (an orthogonal flow, CSS Writing Modes 4, 7): laid
+// out as if horizontal with its styles turned (turnedStyle), as long as its height if it has one, else as long as it
+// wants within the viewport's height (fit-content, 7.3); then everything it laid out goes where it shows, its lines
+// columns: right to left (vertical-rl, sideways-rl) or left to right, top to bottom (sideways-lr: bottom to top). Its
+// text is drawn a quarter turn round (DItem::turn); pictures and controls stay upright.
+void layoutTurned(Ctx& c, Box& b, float cx, float top, float cw) {
+    const uint8_t mode = b.st->writingMode;
+    edges(b, cw);  // (its margins, which place it among its siblings, as they are)
+    float outer[4] = {b.m[0], b.m[1], b.m[2], b.m[3]};
+    Mark m0 = mark(c);
+    c.turned = mode;
+    turnTree(c, b);
+    float avail = c.in.vh;
+    b.forcedW = -1;
+    if (!b.st->width.definite() && !b.replaced) {
+        intrinsic(c, b);
+        edges(b, avail);
+        float fit = std::min(std::max(b.minW, avail), b.maxW) - b.m[1] - b.m[3];
+        b.forcedW = std::max(0.f, fit);
+    }
+    layoutBox(c, b, 0, 0, avail);
+    Mark m1 = mark(c);
+    float bx = b.x, by = b.y, w = b.w, h = b.h;  // (its border box as laid out)
+    float X0 = cx + outer[3], Y0 = top + outer[0];
+    auto place = [&](float& x, float& y, float& rw, float& rh) {  // a box laid out at x y, rw by rh, where it shows
+        float lx = x - bx, ly = y - by, nx, ny;
+        if (mode == 2) nx = X0 + ly, ny = Y0 + lx;
+        else if (mode == 4) nx = X0 + ly, ny = Y0 + w - lx - rw;
+        else nx = X0 + h - ly - rh, ny = Y0 + lx;
+        x = nx, y = ny;
+        std::swap(rw, rh);
+    };
+    // which laid-out side each physical side was (top right bottom left)
+    static const int to[5][4] = {{0, 1, 2, 3}, {3, 0, 1, 2}, {3, 2, 1, 0}, {3, 0, 1, 2}, {1, 2, 3, 0}};
+    auto sides = [&](auto* a) {
+        auto was = std::array<std::remove_reference_t<decltype(a[0])>, 4>{a[0], a[1], a[2], a[3]};
+        for (int k = 0; k < 4; ++k) a[k] = was[to[mode][k]];
+    };
+    for (size_t i = m0.d; i < m1.d; ++i) {
+        DItem& d = c.out.items[i];
+        switch (d.k) {
+            case DItem::K::PopClip:
+            case DItem::K::PopTransform:
+            case DItem::K::PopAnim:
+            case DItem::K::PopFilter:
+            case DItem::K::PopMask: break;
+            case DItem::K::PushTransform: {  // (its origin; the transform itself is left as it is)
+                float zw = 0, zh = 0;
+                place(d.x, d.y, zw, zh);
+                break;
+            }
+            case DItem::K::Text:
+                place(d.x, d.y, d.w, d.h);
+                if (d.turn == 2) {  // (an upright character: drawn as it is, in the middle of its place in the column)
+                    float across = d.w, along = d.h;  // (its line's height, and its advance)
+                    d.x += (across - along) / 2;
+                    d.y += (along - across) / 2;
+                    d.w = along, d.h = across;
+                    d.turn = 0;
+                } else {
+                    d.turn = mode == 4 ? 3 : 1;
+                }
+                break;
+            case DItem::K::Box:
+                place(d.x, d.y, d.w, d.h);
+                sides(d.bw);
+                sides(d.bc);
+                break;
+            case DItem::K::Background:
+                place(d.x, d.y, d.w, d.h);
+                if (d.bg) {
+                    auto bg = std::make_shared<BgPaint>(*d.bg);
+                    sides(bg->b);
+                    sides(bg->p);
+                    d.bg = std::move(bg);
+                }
+                break;
+            default: place(d.x, d.y, d.w, d.h);
+        }
+    }
+    for (size_t i = m0.l; i < m1.l && i < c.out.links.size(); ++i) place(c.out.links[i].x, c.out.links[i].y, c.out.links[i].w, c.out.links[i].h);
+    for (size_t i = m0.w; i < m1.w && i < c.out.widgets.size(); ++i) place(c.out.widgets[i].x, c.out.widgets[i].y, c.out.widgets[i].w, c.out.widgets[i].h);
+    for (size_t i = m0.b; i < m1.b && i < c.boxed.size(); ++i) place(c.boxed[i]->bx, c.boxed[i]->by, c.boxed[i]->bw, c.boxed[i]->bh);
+    b.x = X0, b.y = Y0, b.w = h, b.h = w;
+    for (int k = 0; k < 4; ++k) b.m[k] = outer[k];
+    b.firstBaseline = -1;
+    c.turned = 0;
 }
 
 // Reorders the display list by paint layer. Clip groups (PushClip..PopClip) move as a unit.

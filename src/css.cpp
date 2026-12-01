@@ -3634,6 +3634,7 @@ void inherit(Style& s, const Style& p) {
     s.lhFactor = p.lhFactor;
     s.textAlign = p.textAlign;
     s.rtl = p.rtl;
+    s.writingMode = p.writingMode;
     s.centerBlocks = p.centerBlocks;
     s.underline = p.underline;
     s.strike = p.strike;
@@ -4637,6 +4638,10 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         }
         if (k->name == std::string_view("overflow-x") || k->name == std::string_view("overflow-y")) s.overflow = overflow_of(s);
         if (k->name == std::string_view("direction")) s.rtl = *style_keyword(s, "direction") == "rtl";
+        if (k->name == std::string_view("writing-mode")) {  // (the SVG 1.1 values: lr, lr-tb, rl, rl-tb horizontal; tb, tb-rl vertical-rl)
+            const std::string& v = *style_keyword(s, "writing-mode");
+            s.writingMode = v == "vertical-rl" || v == "tb" || v == "tb-rl" ? 1 : v == "vertical-lr" ? 2 : v == "sideways-rl" ? 3 : v == "sideways-lr" ? 4 : 0;
+        }
         if (k->name == std::string_view("unicode-bidi")) {
             static const char* const kinds[] = {"normal", "embed", "isolate", "bidi-override", "isolate-override", "plaintext"};
             const std::string& v = *style_keyword(s, "unicode-bidi");
