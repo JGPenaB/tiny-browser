@@ -117,6 +117,11 @@ public:
         // false when there is none. Setting a null anchor takes it away.
         virtual bool selection(Node*& anchor, uint32_t& anchorOffset, Node*& focus, uint32_t& focusOffset) { return false; }
         virtual void setSelection(Node* anchor, uint32_t anchorOffset, Node* focus, uint32_t focusOffset) {}
+        // The tree changed where the selection may be, which moves with it as a live range does (DOM 5.5): 0 a child
+        // inserted into a at index; 1 node a about to leave its parent b, where it is at index; 2 a Text's data
+        // replaced from offset index, x code units of it by y; 3 Text a split at index, the rest the new node b after
+        // it; 4 Text a about to merge into b, its data after b's first `index` code units (normalize)
+        virtual void selectionAdjust(int kind, Node* a, Node* b, int index, uint32_t x, uint32_t y) {}
         // A text control's selection (HTML 4.10.20.8): the browser's while it has the focus, else the one it keeps;
         // direction 0 none, 1 forward, 2 backward
         virtual void textSelection(Node* control, uint32_t& start, uint32_t& end, uint8_t& direction) {

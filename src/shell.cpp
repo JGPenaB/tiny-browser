@@ -1142,6 +1142,12 @@ public:
         void setSelection(Node* anchor, uint32_t anchorOffset, Node* focusNode, uint32_t focusOffset) override {
             if (Page* p = page()) app.select(*p, anchor, anchorOffset, focusNode, focusOffset);
         }
+        void selectionAdjust(int kind, Node* a, Node* b, int index, uint32_t x, uint32_t y) override {
+            if (Page* p = page(); p && p->hasSelection) {
+                app.adjustSelection(*p, p->selAnchor, kind, a, b, index, x, y);
+                app.adjustSelection(*p, p->selFocus, kind, a, b, index, x, y);
+            }
+        }
         void textSelection(Node* n, uint32_t& start, uint32_t& end, uint8_t& direction) override {
             if (n != app.focus) return Client::textSelection(n, start, end, direction);
             start = (uint32_t)std::min(app.fAnchor, app.fCaret);
@@ -3586,6 +3592,60 @@ public:
     }
     static uint32_t nodeLength(const Node* n) {  // DOM 4.2: a character data node's length in UTF-16, else its children
         return n->type == Node::T::Text || n->type == Node::T::Comment ? (uint32_t)widen(n->text).size() : (uint32_t)n->kids.size();
+    }
+    // A boundary point of the selection moved by a change to the tree as a live range's is (DOM 4.2.3, 4.10, 4.11, 5.5;
+    // the kinds as Client::selectionAdjust has them), its path worked out again: the paths of the nodes changed, taken
+    // before the change for a removal and after it for an insertion, are the parts the point's path is compared with
+    void adjustSelection(Page& p, SelPos& sp, int kind, const Node* a, const Node* b, int index, uint32_t x, uint32_t y) {
+        auto pathOf = [&](const Node* n) { return n ? posOf(n, 0) : std::nullopt; };
+        auto under = [&](const std::vector<uint32_t>& prefix) {  // the point's path goes through it, past it
+            return sp.path.size() > prefix.size() && std::equal(prefix.begin(), prefix.end(), sp.path.begin());
+        };
+        if (kind == 0) {  // a child inserted into a at index: what comes after it there moves along
+            auto P = pathOf(a);
+            if (!P) return;
+            if (under(P->path) && sp.path[P->path.size()] != kShadowStep && sp.path[P->path.size()] >= (uint32_t)index) ++sp.path[P->path.size()];
+            else if (sp.path == P->path && sp.off > (uint32_t)index) ++sp.off;
+        } else if (kind == 1) {  // a leaving b from index: a point in it goes to where it was; what came after moves back
+            auto P = pathOf(b);
+            if (!P) return;
+            std::vector<uint32_t> self = P->path;
+            self.push_back((uint32_t)index);
+            if (sp.path == self || under(self)) {
+                sp.path = P->path;
+                sp.off = (uint32_t)index;
+            } else if (under(P->path) && sp.path[P->path.size()] != kShadowStep && sp.path[P->path.size()] > (uint32_t)index) {
+                --sp.path[P->path.size()];
+            } else if (sp.path == P->path && sp.off > (uint32_t)index) {
+                --sp.off;
+            }
+        } else if (kind == 2) {  // replace data: a point in what went goes to its start; one after it moves by the change
+            auto P = pathOf(a);
+            if (!P || sp.path != P->path) return;
+            uint64_t from = (uint32_t)index, end = from + x;
+            if (sp.off > from && sp.off <= end) sp.off = (uint32_t)from;
+            else if (sp.off > end) sp.off = (uint32_t)(sp.off + (int64_t)y - (int64_t)x);
+        } else if (kind == 3) {  // split at index: a point past it goes into the new Text; one just after a, after that
+            auto P = pathOf(a), R = pathOf(b), up = pathOf(a->parent);
+            if (!P || !R) return;
+            if (sp.path == P->path && sp.off > (uint32_t)index) {
+                sp.path = R->path;
+                sp.off -= (uint32_t)index;
+            } else if (up && sp.path == up->path && !P->path.empty() && sp.off == P->path.back() + 1) {
+                ++sp.off;
+            }
+        } else if (kind == 4) {  // a merging into b after its first `index` units: a point in a, or right before it, goes into b
+            auto G = pathOf(a), I = pathOf(b), up = pathOf(a->parent);
+            if (!G || !I) return;
+            if (sp.path == G->path) {
+                sp.path = I->path;
+                sp.off += (uint32_t)index;
+            } else if (up && sp.path == up->path && !G->path.empty() && sp.off == G->path.back()) {
+                sp.path = I->path;
+                sp.off = (uint32_t)index;
+            }
+        }
+        invalidate();
     }
     // Selects from (anchor, anchorOffset) to (focus, focusOffset); a null anchor selects nothing
     void select(Page& p, const Node* anchor, uint32_t anchorOffset, const Node* focusNode, uint32_t focusOffset) {

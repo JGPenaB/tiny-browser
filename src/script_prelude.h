@@ -4218,6 +4218,7 @@ Node.prototype.normalize = function normalize() {
     // live ranges in the Text nodes that follow, or between them, move into this one
     for (cur = node.nextSibling; cur && cur.nodeType === 3; cur = cur.nextSibling) {
       var parent = cur.parentNode, index = indexOf(cur), at = length, gone = cur, into = node;
+      selectionNative.merge(gone, into, at);
       eachLiveRange(function (r) {
         if (r._sc === gone) { r._sc = into; r._so += at; }
         if (r._ec === gone) { r._ec = into; r._eo += at; }
@@ -4247,6 +4248,7 @@ function dataRange(node, offset, count, what) {
 function replaceData(node, offset, count, data, what) {
   var r = dataRange(node, offset, count, what), old = node.data;
   data = String(data);
+  selectionNative.data(node, r[0], r[1], data.length);  // (the selection is a live range too)
   rangeDataMuted = true;
   try { node.data = old.slice(0, r[0]) + data + old.slice(r[0] + r[1]); } finally { rangeDataMuted = false; }
   rangesReplaceData(node, r[0], r[1], data.length);
@@ -4264,6 +4266,7 @@ Text.prototype.splitText = function (at) {
   var rest = document.createTextNode(this.data.slice(offset)), parent = this.parentNode;
   if (parent) {
     parent.insertBefore(rest, this.nextSibling);
+    selectionNative.split(this, rest, offset);
     var index = indexOf(this);
     eachLiveRange(function (r) {
       if (r._sc === self && r._so > offset) { r._sc = rest; r._so -= offset; }

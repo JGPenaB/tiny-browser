@@ -388,6 +388,9 @@ and the new pages pass in a reference browser too.
   draws its picture in its box as `preserveAspectRatio` says. The font, `text-anchor` and `dominant-baseline`
   presentation attributes count, and a unitless `font-size` is in px. Boxes match Chrome's within a pixel (Chrome
   rounds the font's ascent and descent).
+- **A live selection** (Selection API 2; DOM 5.5): the selection moves with changes to the tree as a Range does. That
+  covers insertions and removals round it, data changes in its text, splitText() and normalize(), and replaced
+  content (it stayed on the child indexes it had). Every case in `liveselection.html` matches Chrome.
 - **clip-path: url()** (CSS Masking 1, 6): a reference to a `<clipPath>` clips to its shapes. Their transforms and the
   clipPath's own transform apply, in the border box's user space or, with `clipPathUnits="objectBoundingBox"`, in
   its units. An empty clipPath shows nothing, and a url() to no clipPath clips nothing, as in Chrome (it was ignored).
@@ -451,7 +454,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
 - **Pseudo-elements.** `::file-selector-button` is not styled, `::first-letter` is not found inside a child
   element, and other highlight pseudo-elements (`::target-text`, `::spelling-error`, `::highlight()`) are not there.
-- **DOM.** The selection is not live (a change to the tree does not move it the way it moves a Range); `Selection.modify()` is not there;
+- **DOM.** `Selection.modify()` is not there, and the Range `getRangeAt()` gives is a new one after the tree changes;
   `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML).
 - **Editing.** No formatting commands (`execCommand`, Ctrl+B and the like), no cut and paste into editable content,
   no word-wise moves or deletes (Ctrl+arrows, Ctrl+Backspace), no IME composition, and `plaintext-only` edits as

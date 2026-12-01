@@ -433,7 +433,10 @@ struct ScriptHost::Impl {
     // replaced. Script keeps the ranges; this only says what happened.
     Value rangeHook;
     bool liveRanges = false;
+    Node* dataTold = nullptr;  // (a Text whose replaced data script told of exactly: its whole replacement is not)
     void rangeChange(int kind, Node* a, Node* b, int index) {
+        if (kind != 2 || a != dataTold) client.selectionAdjust(kind, a, b, index, kind == 2 ? UINT32_MAX : 0, 0);
+        if (kind == 2) dataTold = nullptr;
         if (!liveRanges || !rangeHook.isObject()) return;
         Value args[4] = {Value::i32(kind), wrap(a), b ? wrap(b) : Value::null(), Value::i32(index)};
         try {
@@ -4005,7 +4008,9 @@ JSFN(textSelectionOp) {
     im.client.setTextSelection(n, std::min(s, e), e, (uint8_t)std::clamp(vm.toInt32(ci.arg(3)), 0, 2));
     return Value::undef();
 }
-// __selection: get() -> [anchor node, offset, focus node, offset] or null; set(anchor, offset, focus, offset)
+// __selection: get() -> [anchor node, offset, focus node, offset] or null; set(anchor, offset, focus, offset); and
+// what moves it as the live range it is: data(text, offset, count, length), split(text, rest, offset),
+// merge(gone, into, at) (Client::selectionAdjust)
 JSFN(selectionOp) {
     Impl& im = I(ci.vm);
     Vm& vm = ci.vm;
@@ -4016,6 +4021,17 @@ JSFN(selectionOp) {
         JSArray* out = vm.newArray();
         out->elems = {im.wrap(a), Value::i32((int32_t)ao), im.wrap(f), Value::i32((int32_t)fo)};
         return V(out);
+    }
+    if (int op = ci.callee->data.asInt(); op >= 2) {  // data(node, offset, count, length), split(node, rest, offset), merge(gone, into, at)
+        Node* a = toNode(ci.arg(0));
+        if (!a) return Value::undef();
+        if (op == 2) {
+            im.dataTold = a;
+            im.client.selectionAdjust(2, a, nullptr, vm.toInt32(ci.arg(1)), (uint32_t)vm.toInt32(ci.arg(2)), (uint32_t)vm.toInt32(ci.arg(3)));
+        } else {
+            im.client.selectionAdjust(op == 3 ? 3 : 4, a, toNode(ci.arg(1)), vm.toInt32(ci.arg(2)), 0, 0);
+        }
+        return Value::undef();
     }
     Node* a = toNode(ci.arg(0));
     Node* f = toNode(ci.arg(2));
@@ -6690,8 +6706,8 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__animStyle", animStyleFn, 2);
     {
         JSObject* s = vm.newObject();
-        const char* ops[] = {"get", "set"};
-        for (int i = 0; i < 2; ++i) {
+        const char* ops[] = {"get", "set", "data", "split", "merge"};
+        for (int i = 0; i < 5; ++i) {
             JSNative* fn = vm.newNative(selectionOp, ops[i], 4);
             fn->data = Value::i32(i);
             vm.def(s, ops[i], V(fn), PF_ALL);

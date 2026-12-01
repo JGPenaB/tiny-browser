@@ -1,0 +1,51 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Live selection test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="box"><p id="p1">first</p><p id="p2">second text</p></div>
+<div id="results"></div>
+<script>
+// The selection's range is live (Selection API 2; DOM 5.5): a change to the tree moves its boundary points as it
+// moves a Range's. Inserting before it, removing what holds it, changing, splitting and merging the text it is in,
+// and replacing the content round it each leave it where a reference browser has it.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var s = getSelection(), box = document.getElementById('box');
+function where(n, o) {  // a point, named: the element's id or a text node's data, and the offset
+  return (n.nodeType === 3 ? '"' + n.data + '"' : n.id || n.nodeName) + '@' + o;
+}
+function sel() { return where(s.anchorNode, s.anchorOffset) + ' ' + where(s.focusNode, s.focusOffset); }
+var text = document.getElementById('p2').firstChild;
+s.setBaseAndExtent(text, 2, text, 8);
+var p0 = document.createElement('p');
+p0.id = 'p0';
+p0.textContent = 'zero';
+box.insertBefore(p0, box.firstChild);
+t('a paragraph inserted before it', [sel(), s.toString()].join(' | '), '"second text"@2 "second text"@8 | cond t');
+text.insertData(0, 'my ');
+t('text inserted before it in its node', [sel(), s.toString()].join(' | '), '"my second text"@5 "my second text"@11 | cond t');
+text.deleteData(4, 3);
+t('text deleted round its start', [sel(), s.toString()].join(' | '), '"my snd text"@4 "my snd text"@8 | nd t');
+var rest = text.splitText(6);
+t('its text split inside it', [sel(), s.toString()].join(' | '), '"my snd"@4 " text"@2 | nd t');
+document.getElementById('p2').normalize();
+t('the text merged again', [sel(), s.toString()].join(' | '), '"my snd text"@4 "my snd text"@8 | nd t');
+s.collapse(document.getElementById('p1').firstChild, 3);
+box.removeChild(document.getElementById('p1'));
+t('what holds it removed', sel(), 'box@1 box@1');
+s.collapse(document.getElementById('p2').firstChild, 2);
+document.getElementById('p2').innerHTML = '<b>new</b>';
+t('the content round it replaced', sel(), 'p2@0 p2@0');
+s.collapse(box, 2);
+box.insertBefore(document.createElement('hr'), box.firstChild);
+t('an element offset after an insertion', sel(), 'box@3 box@3');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Live selection test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>
