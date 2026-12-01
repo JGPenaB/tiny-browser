@@ -1,0 +1,44 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Color input test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#pick{position:absolute;left:10px;top:10px}#results{margin-top:40px}</style></head>
+<body><input type="color" id="pick" value="#336699">
+<form id="f"><input type="color" name="c" id="c"><input type="color" id="off" disabled><input type="date" id="d"></form>
+<div id="results"></div>
+<script>
+// Color inputs (HTML 4.10.5.1.16): the value as the sanitization algorithm leaves it (any CSS colour as #rrggbb, else
+// #000000), the form entry, validity, and showPicker() (4.10.5.4), which wants a mutable control and a user's
+// activation. With ?pick=1 the page also takes the colour its run's color: step gives the picker (not something a
+// reference browser can be driven to do). Values a reference browser gives.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function e(f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } }
+(async function () {
+  var c = document.getElementById('c'), out = [c.value, c.type];
+  ['#ABCDEF', 'red', '#abc', ' #123456', '#12345g', '#0A0b0C'].forEach(function (v) { c.value = v; out.push(c.value); });
+  ['currentcolor', 'transparent', 'rgb(1 2 3 / 50%)', 'hsl(120 100% 50%)'].forEach(function (v) { c.value = v; out.push(c.value); });
+  t('the value, sanitized: any CSS colour, as #rrggbb', out.join(' '), '#000000 color #abcdef #ff0000 #aabbcc #123456 #000000 #0a0b0c #000000 #000000 #010203 #00ff00');
+  c.value = '#ff8800';
+  t('its form entry and validity', [Array.from(new FormData(document.getElementById('f'))).map(function (p) { return p.join('='); }).join('&'), c.checkValidity(), c.validity.valid].join(), 'c=#ff8800,true,true');
+  t('showPicker() without a user\'s activation, and on a disabled control', [e(function () { c.showPicker(); }), e(function () { document.getElementById('off').showPicker(); }), e(function () { document.getElementById('d').showPicker(); }), typeof c.showPicker].join(),
+    'NotAllowedError,InvalidStateError,NotAllowedError,function');
+  if (/[?&]pick=1/.test(location.search)) {  // (what the picker gave: a colour, then the same colour, then a cancel)
+    var pick = document.getElementById('pick'), seen = [];
+    ['input', 'change'].forEach(function (type) { pick.addEventListener(type, function (ev) { seen.push(type + (ev.bubbles ? '^' : '') + ' ' + pick.value); }); });
+    await new Promise(function (r) { pick.addEventListener('change', r); setTimeout(r, 4000); });
+    t('the picker\'s colour', seen.join(' | '), 'input^ #12ab34 | change^ #12ab34');
+    await new Promise(function (r) { setTimeout(r, 1500); });
+    t('the same colour, or closed without one: no events', [seen.length, pick.value].join(), '2,#12ab34');
+  }
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Color input test: ' + pass + ' passed, ' + fail + ' failed';
+})();
+</script></body></html>

@@ -359,7 +359,7 @@ struct Tab {
     double scriptDue = -1;  // when the page's script timers next need service (-1: nothing scheduled)
     bool navPending = false, navReplace = false;
     Node* submitForm = nullptr;  // form a script asked to submit
-    Node* pickFiles = nullptr;   // a file input whose picker a script's click() opened; shown once it has returned
+    Node* pickFor = nullptr;     // a file or color input whose picker a script opened; shown once it has returned
     Node* submitBy = nullptr;
     std::string navRequest;  // navigation asked for by script; done once the script has returned
     std::vector<std::string> jsUrls;  // javascript: URLs navigated to by script, to run in turn when it has returned
@@ -1096,8 +1096,10 @@ public:
         Tab& tab;
         PageClient(App& a, Tab& t) : app(a), tab(t) {}
         Page* page() { return tab.page.get(); }
-        void chooseFiles(Node* input) override {  // (only with a user's activation, as other browsers)
-            if (hasTransientActivation(tab)) tab.pickFiles = input;
+        bool openPicker(Node* input) override {  // (only with a user's activation, as other browsers)
+            if (!hasTransientActivation(tab)) return false;
+            tab.pickFor = input;
+            return true;
         }
         void domChanged() override {  // the document's restyleAll / restyleSome say what styling it needs
             if (Page* p = page()) {
@@ -1661,9 +1663,9 @@ public:
             t.submitForm = t.submitBy = nullptr;
             if (&t == cur() && t.page) submitForm(form, by, false);
         }
-        if (Node* input = t.pickFiles) {
-            t.pickFiles = nullptr;
-            if (&t == cur() && t.page) pickFiles(t, input);
+        if (Node* input = t.pickFor) {
+            t.pickFor = nullptr;
+            if (&t == cur() && t.page) input_type(input) == "color" ? pickColor(t, input) : pickFiles(t, input);
         }
         if (t.navPending) {
             t.navPending = false;
@@ -3061,6 +3063,40 @@ public:
         t.page->script->filesChosen(input, paths, cancelled);
         afterScript(t);
     }
+    // A color input's picker (HTML 4.10.5.1.16): the Windows colour dialog from its colour; a scripted run takes the
+    // colour its color: step named instead. A new colour is its value, with input and change events.
+    std::wstring pendingColor;
+    bool pendingColorSet = false;
+    void pickColor(Tab& t, Node* input) {
+        std::wstring chosen;
+        if (pendingColorSet || headless) {
+            chosen = std::move(pendingColor);
+            pendingColor.clear();
+            pendingColorSet = false;
+        } else {
+            static COLORREF custom[16] = {};
+            unsigned rgb = (unsigned)wcstoul(control_value(input).c_str() + 1, nullptr, 16);  // (a valid value: #rrggbb)
+            CHOOSECOLORW cc{sizeof cc};
+            cc.hwndOwner = hwnd;
+            cc.rgbResult = RGB((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+            cc.lpCustColors = custom;
+            cc.Flags = CC_RGBINIT | CC_FULLOPEN;
+            if (ChooseColorW(&cc)) {
+                wchar_t b[8];
+                swprintf(b, 8, L"#%02x%02x%02x", GetRValue(cc.rgbResult), GetGValue(cc.rgbResult), GetBValue(cc.rgbResult));
+                chosen = b;
+            }
+        }
+        if (chosen.empty() || !t.page) return;
+        std::wstring before = control_value(input);
+        set_control_value(input, chosen);  // (sanitized: lower case, or #000000 when it is no colour)
+        if (control_value(input) == before) return;
+        set_user_validity(input, true);
+        t.page->formGen++;
+        fireEvent(t, input, "input", true, false);
+        fireEvent(t, input, "change", true, false);
+        invalidate();
+    }
     // An accept attribute as dialog patterns: its extensions, and those of the types it names ("*.png;*.jpg")
     static std::wstring acceptPatterns(const Node* input) {
         const std::string* accept = input->attr("accept");
@@ -3087,8 +3123,8 @@ public:
     void pressButton(Page& p, Node* n) {
         if (n->attr("disabled")) return;
         changeFocus(n);
-        if (n->is("input") && input_type(n) == "file") {  // (a user's click: its picker opens now)
-            if (Tab* t = cur()) pickFiles(*t, n);
+        if (n->is("input") && (input_type(n) == "file" || input_type(n) == "color")) {  // (a user's click: its picker opens now)
+            if (Tab* t = cur()) input_type(n) == "color" ? pickColor(*t, n) : pickFiles(*t, n);
             return;
         }
         std::string type = n->attr("type") ? lower(*n->attr("type")) : (n->name == "button" ? "submit" : "");
@@ -3305,6 +3341,14 @@ public:
         rt->PushAxisAlignedClip(D2D1::RectF(std::min(il, ir), it.y, std::max(il, ir), it.y + it.h), D2D1_ANTIALIAS_MODE_ALIASED);
         switch (k) {
             case WidgetKind::Button: {
+                if (n->is("input") && input_type(n) == "color") {  // (its colour, inside the padding)
+                    unsigned rgb = (unsigned)wcstoul(control_value(n).c_str() + 1, nullptr, 16);
+                    brush->SetColor(D2D1::ColorF(((rgb >> 16) & 255) / 255.f, ((rgb >> 8) & 255) / 255.f, (rgb & 255) / 255.f, 1));
+                    rt->FillRectangle(D2D1::RectF(il, it.y + std::max(2.f, padT), ir, it.y + it.h - std::max(2.f, padT)), brush.Get());
+                    brush->SetColor(D2D1::ColorF(0.47f, 0.47f, 0.47f, 1));
+                    rt->DrawRectangle(D2D1::RectF(il, it.y + std::max(2.f, padT), ir, it.y + it.h - std::max(2.f, padT)), brush.Get(), 1);
+                    break;
+                }
                 std::wstring label = widget_label(n);
                 float tw = ts.width(st, label);
                 if (auto L = ts.layout(st, label, false, false)) {
@@ -5493,6 +5537,9 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
             swscanf_s(arg.c_str(), L"%f,%f", &x, &y);
             app.onMouseDown(x, y, false, false);
             app.onMouseUp(x, y);
+        } else if (op == L"color") {  // color:#rrggbb, what the next colour picker gives (none: cancelled)
+            app.pendingColor = arg;
+            app.pendingColorSet = true;
         } else if (op == L"files") {  // files:path|path, what the next file picker gives (none: cancelled)
             app.pendingFiles.clear();
             for (size_t s = 0; s < arg.size();) {

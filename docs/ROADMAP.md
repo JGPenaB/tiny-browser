@@ -343,6 +343,10 @@ and the new pages pass in a reference browser too.
   a `DataTransfer` it was set from; `value` is `C:\fakepath\` and the name; required, reset. Forms submit
   `multipart/form-data` and `text/plain` as well as urlencoded, and `fetch()` sends a `FormData` body as multipart
   (it was urlencoded, without its files). FormData makes a Blob entry a File (`blob` or the name given).
+- **Color inputs** (HTML 4.10.5.1.16): a swatch of the colour that opens the Windows colour dialog (a new colour is the
+  value, with input and change events); the value takes any CSS colour as `#rrggbb` (it took only `#rrggbb`).
+  `showPicker()` (4.10.5.4) opens a file or color input's picker with a user's activation (NotAllowedError without,
+  InvalidStateError on a control that cannot change).
 - **Transitions of the other properties** (CSS Transitions 1): colours, lengths (widths and heights, margins, padding,
   insets, border widths and radius, font size, spacing, text-indent) transition as well as opacity and transform:
   from where the value is shown (so a reversed one starts where it got to) to the new value, styled again each frame
@@ -385,7 +389,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **DOM.** The selection is not live (a change to the tree does not move it the way it moves a Range); selection keyboard extension (Shift+arrows) and `Selection.modify()` are not there;
   `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML); namespaced attribute methods ignore the namespace.
 - **Editing.** `contenteditable` and `designMode` are reported but not editable.
-- **Forms.** Date and color inputs are plain text fields; a chosen file is not restored on history traversal.
+- **Forms.** Date and time inputs are plain text fields; a chosen file is not restored on history traversal.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
   Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.

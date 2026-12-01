@@ -351,9 +351,13 @@ std::string sanitize(const Node* input, std::string v) {
             snprintf(buf, sizeof buf, "%.15g", x);
             if (strtod(v.c_str(), nullptr) != x) v = buf;
         }
-    } else if (type == "color") {
-        bool ok = v.size() == 7 && v[0] == '#' && std::all_of(v.begin() + 1, v.end(), [](char c) { return isxdigit((unsigned char)c); });
-        v = ok ? lower(v) : "#000000";
+    } else if (type == "color") {  // (any CSS colour, as #rrggbb without its alpha: the limited-srgb colour space)
+        Color c;
+        if (!parse_color(trim(v), c) || c.a < 0) return "#000000";
+        char hex[8];
+        auto ch = [](float x) { return (int)std::lround(std::clamp(x, 0.f, 1.f) * 255); };
+        snprintf(hex, sizeof hex, "#%02x%02x%02x", ch(c.r), ch(c.g), ch(c.b));
+        v = hex;
     }
     return v;
 }

@@ -392,6 +392,14 @@ Object.defineProperty(HTMLInputElement.prototype, 'files', {
 })();
 // What the picker gave: the input's new files, with input and change events when they are not the same files; a
 // cancel event when it was closed without a choice
+// showPicker() (HTML 4.10.5.4): a mutable control's picker, with a user's activation; file and color inputs have one
+var showPicker = G.__showPicker; delete G.__showPicker;
+HTMLInputElement.prototype.showPicker = function () {
+  var what = "Failed to execute 'showPicker' on 'HTMLInputElement': ";
+  if (this.disabled || (this.readOnly && ['file', 'color', 'checkbox', 'radio', 'submit', 'reset', 'button', 'image', 'range', 'hidden'].indexOf(this.type) < 0))
+    throw new DOMException(what + 'HTMLInputElement::showPicker() cannot be used on immutable controls.', 'InvalidStateError');
+  if (!showPicker(this)) throw new DOMException(what + 'HTMLInputElement::showPicker() requires a user gesture.', 'NotAllowedError');
+};
 G.__fileHook(function (input, chosen, cancelled) {
   if (cancelled) { input.dispatchEvent(new Event('cancel', { bubbles: true })); return; }
   var before = filesOf(input), files = chosen.map(chosenFile);

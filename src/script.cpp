@@ -2627,8 +2627,8 @@ JSFN(elementClick) {
                im.overlayHooks.isObject()) {
         Value hook = im.vm.get(im.overlayHooks, "activated"), arg = im.wrap(n);  // a reset, or a popovertarget
         if (im.vm.isCallable(hook)) im.vm.call(hook, Value::undef(), &arg, 1);
-    } else if (n->is("input") && input_type(n) == "file" && im.connected(n)) {
-        im.client.chooseFiles(n);
+    } else if (n->is("input") && (input_type(n) == "file" || input_type(n) == "color") && im.connected(n)) {
+        im.client.openPicker(n);
     } else if (n->is("input") && (input_type(n) == "checkbox" || input_type(n) == "radio") && im.connected(n)) {
         bool radio = input_type(n) == "radio";
         if (radio) uncheck_radio_group(n);
@@ -5457,6 +5457,10 @@ JSFN(multipartFn) {  // __multipart(entries): [the multipart/form-data body as a
     out->elems = {Value::cell(b), val8(vm, boundary)};
     return V(out);
 }
+JSFN(showPickerFn) {  // __showPicker(input): whether its picker may open (it then does once the script has returned)
+    Node* n = toNode(ci.arg(0));
+    return Value::boolean(n && I(ci.vm).client.openPicker(n));
+}
 JSFN(fileHookSet) {  // __fileHook(fn)
     I(ci.vm).fileHook = ci.arg(0);
     return Value::undef();
@@ -6514,6 +6518,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__entryListHook", entryListHookSet, 1);
     vm.defFn(G, "__multipart", multipartFn, 1);
     vm.defFn(G, "__fileHook", fileHookSet, 1);
+    vm.defFn(G, "__showPicker", showPickerFn, 1);
     vm.defFn(G, "__fileBytes", fileBytesFn, 1);
     vm.defFn(G, "__fileState", fileStateFn, 2);
     vm.defFn(G, "__validity", validityFn, 2);

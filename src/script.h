@@ -42,9 +42,10 @@ public:
         virtual void elementScrolled() = 0;     // an element's scroll offset changed: lay out again
         // A script changed a control's value, checkedness or selectedness (which live on the node): draw it again
         virtual void controlChanged(Node* n) = 0;
-        // A file input's picker (HTML 4.10.5.1.18), asked for by its activation: when the page may open it, it opens
-        // once the script has returned, and the choice comes back through filesChosen()
-        virtual void chooseFiles(Node* input) {}
+        // A file or color input's picker (HTML 4.10.5.1.18, .16), asked for by its activation or showPicker(): true when
+        // the page may open it (a user's activation), and it opens once the script has returned; a file input's
+        // choice comes back through filesChosen()
+        virtual bool openPicker(Node* input) { return false; }
         // A FontFace of the document's FontFaceSet loaded (CSS Font Loading 3): text in that family takes it
         virtual void addFontFace(const std::string& family, const std::string& bytes) {}
         virtual void focusNode(Node* n) = 0;

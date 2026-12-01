@@ -34,7 +34,7 @@ WidgetKind widget_kind(const Node* n) {
     if (type == "hidden") return WidgetKind::None;
     if (type == "checkbox") return WidgetKind::Check;
     if (type == "radio") return WidgetKind::Radio;
-    if (type == "submit" || type == "button" || type == "reset" || type == "image" || type == "file") return WidgetKind::Button;
+    if (type == "submit" || type == "button" || type == "reset" || type == "image" || type == "file" || type == "color") return WidgetKind::Button;
     if (type == "password") return WidgetKind::Password;
     return WidgetKind::Text;
 }
@@ -843,7 +843,9 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
                 it.w = it.h = 13;
                 b.items.push_back(std::move(it));
                 return;
-            case WidgetKind::Button: cw = std::max(8.f, c.in.ts->width(*s, widget_label(n))); break;
+            case WidgetKind::Button:  // (a color input: a swatch of its colour)
+                cw = n->is("input") && input_type(n) == "color" ? 40.f : std::max(8.f, c.in.ts->width(*s, widget_label(n)));
+                break;
             case WidgetKind::Select: {
                 cw = 30;
                 auto opts = select_options(n);
