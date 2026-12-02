@@ -172,6 +172,7 @@ public:
     ScriptHost(Document& doc, const std::string& url, Client& client, const WorkerLink& worker);
     void workerMessage(const std::string& data);  // a message the page posted to this worker (serialized)
     bool scriptsPending() const;  // deferred scripts and modules have not all run yet
+    bool loadOutstanding() const;  // its scripts ran and its window's load event is still to come
     ~ScriptHost();
 
     // Runs the page's scripts in document order, then fires DOMContentLoaded, and load once nothing holds it back.

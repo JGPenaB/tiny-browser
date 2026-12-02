@@ -5066,6 +5066,10 @@ JSFN(docCompatMode) {
     bool quirks = d == im.doc.root.get() ? im.doc.quirks : im.quirkyDocuments.count(d) > 0;
     return ci.vm.strv(quirks ? "BackCompat" : "CSS1Compat");
 }
+JSFN(docContentType) {  // (DOM 4.5; XML documents' answered by the prelude)
+    Impl& im = I(ci.vm);
+    return val8(ci.vm, thisNode(ci) == im.doc.root.get() ? im.doc.contentType : "text/html");
+}
 JSFN(docUrlGet) { return val8(ci.vm, I(ci.vm).url); }
 JSFN(docReadyState) { return val8(ci.vm, I(ci.vm).readyState); }
 JSFN(docCurrentScript) { return I(ci.vm).currentScript; }
@@ -6698,6 +6702,7 @@ void ScriptHost::Impl::setup() {
     method(documentProto, "hasFocus", trueFn, 0);
     vm.def(documentProto, "characterSet", vm.strv("UTF-8"), PF_ALL);
     getter(documentProto, "compatMode", docCompatMode);
+    getter(documentProto, "contentType", docContentType);
     vm.def(documentProto, "visibilityState", vm.strv("visible"), PF_ALL);
     vm.def(documentProto, "hidden", Value::boolean(false), PF_ALL);
     getter(documentProto, "defaultView", docDefaultView);
@@ -7296,7 +7301,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__domException", domExceptionSet, 1);
     webgl_install(vm, G, canvases);
     canvas2d_install(vm, G, canvases);
-    media_install(vm, G, canvases);
+    media_install(vm, G, canvases, client.audible());
     webaudio_install(vm, G, canvases.threadWake(), client.audible());
     try {
         vm.eval(utf8to16(kScriptPrelude), "browser:prelude");
@@ -7321,6 +7326,7 @@ ScriptHost::ScriptHost(Document& doc, const std::string& url, Client& client, co
     impl_->setup();
 }
 bool ScriptHost::scriptsPending() const { return impl_->loadPending; }
+bool ScriptHost::loadOutstanding() const { return !impl_->dead && (impl_->loadPending || impl_->loadDue || impl_->windowLoadDue); }
 void ScriptHost::workerMessage(const std::string& data) {
     Impl& im = *impl_;
     RealmScope realmScope(im.vm, im.realm, true);

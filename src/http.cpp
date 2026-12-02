@@ -1252,6 +1252,7 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
     auto R = std::make_unique<LoadResult>();
     R->url = url;
     std::string html, pictureBody, pictureType;  // (a picture shown in its own document: its bytes are here already)
+    std::string fileType;  // a text, picture or media file's type, for the document made to show it
     double t0 = now_ms();
     if (preset) {
         html = *preset;
@@ -1276,20 +1277,24 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
             std::string name = percent_decode(slash == std::string::npos ? at.path : at.path.substr(slash + 1));
             if (name.empty()) name = R->url;
             const char* page = "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width\"><title>";
+            std::string essence(trim(ct.substr(0, ct.find(';'))));  // (the MIME type's essence: MIME Sniffing 4.1)
             const char* body = "</title></head><body style=\"margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0e0e0e\">";
             if (istarts(ct, "image/") && !contains(ct, "svg")) {
                 html = page + escape_html(name) + body + "<img src=\"" + escape_html(R->url) +
                        "\" style=\"display:block;max-width:100%;max-height:100vh;background:hsl(0,0%,90%)\"></body></html>";
                 pictureBody = std::move(f.body);
                 pictureType = f.contentType;
+                fileType = essence;
             } else if (istarts(ct, "video/") || istarts(ct, "audio/")) {
                 html = page + escape_html(name) + body + "<video controls autoplay name=\"media\" src=\"" + escape_html(R->url) +
                        "\" style=\"max-width:100%;max-height:100vh\"></video></body></html>";
+                fileType = essence;
             } else if (contains(ct, "html") || contains(ct, "xml") || ct.empty()) {
                 html = bytes_to_utf8(f.body, f.contentType);
             } else if (istarts(ct, "text/") || contains(ct, "json") || contains(ct, "javascript")) {
                 html = "<!doctype html><html><body style=\"margin:8px\"><pre style=\"white-space:pre-wrap\">" +
                        escape_html(bytes_to_utf8(f.body, f.contentType)) + "</pre></body></html>";
+                fileType = essence;
             } else {
                 html = message_page("Can't display this file",
                                     "The server sent " + f.contentType + " (" + std::to_string(f.body.size()) +
@@ -1301,6 +1306,7 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
     double t1 = now_ms();
     bool wantScripts = scripting && (!script_policy || script_policy(R->url));
     R->doc = parse_html(html, R->url, wantScripts);
+    if (!fileType.empty()) R->doc->contentType = fileType;
     R->tParse = now_ms() - t1;
 
     // Collect subresources in document order.

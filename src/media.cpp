@@ -106,9 +106,11 @@ struct Player {
     ComPtr<EngineNotify> notify;
     ComPtr<ID3D11Texture2D> frame, staging;
     UINT fw = 0, fh = 0;
+    bool muted = false;  // the element's muted state, when the engine is kept silent (VmMedia::audible)
 };
 struct VmMedia {
     MediaHost* host = nullptr;
+    bool audible = true;  // (a headless run's players make no sound)
     std::shared_ptr<Shared> shared = std::make_shared<Shared>();
     std::unordered_map<int, Player> players;
     std::mutex sourcesMu;  // the Extension reads the sources on a Media Foundation thread
@@ -208,6 +210,7 @@ JSFN(mediaCreate) {  // create(element, isVideo) -> id, or -1 without Media Foun
         return Value::i32(-1);
     }
     pl.engine.As(&pl.ex);
+    if (!m.audible) pl.engine->SetMuted(TRUE);
     return Value::i32(id);
 }
 JSFN(mediaLoad) {  // load(id, url): an http(s), file or data URL, or "tbmse:<id>" for a MediaSource
@@ -247,7 +250,7 @@ JSFN(mediaState) {
     double d = e->GetDuration();
     for (Value v : {Value::num(e->GetCurrentTime()), Value::num(std::isnan(d) ? NAN : d), Value::boolean(e->IsPaused() != FALSE),
                     Value::boolean(e->IsEnded() != FALSE), Value::i32(e->GetReadyState()), Value::i32(e->GetNetworkState()),
-                    Value::boolean(e->IsSeeking() != FALSE), Value::num(e->GetVolume()), Value::boolean(e->GetMuted() != FALSE),
+                    Value::boolean(e->IsSeeking() != FALSE), Value::num(e->GetVolume()), Value::boolean(vmm(vm).audible ? e->GetMuted() != FALSE : p->muted),
                     Value::num(e->GetPlaybackRate()), Value::i32((int)w), Value::i32((int)h), Value::i32(err ? err->GetErrorCode() : 0)})
         a->elems.push_back(v);
     return Value::cell(a);
@@ -259,7 +262,10 @@ JSFN(mediaSet) {  // set(id, what, value): volume, muted, playbackRate, loop, au
     std::string what = utf16to8(vm.toStr16(ci.arg(1)));
     Value v = ci.arg(2);
     if (what == "volume") p->engine->SetVolume(std::clamp(vm.toNumber(v), 0.0, 1.0));
-    else if (what == "muted") p->engine->SetMuted(vm.toBool(v));
+    else if (what == "muted") {
+        if (vmm(vm).audible) p->engine->SetMuted(vm.toBool(v));
+        else p->muted = vm.toBool(v);
+    }
     else if (what == "playbackRate") p->engine->SetPlaybackRate(vm.toNumber(v));
     else if (what == "loop") p->engine->SetLoop(vm.toBool(v));
     return Value::undef();
@@ -470,9 +476,10 @@ void grabFrame(VmMedia& m, Player& p) {
 
 }  // namespace
 
-void media_install(Vm& vm, JSObject* G, MediaHost& host) {
+void media_install(Vm& vm, JSObject* G, MediaHost& host, bool audible) {
     VmMedia& m = vmm(vm);
     m.host = &host;
+    m.audible = audible;
     m.shared->wake = host.threadWake();
     vm.rootTracers.push_back([&vm, realm = vm.currentRealm](Gc& g) {
         auto it = registry().find({&vm, realm});

@@ -22,8 +22,9 @@ struct MediaHost {
     virtual std::function<void()> threadWake() = 0;          // callable from any thread: asks for media_pump() soon
 };
 
-// Defines __media for the prelude's HTMLMediaElement, MediaSource and SourceBuffer
-void media_install(js::Vm& vm, js::JSObject* global, MediaHost& host);
+// Defines __media for the prelude's HTMLMediaElement, MediaSource and SourceBuffer. Without `audible` (a headless
+// run) the players play to no one: muted underneath, with what scripts set and read unchanged.
+void media_install(js::Vm& vm, js::JSObject* global, MediaHost& host, bool audible);
 // Hands what Media Foundation reported to the prelude as events, and copies out new video frames. Call inside a
 // script entry; it calls into script.
 void media_pump(js::Vm& vm);

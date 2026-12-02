@@ -699,6 +699,11 @@ and the new pages pass in a reference browser too.
   type other than `text/event-stream`, CORS with and without credentials. Each stream's last event ID buffer starts
   empty as the standard says (Chrome carries the previous one). A stream silent for 30 seconds is reconnected (the
   network layer's receive timeout).
+- **Frames delay the load event** (HTML 4.8.5): a document's `load` waits for its iframes (it fired before them):
+  each frame's document, its iframe's load event, and the frame's own load event, which waits for its sheets,
+  pictures and frames in turn; lazy frames far from the view do not delay it. The document made to show a text,
+  JSON, picture or media file has the file's type as its `contentType` (it said text/html). `filedocuments.html`
+  passes in Chrome too.
 
 ## Known gaps
 

@@ -1,0 +1,32 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>File documents test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:40px;height:30px}</style></head>
+<body><iframe id="json" src="/api/echo" onload="seen.push('json')"></iframe><iframe id="picture" src="tile.png" onload="seen.push('picture')"></iframe>
+<iframe id="scripted" srcdoc="<img src='/res/dot.png?delay=400'><script>onload = function () { parent.seen.push('its own load, after its picture: ' + document.images[0].complete); };</script>" onload="seen.push('scripted')"></iframe>
+<div id="results"></div>
+<script>
+// The document made to show a file that is not markup (HTML 7.6: the page load processing models for text, pictures
+// and media) has the file's type, its MIME type's essence, as its contentType (DOM 4.5); a page's is text/html.
+// (No video here: one would play, and the test clip has a tone.) And the window's load event waits for its iframes
+// (HTML 4.8.5), so their documents are there.
+var pass = 0, fail = 0, seen = [];
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+window.onload = function () {
+  t('the frames loaded first, a frame after what its own load waits for', seen.slice().sort().join(' | '),
+    'its own load, after its picture: true | json | picture | scripted');
+  var type = function (id) { return document.getElementById(id).contentDocument.contentType; };
+  t('a JSON response', type('json'), 'application/json');
+  t('a picture', type('picture'), 'image/png');
+  t('a page', document.contentType, 'text/html');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'File documents test: ' + pass + ' passed, ' + fail + ' failed';
+};
+</script></body></html>

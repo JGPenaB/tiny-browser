@@ -292,6 +292,7 @@ struct Page {
     // with loading=lazy wait for it to come near them
     float viewTop = 0, viewH = 0;
     int lazyWaiting = 0;
+    bool scripted = false;  // its scripts were run, so its script host fires its load event
     SelPos selAnchor, selFocus;
     uint32_t sandbox = 0;  // its active sandboxing flags (HTML 7.1.5): SB_ bits, fixed when it was made
     // Parsed style sheets by what they are made from: "t:" + the text of a <style> (or of a sheet a script
@@ -1454,8 +1455,11 @@ public:
         bool loadBlocked() override {
             Page* p = page();
             if (!p) return false;
-            app.ensureLayout(tab);  // styling asks for the sheets that are imported and the pictures it finds
-            return app.lateBusy(*p);
+            app.ensureLayout(tab);  // styling asks for the sheets that are imported and the pictures it finds, and makes the frames
+            if (app.lateBusy(*p)) return true;
+            for (auto& [node, f] : tab.frames)  // (HTML 4.8.5: an iframe's navigation delays its document's load event)
+                if (app.frameLoading(*f)) return true;
+            return false;
         }
         int imagePixels(Node* img, int& w, int& h, std::vector<uint8_t>& rgba) override {
             Page* p = page();
@@ -1747,6 +1751,7 @@ public:
                               L"' because the document's frame is sandboxed and the 'allow-scripts' permission is not set.");
             if (media) {  // (its own scripts do not run, but its videos play)
                 makeHost(t);
+                t.page->scripted = true;
                 t.page->script->runScripts({});
                 afterScript(t);
             }
@@ -1755,6 +1760,7 @@ public:
         if (scripts.empty() && !media && !hasHandlerAttributes(root) && !getenv("TB_INJECT_JS")) return;
         Page& p = *t.page;
         makeHost(t);
+        p.scripted = true;
         if (const char* inject = getenv("TB_INJECT_JS")) {  // debugging aid: a script to run before the page's own
             std::vector<ScriptSource> all{{nullptr, inject, "injected"}};
             all.insert(all.end(), scripts.begin(), scripts.end());
@@ -1894,10 +1900,16 @@ public:
         }
         noticeScroll(t);
         if (!t.page) return;
+        int parentId = t.parent ? t.parent->id : 0;
         takeLate(t);
-        if (!t.page || !t.page->script) return;
-        t.page->script->pump();
-        afterScript(t);
+        if (t.page && t.page->script) {
+            t.page->script->pump();
+            afterScript(t);
+        }
+        // what this frame got may let its parent's load event come (an iframe delays it, HTML 4.8.5); (found again:
+        // a script may have taken the frame away)
+        if (Tab* up = parentId ? findTab(parentId) : nullptr; up && up->page && up->page->script && up->page->script->loadOutstanding())
+            scheduleScript(*up, 0);
     }
     // Headless mode has no message loop: serve timers here for a bounded time.
     void pumpScripts(Tab& root, double budgetMs) {
@@ -2182,6 +2194,17 @@ public:
                 if (wake) wake();
             }).detach();
         }
+    }
+    // Whether a frame's document has yet to finish loading: it is still to come, or its load event is (which waits
+    // for its sheets, pictures and frames); without scripts run, those are still coming. (Lazy frames far from the
+    // view have no frame yet, and do not delay anything: HTML 2.5.7.)
+    bool frameLoading(Tab& f) {
+        if (f.frameLoadPending || f.loading || !f.page) return true;
+        if (f.page->scripted) return f.page->script && f.page->script->loadOutstanding();
+        if (lateBusy(*f.page)) return true;
+        for (auto& [node, sub] : f.frames)
+            if (frameLoading(*sub)) return true;
+        return false;
     }
     bool lateBusy(Page& p) {
         if (p.late->inFlight > 0 || !p.lateQueue.empty() || !p.lateEvents.empty()) return true;
@@ -6860,11 +6883,16 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
             double end = now_ms() + _wtoi(arg.c_str()), nextFrame = 0;
             while (now_ms() < end) {
                 if (Tab* c = app.cur()) {
-                    app.runScriptTimers(*c);
-                    app.animationEvents(*c);
+                    std::vector<int> ids;  // (its frames' timers too, as each has its own in a window)
+                    App::eachTab(*c, [&](Tab& x) { ids.push_back(x.id); });
+                    for (int id : ids)  // (a script may have taken a frame away)
+                        if (Tab* x = app.findTab(id)) {
+                            app.runScriptTimers(*x);
+                            if ((x = app.findTab(id))) app.animationEvents(*x);
+                        }
                     // a window paints about 60 times a second, and with that styles the page: linked sheets are
                     // asked for then, and the load events of those already here are owed from then on
-                    if (now_ms() >= nextFrame) {
+                    if ((c = app.cur()) && now_ms() >= nextFrame) {
                         app.ensureLayout(*c);
                         nextFrame = now_ms() + 16;
                     }

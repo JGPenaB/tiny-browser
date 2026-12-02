@@ -8486,7 +8486,8 @@ Object.defineProperty(G, 'trustedTypes', { get: function () { return trustedType
 });
 var docProto = Object.getPrototypeOf(document);
 function docGetter(name, get) { Object.defineProperty(docProto, name, { get: get, enumerable: true, configurable: true }); }
-docGetter('contentType', function () { return xmlDocumentTypes.get(this) || 'text/html'; });  // (DOM 4.5: an XML document's its type's)
+var nativeContentType = Object.getOwnPropertyDescriptor(docProto, 'contentType').get;
+docGetter('contentType', function () { return xmlDocumentTypes.get(this) || nativeContentType.call(this); });  // (DOM 4.5: an XML document's its type's)
 // createCDATASection() and createProcessingInstruction() (DOM 4.5)
 var specialNode = G.__specialNode;
 delete G.__specialNode;
