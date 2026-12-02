@@ -10,7 +10,10 @@
 // when all of it has the style, take it out of the elements giving it, splitting them; queryCommandState reports it;
 // insertText, delete, forwardDelete, insertParagraph and insertLineBreak edit as the keys do; insertHTML puts its
 // markup where the selection was, createLink wraps the selection in a link (or puts one of the URL at the caret),
-// unlink takes the selection out of links, splitting them (input types "", insertLink and ""); a command outside an
+// unlink takes the selection out of links, splitting them (input types "", insertLink and ""); foreColor, backColor,
+// hiliteColor, fontName and fontSize put it in a <font> or <span> (set again when one is round just it),
+// removeFormat takes it out of the inline formatting elements, insertHorizontalRule splits its block round a rule;
+// a command outside an
 // editing host does nothing and returns false. execCommand fires input events (inputType formatBold and so on) and
 // no beforeinput; Ctrl+B, pressed at the end with "two" selected, fires both.
 var pass = 0, fail = 0;
@@ -66,6 +69,17 @@ var got = [
   run('createLink at the caret', '<p>one two three</p>', [[0, 0], 3], [[0, 0], 3], [['createLink', 'http://a.test/']]),
   run('unlink part', '<p>one <a href="http://a.test/">two</a> three</p>', [[0, 1, 0], 1], [[0, 1, 0], 2], [['unlink']]),
   run('unlink all', '<p>one <a href="http://a.test/">two</a> three</p>', [[0, 0], 0], [[0, 2], 6], [['unlink']]),
+  run('fore', '<p>one two three</p>', [[0, 0], 4], [[0, 0], 7], [['foreColor', 'red']]),
+  run('fore rgb', '<p>one two three</p>', [[0, 0], 4], [[0, 0], 7], [['foreColor', 'rgb(0, 128, 0)']]),
+  run('back', '<p>one two three</p>', [[0, 0], 4], [[0, 0], 7], [['backColor', '#00f']]),
+  run('hilite', '<p>one two three</p>', [[0, 0], 4], [[0, 0], 7], [['hiliteColor', 'yellow']]),
+  run('face', '<p>one two three</p>', [[0, 0], 4], [[0, 0], 7], [['fontName', 'Arial']]),
+  run('size', '<p>one two three</p>', [[0, 0], 4], [[0, 0], 7], [['fontSize', '5']]),
+  run('remove', '<p>one <b>two</b> <i>th</i>ree</p>', [[0, 0], 0], [[0, 4], 3], [['removeFormat']]),
+  run('hr', '<p>one two</p>', [[0, 0], 3], [[0, 0], 3], [['insertHorizontalRule']]),
+  run('fore twice', '<p>one two three</p>', [[0, 0], 4], [[0, 0], 7], [['foreColor', 'red'], ['foreColor', 'blue']]),
+  run('bad color', '<p>one two three</p>', [[0, 0], 4], [[0, 0], 7], [['foreColor', 'nonsense']]),
+  run('fontSize 9', '<p>one two three</p>', [[0, 0], 4], [[0, 0], 7], [['fontSize', '9']]),
   'supported ' + ['bold', 'italic', 'insertText', 'nonsense'].map(function (c) { return document.queryCommandSupported(c); }).join(),
   'outside ' + (function () { getSelection().selectAllChildren(document.getElementById('results')); return document.execCommand('bold'); })()
 ];
@@ -90,6 +104,17 @@ var want = [
   'createLink at the caret: true <p>one<a href="http://a.test/">http://a.test/</a> two three</p> 0.1.0@0-0.1.0@14 [insertLink http://a.test/]',
   'unlink part: true <p>one <a href="http://a.test/">t</a>w<a href="http://a.test/">o</a> three</p> 0.2@0-0.2@1 []',
   'unlink all: true <p>one two three</p> 0.0@0-0.2@6 []',
+  'fore: true <p>one <font color="#ff0000">two</font> three</p> 0.1.0@0-0.1.0@3 []',
+  'fore rgb: true <p>one <font color="#008000">two</font> three</p> 0.1.0@0-0.1.0@3 []',
+  'back: true <p>one <span style="background-color: rgb(0, 0, 255);">two</span> three</p> 0.1.0@0-0.1.0@3 []',
+  'hilite: true <p>one <span style="background-color: yellow;">two</span> three</p> 0.1.0@0-0.1.0@3 []',
+  'face: true <p>one <font face="Arial">two</font> three</p> 0.1.0@0-0.1.0@3 []',
+  'size: true <p>one <font size="5">two</font> three</p> 0.1.0@0-0.1.0@3 []',
+  'remove: true <p>one two three</p> 0.0@0-0.4@3 [formatRemove]',
+  'hr: true <p>one</p><hr><p>&nbsp;two</p> @2 []',
+  'fore twice: true,true <p>one <font color="#0000ff">two</font> three</p> 0.1.0@0-0.1.0@3 [, ]',
+  'bad color: true <p>one two three</p> 0.0@4-0.0@7 []',
+  'fontSize 9: true <p>one <font size="7">two</font> three</p> 0.1.0@0-0.1.0@3 []',
   'supported true,true,true,false',
   'outside false',
   'Ctrl+B <p>one <b>two</b> three</p> 0.1.0@0-0.1.0@3 [before formatBold, formatBold]'

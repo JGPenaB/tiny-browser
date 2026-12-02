@@ -921,6 +921,53 @@ function insertHTMLAt(sel, host, html, asIs) {
   return at;
 }
 var linkStyle = { tag: 'A', tags: /^A$/, on: function () { return false; } };
+// The value commands (Editing APIs 7: foreColor, backColor and hiliteColor, fontName, fontSize) as other engines do
+// them without styleWithCSS: the selected text in a <font> with color (#rrggbb), face or size (a legacy size, 1 to 7),
+// or a <span> with a background-color; an element of that kind round just the text set again. A value that is not
+// one: nothing done.
+var colourProbe;
+function commandColour(v) {  // (as a canvas serializes a colour: #rrggbb, or rgba() when it is see-through)
+  colourProbe = colourProbe || document.createElement('canvas').getContext('2d');
+  colourProbe.fillStyle = '#010203';
+  colourProbe.fillStyle = v;
+  var got = colourProbe.fillStyle;
+  colourProbe.fillStyle = '#040506';
+  colourProbe.fillStyle = v;
+  return got === '#010203' && colourProbe.fillStyle === '#040506' ? null : got;
+}
+function legacyFontSize(v) {  // (HTML's rules for parsing a legacy font size: a number, or one up or down from 3; 1 to 7)
+  var m = /^\s*([+-]?)(\d+)/.exec(String(v));
+  if (!m) return null;
+  var n = parseInt(m[2], 10);
+  n = m[1] === '+' ? 3 + n : m[1] === '-' ? 3 - n : n;
+  return String(Math.min(7, Math.max(1, n)));
+}
+function valueStyle(kind, value) {
+  if (kind === 'backColor' || kind === 'hiliteColor') {
+    var c = commandColour(value);
+    if (c === null) return null;
+    var css = /^[a-z]+$/i.test(String(value).trim()) ? String(value).trim().toLowerCase()
+            : c[0] === '#' ? 'rgb(' + parseInt(c.slice(1, 3), 16) + ', ' + parseInt(c.slice(3, 5), 16) + ', ' + parseInt(c.slice(5, 7), 16) + ')' : c;
+    return { tag: 'SPAN', set: function (el) { el.style.backgroundColor = css; }, own: function (el) { return el.nodeName === 'SPAN' && el.attributes.length === 1 && el.hasAttribute('style'); } };
+  }
+  var attr = kind === 'foreColor' ? 'color' : kind === 'fontName' ? 'face' : 'size';
+  var v = kind === 'foreColor' ? commandColour(value) : kind === 'fontSize' ? legacyFontSize(value) : String(value);
+  if (v === null || (kind === 'fontName' && !v)) return null;
+  return { tag: 'FONT', set: function (el) { el.setAttribute(attr, v); }, own: function (el) { return el.nodeName === 'FONT'; } };
+}
+function setValue(sel, host, s) {
+  var pieces = selectedTexts(sel.getRangeAt(0));
+  pieces.forEach(function (t) {
+    var p = t.parentNode;
+    if (p !== host && s.own(p) && p.childNodes.length === 1) { s.set(p); return; }  // (round just this text: set again)
+    var el = document.createElement(s.tag);
+    s.set(el);
+    t.before(el);
+    el.appendChild(t);
+  });
+  if (pieces.length) sel.setBaseAndExtent(pieces[0], 0, pieces[pieces.length - 1], pieces[pieces.length - 1].length);
+}
+var removable = /^(ABBR|ACRONYM|B|BDI|BDO|BIG|BLINK|CITE|CODE|DFN|EM|FONT|I|INS|KBD|MARK|NOBR|Q|S|SAMP|SMALL|SPAN|STRIKE|STRONG|SUB|SUP|TT|U|VAR)$/;
 function editEvent(type, kind, data, pasted) {
   var e = trustedEvent(type, true, type === 'beforeinput');
   Object.defineProperties(e, { inputType: { value: kind, enumerable: true }, data: { value: kind === 'insertText' || kind === 'insertLink' ? data : null, enumerable: true },
@@ -970,6 +1017,23 @@ function editHook(kind, data, scripted) {
   // a newline in its text, as other engines make it)
   var plain = /^plaintext-only$/i.test(host.getAttribute('contenteditable') || '');
   if (plain && kind === 'insertParagraph') kind = 'insertLineBreak';
+  if (/^(foreColor|backColor|hiliteColor|fontName|fontSize|removeFormat|insertHorizontalRule)$/.test(kind)) {  // (execCommand's)
+    if (plain) return true;
+    if (kind === 'insertHorizontalRule') {  // (its block split round a rule; the caret after it)
+      var hr = document.createElement('hr'), after = editParagraph(sel, host), block = blockOf(after[0], host) || after[0];
+      splitSpaces(after, host);
+      block.before(hr);
+      sel.collapse(hr.parentNode, indexOf(hr) + 1);
+    } else if (sel.isCollapsed) return true;
+    else if (kind === 'removeFormat') restyle(sel, host, { tags: removable }, true);
+    else {
+      var s = valueStyle(kind, data);
+      if (!s) return true;
+      setValue(sel, host, s);
+    }
+    host.dispatchEvent(editEvent('input', kind === 'removeFormat' ? 'formatRemove' : '', null, null));
+    return true;
+  }
   if (kind === 'insertHTML' || kind === 'createLink' || kind === 'unlink') {  // (execCommand's; links not in plain text)
     if (plain && kind !== 'insertHTML') return true;
     var type = kind === 'createLink' ? 'insertLink' : '';  // (Input Events 2 has no input type for the other two)
@@ -1054,7 +1118,9 @@ G.__editHook(function (kind, data) { return editHook(kind, data, false); });
 delete G.__editHook;
 // execCommand (Editing APIs draft, 7): the commands above where the selection is in an editing host, true when done
 var commands = { bold: 'formatBold', italic: 'formatItalic', underline: 'formatUnderline', strikethrough: 'formatStrikeThrough',
-                 inserthtml: 'insertHTML', createlink: 'createLink', unlink: 'unlink',
+                 inserthtml: 'insertHTML', createlink: 'createLink', unlink: 'unlink', forecolor: 'foreColor', backcolor: 'backColor',
+                 hilitecolor: 'hiliteColor', fontname: 'fontName', fontsize: 'fontSize', removeformat: 'removeFormat',
+                 inserthorizontalrule: 'insertHorizontalRule',
                  inserttext: 'insertText', delete: 'deleteContentBackward', forwarddelete: 'deleteContentForward',
                  insertparagraph: 'insertParagraph', insertlinebreak: 'insertLineBreak', selectall: 'selectAll' };
 function commandHost(doc) { var s = doc.getSelection(); return doc === document && s && s.rangeCount ? editingHost(s.focusNode) : null; }
@@ -1065,7 +1131,8 @@ function commandEnabled(doc, command) {  // (formatting: not in a host of plain 
 Document.prototype.execCommand = function execCommand(command, showUI, value) {
   var kind = commands[String(command).toLowerCase()];
   if (!kind || !commandEnabled(this, command)) return false;
-  editHook(kind, kind === 'insertText' || kind === 'insertHTML' || kind === 'createLink' ? String(value === undefined || value === null ? '' : value) : '', true);
+  var valued = /^(insertText|insertHTML|createLink|foreColor|backColor|hiliteColor|fontName|fontSize)$/.test(kind);
+  editHook(kind, valued ? String(value === undefined || value === null ? '' : value) : '', true);
   return true;
 };
 Document.prototype.queryCommandSupported = function queryCommandSupported(command) { return String(command).toLowerCase() in commands; };
