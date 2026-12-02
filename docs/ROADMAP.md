@@ -422,13 +422,15 @@ and the new pages pass in a reference browser too.
   CSSOM rewrites the attribute serialized.
 - **Declaration blocks** (CSSOM 6.7): a style holds longhands. `margin`, `padding`, `inset`, `border` (with its
   `border-image` reset) and its width, style, colour and side shorthands, `border-radius`, `flex`, `overflow`, `gap`,
-  `place-*`, `transition` and `background` (its layers' image, position, size, repeat, attachment and boxes, and a
-  colour) set theirs, those left out to their initial values (CSS Cascade 4, 3; Chrome gives them as `initial`), a later declaration of a property goes last, `setProperty()` changes one in
+  `place-*`, `transition`, `background` (its layers' image, position, size, repeat, attachment and boxes, and a
+  colour), `font` (with the longhands it resets), `animation`, `outline`, `list-style`, `text-decoration`, `columns`
+  and `flex-flow` set theirs, those left out to their initial values (CSS Cascade 4, 3; Chrome gives some as
+  `initial`), a later declaration of a property goes last, `setProperty()` changes one in
   place, and a shorthand reads back from its longhands when they are all there with one priority. `cssText` writes
   the shorthand with the most longhands whose value can be said, where the first of them is, else the longhands.
   `length`, `item()`, `style[i]` and `getPropertyPriority()` list and answer for the longhands, on elements and on
-  rules. A keyframe's `keyText` is in percentages. `cssomvalues.html` passes 97/97 (Chrome all but the case of the
-  left-out longhands).
+  rules. A keyframe's `keyText` is in percentages. `cssomvalues.html` passes 113/113 (Chrome all but the two cases
+  of left-out longhands).
 - **Text fragments** (URL Fragment Text Directives; CSS Pseudo 4, 3.5): a link ending in
   `#:~:text=[prefix-,]start[,end][,-suffix]` (several joined by `&`) finds that text in the page, case aside, at word
   boundaries, white space collapsed, a start and end spanning blocks; the first match is scrolled to the middle of
@@ -709,8 +711,8 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
   A declaration of an unknown property stays in `cssText`. The shorthands not named under "Declaration blocks" above
-  (`font`, `animation`, `outline`, `list-style`, `text-decoration`, `columns`, `grid` and its parts)
-  are kept as given, serialized part by part, and not split into longhands.
+  (`grid` and its parts, `border-block`/`-inline`, `inset-block`/`-inline`, `margin-block`/`-inline` and the like,
+  `mask`, `container`, a system `font`) are kept as given, serialized part by part, and not split into longhands.
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, Web Audio's HRTF panning
   (it pans as "equalpower"), `MediaElementAudioSourceNode`, `ScriptProcessorNode` and `AudioWorklet`, `OffscreenCanvas` in
   workers, the Reporting API.

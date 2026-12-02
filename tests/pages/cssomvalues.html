@@ -56,7 +56,7 @@ t('rule longhands', rule.style.marginRight + ' ' + rule.style.length + ' ' + rul
 // The declaration block (CSSOM 6.7): a shorthand sets its longhands (style.length and item() list them), a longhand
 // set later changes one in place, and cssText writes each shorthand whose longhands are all there (the one with the
 // most first) where the first of them is, else the longhands. Chrome fails one case: it gives the longhands a shorthand
-// leaves out as "initial", where the spec has their initial values
+// leaves out as "initial" (background's and outline's), where the spec has their initial values
 function S(css, ops) {
   d.setAttribute('style', css);
   (ops || []).forEach(function (o) { d.style.setProperty(o[0], o[1], o[2] || ''); });
@@ -112,6 +112,27 @@ t('read: background from a colour', G('background-color: red', ['background', 'b
 // (the longhands a shorthand leaves out have their initial values, as CSS Cascade 4, 3 says; Chrome gives "initial")
 t('read: what background leaves out', G('background: red', ['background-image', 'background-position-x', 'background-size', 'background-repeat']),
   'background-image=none background-position-x=0% background-size=auto background-repeat=repeat');
+var font19 = 'font-style,font-variant-caps,font-variant-ligatures,font-variant-numeric,font-variant-east-asian,font-variant-alternates,font-size-adjust,font-language-override,font-kerning,font-optical-sizing,font-feature-settings,font-variation-settings,font-variant-position,font-variant-emoji,font-weight,font-stretch,font-size,line-height,font-family';
+var anim11 = 'animation-duration,animation-timing-function,animation-delay,animation-iteration-count,animation-direction,animation-fill-mode,animation-play-state,animation-name,animation-timeline,animation-range-start,animation-range-end';
+t('block: font', S('font: 12px Arial'), 'font: 12px Arial; | 19 | ' + font19);
+t('block: font in full', S('font: italic bold 12px/30px Georgia, serif'), 'font: italic bold 12px / 30px Georgia, serif; | 19 | ' + font19);
+t('block: font, its weight set', S('font: 12px Arial', [['font-weight', 'bold']]), 'font: bold 12px Arial; | 19 | ' + font19);
+t('read: font', G('font: small-caps 1em serif', ['font-variant-caps', 'font-size', 'line-height', 'font-family', 'font-weight']),
+  'font-variant-caps=small-caps font-size=1em line-height=normal font-family=serif font-weight=normal');
+t('block: animation', S('animation: spin 1s infinite'), 'animation: 1s ease 0s infinite normal none running spin; | 11 | ' + anim11);
+t('block: animations', S('animation: a 1s, b 2s'), 'animation: 1s ease 0s 1 normal none running a, 2s ease 0s 1 normal none running b; | 11 | ' + anim11);
+t('read: animation', G('animation: spin 1s linear 2s 3 alternate both paused', anim11.split(',').slice(0, 8)),
+  'animation-duration=1s animation-timing-function=linear animation-delay=2s animation-iteration-count=3 animation-direction=alternate animation-fill-mode=both animation-play-state=paused animation-name=spin');
+t('block: outline', S('outline: 1px solid red'), 'outline: red solid 1px; | 3 | outline-color,outline-style,outline-width');
+t('block: outline style', S('outline: solid'), 'outline: solid; | 3 | outline-color,outline-style,outline-width');
+t('block: list-style', S('list-style: square inside'), 'list-style: inside square; | 3 | list-style-position,list-style-image,list-style-type');
+t('block: list-style none', S('list-style: none'), 'list-style: none; | 3 | list-style-position,list-style-image,list-style-type');
+t('block: text-decoration', S('text-decoration: underline red'), 'text-decoration: underline red; | 4 | text-decoration-line,text-decoration-thickness,text-decoration-style,text-decoration-color');
+t('block: text-decoration style', S('text-decoration: underline dotted'), 'text-decoration: underline dotted; | 4 | text-decoration-line,text-decoration-thickness,text-decoration-style,text-decoration-color');
+t('block: columns', S('columns: 3 100px'), 'columns: 100px 3; | 4 | column-width,column-count,column-height,column-wrap');
+t('block: flex-flow', S('flex-flow: row wrap'), 'flex-flow: wrap; | 2 | flex-direction,flex-wrap');
+// (what outline leaves out has its initial value, as for background; Chrome gives "initial")
+t('read: what outline leaves out', G('outline: solid', ['outline-color', 'outline-width']), 'outline-color=auto outline-width=medium');
 d.setAttribute('style', 'margin: 1px; color: red');
 t('camel case and priority', d.style.marginTop + ' ' + d.style.getPropertyPriority('color') + '|' + d.style.item(4) + '|' + d.style.item(9), '1px |color|');
 console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');

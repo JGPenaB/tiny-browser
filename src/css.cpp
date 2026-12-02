@@ -7545,7 +7545,7 @@ namespace {
 struct Shorthand {
     const char* name;
     std::vector<std::string> longhands;
-    enum Kind { Box, BorderSide, Border, Image, Radius, Flex, Pair, Transition, Background } kind;
+    enum Kind { Box, BorderSide, Border, Image, Radius, Flex, Pair, Transition, Background, Keyed, Font, Animation } kind;
 };
 std::vector<std::string> sidesOf(const std::string& prefix, const std::string& suffix) {
     std::vector<std::string> out;
@@ -7572,6 +7572,18 @@ const std::vector<Shorthand>& shorthands() {  // (the most longhands first: the 
             std::string n = std::string("border-") + side;
             l.push_back({nullptr, {n + "-width", n + "-style", n + "-color"}, Shorthand::BorderSide});
         }
+        l.push_back({"font", {"font-style", "font-variant-caps", "font-variant-ligatures", "font-variant-numeric", "font-variant-east-asian",
+                              "font-variant-alternates", "font-size-adjust", "font-language-override", "font-kerning", "font-optical-sizing",
+                              "font-feature-settings", "font-variation-settings", "font-variant-position", "font-variant-emoji", "font-weight",
+                              "font-stretch", "font-size", "line-height", "font-family"}, Shorthand::Font});
+        l.push_back({"animation", {"animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count", "animation-direction",
+                                   "animation-fill-mode", "animation-play-state", "animation-name", "animation-timeline", "animation-range-start",
+                                   "animation-range-end"}, Shorthand::Animation});
+        l.push_back({"text-decoration", {"text-decoration-line", "text-decoration-thickness", "text-decoration-style", "text-decoration-color"}, Shorthand::Keyed});
+        l.push_back({"columns", {"column-width", "column-count", "column-height", "column-wrap"}, Shorthand::Keyed});
+        l.push_back({"outline", {"outline-color", "outline-style", "outline-width"}, Shorthand::Keyed});
+        l.push_back({"list-style", {"list-style-position", "list-style-image", "list-style-type"}, Shorthand::Keyed});
+        l.push_back({"flex-flow", {"flex-direction", "flex-wrap"}, Shorthand::Keyed});
         l.push_back({"background", {"background-image", "background-position-x", "background-position-y", "background-size", "background-repeat",
                                     "background-attachment", "background-origin", "background-clip", "background-color"}, Shorthand::Background});
         l.push_back({"transition", {"transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior"},
@@ -7605,6 +7617,44 @@ void borderParts(const std::string& value, std::string out[3]) {
         else if (lengthPart(part) || in(part, {"thin", "medium", "thick"})) out[0] = part;
         else out[2] = part;
     }
+}
+// The initial values of the longhands of the shorthands told apart by their kinds of value (CSS Cascade 4, 3: what a
+// shorthand leaves out is set to it)
+const char* keyedInitial(const std::string& longhand) {
+    static const std::pair<const char*, const char*> initial[] = {
+        {"text-decoration-line", "none"}, {"text-decoration-thickness", "auto"}, {"text-decoration-style", "solid"}, {"text-decoration-color", "currentcolor"},
+        {"column-width", "auto"}, {"column-count", "auto"}, {"column-height", "auto"}, {"column-wrap", "auto"},
+        {"outline-color", "auto"}, {"outline-style", "none"}, {"outline-width", "medium"},
+        {"list-style-position", "outside"}, {"list-style-image", "none"}, {"list-style-type", "disc"},
+        {"flex-direction", "row"}, {"flex-wrap", "nowrap"}};
+    for (auto& [name, value] : initial)
+        if (longhand == name) return value;
+    return "";
+}
+// Which longhand of these shorthands a part of its value is (-1: none): by its kind of value
+int keyedPart(const std::string& shorthand, const std::string& part, const std::vector<std::string>& taken) {
+    bool length = lengthPart(part), number = !part.empty() && part.find_first_not_of("0123456789.") == npos;
+    auto free = [&](int i) { return taken[i].empty() ? i : -1; };
+    if (shorthand == "text-decoration") {
+        if (in(part, {"none", "underline", "overline", "line-through", "blink"})) return 0;  // (several lines are one value: joined later)
+        if (in(part, {"solid", "double", "dotted", "dashed", "wavy"})) return free(2);
+        if (length || in(part, {"auto", "from-font"})) return free(1);
+        return free(3);
+    }
+    if (shorthand == "columns") return number ? free(1) : length ? free(0) : part == "auto" ? (taken[0].empty() ? 0 : free(1)) : -1;
+    if (shorthand == "outline") {
+        if (in(part, {"auto", "none", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset"}) && taken[1].empty()) return 1;
+        if (length || in(part, {"thin", "medium", "thick"})) return free(2);
+        return free(0);
+    }
+    if (shorthand == "list-style") {
+        if (in(part, {"inside", "outside"})) return free(0);
+        if (part.find('(') != npos) return free(1);
+        if (part == "none") return -2;  // (none: whichever of image and type is not given otherwise)
+        return free(2);
+    }
+    if (shorthand == "flex-flow") return in(part, {"row", "row-reverse", "column", "column-reverse"}) ? free(0) : in(part, {"nowrap", "wrap", "wrap-reverse"}) ? free(1) : -1;
+    return -1;
 }
 // The longhands a shorthand's (serialized) value sets, in its order; none when it cannot say (a var())
 std::vector<std::string> expandShorthand(const Shorthand& s, const std::string& value) {
@@ -7646,6 +7696,69 @@ std::vector<std::string> expandShorthand(const Shorthand& s, const std::string& 
         box(h, a);
         box(w, b);
         for (int i = 0; i < 4; ++i) v[i] = a[i] == b[i] ? a[i] : a[i] + " " + b[i];
+        break;
+    }
+    case Shorthand::Keyed: {
+        std::string name = shorthandName(s);
+        std::vector<std::string> taken(s.longhands.size());
+        int nones = 0;
+        for (auto& part : parts) {
+            int k = keyedPart(name, part, taken);
+            if (k == -2) ++nones;
+            else if (k < 0) return {};
+            else taken[k] += (taken[k].empty() ? "" : " ") + part;
+        }
+        if (nones) {  // (list-style's none: the image and the type that are not given)
+            if (nones > (int)taken[1].empty() + (int)taken[2].empty()) return {};
+            if (taken[2].empty() && nones-- > 0) taken[2] = "none";
+            if (taken[1].empty() && nones-- > 0) taken[1] = "none";
+        }
+        for (size_t i = 0; i < v.size(); ++i) v[i] = taken[i].empty() ? keyedInitial(s.longhands[i]) : taken[i];
+        break;
+    }
+    case Shorthand::Font: {  // ([style || variant || weight || stretch] size [/ line-height] family; 15.? the font shorthand)
+        static const char* resets[] = {"normal", "normal", "normal", "normal", "normal", "none", "normal", "auto", "auto", "normal", "normal", "normal", "normal"};
+        for (int i = 0; i < 13; ++i) v[1 + i] = resets[i];
+        v[0] = v[1] = v[14] = v[15] = "normal", v[17] = "normal";
+        size_t i = 0;
+        bool sized = false;
+        for (; i < parts.size() && !sized; ++i) {
+            const std::string& p = parts[i];
+            if (p == "normal") continue;
+            if (in(p, {"italic", "oblique"})) v[0] = p;
+            else if (p == "small-caps") v[1] = p;
+            else if (in(p, {"bold", "bolder", "lighter"}) || (p.find_first_not_of("0123456789") == npos && !p.empty())) v[14] = p;
+            else if (in(p, {"ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded"})) v[15] = p;
+            else if (lengthPart(p) || in(p, {"xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "larger", "smaller"})) {
+                v[16] = p;
+                sized = true;
+                if (i + 2 < parts.size() && parts[i + 1] == "/") v[17] = parts[i + 2], i += 2;
+            } else return {};  // (a system font, or what is not a font)
+        }
+        if (!sized || i >= parts.size()) return {};
+        std::string family;
+        for (; i < parts.size(); ++i) family += (family.empty() ? "" : " ") + parts[i];
+        v[18] = family;
+        break;
+    }
+    case Shorthand::Animation: {  // (each item: duration, timing function, delay, count, direction, fill mode, state, name)
+        static const char* initial[] = {"0s", "ease", "0s", "1", "normal", "none", "running", "none"};
+        for (auto& item : commaItems(value)) {
+            std::string part[8];
+            int times = 0;
+            for (auto& p : topLevelParts(item)) {
+                if (lengthPart(p) && p.back() == 's' && times < 2) part[times++ == 0 ? 0 : 2] = p;
+                else if (part[1].empty() && (in(p, {"ease", "linear", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end"}) || p.find('(') != npos)) part[1] = p;
+                else if (part[3].empty() && (p == "infinite" || (!p.empty() && p.find_first_not_of("0123456789.") == npos))) part[3] = p;
+                else if (part[4].empty() && in(p, {"normal", "reverse", "alternate", "alternate-reverse"})) part[4] = p;
+                else if (part[5].empty() && in(p, {"none", "forwards", "backwards", "both"})) part[5] = p;
+                else if (part[6].empty() && in(p, {"running", "paused"})) part[6] = p;
+                else if (part[7].empty()) part[7] = p;
+                else return {};
+            }
+            for (int k = 0; k < 8; ++k) v[k] += (v[k].empty() ? "" : ", ") + (part[k].empty() ? initial[k] : part[k]);
+        }
+        v[8] = "auto", v[9] = "normal", v[10] = "normal";
         break;
     }
     case Shorthand::Background: {  // (each layer: image, position, size, repeat, attachment, boxes; the last a colour too)
@@ -7761,6 +7874,45 @@ std::string composeShorthand(const Shorthand& s, const std::vector<std::string>&
         for (int i = 0; i < 5; ++i)
             if (v[i] != imageInitial(i)) return "";
         return "none";
+    case Shorthand::Keyed: {  // (what is not initial, in their order; the initial value of one when all are)
+        std::string name = shorthandName(s), out;
+        std::vector<size_t> order(v.size());
+        for (size_t i = 0; i < v.size(); ++i) order[i] = i;
+        if (name == "columns") order = {0, 1};
+        if (name == "list-style" && v[1] == "none" && v[2] == "none") return v[0] == "outside" ? "none" : v[0] + " none";
+        for (size_t i : order)
+            if (v[i] != keyedInitial(s.longhands[i])) out += (out.empty() ? "" : " ") + v[i];
+        if (name == "columns" && (v[2] != "auto" || v[3] != "auto")) return "";
+        if (out.empty()) out = name == "list-style" ? "disc" : name == "flex-flow" ? "row" : name == "columns" ? "auto" : keyedInitial(s.longhands[name == "outline" ? 1 : 0]);
+        return out;
+    }
+    case Shorthand::Font: {  // (the parts the shorthand can say: none of the others set)
+        static const char* resets[] = {"normal", "normal", "normal", "normal", "none", "normal", "auto", "auto", "normal", "normal", "normal", "normal"};
+        for (int i = 0; i < 12; ++i)
+            if (v[2 + i] != resets[i]) return "";
+        if (v[1] != "normal" && v[1] != "small-caps") return "";
+        std::string out;
+        for (int i : {0, 1, 14, 15})
+            if (v[i] != "normal") out += v[i] + " ";
+        out += v[16];
+        if (v[17] != "normal") out += " / " + v[17];
+        return out + " " + v[18];
+    }
+    case Shorthand::Animation: {  // (each item with all its parts, as other engines write it)
+        if (v[8] != "auto" || v[9] != "normal" || v[10] != "normal") return "";
+        std::vector<std::vector<std::string>> lists;
+        for (int k = 0; k < 8; ++k) lists.push_back(commaItems(v[k]));
+        std::string out;
+        for (size_t i = 0; i < lists[0].size(); ++i) {
+            std::string item;
+            for (auto& l : lists) {
+                if (l.size() != lists[0].size()) return "";
+                item += (item.empty() ? "" : " ") + l[i];
+            }
+            out += (out.empty() ? "" : ", ") + item;
+        }
+        return out;
+    }
     case Shorthand::Background: {  // (each layer what is not initial; none when nothing is)
         std::vector<std::vector<std::string>> lists;
         for (int i = 0; i < 8; ++i) lists.push_back(commaItems(v[i]));
