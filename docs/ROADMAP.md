@@ -388,6 +388,8 @@ and the new pages pass in a reference browser too.
 - **plaintext-only** (HTML 6.8.1): in a `contenteditable="plaintext-only"` host, Enter and Shift+Enter insert a newline
   in the text (`insertLineBreak`), and formatting is not enabled (no Ctrl+B, `execCommand('bold')` false), as in
   Chrome; `editplain.html` passes in both.
+- **The caret blinks** at the system's rate (not at all when Windows is set not to), in text fields and editable
+  content, shown again at each key and press; headless runs always draw it.
 - **Subgrid** (CSS Grid 2, 9): `grid-template-columns` and `-rows` take `subgrid` with a line-name list
   (`repeat()` and `repeat(auto-fill)` of names). A grid item that is a grid takes the tracks it spans in its parent:
   its items size the parent's tracks in its place, its margin, border and padding are extra margin for the items at
@@ -517,7 +519,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML).
 - **Editing.** Of `execCommand` only the commands above (no links, lists, colours, fonts, `insertHTML`, undo; with a
   collapsed selection formatting does nothing rather than styling what is typed next), pasting keeps only the text (no HTML), no
-  IME composition, copy events outside editable content are not fired. The caret does not blink.
+  IME composition, copy events outside editable content are not fired.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,
   not in the user's locale.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"

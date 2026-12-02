@@ -1108,6 +1108,7 @@ public:
     // ------------------------------------------------------------------ page scripts
     static constexpr UINT_PTR kScriptTimerBase = 0x40000000;
     static constexpr UINT_PTR kAnimTimer = 0x3fff0000;
+    static constexpr UINT_PTR kCaretTimer = 0x3fff0001;
 
     struct PageClient : ScriptHost::Client {
         App& app;
@@ -2587,8 +2588,25 @@ public:
         if (hwnd) SetTimer(hwnd, 1000 + t.id, (UINT)(t.refreshDelay * 1000) + 10, nullptr);
     }
 
+    // The caret blinks at the system's rate (none when it is set not to), shown again at each key and press; a headless
+    // run always shows it
+    bool caretOn = true;
+    void restartBlink() {
+        caretOn = true;
+        UINT rate = GetCaretBlinkTime();
+        if (hwnd && !headless && rate != INFINITE && rate > 0) SetTimer(hwnd, kCaretTimer, rate, nullptr);
+    }
     void onTimer(UINT_PTR id) {
         if (hwnd) KillTimer(hwnd, id);
+        if (id == kCaretTimer) {  // (only while there is a caret to blink: a focused text field, or one in editable content)
+            bool caret = (focus && focusText()) || caretPaint.item || caretPaint.box;
+            caretOn = !caretOn || !caret;
+            if (caret) {
+                SetTimer(hwnd, kCaretTimer, GetCaretBlinkTime(), nullptr);
+                invalidate();
+            }
+            return;
+        }
         if (id == kAnimTimer) {
             if (Tab* t = cur()) animationEvents(*t);
             invalidate();
@@ -3619,7 +3637,7 @@ public:
                 if (L) {
                     brush->SetColor(ph ? colf(n->placeholder->style->color) : colf(st.color));
                     rt->DrawTextLayout(D2D1::Point2F(il, it.y + padT), L.Get(), brush.Get(), opt);
-                    if (focused) {
+                    if (focused && caretOn) {
                         float cx = 0, cy = 0;
                         DWRITE_HIT_TEST_METRICS m{};
                         L->HitTestTextPosition((UINT32)std::min(fCaret, value.size()), FALSE, &cx, &cy, &m);
@@ -3657,7 +3675,7 @@ public:
                     brush->SetColor(!ph ? colf(st.color) : n->placeholder ? colf(n->placeholder->style->color) : hexc(0x757575));
                     rt->DrawTextLayout(D2D1::Point2F(il - scroll, ty), L.Get(), brush.Get(), opt);
                 }
-                if (focused) {
+                if (focused && caretOn) {
                     brush->SetColor(colf(st.color));
                     rt->FillRectangle(D2D1::RectF(il - scroll + caretX, ty, il - scroll + caretX + 1.2f, ty + th), brush.Get());
                 }
@@ -4057,12 +4075,12 @@ public:
         caretPaint = caretAt(p, n, p.selFocus.off);
     }
     bool caretIn(const DItem& d, uint32_t& at) override {
-        if (caretPaint.item != &d) return false;
+        if (caretPaint.item != &d || !caretOn) return false;
         at = caretPaint.at;
         return true;
     }
     void paintBoxCaret(ID2D1RenderTarget* rt) {  // (one in text is painted with it)
-        if (!caretPaint.box) return;
+        if (!caretPaint.box || !caretOn) return;
         brush->SetColor(colf(caretPaint.c));
         rt->FillRectangle(D2D1::RectF(caretPaint.x, caretPaint.y, caretPaint.x + 1, caretPaint.y + caretPaint.h), brush.Get());
     }
@@ -5246,6 +5264,7 @@ public:
 
     // ------------------------------------------------------------------ input
     void onMouseDown(float x, float y, bool middle, bool ctrl) {
+        restartBlink();
         RectF fr;
         if (!routeTab)
             if (Tab* f = frameAt(x, y, fr)) {
@@ -5969,6 +5988,7 @@ public:
         keyUp(vk, lp | ((LPARAM)3 << 30), m);
     }
     void onChar(wchar_t ch) {
+        restartBlink();
         if (!routeTab && !addrFocus && !conFocus && focus)
             if (Tab* f = tabOfNode(focus); f && f->parent) {
                 RectF fr;
@@ -6074,6 +6094,7 @@ public:
     }
 
     bool onKey(WPARAM vk, bool alt, KeyMods m) {
+        restartBlink();
         bool ctrl = m.ctrl, shift = m.shift;
         if (!routeTab && !alt && !ctrl && !addrFocus && !conFocus && focus)  // (the browser's own shortcuts stay with the window)
             if (Tab* f = tabOfNode(focus); f && f->parent) {
