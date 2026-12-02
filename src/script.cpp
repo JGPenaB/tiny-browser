@@ -3436,6 +3436,44 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     if (name == "outline-color") return rgb(s.outlineColor);
     return styleValue(n, name);
 }
+// The url()s of a computed value made absolute against `base` and quoted, as CSSOM serializes a computed <url>
+// (those of style sheets are already absolute; a style attribute's were as written). A fragment alone stays as it is
+// (CSS Values 4, 4.5.1: a local reference).
+std::string absoluteUrls(const std::string& v, const std::string& base) {
+    std::string out;
+    size_t i = 0;
+    for (;;) {
+        size_t at = i;
+        while ((at = v.find("url(", at)) != std::string::npos && at > 0 && (isalnum((unsigned char)v[at - 1]) || v[at - 1] == '-')) at += 4;
+        if (at == std::string::npos) break;
+        size_t p = at + 4;
+        while (p < v.size() && isspace((unsigned char)v[p])) ++p;
+        std::string raw;
+        if (p < v.size() && (v[p] == '"' || v[p] == '\'')) {
+            char q = v[p++];
+            while (p < v.size() && v[p] != q) {
+                if (v[p] == '\\' && p + 1 < v.size()) ++p;
+                raw += v[p++];
+            }
+            ++p;
+            while (p < v.size() && isspace((unsigned char)v[p])) ++p;
+        } else {
+            while (p < v.size() && v[p] != ')') raw += v[p++];
+            raw = std::string(trim(raw));
+        }
+        if (p >= v.size() || v[p] != ')') break;
+        std::string abs = raw.empty() || raw[0] == '#' ? raw : resolve_url(base, raw), quoted;  // (a fragment alone: a local reference, kept)
+        for (char c : abs) {
+            if (c == '"' || c == '\\') quoted += '\\';
+            quoted += c;
+        }
+        out.append(v, i, at - i);
+        out += "url(\"" + quoted + "\")";
+        i = p + 1;
+    }
+    return out + v.substr(i);
+}
+
 // The node whose style a computed style object shows: the element, or one of its pseudo-elements (slotA: its kind,
 // -1 for one that is not valid, which shows nothing): its box's node, else its style as kept or as made now
 Node* computedTarget(JSHost* h) {
@@ -3466,7 +3504,9 @@ bool computedHookGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
         out = val8(vm, v ? std::string(trim(*v)) : std::string());
         return true;
     }
-    out = val8(vm, n->style ? resolvedValue(n, *n->style, name) : std::string());
+    std::string v = n->style ? resolvedValue(n, *n->style, name) : std::string();
+    if (v.find("url(") != std::string::npos) v = absoluteUrls(v, I(vm).doc.baseUrl);
+    out = val8(vm, v);
     return true;
 }
 const HostHooks kComputedHooks{computedHookGet, nullptr, nullptr, nullptr};

@@ -1,0 +1,28 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Computed url() test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}#b{background-image:url(tile.png)}</style></head>
+<body><div id="a" style="background-image:url(tile.png)"></div><div id="b"></div>
+<div id="d" style="background:url(&quot;sub/x y.png&quot;) no-repeat, linear-gradient(red, blue)"></div>
+<div id="e" style="mask-image:url(m.svg); cursor:url(c.cur), pointer"></div>
+<div id="results"></div>
+<script>
+// A computed <url> is absolute and quoted (CSSOM 6.7.2, CSS Values 4 4.5.1), whether it came from a style sheet or a
+// style attribute, as a reference browser gives it.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var g = function (id) { return getComputedStyle(document.getElementById(id)); }, base = new URL('.', location.href).href;
+t('style attribute', g('a').backgroundImage, 'url("' + base + 'tile.png")');
+t('style sheet', g('b').backgroundImage, 'url("' + base + 'tile.png")');
+t('in a list, escaped', g('d').backgroundImage, 'url("' + base + 'sub/x%20y.png"), linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))');
+t('other properties', [g('e').maskImage, g('e').cursor].join(' | '), 'url("' + base + 'm.svg") | url("' + base + 'c.cur"), pointer');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Computed url() test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

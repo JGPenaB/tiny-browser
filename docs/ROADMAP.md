@@ -503,6 +503,8 @@ and the new pages pass in a reference browser too.
   feTurbulence, feTile, feDisplacementMap and feConvolveMatrix, each drawn as Direct2D effects. Colours match
   Chrome's within one level in every case of `svgfilters.html`. A url() to no `<filter>` element still drops the
   whole filter, as the standard says, where Chrome applies the rest of it.
+- **Computed url()s** (CSSOM 6.7.2): a computed `<url>` is absolute and quoted, a `style` attribute's too (they
+  stayed as written); a fragment alone stays a local reference (CSS Values 4, 4.5.1). `cssurls.html` passes in Chrome too. (`list-style-image` is not there yet.)
 - **clipPath text and clip rules** (CSS Masking 1, 6.1): a `<clipPath>` clips with its text too (the glyphs'
   outlines), and with the union of its shapes each by its own `clip-rule` (one evenodd shape filled by one rule for
   all before). `cliptext.html` matches Chrome's clipped areas to a pixel.
@@ -582,7 +584,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   not in the user's locale.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
-  Values read back as written rather than serialized; URLs in `style` attributes stay relative in computed values.
+  Values read back as written rather than serialized (a specified url() unquoted, as written).
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, `AudioContext`, `OffscreenCanvas` in
   workers, the Reporting API.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child. In vertical writing: a vertical
