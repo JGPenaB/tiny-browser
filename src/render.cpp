@@ -737,10 +737,10 @@ D2D1_VECTOR_4F floodColour(const SvgFilterPrimitive& p, bool linear, const char*
 // An SVG filter on a picture whose pixel (0, 0) is at (px, py) of the page, for an element whose border box is bbox
 // (whose top left corner is the origin of the filter's user space): each primitive a Direct2D effect on its inputs
 // (SourceGraphic, SourceAlpha, an earlier result by name, else the one before), cut to its subregion, all in the
-// filter's colour space; the last one's result cut to the filter region. `picture` gives the page's pictures, for
-// feImage (whose reference to an element of the document is not drawn: transparent black).
+// filter's colour space; the last one's result cut to the filter region. For feImage, `picture` gives the page's
+// pictures and `drawing` draws an element (one of the layout's svgs) with a matrix from its user space to the picture.
 static ImagePtr svg_filter(ID2D1DeviceContext* dc, ImagePtr source, float px, float py, const D2D1_RECT_F& bbox, const SvgFilter& f,
-                           const std::function<ID2D1Bitmap*(int)>& picture) {
+                           const std::function<ID2D1Bitmap*(int)>& picture, const std::function<ImagePtr(int, const D2D1_MATRIX_3X2_F&)>& drawing) {
     float bw = bbox.right - bbox.left, bh = bbox.bottom - bbox.top;
     auto region = [&](const std::string& x, const std::string& y, const std::string& w, const std::string& h, bool boxUnits, const D2D1_RECT_F& def) {
         float rx = filterLength(x, boxUnits, bw, def.left - bbox.left), ry = filterLength(y, boxUnits, bh, def.top - bbox.top);
@@ -968,6 +968,12 @@ static ImagePtr svg_filter(ID2D1DeviceContext* dc, ImagePtr source, float px, fl
                     fx->SetValue(D2D1_CONVOLVEMATRIX_PROP_CLAMP_OUTPUT, TRUE);
                     then(fx.Get(), out);
                 }
+            } else if (t == "feImage" && p.svg >= 0) {
+                // (9.15) an element of the document, drawn as a use element would draw it, in the filter's user space
+                // moved to the subregion's corner (as other browsers place it)
+                D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Scale(ux, uy) * D2D1::Matrix3x2F::Translation(given.left, given.top);
+                out = drawing(p.svg, m);
+                if (out && f.linear) thenColourSpace(dc, true, out);
             } else if (t == "feImage") {
                 // (9.15) its picture drawn as an image element's into the subregion, as its preserveAspectRatio says;
                 // none, or one that did not load: transparent black
@@ -1165,9 +1171,23 @@ static bool paint_filtered(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, Layo
             picture.Reset();
             composite->GetOutput(&picture);
         } else if (op.svg) {
-            picture = svg_filter(dc.Get(), picture, x0, y0, bbox, *op.svg, [&](int n) -> ID2D1Bitmap* {
+            auto pictureOf = [&](int n) -> ID2D1Bitmap* {
                 return n >= 0 && n < (int)imgs.size() && imgs[n].w > 0 ? image_bitmap(rt, imgs[n], gen) : nullptr;
-            });
+            };
+            auto drawing = [&](int n, const D2D1_MATRIX_3X2_F& m) -> ImagePtr {  // (into a picture as large as this one)
+                Microsoft::WRL::ComPtr<ID2D1BitmapRenderTarget> target;
+                Microsoft::WRL::ComPtr<ID2D1Bitmap> drawn;
+                if (n < 0 || n >= (int)lo.svgs.size() || FAILED(rt->CreateCompatibleRenderTarget(D2D1::SizeF(x1 - x0, y1 - y0), &target))) return nullptr;
+                target->BeginDraw();
+                target->Clear(D2D1::ColorF(0, 0, 0, 0));
+                // (svg_paint clips to a box and draws from its corner: one far round the origin, moved back)
+                const float room = 1e4f;
+                target->SetTransform(D2D1::Matrix3x2F::Translation(room, room) * m);
+                svg_paint(target.Get(), br, lo.svgs[n], lo.svgShapes, -room, -room, 2 * room, 2 * room, pictureOf);
+                if (FAILED(target->EndDraw()) || FAILED(target->GetBitmap(&drawn))) return nullptr;
+                return drawn.Get();
+            };
+            picture = svg_filter(dc.Get(), picture, x0, y0, bbox, *op.svg, pictureOf, drawing);
         }
     }
     then_colour_filters(dc.Get(), picture);

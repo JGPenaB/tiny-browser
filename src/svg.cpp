@@ -581,6 +581,15 @@ SvgImage svg_build(const Node* svg, const Document* doc, std::vector<SvgShape>& 
     return img;
 }
 
+SvgImage svg_build_element(const Node* e, const Document* doc, std::vector<SvgShape>& shapes, const std::unordered_map<const Node*, int>* imgNode) {
+    SvgImage img;
+    img.first = shapes.size();
+    Builder b{doc, shapes, imgNode};
+    b.element(e, kIdentity, Viewport{}, 0);
+    img.count = shapes.size() - img.first;
+    return img;
+}
+
 namespace {
 // The bounding box of a shape's outline in its own coordinates: x0 y0 x1 y1. Curves are bounded by their control
 // points; an elliptical arc without rotation by the extremes its sweep passes, a rotated one by its whole ellipse.

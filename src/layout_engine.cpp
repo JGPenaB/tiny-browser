@@ -3437,8 +3437,9 @@ float fragmentColumns(Ctx& c, Box& b, const Mark& from, size_t clipIdx, float ix
     return colH;
 }
 
-// The SVG element of a kind (its name in lower case, as the engine keeps it) a url() refers to: the first element of
-// the document with the id of its fragment, when it is one. A reference into another document is not followed.
+// The SVG element of a kind (its name in lower case, as the engine keeps it; null: any) a url() refers to: the first
+// element of the document with the id of its fragment, when it is one. A reference into another document is not
+// followed.
 const Node* svgReference(Ctx& c, const std::string& ref, const char* kind) {
     if (ref.size() < 2 || ref[0] != '#') return nullptr;
     std::string id = ref.substr(1);
@@ -3446,7 +3447,7 @@ const Node* svgReference(Ctx& c, const std::string& ref, const char* kind) {
     while (!st.empty()) {
         Node* n = st.back();
         st.pop_back();
-        if (n->type == Node::T::Element && n->id == id) return n->ns == 1 && n->name == kind ? n : nullptr;
+        if (n->type == Node::T::Element && n->id == id) return n->ns == 1 && (!kind || n->name == kind) ? n : nullptr;
         for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back(it->get());
     }
     return nullptr;
@@ -3454,7 +3455,7 @@ const Node* svgReference(Ctx& c, const std::string& ref, const char* kind) {
 const Node* filterElement(Ctx& c, const std::string& ref) { return svgReference(c, ref, "filter"); }
 // An SVG filter as its <filter> element and the primitive elements in it give it (Filter Effects 1, 9-15): attributes
 // as written, with the declarations of the presentation properties in their style attributes over them; and the
-// pictures of feImage elements that name one (a reference to an element of the document is not followed)
+// pictures of feImage elements that name one, or the drawings of the elements they refer to
 std::shared_ptr<const SvgFilter> svgFilter(Ctx& c, const Node* f) {
     auto out = std::make_shared<SvgFilter>();
     auto attrsOf = [](const Node* n) {  // (named as the DOM spells them: stdDeviation; the engine keeps them in lower case)
@@ -3479,6 +3480,15 @@ std::shared_ptr<const SvgFilter> svgFilter(Ctx& c, const Node* f) {
         if (std::string source = fe_image_source(k.get()); !source.empty() && c.in.imgByUrl) {
             auto it = c.in.imgByUrl->find(resolve_url(c.in.doc->baseUrl, source));
             if (it != c.in.imgByUrl->end()) p.img = it->second;
+        } else if (const std::string* href = k->name == "feimage" ? svg_href(k.get()) : nullptr) {
+            // (an element of the document, drawn as a use element would draw it; not one holding the filter)
+            const Node* e = svgReference(c, std::string(trim(*href)), nullptr);
+            for (const Node* a = f; e && a; a = a->parent)
+                if (a == e) e = nullptr;
+            if (e) {
+                p.svg = (int)c.out.svgs.size();
+                c.out.svgs.push_back(svg_build_element(e, c.in.doc, c.out.svgShapes, c.in.imgNode));
+            }
         }
         for (auto& g : k->kids)
             if (g->type == Node::T::Element && g->ns == 1) p.kids.push_back({std::string(foreign_element_name(1, g->name)), attrsOf(g.get()), {}});

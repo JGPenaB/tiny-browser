@@ -65,6 +65,10 @@ float svg_aspect(const Node* svg);
 // (none: images are not drawn)
 SvgImage svg_build(const Node* svg, const Document* doc, std::vector<SvgShape>& shapes,
                    const std::unordered_map<const Node*, int>* imgNode = nullptr);
+// The shapes one element draws (an SVG element anywhere in the document), as a use element referring to it would draw
+// them (SVG 2, 5.6): its own transform applied, in the user space it is placed in
+SvgImage svg_build_element(const Node* e, const Document* doc, std::vector<SvgShape>& shapes,
+                           const std::unordered_map<const Node*, int>* imgNode = nullptr);
 // The box on the page of every element of an svg drawn into the box x y w h, an element's covering what it draws
 // (fill geometry, no stroke): `each` gets the element and its box, once for each shape it draws.
 void svg_element_boxes(const SvgImage& img, const std::vector<SvgShape>& shapes, float x, float y, float w, float h,
