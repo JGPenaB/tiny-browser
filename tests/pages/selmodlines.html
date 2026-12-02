@@ -1,0 +1,39 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Selection modify lines test</title>
+<style>body{margin:20px}#p{width:200px;font:16px/20px Arial;margin:0}</style></head>
+<body><p id="p">The first sentence is here. A second one follows it! Is there a third? Yes there is.</p>
+<script>
+// Selection.modify() by lines and sentences (Selection API, a draft; as other engines do it): a line up or down keeps
+// the caret's column, as the lines are laid out (here 0-29, 30-55, 56-83 in a 200px Arial paragraph); from the first
+// line up goes to its start; lineboundary goes to the line's start or end; a sentence goes to the next or previous of
+// ICU's sentence boundaries (0, 28, 53, 71, 84), sentenceboundary to the current sentence's start or end; extend
+// moves the focus only. Chrome passes it too (it lays the lines out the same).
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  console.log((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')'));
+}
+var p = document.getElementById('p'), text = p.firstChild, s = getSelection();
+function at(offset, alter, direction, granularity) {
+  s.collapse(text, offset);
+  s.modify(alter, direction, granularity);
+  return s.anchorOffset + (s.isCollapsed ? '' : '-' + s.focusOffset);
+}
+t('line down keeps the column', at(5, 'move', 'forward', 'line'), 34);
+t('line down from a line start', at(30, 'move', 'forward', 'line'), 56);
+t('line up', at(30, 'move', 'backward', 'line'), 0);
+t('line up from the first line: its start', at(5, 'move', 'backward', 'line'), 0);
+t('line end', at(30, 'move', 'forward', 'lineboundary'), 55);
+t('line start', at(30, 'move', 'backward', 'lineboundary'), 30);
+t('extend by a line', at(30, 'extend', 'forward', 'line'), '30-56');
+t('next sentence', at(5, 'move', 'forward', 'sentence'), 28);
+t('next sentence again', at(30, 'move', 'forward', 'sentence'), 53);
+t('previous sentence start', at(30, 'move', 'backward', 'sentence'), 28);
+t('sentence start', at(30, 'move', 'backward', 'sentenceboundary'), 28);
+t('sentence end', at(30, 'move', 'forward', 'sentenceboundary'), 53);
+t('the last sentence: the end', at(80, 'move', 'forward', 'sentence'), 84);
+t('extend by a sentence', at(0, 'extend', 'forward', 'sentence'), '0-28');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Selection modify lines test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

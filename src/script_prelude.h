@@ -3524,7 +3524,7 @@ class Range extends AbstractRange {
     return rs.length ? new DOMRect(l, t, r - l, b - t) : new DOMRect(0, 0, 0, 0);
   }
 }
-var textRects = G.__textRects; delete G.__textRects;
+var textRects = G.__textRects, lineMove = G.__lineMove; delete G.__textRects; delete G.__lineMove;
 Range.START_TO_START = 0; Range.START_TO_END = 1; Range.END_TO_END = 2; Range.END_TO_START = 3;
 ['START_TO_START', 'START_TO_END', 'END_TO_END', 'END_TO_START'].forEach(function (k) { Range.prototype[k] = Range[k]; });
 G.AbstractRange = AbstractRange; G.StaticRange = StaticRange; G.Range = Range;
@@ -3624,8 +3624,9 @@ class Selection {
     return before <= 0 && after <= 0;
   }
   // modify() (Selection API 2, a draft): the focus moved, or the caret, by a character, a word (as Ctrl with the arrows
-  // moves it), or to its paragraph's or the document's start or end; left and right by the text's direction. Lines and
-  // sentences are not measured here: those granularities do nothing.
+  // moves it), a line (up or down at its column, as the browser lays the lines out; from the first or last line to its
+  // start or end), a sentence (to the next or previous of ICU's sentence boundaries in its block), or to its line's,
+  // sentence's, paragraph's or the document's start or end; left and right by the text's direction.
   modify(alter, direction, granularity) {
     alter = String(alter).toLowerCase(); direction = String(direction).toLowerCase(); granularity = String(granularity).toLowerCase();
     if (!this.rangeCount || (alter !== 'move' && alter !== 'extend')) return;
@@ -3647,7 +3648,27 @@ class Selection {
       if (leaf.nodeType === 3) return [leaf, back ? 0 : leaf.length];
       return [leaf.parentNode, indexOf(leaf) + (back ? 0 : 1)];
     };
+    var sentence = function (inside) {  // (inside: to the current sentence's own start or end)
+      var box = blockOf(node, host) || host, texts = [], all = '', here = -1, w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+      for (var t = w.nextNode(); t; t = w.nextNode()) {
+        if (!shown(t)) continue;
+        if (here < 0 && (t === node || comparePoints(t, 0, node, offset) >= 0)) here = all.length + (t === node ? offset : 0);
+        texts.push([t, all.length]);
+        all += t.data;
+      }
+      if (!texts.length) return null;
+      if (here < 0) here = all.length;
+      var marks = [0];
+      for (var seg of new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(all)) marks.push(seg.index + seg.segment.length);
+      var g = back ? marks.filter(function (m) { return inside ? m <= here : m < here; }).pop()
+                   : marks.filter(function (m) { return m > here; })[0];
+      if (g === undefined) g = back ? 0 : all.length;
+      for (var i = texts.length - 1; i >= 0; i--) if (texts[i][1] <= g) return [texts[i][0], Math.min(g - texts[i][1], texts[i][0].length)];
+      return null;
+    };
     if (granularity === 'character') to = editMove({ focusNode: node, focusOffset: offset }, host, back ? 'left' : 'right');
+    else if (granularity === 'line' || granularity === 'lineboundary') to = lineMove(node, offset, granularity === 'line' ? (back ? 0 : 1) : (back ? 2 : 3));
+    else if (granularity === 'sentence' || granularity === 'sentenceboundary') to = sentence(granularity === 'sentenceboundary');
     else if (granularity === 'word') to = wordMove([node, offset], host, back);
     else if (granularity === 'paragraphboundary') to = edge(blockOf(node, host) || host);
     else if (granularity === 'documentboundary') to = edge(host);

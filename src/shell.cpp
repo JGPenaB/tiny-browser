@@ -1256,6 +1256,24 @@ public:
         void textRects(const Node* text, uint32_t from, uint32_t to, std::vector<float>& out) override {
             if (Page* p = page()) pageTextRects(*p, text, from, to, out);
         }
+        bool lineMove(Node* node, uint32_t offset, int how, Node*& outNode, uint32_t& outOffset) override {
+            Page* p = page();
+            if (!p || !p->doc) return false;
+            Node* host = app.editingHostOf(*p->doc, node);
+            if (!host) host = p->doc->body;
+            float x, top, h;
+            if (!host || !app.caretLine(app.caretAt(*p, node, offset), x, top, h)) return false;
+            float tx = how >= 2 ? (how == 2 ? -1e6f : 1e6f) : x, ty = how == 0 ? top - 1 : how == 1 ? top + h + 1 : top + h / 2;
+            const Node* to;
+            uint32_t at;
+            app.caretAtPoint(*p, host, tx, ty, to, at);
+            float x2, top2, h2;  // (no line above the first or below the last: to that line's start or end, as other browsers go)
+            if (how < 2 && app.caretLine(app.caretAt(*p, to, at), x2, top2, h2) && std::fabs(top2 - top) < 0.5f)
+                app.caretAtPoint(*p, host, how == 0 ? -1e6f : 1e6f, top + h / 2, to, at);
+            outNode = const_cast<Node*>(to);
+            outOffset = at;
+            return true;
+        }
         bool featureAllowed(const std::string& feature) override { return app.featureAllowed(tab, feature); }
         std::string windowName() override { return tab.windowName; }
         void setWindowName(const std::string& name) override { tab.windowName = name; }

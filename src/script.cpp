@@ -2642,6 +2642,21 @@ JSFN(getBoundingClientRect) {
     for (int i = 0; i < 8; ++i) vm.def(r, names[i], Value::num(vals[i]), PF_ALL);
     return V(r);
 }
+JSFN(lineMoveFn) {  // __lineMove(node, offset, how): [node, offset] a line up (0) or down (1), or to the line's start (2) or end (3)
+    Vm& vm = ci.vm;
+    Impl& im = I(vm);
+    Node* n = toNode(ci.arg(0));
+    if (!n) return Value::null();
+    layoutForScript(im);
+    Node* to = nullptr;
+    uint32_t at = 0;
+    if (!im.client.lineMove(n, vm.toUint32(ci.arg(1)), vm.toInt32(ci.arg(2)), to, at) || !to) return Value::null();
+    JSArray* a = vm.newArray();
+    Value keep = V(a);
+    a->elems.push_back(im.wrap(to));
+    a->elems.push_back(Value::i32((int)at));
+    return keep;
+}
 JSFN(textRectsFn) {  // __textRects(text, from, to): [x, y, w, h, ...] of those characters, in the viewport's coordinates
     Vm& vm = ci.vm;
     Impl& im = I(vm);
@@ -6928,6 +6943,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__editHook", editHookSet, 1);
     vm.defFn(G, "__highlightHook", highlightHookSet, 1);
     vm.defFn(G, "__textRects", textRectsFn, 3);
+    vm.defFn(G, "__lineMove", lineMoveFn, 3);
     vm.defFn(G, "__highlightsChanged", highlightsChangedFn, 1);
     vm.defFn(G, "__featureAllowed", featureAllowedFn, 1);
     vm.defFn(G, "__trustedEvent", trustedEventFn, 3);

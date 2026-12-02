@@ -436,6 +436,10 @@ and the new pages pass in a reference browser too.
   paints it light purple) until the user clicks. The directive is no part of the document's URL (`location.hash` and
   `href` leave it out), and there is a `document.fragmentDirective`. Not in frames. `textfragment.html` passes here
   and in Chrome, which finds the same matches.
+- **Selection.modify() by lines and sentences**: a line up or down keeps the caret's column, as the browser lays the
+  lines out (from the first or last line, to its start or end), `lineboundary` goes to the line's start or end, and
+  a sentence to the next or previous of ICU's sentence boundaries in the block (`sentenceboundary` to the current
+  one's start or end). `selmodlines.html` passes 14/14 here and in Chrome.
 - **The selection's range** (Selection API 2): `getRangeAt()` gives one live Range while it spans the selection, after
   changes to the tree too; a change to that Range (`setStart()`, `selectNodeContents()`, `collapse()`...) moves the
   selection, forward; a Range given to `addRange()` becomes the selection's; the Selection's own methods give it a new
@@ -666,8 +670,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Pseudo-elements.** `::spelling-error` and `::grammar-error` are not there (no spell checking), and of custom
   highlights and `::target-text` only their colour and background are painted. Text directives do not yet skip text
   that is hidden other than by `display: none`, nor follow the spec's word segmentation beyond letters and digits.
-- **DOM.** `Selection.modify()` does not move by lines or sentences;
-  `Attr` nodes are approximations; there are no CDATASection or ProcessingInstruction nodes (XML's CDATA sections
+- **DOM.** `Attr` nodes are approximations; there are no CDATASection or ProcessingInstruction nodes (XML's CDATA sections
   become text, its processing instructions are passed over), and setting outerHTML in an XML document parses HTML.
 - **Editing.** Of `execCommand` only the commands above (no `styleWithCSS` or `defaultParagraphSeparator`, so new
   paragraphs are always divs; making a list does not turn an indentation into a nested list; pasting does not take
