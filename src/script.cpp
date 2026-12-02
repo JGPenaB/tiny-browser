@@ -64,6 +64,7 @@ struct NetShared {
 struct ObserveTarget {
     Node* node;
     bool childList, attributes, characterData, subtree;
+    bool attributeOldValue = false, characterDataOldValue = false;  // (what records keep the old value)
     bool filtered = false;            // attributeFilter was given: only these attributes are reported
     std::vector<std::string> filter;
 };
@@ -483,8 +484,18 @@ struct ScriptHost::Impl {
             before = nullptr;
         }
         bool wasConnected = connected(child);
+        // (a node that had a parent is removed from it first, which is a mutation of its own: DOM 4.2.3, insert)
+        Node *from = child->parent, *fromPrev = nullptr, *fromNext = nullptr;
+        if (from && !from->isShadowRoot())
+            for (size_t i = 0; i < from->kids.size(); ++i)
+                if (from->kids[i].get() == child) {
+                    fromPrev = i > 0 ? from->kids[i - 1].get() : nullptr;
+                    fromNext = i + 1 < from->kids.size() ? from->kids[i + 1].get() : nullptr;
+                    break;
+                }
         std::unique_ptr<Node> u = take(child);
         if (!u) return;
+        if (from) record("childList", from, nullptr, child, nullptr, fromPrev, fromNext);
         if (wasConnected) noteTree(child, false);
         u->parent = parent;
         size_t pos = parent->kids.size();
@@ -498,7 +509,8 @@ struct ScriptHost::Impl {
         reindex(parent);
         rangeChange(0, parent, nullptr, (int)pos);
         changed(holdsSheet(child) ? nullptr : parent);
-        record("childList", parent, child, nullptr, nullptr);
+        record("childList", parent, child, nullptr, nullptr, pos > 0 ? parent->kids[pos - 1].get() : nullptr,
+               pos + 1 < parent->kids.size() ? parent->kids[pos + 1].get() : nullptr);
         if (connected(parent)) {
             std::vector<Node*> scripts;
             collectScripts(child, scripts);
@@ -510,11 +522,18 @@ struct ScriptHost::Impl {
         Node* parent = n->parent;
         if (!parent) return;
         bool wasConnected = connected(n);
+        Node *prev = nullptr, *next = nullptr;  // (its siblings, for the record)
+        for (size_t i = 0; i < parent->kids.size(); ++i)
+            if (parent->kids[i].get() == n) {
+                prev = i > 0 ? parent->kids[i - 1].get() : nullptr;
+                next = i + 1 < parent->kids.size() ? parent->kids[i + 1].get() : nullptr;
+                break;
+            }
         std::unique_ptr<Node> u = take(n);
         if (u) orphans[n] = std::move(u);
         leaveTopLayer(n);
         changed(holdsSheet(n) ? nullptr : parent);
-        record("childList", parent, nullptr, n, nullptr);
+        record("childList", parent, nullptr, n, nullptr, prev, next);
         if (wasConnected) noteTree(n, false);
     }
     void clearChildren(Node* el) {
@@ -528,9 +547,9 @@ struct ScriptHost::Impl {
             orphans[raw] = std::move(k);
         }
         el->kids.clear();
-        for (Node* g : gone) {
-            record("childList", el, nullptr, g, nullptr);
-            if (wasConnected) noteTree(g, false);
+        for (size_t i = 0; i < gone.size(); ++i) {  // (as if taken from the front one by one)
+            record("childList", el, nullptr, gone[i], nullptr, nullptr, i + 1 < gone.size() ? gone[i + 1] : nullptr);
+            if (wasConnected) noteTree(gone[i], false);
         }
     }
     // Whether a node is in this window's document, where scripts run, styles apply and custom elements react. A node
@@ -701,7 +720,7 @@ struct ScriptHost::Impl {
         if (value) r.hasNew = true, r.newValue = *value;
         if (value) setAttr(n, name, *value);
         else removeAttr(n, name);
-        attrChanged(n, name);
+        attrChanged(n, name, r.hadOld ? &r.oldValue : nullptr);
         if (n->name == "img" && (name == "src" || name == "srcset" || name == "sizes")) client.imageSourceChanged(n);
         // the details element's attribute changed steps (HTML 4.11.1): a toggle event, and the rest of its name group closes
         if (name == "open" && n->ns == 0 && n->name == "details" && r.hadOld != r.hasNew && vm.isCallable(detailsHook)) {
@@ -746,7 +765,10 @@ struct ScriptHost::Impl {
 
     // ---- MutationObserver
     uint64_t treeVersion = 0;  // mutations of nodes so far (children, attributes, text): XPath iterators check it
-    void record(const char* type, Node* target, Node* added, Node* removed, const std::string* attrName) {
+    // A mutation record for the observers that see it (DOM 4.3): for childList, the node added or removed and its
+    // siblings there (prev, next); for attributes and characterData, the value before (old: null, none)
+    void record(const char* type, Node* target, Node* added, Node* removed, const std::string* attrName, Node* prev = nullptr, Node* next = nullptr,
+                const std::string* old = nullptr) {
         ++treeVersion;
         noteSlots(type, target, attrName);
         if (removed && doc.fullscreen) {  // the fullscreen element left the tree: fullscreen ends (Fullscreen 3, removing steps)
@@ -758,7 +780,7 @@ struct ScriptHost::Impl {
         }
         if (observers.empty()) return;
         for (auto& ob : observers) {
-            bool hit = false;
+            bool hit = false, keepOld = false;
             for (auto& t : ob->targets) {
                 bool wants = !strcmp(type, "childList") ? t.childList : !strcmp(type, "attributes") ? t.attributes : t.characterData;
                 if (!wants) continue;
@@ -769,7 +791,10 @@ struct ScriptHost::Impl {
                         hit = a == t.node;
                         if (a->isShadowRoot()) break;  // a shadow tree is a tree of its own: observers above it do not see inside
                     }
-                if (hit) break;
+                if (hit) {
+                    keepOld = !strcmp(type, "attributes") ? t.attributeOldValue : !strcmp(type, "characterData") && t.characterDataOldValue;
+                    break;
+                }
             }
             if (!hit) continue;
             JSObject* r = vm.newObject();
@@ -781,9 +806,10 @@ struct ScriptHost::Impl {
             vm.def(r, "addedNodes", list(a), PF_ALL);
             vm.def(r, "removedNodes", list(d), PF_ALL);
             vm.def(r, "attributeName", attrName ? vm.strv(utf8to16(*attrName)) : Value::null(), PF_ALL);
-            vm.def(r, "oldValue", Value::null(), PF_ALL);
-            vm.def(r, "previousSibling", Value::null(), PF_ALL);
-            vm.def(r, "nextSibling", Value::null(), PF_ALL);
+            vm.def(r, "attributeNamespace", Value::null(), PF_ALL);
+            vm.def(r, "oldValue", keepOld && old ? vm.strv(utf8to16(*old)) : Value::null(), PF_ALL);
+            vm.def(r, "previousSibling", prev ? wrap(prev) : Value::null(), PF_ALL);
+            vm.def(r, "nextSibling", next ? wrap(next) : Value::null(), PF_ALL);
             ob->records.push_back(Value::cell(r));
             if (!observersScheduled) {
                 observersScheduled = true;
@@ -791,14 +817,14 @@ struct ScriptHost::Impl {
             }
         }
     }
-    void attrChanged(Node* n, const std::string& name) {
+    void attrChanged(Node* n, const std::string& name, const std::string* old = nullptr) {
         changed(n);
         if (name.size() > 2 && name[0] == 'o' && name[1] == 'n') {  // the content attribute replaces the handler
             if (auto it = handlers.find(n); it != handlers.end()) it->second.erase(name);
             if (n == doc.body && windowForwarded(name))
                 if (auto it = handlers.find(this); it != handlers.end()) it->second.erase(name);
         }
-        record("attributes", n, nullptr, nullptr, &name);
+        record("attributes", n, nullptr, nullptr, &name, nullptr, nullptr, old);
         if (name == "src" && n->name == "script" && connected(n)) startScript(n);
     }
 
@@ -999,15 +1025,17 @@ struct ScriptHost::Impl {
         reindex(el);
         changed(sheets ? nullptr : el);
         bool isConnected = connected(el);
-        for (auto& k : el->kids) {
-            record("childList", el, k.get(), nullptr, nullptr);
-            if (isConnected) noteTree(k.get(), true);
+        for (size_t i = 0; i < el->kids.size(); ++i) {  // (as if appended one by one)
+            record("childList", el, el->kids[i].get(), nullptr, nullptr, i > 0 ? el->kids[i - 1].get() : nullptr);
+            if (isConnected) noteTree(el->kids[i].get(), true);
         }
     }
     void setText(Node* n, const std::string& text) {
         bool sheets = n->type == Node::T::Element && holdsSheet(n);
+        std::string was;
         if (n->type == Node::T::Text || n->type == Node::T::Comment) {
             rangeChange(2, n, nullptr, 0);
+            was = std::move(n->text);
             n->text = text;
         } else if (n->type == Node::T::Element) {
             clearChildren(n);
@@ -1019,7 +1047,8 @@ struct ScriptHost::Impl {
             }
         }
         changed(sheets ? nullptr : n);
-        record(n->type == Node::T::Element ? "childList" : "characterData", n, nullptr, nullptr, nullptr);
+        if (n->type != Node::T::Element) record("characterData", n, nullptr, nullptr, nullptr, nullptr, nullptr, &was);
+        else if (!n->kids.empty()) record("childList", n, n->kids.back().get(), nullptr, nullptr);  // (the text it holds now)
     }
     Node* clone(const Node* src, bool deep) {
         auto n = std::make_unique<Node>();
@@ -5489,6 +5518,8 @@ JSFN(mutationObserve) {
             for (uint32_t i = 0; i < count; ++i) t.filter.push_back(str8(vm, vm.get(filter, PropKey::index(i))));
         }
         t.characterData = vm.toBool(vm.get(o, "characterData")) || vm.toBool(vm.get(o, "characterDataOldValue"));
+        t.attributeOldValue = vm.toBool(vm.get(o, "attributeOldValue"));
+        t.characterDataOldValue = vm.toBool(vm.get(o, "characterDataOldValue"));
         t.subtree = vm.toBool(vm.get(o, "subtree"));
     }
     for (auto& e : ob->targets)

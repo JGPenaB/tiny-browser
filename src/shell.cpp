@@ -4347,6 +4347,14 @@ public:
         Tab* t = cur();
         if (!t || !t->page || !t->page->script) return false;
         ScriptHost& s = *t->page->script;
+        if (ch == 26 || ch == 25) {  // Ctrl+Z undoes, Ctrl+Y and Ctrl+Shift+Z redo
+            bool done = s.editAction(ch == 26 && !charMods.shift ? "historyUndo" : "historyRedo");
+            if (done) {
+                afterScript(*t);
+                if (t == cur()) revealCaret(*t);
+            }
+            return done;
+        }
         if (ch == 1 || ch == 22) {
             bool done = ch == 1 ? s.editAction("selectAll") : s.editAction("paste", narrow(clipboard()));
             if (done) afterScript(*t);

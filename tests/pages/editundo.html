@@ -1,0 +1,54 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Undo test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#ed{position:absolute;left:10px;top:10px;width:400px;font:16px monospace;border:1px solid #999}#ed p{margin:0}#results{margin-top:80px}</style></head>
+<body><div id="ed" contenteditable><p>one</p></div>
+<div id="results"></div>
+<script>
+// Undo and redo in an editing host (Editing APIs 8, Input Events 2), as a reference browser has them: typing runs
+// on in one step; Ctrl+Z undoes the last step and puts the selection back where it was before it, Ctrl+Y redoes it,
+// each with beforeinput and input of historyUndo or historyRedo; the nodes undone come back as they were. The run
+// types " two", presses Ctrl+Z, Ctrl+Y, Ctrl+A, Ctrl+B, Ctrl+Z, Ctrl+Z, Ctrl+Y and Escape.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var ed = document.getElementById('ed'), states = [], events = [], para = ed.firstChild;
+ed.addEventListener('beforeinput', function (e) { if (/^history/.test(e.inputType)) events.push('before ' + e.inputType); });
+ed.addEventListener('input', function (e) { if (/^history/.test(e.inputType)) events.push(e.inputType); });
+function where(node, offset) {
+  var path = [];
+  for (var n = node; n && n !== ed; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+  return path.join('.') + '@' + offset;
+}
+document.addEventListener('keyup', function (e) {
+  if (e.key === 'Control' || e.key === 'Shift' || e.key === ' ' || e.key === 't' || e.key === 'w') return;
+  var s = getSelection();
+  states.push((e.ctrlKey ? 'Ctrl+' : '') + e.key + ' ' + ed.innerHTML.replace(/ /g, '&nbsp;') + ' ' + where(s.anchorNode, s.anchorOffset) +
+              (s.isCollapsed ? '' : '-' + where(s.focusNode, s.focusOffset)));
+  if (e.key === 'Escape') setTimeout(summary, 0);
+});
+ed.focus();
+getSelection().collapse(para.firstChild, 3);
+var summarized = false;
+setTimeout(summary, 30000);
+function summary() {
+  if (summarized) return;
+  summarized = true;
+  var want = ['o <p>one two</p> 0.0@7', 'Ctrl+z <p>one</p> 0.0@3', 'Ctrl+y <p>one two</p> 0.0@7', 'Ctrl+a <p>one two</p> 0.0@0-0.0@7',
+              'Ctrl+b <p><b>one two</b></p> 0.0.0@0-0.0.0@7', 'Ctrl+z <p>one two</p> 0.0@0-0.0@7', 'Ctrl+z <p>one</p> 0.0@3',
+              'Ctrl+y <p>one two</p> 0.0@7', 'Escape <p>one two</p> 0.0@7'];
+  t('events', events.join(), 'before historyUndo,historyUndo,before historyRedo,historyRedo,before historyUndo,historyUndo,before historyUndo,historyUndo,before historyRedo,historyRedo');
+  t('the paragraph is the same node', ed.firstChild === para, 'true');
+  t('steps', states.length, want.length);
+  states.forEach(function (s, i) { t('step ' + (i + 1), s, want[i]); });
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Undo test: ' + pass + ' passed, ' + fail + ' failed';
+}
+</script></body></html>

@@ -387,6 +387,14 @@ and the new pages pass in a reference browser too.
   size 1 to 7) or a `<span>` with a background colour, setting one round just it again; `removeFormat` takes it out of
   the inline formatting elements (formatRemove); `insertHorizontalRule` splits its block round a rule.
   `editformat.html` matches Chrome in all 35 cases.
+- **Undo and redo** (Editing APIs 8, Input Events 2): Ctrl+Z undoes the last edit in an editing host, Ctrl+Y and
+  Ctrl+Shift+Z redo it, and `execCommand('undo'/'redo')` too, with historyUndo and historyRedo events; the selection goes
+  back where it was. Each edit keeps the mutations it made and undoing makes their inverse, so nodes keep their
+  identity; typing runs on in one step. `editundo.html` matches Chrome step by step.
+- **Mutation records** (DOM 4.3): records now carry the old value of an attribute or of character data when the
+  observer asked for it, and a childList record the added or removed node's siblings; a node moved elsewhere is first
+  removed from where it was, in a record of its own (it was not reported). `mutationrecords.html` passes in Chrome
+  too. (innerHTML and textContent still give one record for each node, not one for all.)
 - **The caret in view and its column**: after typing, deleting or moving the caret in editable content, each scroll
   container round it (innermost first) and then the page scroll as little as shows it, to whole pixels, the caret
   measured from its line's top as tall as its font, as Chrome measures it. Up and Down keep the column a run of them
@@ -598,7 +606,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **DOM.** `Selection.modify()` does not move by lines or sentences, and the Range `getRangeAt()` gives is a new one after the tree changes;
   `Attr` nodes are approximations; there are no CDATASection or ProcessingInstruction nodes (XML's CDATA sections
   become text, its processing instructions are passed over), and setting outerHTML in an XML document parses HTML.
-- **Editing.** Of `execCommand` only the commands above (no lists, indenting, alignment, undo; with a
+- **Editing.** Of `execCommand` only the commands above (no lists, indenting, alignment; with a
   collapsed selection formatting does nothing rather than styling what is typed next), pasting keeps only the text (no HTML), no
   IME composition.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,

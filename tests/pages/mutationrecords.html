@@ -1,0 +1,50 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Mutation records test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="root"><p id="a">one</p><p id="b">two</p></div><div id="other"></div><div id="results"></div>
+<script>
+// Mutation records (DOM 4.3) as a reference browser has them: attributes and character data with the value before
+// when asked for it (attributeOldValue, characterDataOldValue) and null when not; childList with the node added or
+// removed and its siblings there; a node moved elsewhere is removed from where it was first.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function id(n) { return !n ? '-' : n.nodeType === 3 ? '#' + n.data : n.id || n.nodeName.toLowerCase(); }
+function show(recs) {
+  return recs.map(function (r) {
+    return [r.type, id(r.target), r.attributeName || '', r.oldValue === null ? 'null' : r.oldValue, Array.from(r.addedNodes).map(id).join('+'),
+            Array.from(r.removedNodes).map(id).join('+'), id(r.previousSibling), id(r.nextSibling)].join(' ');
+  }).join(' | ');
+}
+var root = document.getElementById('root'), a = document.getElementById('a'), b = document.getElementById('b'), other = document.getElementById('other');
+var mo = new MutationObserver(function () {});
+var all = { subtree: true, childList: true, attributes: true, attributeOldValue: true, characterData: true, characterDataOldValue: true };
+mo.observe(root, all);
+mo.observe(other, all);
+a.setAttribute('title', 'x'); a.setAttribute('title', 'y'); a.removeAttribute('title');
+t('attributes', show(mo.takeRecords()), 'attributes a title null   - - | attributes a title x   - - | attributes a title y   - -');
+a.firstChild.data = 'uno'; a.firstChild.appendData('!');
+t('character data', show(mo.takeRecords()), 'characterData #uno!  one   - - | characterData #uno!  uno   - -');
+var c = document.createElement('p'); c.id = 'c';
+root.insertBefore(c, b);
+root.appendChild(document.createElement('hr'));
+t('insertions', show(mo.takeRecords()), 'childList root  null c  a b | childList root  null hr  b -');
+root.removeChild(c);
+t('a removal', show(mo.takeRecords()), 'childList root  null  c a b');
+other.appendChild(b);
+t('a move', show(mo.takeRecords()), 'childList root  null  b a hr | childList other  null b  - -');
+var quiet = new MutationObserver(function () {});
+quiet.observe(a, { attributes: true, characterData: true, subtree: true });
+a.setAttribute('lang', 'en'); a.firstChild.data = 'one';
+t('no old values unless asked', show(quiet.takeRecords()), 'attributes a lang null   - - | characterData #one  null   - -');
+mo.disconnect(); quiet.disconnect();
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Mutation records test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

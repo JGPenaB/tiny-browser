@@ -975,7 +975,7 @@ function editEvent(type, kind, data, pasted) {
   return e;
 }
 // What the editing keys and commands do (scripted: by execCommand, which fires no beforeinput)
-function editHook(kind, data, scripted) {
+function editStep(kind, data, scripted) {
   var sel = document.getSelection();
   if (kind === 'copyPage') {  // (a copy outside editable content: at the element the selection ends in, else the body)
     var at = sel.rangeCount ? sel.focusNode : null, target = at && (at.nodeType === 1 ? at : at.parentElement);
@@ -1114,18 +1114,87 @@ function editHook(kind, data, scripted) {
   host.dispatchEvent(editEvent('input', kind, data, pasted));
   return true;
 }
+)JS"
+R"JS(
+// ---- undo and redo (Editing APIs, 8; Input Events 2: historyUndo, historyRedo). Each edit keeps the mutations it
+// made (recorded as they happen) and where the selection was before and after it; undoing makes their inverse, in
+// reverse order, which is itself recorded so that redoing can make the inverse of that. Nodes keep their identity.
+// Typing runs on in one step until another kind of edit comes.
+var undoSteps = [], redoSteps = [], mutating = /^(insertText|insertFromPaste|insertParagraph|insertLineBreak|delete|format|insertHTML|createLink|unlink|foreColor|backColor|hiliteColor|fontName|fontSize|removeFormat|insertHorizontalRule|paste)/;
+function recording(host, fn) {
+  var rec = new MutationObserver(function () {});
+  rec.observe(host, { childList: true, subtree: true, characterData: true, characterDataOldValue: true, attributes: true, attributeOldValue: true });
+  try { fn(); } finally { var got = rec.takeRecords(); rec.disconnect(); }
+  return got;
+}
+function undoRecords(recs) {
+  for (var i = recs.length - 1; i >= 0; i--) {
+    var r = recs[i];
+    if (r.type === 'characterData') r.target.data = r.oldValue;
+    else if (r.type === 'attributes') {
+      if (r.oldValue === null) r.target.removeAttribute(r.attributeName);
+      else r.target.setAttribute(r.attributeName, r.oldValue);
+    } else {
+      Array.from(r.addedNodes).forEach(function (n) { if (n.parentNode === r.target) n.remove(); });
+      var next = r.nextSibling && r.nextSibling.parentNode === r.target ? r.nextSibling : null;
+      var prev = r.previousSibling && r.previousSibling.parentNode === r.target ? r.previousSibling : null;
+      Array.from(r.removedNodes).forEach(function (n) {
+        r.target.insertBefore(n, next || (prev ? prev.nextSibling : r.target.firstChild));
+        prev = n;
+      });
+    }
+  }
+}
+function selectionNow() { var s = document.getSelection(); return s.rangeCount ? [s.anchorNode, s.anchorOffset, s.focusNode, s.focusOffset] : null; }
+function selectionBack(at) { if (at) try { document.getSelection().setBaseAndExtent(at[0], at[1], at[2], at[3]); } catch (e) {} }
+function history(kind, host, scripted) {  // historyUndo or historyRedo, of host's steps
+  var from = kind === 'historyUndo' ? undoSteps : redoSteps, to = kind === 'historyUndo' ? redoSteps : undoSteps;
+  var step = null;
+  for (var i = from.length - 1; i >= 0 && !step; i--) if (from[i].host === host) step = from.splice(i, 1)[0];
+  if (!step) return true;
+  if (!scripted && !host.dispatchEvent(editEvent('beforeinput', kind, null, null))) { from.push(step); return true; }
+  step.records = recording(host, function () { undoRecords(step.records); });
+  selectionBack(kind === 'historyUndo' ? step.before : step.after);
+  step.open = false;
+  to.push(step);
+  host.dispatchEvent(editEvent('input', kind, null, null));
+  return true;
+}
+function editHook(kind, data, scripted) {
+  if (kind === 'historyUndo' || kind === 'historyRedo') {
+    var s0 = document.getSelection(), h = s0.rangeCount ? editingHost(s0.focusNode) : null;
+    if (!h && document.activeElement && document.activeElement.isContentEditable) h = editingHost(document.activeElement);
+    return h ? history(kind, h, scripted) : false;
+  }
+  if (!mutating.test(kind)) return editStep(kind, data, scripted);
+  var sel = document.getSelection(), host = sel.rangeCount ? editingHost(sel.focusNode) : null, before = selectionNow(), result;
+  if (!host) return editStep(kind, data, scripted);
+  var records = recording(host, function () { result = editStep(kind, data, scripted); });
+  if (records.length) {
+    var last = undoSteps[undoSteps.length - 1], typing = kind === 'insertText' && !scripted;
+    if (typing && last && last.open && last.host === host) { last.records = last.records.concat(records); last.after = selectionNow(); }
+    else {
+      if (last) last.open = false;
+      undoSteps.push({ host: host, records: records, before: before, after: selectionNow(), open: typing });
+      if (undoSteps.length > 100) undoSteps.shift();
+    }
+    redoSteps.length = 0;
+  }
+  return result;
+}
 G.__editHook(function (kind, data) { return editHook(kind, data, false); });
 delete G.__editHook;
 // execCommand (Editing APIs draft, 7): the commands above where the selection is in an editing host, true when done
 var commands = { bold: 'formatBold', italic: 'formatItalic', underline: 'formatUnderline', strikethrough: 'formatStrikeThrough',
                  inserthtml: 'insertHTML', createlink: 'createLink', unlink: 'unlink', forecolor: 'foreColor', backcolor: 'backColor',
                  hilitecolor: 'hiliteColor', fontname: 'fontName', fontsize: 'fontSize', removeformat: 'removeFormat',
-                 inserthorizontalrule: 'insertHorizontalRule',
+                 inserthorizontalrule: 'insertHorizontalRule', undo: 'historyUndo', redo: 'historyRedo',
                  inserttext: 'insertText', delete: 'deleteContentBackward', forwarddelete: 'deleteContentForward',
                  insertparagraph: 'insertParagraph', insertlinebreak: 'insertLineBreak', selectall: 'selectAll' };
 function commandHost(doc) { var s = doc.getSelection(); return doc === document && s && s.rangeCount ? editingHost(s.focusNode) : null; }
 function commandEnabled(doc, command) {  // (formatting: not in a host of plain text only)
   var c = String(command).toLowerCase(), host = commandHost(doc);
+  if (c === 'undo' || c === 'redo') return !!host;
   return c in commands && !!host && !(c in formatStyles && /^plaintext-only$/i.test(host.getAttribute('contenteditable') || ''));
 }
 Document.prototype.execCommand = function execCommand(command, showUI, value) {
@@ -1136,7 +1205,11 @@ Document.prototype.execCommand = function execCommand(command, showUI, value) {
   return true;
 };
 Document.prototype.queryCommandSupported = function queryCommandSupported(command) { return String(command).toLowerCase() in commands; };
-Document.prototype.queryCommandEnabled = function queryCommandEnabled(command) { return commandEnabled(this, command); };
+Document.prototype.queryCommandEnabled = function queryCommandEnabled(command) {
+  var c = String(command).toLowerCase(), host = commandHost(this);  // (undo and redo: when there is a step to take)
+  if (c === 'undo' || c === 'redo') return !!host && (c === 'undo' ? undoSteps : redoSteps).some(function (s) { return s.host === host; });
+  return commandEnabled(this, command);
+};
 Document.prototype.queryCommandState = function queryCommandState(command) {
   var c = String(command).toLowerCase();
   return c in formatStyles && !!commandHost(this) && formatState(this.getSelection(), c);
