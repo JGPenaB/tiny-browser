@@ -396,7 +396,11 @@ and the new pages pass in a reference browser too.
   text-decoration-line, color, font-family, a font-size keyword), a span round just the text taking another line,
   and taking a style off takes the property out of a span's style, with or without it; `defaultParagraphSeparator`
   (div or p) is what a new paragraph out of no block and an aligned loose line are made of. `editcss.html` matches
-  Chrome but for a separator it does not take, for which Chrome gives true (the draft: false).
+  Chrome but for a separator it does not take, for which Chrome gives true (the draft: false). Making a list takes
+  what an indentation holds as the paragraphs, so it gets its list inside it, and the first thing in a simple
+  indentation after a list of the kind joins that list as a list of its own (the indentation going once empty):
+  `editlistindent.html` passes the 18 web-platform-tests cases with a blockquote (Chrome 11: it flattens where the
+  draft nests).
 - **Typing style** (Editing APIs draft 2.2, state and value overrides): bold, italic, underline, strikethrough and the
   value commands with nothing selected (`execCommand`, or Ctrl+B, Ctrl+I and Ctrl+U, which fire `beforeinput` and no
   `input`) change nothing yet, but `queryCommandState` answers as they will be and the text typed next gets them,
@@ -756,8 +760,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **DOM.** On an SVG or MathML element, an attribute named in lower case where the SVG name has capitals (`viewbox`) is the same attribute as
   `viewBox` (the standard keeps them apart). A script navigating another window sends that window's Referer and
   Origin, not its own document's. Documents of an XML type opened in a window or frame are parsed as HTML.
-- **Editing.** Of `execCommand` only the commands above (making a list does not turn an indentation into a nested
-  list; pasting does not take the typing style), copied markup carries no computed styles (Chrome writes them inline) and pasted style sheets
+- **Editing.** Of `execCommand` only the commands above (pasting does not take the typing style), copied markup carries no computed styles (Chrome writes them inline) and pasted style sheets
   are dropped, no IME composition.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,
   not in the user's locale.

@@ -1244,7 +1244,18 @@ function outOfList(li, host) {  // a list item one level out: an item of the lis
   if (Array.prototype.some.call(li.childNodes, blockNode)) { runsInDivs(li); unwrap(li); }
   else blockTouched.push(rename(li, 'div'));
 }
+// An indentation element (Editing APIs draft 2.x): a blockquote, or a div whose style sets a margin
+function indentation(n) { return !!n && n.nodeType === 1 && (n.nodeName === 'BLOCKQUOTE' || (n.nodeName === 'DIV' && /(^|;)\s*margin/i.test(n.getAttribute('style') || ''))); }
 function intoList(li, tag) {  // into a list of its kind next to it, else a new one
+  // (the first thing in a simple indentation that follows a list of the kind goes into that list, as a list of its
+  // own there, and the indentation goes once nothing is left in it: the draft's toggle lists, wrap's new parent)
+  var holder = li.parentNode, prev = holder && simpleIndent(holder) && shown(holder.childNodes)[0] === li ? sibling(holder, -1) : null;
+  if (prev && prev.nodeName === tag) {
+    var last = lastShown(prev), sub = last && last.nodeName === tag ? last : prev.appendChild(document.createElement(tag));
+    sub.appendChild(li);
+    if (!shown(holder.childNodes).length) holder.remove();
+    return sub;
+  }
   var list = document.createElement(tag);
   li.before(list);
   list.appendChild(li);
@@ -1254,6 +1265,8 @@ function listState(units, tag, host) {
   return units.length > 0 && units.every(function (u) { var li = itemOf(firstOf(u), host); return !!li && li.parentNode.nodeName === tag; });
 }
 function toggleList(units, tag, host) {  // (all in lists of the kind: out of them; else each paragraph an item of one)
+  // (an indentation is no paragraph of its own: what it holds is)
+  units = units.map(function (u) { return !Array.isArray(u) && indentation(u) ? Array.from(u.childNodes) : u; });
   var on = !listState(units, tag, host);
   units.map(ownBlock).forEach(function (u) {
     var li = itemOf(firstOf(u), host);

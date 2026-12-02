@@ -1,0 +1,66 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Lists out of indentations test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}#ed{border:1px solid #999}</style></head>
+<body><div id="ed" contenteditable></div><div id="results"></div>
+<script>
+// insertOrderedList and insertUnorderedList where an indentation (a blockquote) is involved (Editing APIs draft 7,
+// toggle lists): what is in an indentation on its own gets its list inside it; what joins a list item before it out of
+// the indentation, or follows a list of its kind, becomes a nested list there instead of staying indented. The cases
+// and their expected markup are those of web-platform-tests (editing/data/insertorderedlist.js and
+// insertunorderedlist.js, the ones with a blockquote and one command; BSD-3-Clause, the web-platform-tests
+// contributors), the selection given by [ and ] in the text; the markup is compared without the selection.
+var cases = [
+  ["<p>foo<blockquote>[bar]</blockquote><p>baz", "insertorderedlist", "<p>foo</p><blockquote><ol><li>[bar]</li></ol></blockquote><p>baz</p>"],
+  ["[foo]<blockquote>bar</blockquote>baz", "insertorderedlist", "<ol><li>[foo]</li></ol><blockquote>bar</blockquote>baz"],
+  ["foo<blockquote>[bar]</blockquote>baz", "insertorderedlist", "foo<blockquote><ol><li>[bar]</li></ol></blockquote>baz"],
+  ["[foo<blockquote>bar]</blockquote>baz", "insertorderedlist", "<ol><li>[foo</li><ol><li>bar]</li></ol></ol>baz"],
+  ["<ol><li>foo</ol><blockquote>[bar]</blockquote>baz", "insertorderedlist", "<ol><li>foo</li><ol><li>[bar]</li></ol></ol>baz"],
+  ["[foo]<blockquote><ol><li>bar</ol></blockquote>baz", "insertorderedlist", "<ol><li>[foo]</li></ol><blockquote><ol><li>bar</li></ol></blockquote>baz"],
+  ["foo<blockquote>[bar]<br>baz</blockquote>", "insertorderedlist", "foo<blockquote><ol><li>[bar]</li></ol>baz</blockquote>"],
+  ["[foo<blockquote>bar]<br>baz</blockquote>", "insertorderedlist", "<ol><li>[foo</li><ol><li>bar]</li></ol></ol><blockquote>baz</blockquote>"],
+  ["<ol><li>foo</ol><blockquote>[bar]<br>baz</blockquote>", "insertorderedlist", "<ol><li>foo</li><ol><li>[bar]</li></ol></ol><blockquote>baz</blockquote>"],
+  ["<p>foo<blockquote>[bar]</blockquote><p>baz", "insertunorderedlist", "<p>foo</p><blockquote><ul><li>[bar]</li></ul></blockquote><p>baz</p>"],
+  ["[foo]<blockquote>bar</blockquote>baz", "insertunorderedlist", "<ul><li>[foo]</li></ul><blockquote>bar</blockquote>baz"],
+  ["foo<blockquote>[bar]</blockquote>baz", "insertunorderedlist", "foo<blockquote><ul><li>[bar]</li></ul></blockquote>baz"],
+  ["[foo<blockquote>bar]</blockquote>baz", "insertunorderedlist", "<ul><li>[foo</li><ul><li>bar]</li></ul></ul>baz"],
+  ["<ol><li>foo</ol><blockquote>[bar]</blockquote>baz", "insertunorderedlist", "<ol><li>foo</li></ol><blockquote><ul><li>[bar]</li></ul></blockquote>baz"],
+  ["[foo]<blockquote><ol><li>bar</ol></blockquote>baz", "insertunorderedlist", "<ul><li>[foo]</li></ul><blockquote><ol><li>bar</li></ol></blockquote>baz"],
+  ["foo<blockquote>[bar]<br>baz</blockquote>", "insertunorderedlist", "foo<blockquote><ul><li>[bar]</li></ul>baz</blockquote>"],
+  ["[foo<blockquote>bar]<br>baz</blockquote>", "insertunorderedlist", "<ul><li>[foo</li><ul><li>bar]</li></ul></ul><blockquote>baz</blockquote>"],
+  ["<ol><li>foo</ol><blockquote>[bar]<br>baz</blockquote>", "insertunorderedlist", "<ol><li>foo</li></ol><blockquote><ul><li>[bar]</li></ul>baz</blockquote>"]
+];
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var ed = document.getElementById('ed');
+function setUp(html) {  // (the markup, and the selection its [ and ] mark)
+  ed.innerHTML = html;
+  var points = {}, w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT), texts = [];
+  for (var n = w.nextNode(); n; n = w.nextNode()) texts.push(n);
+  texts.forEach(function (n) {
+    ['[', ']'].forEach(function (mark) {
+      var i = n.data.indexOf(mark);
+      if (i < 0) return;
+      n.deleteData(i, 1);
+      points[mark] = [n, i];
+    });
+    if (points['['] && points['['][0] === n && points[']'] && points[']'][0] === n && points[']'][1] > points['['][1]) points[']'][1] -= 0;
+  });
+  ed.focus();
+  getSelection().setBaseAndExtent(points['['][0], points['['][1], points[']'][0], points[']'][1]);
+}
+cases.forEach(function (c, i) {
+  setUp(c[0]);
+  document.execCommand(c[1], false, '');
+  t((i + 1) + ' ' + c[1] + ' ' + c[0], ed.innerHTML, c[2].replace(/[\[\]]/g, ''));
+});
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Lists out of indentations test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>
