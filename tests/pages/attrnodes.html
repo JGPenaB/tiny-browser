@@ -1,0 +1,133 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Attr nodes test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="el" class="c" data-x="1"><span id="kid"></span></div><div id="other"></div>
+<svg id="s" viewBox="0 0 10 10" width="10" height="10"><a id="link"></a></svg>
+<div id="results"></div>
+<script>
+// Attributes as DOM 4.9 has them: an element's NamedNodeMap (live, the same object each time, by index and by
+// qualified name), one Attr node per attribute while it is on its element (afterwards it keeps its last value and
+// has no element), createAttribute(NS), setAttributeNode(NS) and removeAttributeNode with their errors, valid
+// attribute names (1.5), names in lower case only for an HTML element in an HTML document (an SVG attribute keeps its
+// case, and so does one in an XML document), mutation records with the local name and namespace (4.3.2), Attr nodes
+// as nodes (compareDocumentPosition, contains, cloneNode, isEqualNode, importNode, adoptNode, 4.4 and 4.5), and
+// locating namespaces and prefixes (lookupNamespaceURI, lookupPrefix, isDefaultNamespace, 4.4).
+// Where Chrome departs from the standard: getAttribute('p:Ab') on an HTML element finds the attribute p:Ab (Chrome
+// matches a prefixed name in any case; the standard looks for p:ab, which is not there, so null).
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function e(f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } }
+var XHTML = 'http://www.w3.org/1999/xhtml', SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink', XMLNS = 'http://www.w3.org/2000/xmlns/', XML = 'http://www.w3.org/XML/1998/namespace';
+var el = document.getElementById('el'), other = document.getElementById('other'), kid = document.getElementById('kid'), map = el.attributes;
+(async function () {
+  t('attributes: a live NamedNodeMap, the same object each time', [map === el.attributes, map instanceof NamedNodeMap, String(map), map.length,
+    (el.setAttribute('title', 'T'), map.length), map[3].name, map.item(3) === map[3], map.item(9), map[9], 'id' in map, map.id.value, map['data-x'].value,
+    Object.keys(map).join('+'), Object.getOwnPropertyNames(map).join('+'), Array.from(map, function (a) { return a.name; }).join('+'),
+    NamedNodeMap.prototype[Symbol.iterator] === Array.prototype.values, Object.getOwnPropertyDescriptor(map, 'id').enumerable, e(function () { return new NamedNodeMap(); })].join(),
+    'true,true,[object NamedNodeMap],3,4,title,true,,,true,el,1,0+1+2+3,0+1+2+3+id+class+data-x+title,id+class+data-x+title,true,false,TypeError');
+  var a = el.getAttributeNode('id');
+  t('one Attr node for an attribute while it is there', [a === map[0], a === map.id, a === el.getAttributeNodeNS(null, 'id'), a === map.getNamedItem('ID'), a instanceof Attr, a instanceof Node,
+    String(a), a.nodeType, a.nodeName, a.name, a.localName, a.namespaceURI, a.prefix, a.ownerElement === el, a.specified, a.ownerDocument === document, a.parentNode,
+    a.childNodes.length, a.firstChild, a.isConnected, a.getRootNode() === a, a.hasChildNodes(), e(function () { return new Attr(); })].join(),
+    'true,true,true,true,true,true,[object Attr],2,id,id,id,,,true,true,true,,0,,false,true,false,TypeError');
+  var records = [], mo = new MutationObserver(function (list) { list.forEach(function (r) { records.push(r.attributeName + ':' + r.oldValue); }); });
+  mo.observe(el, { attributes: true, attributeOldValue: true });
+  a.value = 'x';
+  var afterSet = el.id;
+  el.setAttribute('id', 'y');
+  var seen = a.value;
+  a.textContent = 'z';
+  var afterText = el.getAttribute('id');
+  a.nodeValue = null;
+  await Promise.resolve();
+  t('its value: the attribute, set through it with mutation records', [afterSet, seen, afterText, JSON.stringify(el.getAttribute('id')), records.join(' ')].join(), 'x,y,z,"",id:el id:x id:y id:z');
+  el.setAttribute('id', 'el');
+  var dx = el.getAttributeNode('data-x');
+  el.removeAttribute('data-x');
+  var gone = [dx.ownerElement, dx.value];
+  el.setAttribute('data-x', '2');
+  var again = el.getAttributeNode('data-x');
+  dx.value = 'q';
+  t('removed: it keeps its last value and has no element; a new attribute has a new node', gone.concat([again === dx, dx.value, el.getAttribute('data-x'), again.ownerElement === el]).join(), ',1,false,q,2,true');
+  var c = document.createAttribute('Data-Y');
+  var made = [c.name, c.namespaceURI, c.prefix, JSON.stringify(c.value), c.ownerElement, c.ownerDocument === document];
+  c.value = 'v';
+  var replaced = el.setAttributeNode(c), order = el.getAttributeNames().join('+');
+  var c2 = document.createAttribute('data-y');
+  c2.value = 'w';
+  var old = el.setAttributeNode(c2);
+  t('createAttribute and setAttributeNode: appended, then replaced in its place', made.concat([replaced, el.getAttribute('data-y'), el.getAttributeNode('data-y') === c2, old === c, c.ownerElement,
+    c.value, c2.ownerElement === el, order, el.getAttributeNames().join('+'), el.setAttributeNode(c2) === c2]).join(),
+    'data-y,,,"",,true,,w,true,true,,v,true,id+class+title+data-x+data-y,id+class+title+data-x+data-y,true');
+  t('the errors', [e(function () { other.setAttributeNode(c2); }), e(function () { el.removeAttributeNode(c); }), e(function () { map.removeNamedItem('nope'); }),
+    e(function () { map.removeNamedItemNS('urn:x', 'nope'); }), e(function () { el.setAttributeNode({}); }), e(function () { document.createAttribute('a b'); }),
+    e(function () { return document.createAttribute('1a').name; }), e(function () { el.setAttribute('a=b', ''); }), e(function () { el.setAttribute('', ''); }),
+    e(function () { el.toggleAttribute('a>b'); }), e(function () { el.setAttribute('a/b', ''); }), e(function () { c.appendChild(document.createTextNode('t')); }),
+    e(function () { c.removeChild(kid); })].join(),
+    'InUseAttributeError,NotFoundError,NotFoundError,NotFoundError,TypeError,InvalidCharacterError,1a,InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,HierarchyRequestError,NotFoundError');
+  var title = el.getAttributeNode('title'), byMap = map.removeNamedItem('title'), dy = el.removeAttributeNode(c2);
+  t('removeNamedItem and removeAttributeNode give the node, which keeps its value', [byMap === title, title.ownerElement, title.value, dy === c2, c2.ownerElement, c2.value, el.hasAttribute('title'), el.hasAttribute('data-y')].join(), 'true,,T,true,,w,false,false');
+  var n = document.createAttributeNS('urn:x', 'p:Ab');
+  n.value = '3';
+  el.setAttributeNodeNS(n);
+  t('createAttributeNS, and setAttributeNodeNS', [n.namespaceURI, n.prefix, n.localName, n.name, el.getAttributeNS('urn:x', 'Ab'), el.getAttributeNodeNS('urn:x', 'Ab') === n, map.getNamedItemNS('urn:x', 'Ab') === n,
+    el.getAttribute('p:Ab'), el.getAttribute('p:ab'), e(function () { document.createAttributeNS(null, 'p:a'); }), e(function () { document.createAttributeNS('urn:x', 'xml:a'); }),
+    e(function () { document.createAttributeNS('urn:x', 'xmlns'); }), e(function () { document.createAttributeNS(XMLNS, 'a'); }), e(function () { document.createAttributeNS('urn:x', 'a:'); }),
+    e(function () { return document.createAttributeNS(XMLNS, 'xmlns:q').name; }), e(function () { return document.createAttributeNS('', 'Q').name; }), map.removeNamedItemNS('urn:x', 'Ab') === n].join(),
+    'urn:x,p,Ab,p:Ab,3,true,true,,,NamespaceError,NamespaceError,NamespaceError,NamespaceError,InvalidCharacterError,xmlns:q,Q,true');
+  var s = document.getElementById('s');
+  s.setAttribute('preserveAspectRatio', 'none');
+  s.setAttribute('fooBar', '1');
+  other.setAttribute('FooBar', '1');
+  other.setAttributeNS(null, 'Cap', '1');
+  t('names in their case outside HTML', [s.getAttributeNames().join('+'), s.attributes[1].name, s.getAttribute('viewBox'), s.getAttribute('viewbox'), s.hasAttribute('VIEWBOX'), s.attributes.viewBox.value,
+    other.getAttributeNames().join('+'), other.getAttribute('FOOBAR'), other.getAttribute('Cap'), other.getAttributeNS(null, 'Cap'), 'Cap' in other.attributes, other.attributes.getNamedItem('Cap')].join(),
+    'id+viewBox+width+height+preserveAspectRatio+fooBar,viewBox,0 0 10 10,,false,0 0 10 10,id+foobar+Cap,1,,1,false,');
+  var x = new DOMParser().parseFromString('<r Ab="1" xmlns:p="urn:p"><k p:Q="2"/></r>', 'application/xml').documentElement;
+  var v = new DOMParser().parseFromString('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"/>', 'image/svg+xml').documentElement;
+  t('in XML documents', [x.getAttribute('Ab'), x.getAttribute('ab'), x.attributes.Ab.value, x.firstChild.getAttribute('p:Q'), x.firstChild.attributes[0].localName, x.firstChild.attributes[0].namespaceURI,
+    v.getAttribute('viewBox'), x.ownerDocument.createAttribute('Ab').name].join(), '1,,1,2,Q,urn:p,0 0 2 2,Ab');
+  var link = document.getElementById('link'), nsRecords = [], filtered = [];
+  var m1 = new MutationObserver(function (list) { list.forEach(function (r) { nsRecords.push(r.attributeName + '|' + r.attributeNamespace); }); });
+  var m2 = new MutationObserver(function (list) { list.forEach(function (r) { filtered.push(r.attributeName); }); });
+  m1.observe(link, { attributes: true });
+  m2.observe(link, { attributes: true, attributeFilter: ['href', 'viewBox'] });
+  link.setAttributeNS(XLINK, 'xlink:href', '#u');
+  link.setAttribute('viewBox', '0 0 1 1');
+  link.removeAttributeNS(XLINK, 'href');
+  await Promise.resolve();
+  t('mutation records: the local name and namespace; a filter takes no namespaced one', [nsRecords.join(' '), filtered.join(' ')].join(), 'href|http://www.w3.org/1999/xlink viewBox|null href|http://www.w3.org/1999/xlink,viewBox');
+  var xd = new DOMParser().parseFromString('<r xmlns="urn:d" xmlns:p="urn:p"><p:k a="1">text</p:k><e xmlns=""/></r>', 'application/xml'), xk = xd.documentElement.firstChild, xa = xk.getAttributeNode('a');
+  t('lookupNamespaceURI, lookupPrefix and isDefaultNamespace', [el.lookupNamespaceURI(null), document.lookupNamespaceURI(''), s.lookupNamespaceURI(null), el.lookupNamespaceURI('xml'), el.lookupNamespaceURI('xmlns'),
+    document.doctype.lookupNamespaceURI(null), el.lookupPrefix(XHTML), el.isDefaultNamespace(XHTML), el.isDefaultNamespace(''), xk.lookupNamespaceURI('p'), xk.lookupNamespaceURI(null),
+    xk.lookupPrefix('urn:p'), xk.firstChild.lookupNamespaceURI('p'), xa.lookupNamespaceURI(null), xd.documentElement.lastChild.lookupNamespaceURI(null), xd.documentElement.lastChild.isDefaultNamespace(null),
+    xk.isDefaultNamespace('urn:d'), document.createAttribute('z').lookupNamespaceURI(null), xd.lookupPrefix('urn:p'), xk.lookupPrefix('urn:nothing')].join(),
+    XHTML + ',' + XHTML + ',' + SVG + ',' + XML + ',' + XMLNS + ',,,true,false,urn:p,urn:d,p,urn:p,urn:d,,true,true,,p,');
+  var ida = el.getAttributeNode('id'), cla = el.getAttributeNode('class'), loose = document.createAttribute('loose');
+  t('compareDocumentPosition and contains with Attr nodes', [el.compareDocumentPosition(ida), ida.compareDocumentPosition(el), cla.compareDocumentPosition(ida), ida.compareDocumentPosition(cla),
+    ida.compareDocumentPosition(kid), kid.compareDocumentPosition(ida), (loose.compareDocumentPosition(el) & 33) === 33, (el.compareDocumentPosition(loose) & 33) === 33, el.contains(ida), ida.contains(ida), ida.compareDocumentPosition(ida)].join(),
+    '20,10,34,36,4,2,true,true,false,true,0');
+  var copy = ida.cloneNode(), imported = document.implementation.createHTMLDocument('').importNode(ida), title2 = el.getAttributeNode('class');
+  var adopted = x.ownerDocument.adoptNode(title2);
+  t('cloneNode, isEqualNode, importNode and adoptNode', [copy !== ida, copy.ownerElement, copy.name, copy.value, copy.isEqualNode(ida), ida.isEqualNode(cla), imported.ownerDocument !== document, imported.value,
+    adopted === title2, title2.ownerElement, title2.ownerDocument === x.ownerDocument, el.hasAttribute('class')].join(), 'true,,id,el,true,false,true,el,true,,true,false');
+  var r = document.evaluate('//div[@id="el"]/@id', document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+  el.setAttribute('data-z', '1');
+  var dz = el.getAttributeNode('data-z');
+  delete el.dataset.z;
+  el.hidden = true;
+  var hid = el.getAttributeNode('hidden');
+  el.hidden = false;
+  t('XPath gives the Attr node; any removal leaves it without its element', [r === el.getAttributeNode('id'), dz.ownerElement, dz.value, hid.ownerElement, JSON.stringify(hid.value), el.hasAttributes(), document.createElement('p').hasAttributes()].join(), 'true,,1,,"",true,false');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Attr nodes test: ' + pass + ' passed, ' + fail + ' failed';
+})();
+</script></body></html>

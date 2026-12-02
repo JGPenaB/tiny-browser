@@ -704,6 +704,19 @@ and the new pages pass in a reference browser too.
   pictures and frames in turn; lazy frames far from the view do not delay it. The document made to show a text,
   JSON, picture or media file has the file's type as its `contentType` (it said text/html). `filedocuments.html`
   passes in Chrome too.
+- **Attributes** (DOM 4.9): `attributes` is a live `NamedNodeMap`, the same object each time, by index and by
+  qualified name (it was a new array of plain objects), and an attribute has one `Attr` node while it is on its
+  element; afterwards the node keeps its last value and has no element. `createAttribute(NS)`,
+  `setAttributeNode(NS)`, `removeAttributeNode`, `getAttributeNodeNS` and the map's methods, with their errors;
+  `Attr` nodes as nodes (compareDocumentPosition, contains, cloneNode, isEqualNode, importNode, adoptNode), and XPath
+  gives them. Names go in lower case only for an HTML element in an HTML document: an SVG element's keep their case
+  (`viewBox`, which read as viewbox) and so do an XML document's (`getAttribute('viewBox')` on an SVG from DOMParser
+  gave null). Attribute names are checked (empty, or with whitespace, `/`, `=` or `>`, is an
+  InvalidCharacterError). Mutation records give an attribute's local name and namespace, and an attribute filter
+  takes no namespaced one. `lookupNamespaceURI` and `isDefaultNamespace` locate namespaces (they gave null and true),
+  and `lookupPrefix` is there. `attrnodes.html` passes in Chrome too but for one case where Chrome departs from the
+  standard: it matches a prefixed name in any case (`getAttribute('p:Ab')` finds p:Ab on an HTML element; the
+  standard looks for p:ab).
 
 ## Known gaps
 
@@ -716,8 +729,10 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Pseudo-elements.** `::spelling-error` and `::grammar-error` are not there (no spell checking), and of custom
   highlights and `::target-text` only their colour and background are painted. Text directives do not yet skip text
   that is hidden other than by `display: none`, nor follow the spec's word segmentation beyond letters and digits.
-- **DOM.** `Attr` nodes are approximations. A script navigating another window sends that window's Referer and
-  Origin, not its own document's.
+- **DOM.** `getElementsByTagNameNS` matches by name and does not look at the namespace. On an SVG or MathML
+  element, an attribute named in lower case where the SVG name has capitals (`viewbox`) is the same attribute as
+  `viewBox` (the standard keeps them apart). A script navigating another window sends that window's Referer and
+  Origin, not its own document's. Documents of an XML type opened in a window or frame are parsed as HTML.
 - **Editing.** Of `execCommand` only the commands above (no `styleWithCSS` or `defaultParagraphSeparator`, so new
   paragraphs are always divs; making a list does not turn an indentation into a nested list; pasting does not take
   the typing style), copied markup carries no computed styles (Chrome writes them inline) and pasted style sheets

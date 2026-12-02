@@ -90,6 +90,10 @@ int scriptKind(const Node* n) {
 namespace {
 void setAttr(Node* n, const std::string& name, const std::string& value);  // the element's own bookkeeping, defined below
 void removeAttr(Node* n, const std::string& name);
+std::string attr_namespace(const Node* e, const std::string& qname);  // (the namespaces of attributes, below)
+std::string attr_local(const Node* e, const std::string& qname);
+std::string attr_dom_name(const Node* e, const std::string& stored);
+std::string stored_attr_name(const Node* e, const std::string& qname);
 }  // namespace
 
 namespace {
@@ -234,6 +238,7 @@ struct ScriptHost::Impl {
     Value fullscreenHook;     // the prelude's: called with "exit" (the user left) or "removed" (the element left the tree)
     Value fullscreenGoneFn;
     Value detailsHook;  // the prelude's: called with a details element and whether it was open, when that changes
+    Value attrHook;     // the prelude's: an element that has Attr nodes lost an attribute (element, namespace, local name, value)
     Value validityHook;  // the prelude's: interactively validates a form's controls (HTML 4.10.20.2), true when all are valid
     Value overlayHooks;  // the prelude's dialogs and popovers: {closeRequest(), activated(button), closeDialog(dialog, result)}
     Value entryListHook;  // the prelude's construct-the-entry-list: (form, submitter) -> [[name, value], ...] or null
@@ -587,6 +592,24 @@ struct ScriptHost::Impl {
     // here (for the node, or the root of the tree it is in)
     std::unordered_map<const Node*, Node*> madeBy;
     std::unordered_set<const Node*> quirkyDocuments;  // those of them that DOMParser read in quirks mode
+    std::unordered_set<const Node*> xmlDocuments;     // and those of an XML type: their HTML elements' names keep their case
+    // Whether an element's attribute names go in lower case (DOM 4.9): an HTML element's in an HTML document
+    bool htmlNames(const Node* e) const { return e->ns == 0 && !xmlDocuments.count(nodeDocument(e)); }
+    // An element's attribute by the qualified name a script gave ("get an attribute by name"): in lower case for an
+    // HTML element in an HTML document, else exactly as the DOM names it. Its stored name, or null.
+    const std::string* findAttr(const Node* e, const std::string& given) const {
+        if (htmlNames(e)) {
+            std::string key = lower(given);
+            for (auto& a : e->attrs)
+                if (a.first == key) return &a.first;
+            return nullptr;
+        }
+        for (auto& a : e->attrs)
+            if (attr_dom_name(e, a.first) == given) return &a.first;
+        return nullptr;
+    }
+    // The stored name of a new attribute of that qualified name
+    std::string newAttrKey(const Node* e, const std::string& given) const { return htmlNames(e) ? lower(given) : stored_attr_name(e, given); }
     Node* nodeDocument(const Node* n) const {
         const Node* root = n;
         while (root->parent) root = root->parent;
@@ -743,6 +766,11 @@ struct ScriptHost::Impl {
         if (value) r.hasNew = true, r.newValue = *value;
         if (value) setAttr(n, name, *value);
         else removeAttr(n, name);
+        if (!value && n->attrNodes && vm.isCallable(attrHook)) {  // (DOM 4.9 remove an attribute: its element is null now)
+            std::string space = attr_namespace(n, name);
+            Value args[4] = {wrap(n), space.empty() ? Value::null() : val8(space), val8(attr_local(n, name)), val8(r.oldValue)};
+            vm.call(attrHook, Value::undef(), args, 4);
+        }
         attrChanged(n, name, r.hadOld ? &r.oldValue : nullptr);
         if (n->name == "img" && (name == "src" || name == "srcset" || name == "sizes")) client.imageSourceChanged(n);
         // the details element's attribute changed steps (HTML 4.11.1): a toggle event, and the rest of its name group closes
@@ -812,7 +840,9 @@ struct ScriptHost::Impl {
             for (auto& t : ob->targets) {
                 bool wants = !strcmp(type, "childList") ? t.childList : !strcmp(type, "attributes") ? t.attributes : t.characterData;
                 if (!wants) continue;
-                if (attrName && t.filtered && std::find(t.filter.begin(), t.filter.end(), *attrName) == t.filter.end()) continue;
+                if (attrName && t.filtered && (!attr_namespace(target, *attrName).empty() ||  // (a filter takes no namespaced one)
+                                               std::find(t.filter.begin(), t.filter.end(), attr_local(target, *attrName)) == t.filter.end()))
+                    continue;
                 if (t.node == target) hit = true;
                 else if (t.subtree && !target->isShadowRoot())
                     for (Node* a = target->parent; a && !hit; a = a->parent) {
@@ -830,8 +860,9 @@ struct ScriptHost::Impl {
             vm.def(r, "target", wrap(target), PF_ALL);
             vm.def(r, "addedNodes", list(addedNodes), PF_ALL);
             vm.def(r, "removedNodes", list(removedNodes), PF_ALL);
-            vm.def(r, "attributeName", attrName ? vm.strv(utf8to16(*attrName)) : Value::null(), PF_ALL);
-            vm.def(r, "attributeNamespace", Value::null(), PF_ALL);
+            std::string space = attrName ? attr_namespace(target, *attrName) : std::string();  // (its local name and namespace)
+            vm.def(r, "attributeName", attrName ? val8(attr_local(target, *attrName)) : Value::null(), PF_ALL);
+            vm.def(r, "attributeNamespace", space.empty() ? Value::null() : val8(space), PF_ALL);
             vm.def(r, "oldValue", keepOld && old ? vm.strv(utf8to16(*old)) : Value::null(), PF_ALL);
             vm.def(r, "previousSibling", prev ? wrap(prev) : Value::null(), PF_ALL);
             vm.def(r, "nextSibling", next ? wrap(next) : Value::null(), PF_ALL);
@@ -2316,10 +2347,26 @@ std::string attr_namespace(const Node* e, const std::string& qname) {
     if (qname == "xmlns" || qname.rfind("xmlns:", 0) == 0) return kXmlnsNs;
     return {};
 }
-std::string attr_local(const Node* e, const std::string& qname) {  // (a namespaced one's after its prefix)
-    size_t colon = qname.find(':');
-    return colon == std::string::npos || attr_namespace(e, qname).empty() ? qname : qname.substr(colon + 1);
+// An attribute's qualified name as the DOM gives it, from the name it is stored by: an SVG or MathML attribute's
+// that has capitals (viewBox) is stored in lower case, as the HTML parser makes it (13.2.6.1, adjust SVG attributes)
+std::string attr_dom_name(const Node* e, const std::string& stored) {
+    if ((e->ns == 1 || e->ns == 2) && lower(stored) == stored) return std::string(foreign_attribute_name(e->ns, stored));
+    return stored;
 }
+std::string stored_attr_name(const Node* e, const std::string& qname) {  // (the other way)
+    if (e->ns == 1 || e->ns == 2) {
+        std::string low = lower(qname);
+        if (low != qname && foreign_attribute_name(e->ns, low) == qname) return low;
+    }
+    return qname;
+}
+std::string attr_local(const Node* e, const std::string& qname) {  // (a namespaced one's after its prefix)
+    std::string name = attr_dom_name(e, qname);
+    size_t colon = name.find(':');
+    return colon == std::string::npos || attr_namespace(e, qname).empty() ? name : name.substr(colon + 1);
+}
+// A valid attribute local name (DOM 1.5): not empty, and no ASCII whitespace, NULL, "/", "=" or ">"
+bool validAttrName(const std::string& s) { return !s.empty() && s.find_first_of(std::string(" \t\n\f\r/=>\0", 9)) == std::string::npos; }
 void noteAttrNamespace(Node* e, const std::string& qname, const std::string& ns) {
     if (!e->nsInfo) e->nsInfo = std::make_unique<NamespaceInfo>();
     auto& list = e->nsInfo->attrs;
@@ -2356,7 +2403,8 @@ JSFN(prefixGet) {
     return e->nsInfo && !e->nsInfo->prefix.empty() ? val8(ci.vm, e->nsInfo->prefix) : Value::null();
 }
 // __attrNS(element, op, namespace, name, value): op 0 get, 1 has, 2 remove (namespace and local name); 3 set
-// (namespace and qualified name, validated); 4 describe a qualified name: [namespace or null, prefix or null, local]
+// (namespace and qualified name, validated); 4 describe a qualified name: [namespace or null, prefix or null, local];
+// 5 set as 3, for an Attr node's namespace and qualified name, which were validated when it was made
 JSFN(attrNSFn) {
     Vm& vm = ci.vm;
     Impl& im = I(vm);
@@ -2365,13 +2413,14 @@ JSFN(attrNSFn) {
     int op = vm.toInt32(ci.arg(1));
     std::string ns = ci.arg(2).isNullish() ? std::string() : str8(vm, ci.arg(2)), name = str8(vm, ci.arg(3));
     if (op == 4) {
-        std::string space = attr_namespace(e, name), local = attr_local(e, name);
+        std::string space = attr_namespace(e, name), local = attr_local(e, name), dom = attr_dom_name(e, name);
         JSArray* out = vm.newArray();
-        out->elems = {space.empty() ? Value::null() : val8(vm, space), local == name ? Value::null() : val8(vm, name.substr(0, name.find(':'))), val8(vm, local)};
+        out->elems = {space.empty() ? Value::null() : val8(vm, space), local == dom ? Value::null() : val8(vm, dom.substr(0, dom.find(':'))), val8(vm, local)};
         return V(out);
     }
     std::string prefix, local = name;
     if (op == 3) validateAndExtract(im, ns, name, false, prefix, local);
+    else if (op == 5 && !ns.empty() && name.find(':') != std::string::npos) local = name.substr(name.find(':') + 1);
     const std::string* found = nullptr;  // (the attribute of that namespace and local name)
     for (auto& [q, v] : e->attrs)
         if (attr_namespace(e, q) == ns && attr_local(e, q) == local) {
@@ -2388,54 +2437,96 @@ JSFN(attrNSFn) {
         }
         return Value::undef();
     }
-    std::string value = str8(vm, ci.arg(4)), q = found ? *found : name;
+    std::string value = str8(vm, ci.arg(4)), q = found ? *found : stored_attr_name(e, name);
     if (!found && attr_namespace(e, q) != ns) noteAttrNamespace(e, q, ns);
     im.changeAttribute(e, q, &value);
     return Value::undef();
 }
+// The attribute methods by qualified name (DOM 4.9): in lower case for an HTML element in an HTML document
 JSFN(getAttribute) {
-    const std::string* v = thisElem(ci)->attr(lower(str8(ci.vm, ci.arg(0))));
-    return v ? val8(ci.vm, *v) : Value::null();
+    Node* n = thisElem(ci);
+    const std::string* k = I(ci.vm).findAttr(n, str8(ci.vm, ci.arg(0)));
+    return k ? val8(ci.vm, *n->attr(*k)) : Value::null();
+}
+// A new attribute of the name a script gave: valid, and stored as newAttrKey says, in no namespace even where a
+// foreign element's name would imply one
+std::string attrToAdd(Impl& im, Node* n, const std::string& given, const char* method) {
+    if (!validAttrName(given))
+        throwDom(im, "InvalidCharacterError", ("Failed to execute '" + std::string(method) + "' on 'Element': '" + given + "' is not a valid attribute name.").c_str());
+    if (const std::string* k = im.findAttr(n, given)) return *k;
+    std::string key = im.newAttrKey(n, given);
+    if (!attr_namespace(n, key).empty()) noteAttrNamespace(n, key, "");
+    return key;
 }
 JSFN(setAttribute) {
     Node* n = thisElem(ci);
-    std::string value = str8(ci.vm, ci.arg(1)), name = lower(str8(ci.vm, ci.arg(0)));
-    // (a new one has no namespace, even where a foreign element's name would imply one)
-    if (!n->attr(name) && !attr_namespace(n, name).empty()) noteAttrNamespace(n, name, "");
-    I(ci.vm).changeAttribute(n, name, &value);
+    Impl& im = I(ci.vm);
+    std::string given = str8(ci.vm, ci.arg(0)), value = str8(ci.vm, ci.arg(1));
+    std::string key = attrToAdd(im, n, given, "setAttribute");
+    im.changeAttribute(n, key, &value);
     return Value::undef();
 }
 JSFN(removeAttribute) {
     Node* n = thisElem(ci);
-    std::string name = lower(str8(ci.vm, ci.arg(0)));
-    I(ci.vm).changeAttribute(n, name, nullptr);
-    if (n->nsInfo) std::erase_if(n->nsInfo->attrs, [&](const auto& a) { return a.first == name; });
+    const std::string* k = I(ci.vm).findAttr(n, str8(ci.vm, ci.arg(0)));
+    if (!k) return Value::undef();
+    std::string key = *k;
+    I(ci.vm).changeAttribute(n, key, nullptr);
+    if (n->nsInfo) std::erase_if(n->nsInfo->attrs, [&](const auto& a) { return a.first == key; });
     return Value::undef();
 }
-JSFN(hasAttribute) { return Value::boolean(thisElem(ci)->attr(lower(str8(ci.vm, ci.arg(0)))) != nullptr); }
+JSFN(hasAttribute) { return Value::boolean(I(ci.vm).findAttr(thisElem(ci), str8(ci.vm, ci.arg(0))) != nullptr); }
 JSFN(toggleAttribute) {
     Node* n = thisElem(ci);
-    std::string name = lower(str8(ci.vm, ci.arg(0)));
-    bool on = ci.argc > 1 ? ci.vm.toBool(ci.args[1]) : !n->attr(name);
-    std::string empty;
-    if (on != (n->attr(name) != nullptr)) I(ci.vm).changeAttribute(n, name, on ? &empty : nullptr);
+    Impl& im = I(ci.vm);
+    std::string given = str8(ci.vm, ci.arg(0));
+    if (!validAttrName(given))
+        throwDom(im, "InvalidCharacterError", ("Failed to execute 'toggleAttribute' on 'Element': '" + given + "' is not a valid attribute name.").c_str());
+    const std::string* k = im.findAttr(n, given);
+    bool had = k != nullptr, on = ci.argc > 1 && !ci.args[1].isUndef() ? ci.vm.toBool(ci.args[1]) : !had;
+    if (on && !had) {
+        std::string empty, key = attrToAdd(im, n, given, "toggleAttribute");
+        im.changeAttribute(n, key, &empty);
+    } else if (!on && had) {
+        std::string key = *k;
+        im.changeAttribute(n, key, nullptr);
+        if (n->nsInfo) std::erase_if(n->nsInfo->attrs, [&](const auto& a) { return a.first == key; });
+    }
     return Value::boolean(on);
 }
 JSFN(getAttributeNames) {
+    Node* n = thisElem(ci);
     JSArray* a = ci.vm.newArray();
-    for (auto& at : thisElem(ci)->attrs) a->elems.push_back(val8(ci.vm, at.first));
+    for (auto& at : n->attrs) a->elems.push_back(val8(ci.vm, attr_dom_name(n, at.first)));
     return V(a);
 }
-JSFN(attributesGet) {
+// __attrInfo(element, i): its i-th attribute as [namespace, prefix, local name, qualified name, value], null past
+// the last; i -1, how many it has; i -2, note that Attr nodes are made for it (its attributes' removals are told)
+JSFN(attrInfoFn) {
     Vm& vm = ci.vm;
-    JSArray* a = vm.newArray();
-    for (auto& at : thisElem(ci)->attrs) {
-        JSObject* o = vm.newObject();
-        vm.def(o, "name", val8(vm, at.first), PF_ALL);
-        vm.def(o, "value", val8(vm, at.second), PF_ALL);
-        a->elems.push_back(V(o));
+    Node* e = toNode(ci.arg(0));
+    if (!e || e->type != Node::T::Element) return Value::null();
+    int i = vm.toInt32(ci.arg(1));
+    if (i == -1) return Value::i32((int)e->attrs.size());
+    if (i == -2) {
+        e->attrNodes = true;
+        return Value::undef();
     }
-    return V(a);
+    if (i < 0 || (size_t)i >= e->attrs.size()) return Value::null();
+    const auto& [stored, value] = e->attrs[i];
+    std::string space = attr_namespace(e, stored), local = attr_local(e, stored), dom = attr_dom_name(e, stored);
+    JSArray* out = vm.newArray();
+    out->elems = {space.empty() ? Value::null() : val8(vm, space), local == dom ? Value::null() : val8(vm, dom.substr(0, dom.find(':'))),
+                  val8(vm, local), val8(vm, dom), val8(vm, value)};
+    return V(out);
+}
+JSFN(attrHookSet) {
+    I(ci.vm).attrHook = ci.arg(0);
+    return Value::undef();
+}
+JSFN(xmlDocumentFn) {  // __xmlDocument(document): it is of an XML type (DOM 4.5), so names keep their case in it
+    if (Node* d = toNode(ci.arg(0))) I(ci.vm).xmlDocuments.insert(d);
+    return Value::undef();
 }
 // Properties that mirror an attribute. data: attribute name, data2: 0 text, 1 boolean, 2 URL, 3 number.
 [[noreturn]] void throwDom(Impl& im, const char* name, const char* message);  // (below)
@@ -6416,6 +6507,7 @@ void ScriptHost::Impl::setup() {
         g.mark(fullscreenHook);
         g.mark(sheetHook);
         g.mark(detailsHook);
+        g.mark(attrHook);
         g.mark(validityHook);
         g.mark(overlayHooks);
         g.mark(entryListHook);
@@ -6545,7 +6637,9 @@ void ScriptHost::Impl::setup() {
     method(elementProto, "hasAttribute", hasAttribute, 1);
     method(elementProto, "toggleAttribute", ce<toggleAttribute>, 1);
     method(elementProto, "getAttributeNames", getAttributeNames, 0);
-    getter(elementProto, "attributes", attributesGet);
+    vm.defFn(G, "__attrInfo", attrInfoFn, 2);
+    vm.defFn(G, "__attrHook", attrHookSet, 1);
+    vm.defFn(G, "__xmlDocument", xmlDocumentFn, 1);
     getter(elementProto, "innerHTML", innerHTMLGet, ce<innerHTMLSet>);
     getter(elementProto, "outerHTML", outerHTMLGet, ce<outerHTMLSet>);
     method(elementProto, "insertAdjacentHTML", ce<insertAdjacent>, 2, 0);

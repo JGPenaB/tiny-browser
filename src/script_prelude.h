@@ -5872,31 +5872,335 @@ function offsetArg(v) { return v === null ? 0 : v >>> 0; }  // (WebIDL unsigned 
 });
 HTMLImageElement.prototype.decode = function () { return Promise.resolve(); };
 var E = Element.prototype;
-var attrsDesc = Object.getOwnPropertyDescriptor(E, 'attributes');
-Object.defineProperty(E, 'attributes', { get: function () {
-  var el = this, a = attrsDesc.get.call(this);
-  a.forEach(function (x) {
-    var ns = attrNS(el, 4, null, x.name);  // (its namespace, prefix and local name: DOM 4.9.2)
-    x.nodeName = x.name; x.namespaceURI = ns[0]; x.prefix = ns[1]; x.localName = ns[2];
-    x.nodeValue = x.textContent = x.value; x.specified = true; x.ownerElement = el; x.nodeType = 2;
-  });
-  a.getNamedItem = function (n) { n = String(n).toLowerCase(); for (var i = 0; i < a.length; i++) if (a[i].name === n) return a[i]; return null; };
-  a.item = function (i) { return a[i] || null; };
-  a.setNamedItem = function (attr) { el.setAttribute(attr.name, attr.value); return null; };
-  a.removeNamedItem = function (n) { el.removeAttribute(n); };
-  return a;
-}, configurable: true, enumerable: true });
-E.hasAttributes = function () { return this.getAttributeNames().length > 0; };
+E.hasAttributes = function () { return attrInfo(this, -1) > 0; };
 // the namespaced attribute methods (DOM 4.9): by namespace and local name, setAttributeNS by qualified name
 var attrNS = G.__attrNS; delete G.__attrNS;
 E.getAttributeNS = function (ns, n) { return attrNS(this, 0, ns, String(n)); };
 E.setAttributeNS = function (ns, n, v) { attrNS(this, 3, ns, String(n), String(v)); };
 E.removeAttributeNS = function (ns, n) { attrNS(this, 2, ns, String(n)); };
 E.hasAttributeNS = function (ns, n) { return attrNS(this, 1, ns, String(n)); };
-E.getAttributeNode = function (n) { var v = this.getAttribute(n); return v === null ? null : { name: n, value: v, specified: true, ownerElement: this }; };
 E.getElementsByTagNameNS = function (ns, n) { return this.getElementsByTagName(n); };
 E.scrollIntoViewIfNeeded = E.scrollIntoView;
 Node.prototype.isSameNode = function (o) { return this === o; };
+)JS"
+R"JS(
+// Attr nodes and NamedNodeMap (DOM 4.9.1, 4.9.2). An attribute has one Attr node while it is on its element (made
+// when first asked for, kept per element by namespace and local name); when the element loses it, the node keeps its
+// last value and has no element. An Attr made by createAttribute() has none until setAttributeNode() gives it one.
+// attrInfo(element, i): the i-th attribute as [namespace, prefix, local name, qualified name, value]; -1 the count;
+// -2 marks the element, so that the engine tells attrDetached() when it loses an attribute.
+var attrInfo = G.__attrInfo, attrHookSet = G.__attrHook, markXmlDocument = G.__xmlDocument;
+delete G.__attrInfo; delete G.__attrHook; delete G.__xmlDocument;
+var attrState = new WeakMap(), attrNodesOf = new WeakMap(), attrsKey = {}, emptyNodeList = document.createDocumentFragment().childNodes;
+function attrKey(ns, local) { return (ns === null ? '' : ns) + '\u0000' + local; }
+function namesInLowerCase(el) { return el.namespaceURI === 'http://www.w3.org/1999/xhtml' && !xmlDocumentTypes.has(el.ownerDocument); }
+function makeAttr(doc, ns, prefix, local, value, el) {
+  var a = Object.create(Attr.prototype);
+  attrState.set(a, { doc: doc, ns: ns, prefix: prefix, local: local, value: value, el: el });
+  return a;
+}
+function qualifiedAttrName(s) { return s.prefix === null ? s.local : s.prefix + ':' + s.local; }
+// the Attr node of an element's attribute, by its [namespace, prefix, local name, ...]
+function attrNodeFor(el, info) {
+  var map = attrNodesOf.get(el);
+  if (!map) { attrNodesOf.set(el, map = new Map()); attrInfo(el, -2); }
+  var key = attrKey(info[0], info[2]), a = map.get(key);
+  if (!a) map.set(key, a = makeAttr(el.ownerDocument, info[0], info[1], info[2], info[4], el));
+  return a;
+}
+function attrAt(el, i) { var info = attrInfo(el, i); return info ? attrNodeFor(el, info) : null; }
+// get an attribute by name (DOM 4.9): in lower case for an HTML element in an HTML document
+function attrByName(el, name) {
+  name = String(name);
+  if (namesInLowerCase(el)) name = name.toLowerCase();
+  for (var i = 0, info; (info = attrInfo(el, i)); i++) if (info[3] === name) return attrNodeFor(el, info);
+  return null;
+}
+function attrByNS(el, ns, local) {
+  ns = ns === undefined || ns === null || ns === '' ? null : String(ns);
+  local = String(local);
+  for (var i = 0, info; (info = attrInfo(el, i)); i++) if (info[0] === ns && info[2] === local) return attrNodeFor(el, info);
+  return null;
+}
+attrHookSet(function attrDetached(el, ns, local, value) {
+  var map = attrNodesOf.get(el), key = attrKey(ns, local), a = map && map.get(key);
+  if (!a) return;
+  var s = attrState.get(a);
+  s.el = null;
+  s.value = value;
+  map.delete(key);
+});
+function stateOf(a, what) {
+  var s = a instanceof Object ? attrState.get(a) : undefined;
+  if (!s) throw new TypeError("Failed to execute '" + what + "' on 'Element': parameter 1 is not of type 'Attr'.");
+  return s;
+}
+// set an attribute (DOM 4.9): an Attr of another element is in use; one of this namespace and local name is
+// replaced (in its place, and it is returned); else it is appended
+function setAttrNode(el, attr, what) {
+  var s = stateOf(attr, what);
+  if (s.el !== null && s.el !== el) throw new DOMException("Failed to execute '" + what + "' on 'Element': The node provided is an attribute node that is already an attribute of another Element; attribute nodes must be explicitly cloned.", 'InUseAttributeError');
+  var old = attrByNS(el, s.ns, s.local);
+  if (old === attr) return attr;
+  var oldValue = old ? el.getAttributeNS(s.ns, s.local) : null;
+  attrNS(el, 5, s.ns, qualifiedAttrName(s), s.value);
+  var map = attrNodesOf.get(el);
+  if (!map) { attrNodesOf.set(el, map = new Map()); attrInfo(el, -2); }
+  if (old) { var os = attrState.get(old); os.el = null; os.value = oldValue; }
+  map.set(attrKey(s.ns, s.local), attr);
+  s.el = el;
+  s.doc = el.ownerDocument;
+  return old;
+}
+E.getAttributeNode = function getAttributeNode(name) { return attrByName(this, name); };
+E.getAttributeNodeNS = function getAttributeNodeNS(ns, local) { return attrByNS(this, ns, local); };
+E.setAttributeNode = function setAttributeNode(attr) { return setAttrNode(this, attr, 'setAttributeNode'); };
+E.setAttributeNodeNS = function setAttributeNodeNS(attr) { return setAttrNode(this, attr, 'setAttributeNodeNS'); };
+E.removeAttributeNode = function removeAttributeNode(attr) {
+  var s = stateOf(attr, 'removeAttributeNode');
+  if (s.el !== this) throw new DOMException("Failed to execute 'removeAttributeNode' on 'Element': The node provided is owned by another element.", 'NotFoundError');
+  attrNS(this, 2, s.ns, s.local);
+  return attr;
+};
+class Attr extends Node {
+  constructor() { throw new TypeError('Illegal constructor'); }
+  get namespaceURI() { return attrState.get(this).ns; }
+  get prefix() { return attrState.get(this).prefix; }
+  get localName() { return attrState.get(this).local; }
+  get name() { return qualifiedAttrName(attrState.get(this)); }
+  get value() {
+    var s = attrState.get(this);
+    return s.el ? attrNS(s.el, 0, s.ns, s.local) : s.value;
+  }
+  set value(v) {  // (set an existing attribute value)
+    var s = attrState.get(this);
+    v = String(v);
+    if (s.el) attrNS(s.el, 5, s.ns, qualifiedAttrName(s), v);
+    else s.value = v;
+  }
+  get ownerElement() { return attrState.get(this).el; }
+  get specified() { return true; }
+  // as a node (DOM 4.4): no parent and no children, its value its node value and text content
+  get nodeType() { return 2; }
+  get nodeName() { return this.name; }
+  get nodeValue() { return this.value; }
+  set nodeValue(v) { this.value = v === null ? '' : v; }
+  get textContent() { return this.value; }
+  set textContent(v) { this.value = v === null ? '' : v; }
+  get ownerDocument() { return attrState.get(this).doc; }
+  get parentNode() { return null; }
+  get parentElement() { return null; }
+  get childNodes() { return emptyNodeList; }
+  get firstChild() { return null; }
+  get lastChild() { return null; }
+  get previousSibling() { return null; }
+  get nextSibling() { return null; }
+  get isConnected() { return false; }
+  get baseURI() { return this.ownerDocument.baseURI; }
+  hasChildNodes() { return false; }
+  getRootNode() { return this; }
+  contains(o) { return o === this; }
+  normalize() {}
+  cloneNode() { var s = attrState.get(this); return makeAttr(s.doc, s.ns, s.prefix, s.local, this.value, null); }
+  appendChild() { throw new DOMException("Failed to execute 'appendChild' on 'Node': This node type does not support this method.", 'HierarchyRequestError'); }
+  insertBefore() { throw new DOMException("Failed to execute 'insertBefore' on 'Node': This node type does not support this method.", 'HierarchyRequestError'); }
+  replaceChild() { throw new DOMException("Failed to execute 'replaceChild' on 'Node': This node type does not support this method.", 'HierarchyRequestError'); }
+  removeChild() { throw new DOMException("Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node.", 'NotFoundError'); }
+}
+Object.defineProperty(Attr.prototype, Symbol.toStringTag, { value: 'Attr', configurable: true });
+Object.defineProperty(G, 'Attr', { value: Attr, writable: true, configurable: true });
+// createAttribute() and createAttributeNS() (DOM 4.5): a valid attribute local name, in lower case in an HTML
+// document; or a qualified name validated and extracted in a namespace
+var XML_NS = 'http://www.w3.org/XML/1998/namespace', XMLNS_URI = 'http://www.w3.org/2000/xmlns/';
+function validAttrLocal(s) { return s !== '' && !/[\t\n\f\r \u0000\/=>]/.test(s); }
+Document.prototype.createAttribute = function createAttribute(localName) {
+  localName = String(localName);
+  if (!validAttrLocal(localName)) throw new DOMException("Failed to execute 'createAttribute' on 'Document': The localName provided ('" + localName + "') contains an invalid character.", 'InvalidCharacterError');
+  return makeAttr(this, null, null, xmlDocumentTypes.has(this) ? localName : localName.toLowerCase(), '', null);
+};
+Document.prototype.createAttributeNS = function createAttributeNS(ns, qualifiedName) {
+  ns = ns === null || ns === undefined || ns === '' ? null : String(ns);
+  qualifiedName = String(qualifiedName);
+  var colon = qualifiedName.indexOf(':'), prefix = colon < 0 ? null : qualifiedName.slice(0, colon), local = colon < 0 ? qualifiedName : qualifiedName.slice(colon + 1);
+  var fail = function (name, message) { throw new DOMException("Failed to execute 'createAttributeNS' on 'Document': " + message, name); };
+  if ((prefix !== null && (prefix === '' || /[\t\n\f\r \u0000\/>]/.test(prefix))) || !validAttrLocal(local)) fail('InvalidCharacterError', "The qualified name provided ('" + qualifiedName + "') contains an invalid character.");
+  if (prefix !== null && ns === null) fail('NamespaceError', "The namespace URI provided ('') is not valid for the qualified name provided ('" + qualifiedName + "').");
+  if (prefix === 'xml' && ns !== XML_NS) fail('NamespaceError', "The namespace URI provided ('" + ns + "') is not valid for the qualified name provided ('" + qualifiedName + "').");
+  if ((qualifiedName === 'xmlns' || prefix === 'xmlns') !== (ns === XMLNS_URI)) fail('NamespaceError', "The namespace URI provided ('" + ns + "') is not valid for the qualified name provided ('" + qualifiedName + "').");
+  return makeAttr(this, ns, prefix, local, '', null);
+};
+// importNode() and adoptNode() of an Attr (DOM 4.5): a copy in this document; or it, off its element, now this one's
+var nativeImport = Document.prototype.importNode, nativeAdopt = Document.prototype.adoptNode;
+Document.prototype.importNode = function importNode(node, deep) {
+  if (!(node instanceof Attr)) return nativeImport.apply(this, arguments);
+  var copy = node.cloneNode();
+  attrState.get(copy).doc = this;
+  return copy;
+};
+Document.prototype.adoptNode = function adoptNode(node) {
+  if (!(node instanceof Attr)) return nativeAdopt.apply(this, arguments);
+  var s = attrState.get(node);
+  if (s.el) s.el.removeAttributeNode(node);
+  s.doc = this;
+  return node;
+};
+)JS"
+R"JS(
+// NamedNodeMap (4.9.1): an element's attributes, live, by index and by qualified name (indexed properties, and named
+// ones that are not enumerable: an HTML element's in an HTML document only those without capitals)
+var mapElement = new WeakMap(), targetProxy = new WeakMap();  // (the map of a proxy, and the proxy of its target)
+class NamedNodeMap {
+  constructor() { throw new TypeError('Illegal constructor'); }
+  get length() { return attrInfo(mapElement.get(this), -1); }
+  item(i) { return attrAt(mapElement.get(this), Number(i) >>> 0); }
+  getNamedItem(name) { return attrByName(mapElement.get(this), name); }
+  getNamedItemNS(ns, local) { return attrByNS(mapElement.get(this), ns, local); }
+  setNamedItem(attr) { return setAttrNode(mapElement.get(this), attr, 'setNamedItem'); }
+  setNamedItemNS(attr) { return setAttrNode(mapElement.get(this), attr, 'setNamedItemNS'); }
+  removeNamedItem(name) {
+    var el = mapElement.get(this), a = attrByName(el, name);
+    if (!a) throw new DOMException("Failed to execute 'removeNamedItem' on 'NamedNodeMap': No item with name '" + name + "' was found.", 'NotFoundError');
+    return el.removeAttributeNode(a);
+  }
+  removeNamedItemNS(ns, local) {
+    var el = mapElement.get(this), a = attrByNS(el, ns, local);
+    if (!a) throw new DOMException("Failed to execute 'removeNamedItemNS' on 'NamedNodeMap': No item with name '" + ns + "', '" + local + "' was found.", 'NotFoundError');
+    return el.removeAttributeNode(a);
+  }
+}
+Object.defineProperty(NamedNodeMap.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+Object.defineProperty(NamedNodeMap.prototype, Symbol.toStringTag, { value: 'NamedNodeMap', configurable: true });
+Object.defineProperty(G, 'NamedNodeMap', { value: NamedNodeMap, writable: true, configurable: true });
+function arrayIndex(k) { return typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k) && +k < 4294967295 ? +k : -1; }
+function mapNames(el) {  // (the supported property names, in order, once each)
+  var out = [], lowerOnly = namesInLowerCase(el);
+  for (var i = 0, info; (info = attrInfo(el, i)); i++) if (out.indexOf(info[3]) < 0 && !(lowerOnly && /[A-Z]/.test(info[3]))) out.push(info[3]);
+  return out;
+}
+var mapHandler = {
+  get: function (t, k, receiver) {
+    var el = mapElement.get(receiver), i = arrayIndex(k);
+    if (i >= 0) { var a = attrAt(el, i); if (a) return a; }
+    else if (typeof k === 'string' && !(k in t) && mapNames(el).indexOf(k) >= 0) return attrByName(el, k);
+    return Reflect.get(t, k, receiver);
+  },
+  has: function (t, k) {
+    var el = mapElement.get(targetProxy.get(t)), i = arrayIndex(k);
+    if (i >= 0) return i < attrInfo(el, -1) || Reflect.has(t, k);
+    return (typeof k === 'string' && !(k in t) && mapNames(el).indexOf(k) >= 0) || Reflect.has(t, k);
+  },
+  getOwnPropertyDescriptor: function (t, k) {
+    var el = mapElement.get(targetProxy.get(t)), i = arrayIndex(k);
+    if (i >= 0) { var a = attrAt(el, i); return a ? { value: a, writable: false, enumerable: true, configurable: true } : undefined; }
+    if (typeof k === 'string' && !(k in t) && mapNames(el).indexOf(k) >= 0) return { value: attrByName(el, k), writable: false, enumerable: false, configurable: true };
+    return Reflect.getOwnPropertyDescriptor(t, k);
+  },
+  ownKeys: function (t) {
+    var el = mapElement.get(targetProxy.get(t)), keys = [];
+    for (var i = 0, n = attrInfo(el, -1); i < n; i++) keys.push(String(i));
+    mapNames(el).forEach(function (k) { if (!(k in t)) keys.push(k); });
+    return keys.concat(Reflect.ownKeys(t));
+  },
+  set: function (t, k, v, receiver) {
+    var el = mapElement.get(receiver);
+    if (arrayIndex(k) >= 0 || (typeof k === 'string' && !(k in t) && mapNames(el).indexOf(k) >= 0)) return false;
+    return Reflect.set(t, k, v, receiver);
+  },
+  defineProperty: function (t, k, desc) {
+    var el = mapElement.get(targetProxy.get(t));
+    if (arrayIndex(k) >= 0 || (typeof k === 'string' && mapNames(el).indexOf(k) >= 0)) return false;
+    return Reflect.defineProperty(t, k, desc);
+  },
+  deleteProperty: function (t, k) {
+    var el = mapElement.get(targetProxy.get(t)), i = arrayIndex(k);
+    if (i >= 0) return i >= attrInfo(el, -1);
+    if (typeof k === 'string' && !Object.prototype.hasOwnProperty.call(t, k) && mapNames(el).indexOf(k) >= 0) return false;
+    return Reflect.deleteProperty(t, k);
+  }
+};
+var elementMaps = new WeakMap();
+Object.defineProperty(E, 'attributes', { get: function attributes() {  // ([SameObject])
+  var m = elementMaps.get(this);
+  if (!m) {
+    if (!(this instanceof Element)) throw new TypeError('Illegal invocation');
+    var target = Object.create(NamedNodeMap.prototype);
+    m = new Proxy(target, mapHandler);
+    targetProxy.set(target, m);
+    mapElement.set(m, this);
+    elementMaps.set(this, m);
+  }
+  return m;
+}, configurable: true, enumerable: true });
+)JS"
+R"JS(
+// compareDocumentPosition() with attributes (DOM 4.4): an attribute is after its element and before what the element
+// holds; two of one element are in the order of its attributes
+var nativeCompare = Node.prototype.compareDocumentPosition, nativeContains = Node.prototype.contains, attrSerial = new WeakMap(), nextAttrSerial = 0;
+Node.prototype.compareDocumentPosition = function compareDocumentPosition(other) {
+  if (!(this instanceof Attr) && !(other instanceof Attr)) return nativeCompare.call(this, other);
+  if (this === other) return 0;
+  var node1 = other, node2 = this, attr1 = null, attr2 = null;
+  if (node1 instanceof Attr) { attr1 = node1; node1 = attr1.ownerElement; }
+  if (node2 instanceof Attr) {
+    attr2 = node2; node2 = attr2.ownerElement;
+    if (attr1 && node1 && node2 === node1)
+      for (var i = 0, a; (a = attrAt(node2, i)); i++) {
+        if (a === attr1) return Node.DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC | Node.DOCUMENT_POSITION_PRECEDING;
+        if (a === attr2) return Node.DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC | Node.DOCUMENT_POSITION_FOLLOWING;
+      }
+  }
+  if (!node1 || !node2) {  // (disconnected: in some order that stays the same)
+    var serial = function (n) { if (!attrSerial.has(n)) attrSerial.set(n, ++nextAttrSerial); return attrSerial.get(n); };
+    return Node.DOCUMENT_POSITION_DISCONNECTED | Node.DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC |
+      (serial(other) < serial(this) ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING);
+  }
+  if (node1 === node2) return attr2 ? Node.DOCUMENT_POSITION_CONTAINS | Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_CONTAINED_BY | Node.DOCUMENT_POSITION_FOLLOWING;
+  var p = nativeCompare.call(node2, node1);
+  if (p & Node.DOCUMENT_POSITION_CONTAINS) return attr1 ? Node.DOCUMENT_POSITION_PRECEDING : p;
+  if (p & Node.DOCUMENT_POSITION_CONTAINED_BY) return attr2 ? Node.DOCUMENT_POSITION_FOLLOWING : p;
+  return p;
+};
+Node.prototype.contains = function contains(other) { return other instanceof Attr ? this === other : nativeContains.call(this, other); };
+// locate a namespace and locate a namespace prefix (DOM 4.4): from the element, its xmlns attributes, its ancestors
+var XHTML_NS = 'http://www.w3.org/1999/xhtml';
+function namespaceHolder(node) {  // (the element whose namespaces a node's are)
+  switch (node.nodeType) {
+    case 1: return node;
+    case 9: return node.documentElement;
+    case 10: case 11: return null;
+    case 2: return node.ownerElement;
+    default: return node.parentElement;
+  }
+}
+function locateNamespace(el, prefix) {
+  for (; el; el = el.parentElement) {
+    if (prefix === 'xml') return XML_NS;
+    if (prefix === 'xmlns') return XMLNS_URI;
+    if (el.namespaceURI !== null && el.prefix === prefix) return el.namespaceURI;
+    var decl = prefix === null ? el.getAttributeNodeNS(XMLNS_URI, 'xmlns') : el.getAttributeNodeNS(XMLNS_URI, prefix);
+    if (decl && (prefix === null ? decl.prefix === null : decl.prefix === 'xmlns')) return decl.value || null;
+  }
+  return null;
+}
+function locatePrefix(el, ns) {
+  for (; el; el = el.parentElement) {
+    if (el.namespaceURI === ns && el.prefix !== null) return el.prefix;
+    for (var i = 0, info; (info = attrInfo(el, i)); i++) if (info[1] === 'xmlns' && info[4] === ns) return info[2];
+  }
+  return null;
+}
+Node.prototype.lookupNamespaceURI = function lookupNamespaceURI(prefix) {
+  prefix = prefix === undefined || prefix === null || prefix === '' ? null : String(prefix);
+  return locateNamespace(namespaceHolder(this), prefix);
+};
+Node.prototype.lookupPrefix = function lookupPrefix(ns) {
+  if (ns === undefined || ns === null || ns === '') return null;
+  return locatePrefix(namespaceHolder(this), String(ns));
+};
+Node.prototype.isDefaultNamespace = function isDefaultNamespace(ns) {
+  ns = ns === undefined || ns === null || ns === '' ? null : String(ns);
+  return locateNamespace(namespaceHolder(this), null) === ns;
+};
 // DOM 4.4: equal nodes have the same type, names, attributes (in any order), data, and equal children in order
 Node.prototype.isEqualNode = function isEqualNode(o) {
   var a = this;
@@ -5904,12 +6208,11 @@ Node.prototype.isEqualNode = function isEqualNode(o) {
   switch (a.nodeType) {
     case 10: if (a.name !== o.name || a.publicId !== o.publicId || a.systemId !== o.systemId) return false; break;
     case 1:
-      if (a.namespaceURI !== o.namespaceURI || a.prefix !== o.prefix || a.localName !== o.localName || a.attributes.length !== o.attributes.length) return false;
-      for (var i = 0; i < a.attributes.length; i++) {
-        var at = a.attributes[i];
-        if (!o.hasAttributeNS(at.namespaceURI, at.localName) || o.getAttributeNS(at.namespaceURI, at.localName) !== at.value) return false;
-      }
+      if (a.namespaceURI !== o.namespaceURI || a.prefix !== o.prefix || a.localName !== o.localName || attrInfo(a, -1) !== attrInfo(o, -1)) return false;
+      for (var i = 0, at; (at = attrInfo(a, i)); i++)
+        if (!o.hasAttributeNS(at[0], at[2]) || o.getAttributeNS(at[0], at[2]) !== at[4]) return false;
       break;
+    case 2: if (a.namespaceURI !== o.namespaceURI || a.localName !== o.localName || a.value !== o.value) return false; break;
     case 7: if (a.target !== o.target || a.data !== o.data) return false; break;
     case 3: case 4: case 8: if (a.data !== o.data) return false; break;
   }
@@ -5949,8 +6252,6 @@ Node.prototype.normalize = function normalize() {
     node = following(node);
   }
 };
-Node.prototype.lookupNamespaceURI = function () { return null; };
-Node.prototype.isDefaultNamespace = function () { return true; };
 Document.prototype.getElementsByTagNameNS = function (ns, n) { return this.getElementsByTagName(n); };
 prop(HTMLLabelElement, 'control', function () { var id = this.htmlFor; return id ? document.getElementById(id) : this.querySelector('input, select, textarea, button'); });
 ['protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'].forEach(function (part) {
@@ -6017,7 +6318,7 @@ function named(name, instance) {
 }
 named('Navigator', navigator); named('Location', location); named('Screen', screen); named('Performance', performance);
 named('Window').prototype = windowProto;
-['NamedNodeMap', 'Attr', 'XMLDocument', 'MediaQueryList',
+['XMLDocument', 'MediaQueryList',
  'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'DOMRectList', 'Touch',
  'DOMImplementation', 'DOMStringMap', 'NodeIterator', 'Plugin', 'MimeType', 'PluginArray', 'MimeTypeArray'].forEach(function (n) { named(n); });
 // ImageData (HTML 4.12.5.1.15): width by height RGBA pixels in a Uint8ClampedArray
@@ -7158,16 +7459,11 @@ G.postMessage = function postMessage(message, targetOrigin, transfer) {
 R"JS(
 // ---- XPath 1.0 (W3C XPath 1.0; DOM Level 3 XPath and the DOM standard's XPathEvaluator): document.evaluate(),
 // XPathExpression and XPathResult. In an HTML document a name test without a prefix matches an HTML element by its
-// name in lower case (HTML 2.1.? "Interactions with XPath and XSLT"); attributes come as Attr-like nodes of this
-// module's own, one for each element and name.
-var xpathAttrs = new WeakMap();
-function xpathAttr(el, name) {
-  var m = xpathAttrs.get(el);
-  if (!m) xpathAttrs.set(el, m = new Map());
-  var a = m.get(name);
-  if (!a) { var ns = attrNS(el, 4, null, name); m.set(name, a = { nodeType: 2, name: name, localName: ns[2], nodeName: name, namespaceURI: ns[0], prefix: ns[1], specified: true, ownerElement: el, parentNode: null }); }
-  a.value = a.nodeValue = a.textContent = el.getAttribute(name) || '';
-  return a;
+// name in lower case (HTML 2.1.? "Interactions with XPath and XSLT"); attributes come as their Attr nodes.
+function xpathAttrs(el) {  // (its attributes but namespace declarations)
+  var out = [];
+  for (var i = 0, info; (info = attrInfo(el, i)); i++) if (!/^xmlns(:|$)/.test(info[3])) out.push(attrNodeFor(el, info));
+  return out;
 }
 function xpathError(message) { return new DOMException("Failed to execute 'evaluate' on 'Document': " + message, 'SyntaxError'); }
 // -- the tokens (3.7): numbers, literals, names, operators, with the rules that tell an operator name from a name
@@ -7401,7 +7697,7 @@ function xpathAxis(axis, n) {
       for (var i = 0; i < all.length && all[i] !== me; i++) if (!anc.has(all[i])) out.push(all[i]);
       return out.reverse();
     case 'attribute':
-      if (n.nodeType === 1) for (var name of n.getAttributeNames()) if (!/^xmlns(:|$)/.test(name)) out.push(xpathAttr(n, name));
+      if (n.nodeType === 1) out.push.apply(out, xpathAttrs(n));
       return out;
     case 'namespace': return [];
   }
@@ -8760,6 +9056,7 @@ function parseXML(source, doc) {
 var xmlDocumentTypes = new WeakMap();
 function xmlDocument(doc, type) {
   xmlDocumentTypes.set(doc, type);
+  markXmlDocument(doc);
   Object.setPrototypeOf(doc, XMLDocument.prototype);
   return doc;
 }

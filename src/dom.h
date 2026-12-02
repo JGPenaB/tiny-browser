@@ -132,6 +132,7 @@ struct Node {
     // changed since the last restyle (its attributes, children or text, or the user state it matches): the subtree
     // of its parent is styled again, which covers its descendants, its siblings and :empty
     bool styleDirty = false;
+    bool attrNodes = false;  // a script made Attr nodes of its attributes: an attribute's removal is told to its node
 
     Node();
     ~Node();
