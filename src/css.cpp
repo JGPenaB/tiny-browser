@@ -7545,7 +7545,8 @@ namespace {
 struct Shorthand {
     const char* name;
     std::vector<std::string> longhands;
-    enum Kind { Box, BorderSide, Border, Image, Radius, Flex, Pair, Transition, Background, Keyed, Font, Animation } kind;
+    enum Kind { Box, BorderSide, Border, Image, Radius, Flex, Pair, Transition, Background, Keyed, Font, Animation, BorderAxis,
+                GridLine, GridArea, GridTemplate, Grid, Container } kind;
 };
 std::vector<std::string> sidesOf(const std::string& prefix, const std::string& suffix) {
     std::vector<std::string> out;
@@ -7568,10 +7569,25 @@ const std::vector<Shorthand>& shorthands() {  // (the most longhands first: the 
         l.push_back({"border-style", sidesOf("border-", "-style"), Shorthand::Box});
         l.push_back({"border-color", sidesOf("border-", "-color"), Shorthand::Box});
         l.push_back({"border-radius", {"border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"}, Shorthand::Radius});
-        for (const char* side : {"top", "right", "bottom", "left"}) {
+        for (const char* axis : {"block", "inline"}) {  // (border-block, border-inline: CSS Logical 1, 4.4)
+            std::string n = std::string("border-") + axis;
+            l.push_back({axis[0] == 'b' ? "border-block" : "border-inline", {n + "-start-width", n + "-end-width", n + "-start-style", n + "-end-style", n + "-start-color", n + "-end-color"},
+                         Shorthand::BorderAxis});
+        }
+        for (const char* side : {"top", "right", "bottom", "left", "block-start", "block-end", "inline-start", "inline-end"}) {
             std::string n = std::string("border-") + side;
             l.push_back({nullptr, {n + "-width", n + "-style", n + "-color"}, Shorthand::BorderSide});
         }
+        l.push_back({nullptr, {"column-rule-width", "column-rule-style", "column-rule-color"}, Shorthand::BorderSide});
+        // grid (CSS Grid 1, 7.8), grid-template (7.4) and the placement ones (8.4)
+        l.push_back({"grid", {"grid-template-rows", "grid-template-columns", "grid-template-areas", "grid-auto-flow", "grid-auto-rows", "grid-auto-columns"}, Shorthand::Grid});
+        l.push_back({"grid-template", {"grid-template-rows", "grid-template-columns", "grid-template-areas"}, Shorthand::GridTemplate});
+        l.push_back({"grid-area", {"grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"}, Shorthand::GridArea});
+        l.push_back({"grid-row", {"grid-row-start", "grid-row-end"}, Shorthand::GridLine});
+        l.push_back({"grid-column", {"grid-column-start", "grid-column-end"}, Shorthand::GridLine});
+        l.push_back({"container", {"container-name", "container-type"}, Shorthand::Container});
+        l.push_back({"overscroll-behavior", {"overscroll-behavior-x", "overscroll-behavior-y"}, Shorthand::Pair});
+        l.push_back({"text-emphasis", {"text-emphasis-style", "text-emphasis-color"}, Shorthand::Keyed});
         l.push_back({"font", {"font-style", "font-variant-caps", "font-variant-ligatures", "font-variant-numeric", "font-variant-east-asian",
                               "font-variant-alternates", "font-size-adjust", "font-language-override", "font-kerning", "font-optical-sizing",
                               "font-feature-settings", "font-variation-settings", "font-variant-position", "font-variant-emoji", "font-weight",
@@ -7640,7 +7656,7 @@ const char* keyedInitial(const std::string& longhand) {
         {"column-width", "auto"}, {"column-count", "auto"}, {"column-height", "auto"}, {"column-wrap", "auto"},
         {"outline-color", "auto"}, {"outline-style", "none"}, {"outline-width", "medium"},
         {"list-style-position", "outside"}, {"list-style-image", "none"}, {"list-style-type", "disc"},
-        {"flex-direction", "row"}, {"flex-wrap", "nowrap"}};
+        {"flex-direction", "row"}, {"flex-wrap", "nowrap"}, {"text-emphasis-style", "none"}, {"text-emphasis-color", "currentcolor"}};
     for (auto& [name, value] : initial)
         if (longhand == name) return value;
     return "";
@@ -7667,8 +7683,117 @@ int keyedPart(const std::string& shorthand, const std::string& part, const std::
         if (part == "none") return -2;  // (none: whichever of image and type is not given otherwise)
         return free(2);
     }
+    if (shorthand == "text-emphasis")  // (a style's keywords are one value: joined later)
+        return in(part, {"none", "filled", "open", "dot", "circle", "double-circle", "triangle", "sesame"}) || part[0] == '"' || part[0] == '\'' ? 0 : free(1);
     if (shorthand == "flex-flow") return in(part, {"row", "row-reverse", "column", "column-reverse"}) ? free(0) : in(part, {"nowrap", "wrap", "wrap-reverse"}) ? free(1) : -1;
     return -1;
+}
+// A grid value's tokens (CSS Grid 1, 7): a string one, line names in brackets one ("[a b]"), "/" one
+std::vector<std::string> gridTokens(const std::string& value) {
+    std::string spaced;
+    char quote = 0;
+    int depth = 0;
+    for (char c : value) {
+        if (quote) {
+            spaced += c;
+            if (c == quote) quote = 0;
+            continue;
+        }
+        if (c == '"' || c == '\'') quote = c;
+        if (c == '(') ++depth;
+        if (c == ')') --depth;
+        if (depth == 0 && (c == '/' || c == '[' || c == ']')) spaced += std::string(" ") + c + " ";
+        else spaced += c;
+    }
+    std::vector<std::string> out;
+    std::string names;
+    bool inNames = false;
+    for (auto& t : topLevelParts(spaced)) {
+        if (t == "[") inNames = true, names.clear();
+        else if (t == "]" && inNames) out.push_back("[" + names + "]"), inNames = false;
+        else if (inNames) names += (names.empty() ? "" : " ") + t;
+        else out.push_back(t);
+    }
+    return out;
+}
+std::string joinTokens(const std::vector<std::string>& t, size_t from, size_t to) {
+    std::string out;
+    for (size_t i = from; i < to && i < t.size(); ++i) out += (out.empty() ? "" : " ") + t[i];
+    return out;
+}
+// The groups of a value between its slashes; none when one is empty
+std::vector<std::string> slashGroups(const std::string& value) {
+    auto t = gridTokens(value);
+    std::vector<std::string> groups;
+    size_t from = 0;
+    for (size_t i = 0; i <= t.size(); ++i)
+        if (i == t.size() || t[i] == "/") {
+            if (i == from) return {};
+            groups.push_back(joinTokens(t, from, i));
+            from = i + 1;
+        }
+    return groups;
+}
+// A <custom-ident> alone (a grid line's name): what a grid line left out repeats (CSS Grid 1, 8.4)
+bool lineName(const std::string& v) {
+    if (v.empty() || v.find(' ') != npos || in(v, {"auto", "span", "inherit", "initial", "unset", "default", "revert", "revert-layer"})) return false;
+    unsigned char c = v[0];
+    if (isdigit(c) || c == '"' || c == '\'' || (c == '-' && v.size() > 1 && isdigit((unsigned char)v[1]))) return false;
+    for (unsigned char x : v)
+        if (!(isalnum(x) || x == '-' || x == '_' || x >= 0x80)) return false;
+    return true;
+}
+std::string lineOmitted(const std::string& from) { return lineName(from) ? from : "auto"; }
+bool areaString(const std::string& t) { return !t.empty() && (t[0] == '"' || t[0] == '\''); }
+// grid-template's longhands (rows, columns, areas) from its value (CSS Grid 1, 7.4); none when it is not one
+std::vector<std::string> gridTemplateParts(const std::string& value) {
+    auto t = gridTokens(value);
+    if (t.size() == 1 && t[0] == "none") return {"none", "none", "none"};
+    size_t slash = std::find(t.begin(), t.end(), "/") - t.begin();
+    if (slash < t.size() && std::find(t.begin() + slash + 1, t.end(), "/") != t.end()) return {};
+    bool strings = std::any_of(t.begin(), t.begin() + slash, areaString);
+    std::string columns = slash < t.size() ? joinTokens(t, slash + 1, t.size()) : "none";
+    if (slash < t.size() && columns.empty()) return {};
+    if (!strings) {
+        if (slash >= t.size() || slash == 0) return {};
+        return {joinTokens(t, 0, slash), columns, "none"};
+    }
+    // [ <line-names>? <string> <track-size>? <line-names>? ]+: the names between two rows are one line's
+    std::vector<std::string> rows, areas;
+    std::string pending;
+    for (size_t i = 0; i < slash;) {
+        if (t[i][0] == '[') {
+            pending += (pending.empty() ? "" : " ") + t[i].substr(1, t[i].size() - 2);
+            ++i;
+            continue;
+        }
+        if (!areaString(t[i])) return {};
+        if (!pending.empty()) rows.push_back("[" + pending + "]"), pending.clear();
+        areas.push_back(t[i++]);
+        if (i < slash && t[i][0] != '[' && !areaString(t[i])) rows.push_back(t[i++]);
+        else rows.push_back("auto");
+    }
+    if (!pending.empty()) rows.push_back("[" + pending + "]");
+    return {joinTokens(rows, 0, rows.size()), columns, joinTokens(areas, 0, areas.size())};
+}
+std::string gridTemplateText(const std::string& rows, const std::string& columns, const std::string& areas) {
+    if (areas == "none") return rows == "none" && columns == "none" ? "none" : rows + " / " + columns;
+    // the strings, each with its row's size (left out when auto) and the line names around it
+    auto strings = topLevelParts(areas), r = gridTokens(rows);
+    std::string out;
+    size_t k = 0;
+    for (auto& x : r) {
+        if (x.find('(') != npos || x == "none") return "";
+        if (x[0] == '[') {
+            out += (out.empty() ? "" : " ") + x;
+            continue;
+        }
+        if (k >= strings.size()) return "";
+        out += (out.empty() ? "" : " ") + strings[k++];
+        if (x != "auto") out += " " + x;
+    }
+    if (k != strings.size()) return "";
+    return columns == "none" ? out : out + " / " + columns;
 }
 // The longhands a shorthand's (serialized) value sets, in its order; none when it cannot say (a var())
 std::vector<std::string> expandShorthand(const Shorthand& s, const std::string& value) {
@@ -7773,6 +7898,60 @@ std::vector<std::string> expandShorthand(const Shorthand& s, const std::string& 
             for (int k = 0; k < 8; ++k) v[k] += (v[k].empty() ? "" : ", ") + (part[k].empty() ? initial[k] : part[k]);
         }
         v[8] = "auto", v[9] = "normal", v[10] = "normal";
+        break;
+    }
+    case Shorthand::BorderAxis: {  // (both sides of an axis alike)
+        std::string p[3];
+        borderParts(value, p);
+        for (int i = 0; i < 6; ++i) v[i] = p[i / 2];
+        break;
+    }
+    case Shorthand::GridLine: {  // (start [/ end]: the end left out repeats a line's name, else is auto)
+        auto g = slashGroups(value);
+        if (g.empty() || g.size() > 2) return {};
+        v[0] = g[0], v[1] = g.size() > 1 ? g[1] : lineOmitted(g[0]);
+        break;
+    }
+    case Shorthand::GridArea: {  // (row start, column start, row end, column end)
+        auto g = slashGroups(value);
+        if (g.empty() || g.size() > 4) return {};
+        v[0] = g[0];
+        v[1] = g.size() > 1 ? g[1] : lineOmitted(v[0]);
+        v[2] = g.size() > 2 ? g[2] : lineOmitted(v[0]);
+        v[3] = g.size() > 3 ? g[3] : lineOmitted(v[1]);
+        break;
+    }
+    case Shorthand::GridTemplate:
+        v = gridTemplateParts(value);
+        if (v.empty()) return {};
+        break;
+    case Shorthand::Grid: {  // (a template, the auto-flow ones initial; or auto-flow on the side of the rows or the columns)
+        auto t = gridTokens(value);
+        size_t slash = std::find(t.begin(), t.end(), "/") - t.begin();
+        auto has = [&](size_t from, size_t to, const char* w) { return std::find(t.begin() + from, t.begin() + to, w) != t.begin() + to; };
+        if (slash < t.size() && (has(0, slash, "auto-flow") || has(slash + 1, t.size(), "auto-flow"))) {
+            bool rowSide = has(0, slash, "auto-flow");
+            size_t from = rowSide ? 0 : slash + 1, to = rowSide ? slash : t.size();
+            bool dense = has(from, to, "dense");
+            std::vector<std::string> sizes;
+            for (size_t i = from; i < to; ++i)
+                if (t[i] != "auto-flow" && t[i] != "dense") sizes.push_back(t[i]);
+            std::string other = rowSide ? joinTokens(t, slash + 1, t.size()) : joinTokens(t, 0, slash);
+            if (other.empty()) return {};
+            std::string size = sizes.empty() ? "auto" : joinTokens(sizes, 0, sizes.size());
+            v = {rowSide ? "none" : other, rowSide ? other : "none", "none", rowSide ? (dense ? "dense" : "row") : (dense ? "column dense" : "column"),
+                 rowSide ? size : "auto", rowSide ? "auto" : size};
+            break;
+        }
+        auto tpl = gridTemplateParts(value);
+        if (tpl.empty()) return {};
+        v = {tpl[0], tpl[1], tpl[2], "row", "auto", "auto"};
+        break;
+    }
+    case Shorthand::Container: {  // (<name> [/ <type>])
+        auto g = slashGroups(value);
+        if (g.empty() || g.size() > 2) return {};
+        v[0] = g[0], v[1] = g.size() > 1 ? g[1] : "normal";
         break;
     }
     case Shorthand::Background: {  // (each layer: image, position, size, repeat, attachment, boxes; the last a colour too)
@@ -7927,6 +8106,38 @@ std::string composeShorthand(const Shorthand& s, const std::vector<std::string>&
         }
         return out;
     }
+    case Shorthand::BorderAxis: {
+        for (int i = 0; i < 6; i += 2)
+            if (v[i] != v[i + 1]) return "";
+        std::string out;
+        for (int i = 0; i < 3; ++i)
+            if (v[i * 2] != borderInitial(i)) out += (out.empty() ? "" : " ") + v[i * 2];
+        return out.empty() ? "none" : out;
+    }
+    case Shorthand::GridLine: return v[1] == lineOmitted(v[0]) ? v[0] : v[0] + " / " + v[1];
+    case Shorthand::GridArea: {  // (the shortest that gives the same: from the end, what would be left out anyway)
+        size_t n = 4;
+        if (v[3] == lineOmitted(v[1])) {
+            n = 3;
+            if (v[2] == lineOmitted(v[0])) {
+                n = 2;
+                if (v[1] == lineOmitted(v[0])) n = 1;
+            }
+        }
+        std::string out = v[0];
+        for (size_t i = 1; i < n; ++i) out += " / " + v[i];
+        return out;
+    }
+    case Shorthand::GridTemplate: return gridTemplateText(v[0], v[1], v[2]);
+    case Shorthand::Grid: {  // (a template, when the auto-flow ones are initial; else auto-flow on one side)
+        if (v[3] == "row" && v[4] == "auto" && v[5] == "auto") return gridTemplateText(v[0], v[1], v[2]);
+        if (v[2] != "none") return "";
+        bool dense = v[3].find("dense") != npos, column = v[3].find("column") != npos;
+        if (!column && v[5] == "auto" && v[0] == "none") return std::string("auto-flow") + (dense ? " dense" : "") + (v[4] != "auto" ? " " + v[4] : "") + " / " + v[1];
+        if (column && v[4] == "auto" && v[1] == "none") return v[0] + " / auto-flow" + (dense ? " dense" : "") + (v[5] != "auto" ? " " + v[5] : "");
+        return "";
+    }
+    case Shorthand::Container: return v[1] == "normal" ? v[0] : v[0] + " / " + v[1];
     case Shorthand::Background: {  // (each layer what is not initial; none when nothing is)
         std::vector<std::vector<std::string>> lists;
         for (int i = 0; i < 8; ++i) lists.push_back(commaItems(v[i]));

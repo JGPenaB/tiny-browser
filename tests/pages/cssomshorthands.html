@@ -1,0 +1,91 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>CSSOM shorthands test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div>
+<script>
+// More shorthands in declaration blocks (CSSOM 6.7, CSS Cascade 4, 3): set, they set their longhands (what they
+// leave out to its initial value), and read back from the longhands in the shortest form that gives the same, or ""
+// when the longhands cannot be said by them. border-block and border-inline and their sides (CSS Logical 1, 4.4),
+// column-rule (Multicol 1), grid-row, grid-column and grid-area (Grid 1, 8.4: a line left out repeats a line name,
+// else is auto), grid-template (7.4) and grid (7.8), container (Conditional 5), overscroll-behavior and text-emphasis.
+// Where Chrome departs from the standard: it gives what a logical border side or text-emphasis leaves out as
+// "initial" (the standard: the initial value, as Chrome does for border-block and column-rule), and reads
+// border-block: none back as "" (the standard: the shortest form that gives the same, here as for border).
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function run(decl, props) {
+  var d = document.createElement('div');
+  d.style.cssText = decl;
+  return props.map(function (p) { return p + '=' + d.style.getPropertyValue(p); }).join(' ') + ' || ' + d.style.cssText;
+}
+t('border-block', run('border-block: 1px solid red', ['border-block', 'border-block-start-width', 'border-block-end-color', 'border-inline']),
+  'border-block=1px solid red border-block-start-width=1px border-block-end-color=red border-inline= || border-block: 1px solid red;');
+t('border-block none', run('border-block: none', ['border-block', 'border-block-start-width', 'border-block-start-color', 'border-block-end-style']),
+  'border-block=none border-block-start-width=medium border-block-start-color=currentcolor border-block-end-style=none || border-block: none;');
+t('border-inline with one part', run('border-inline: thin', ['border-inline', 'border-inline-start-style']), 'border-inline=thin border-inline-start-style=none || border-inline: thin;');
+t('a logical side', run('border-inline-start: dashed blue', ['border-inline-start', 'border-inline-start-width', 'border-inline']),
+  'border-inline-start=dashed blue border-inline-start-width=medium border-inline= || border-inline-start: dashed blue;');
+t('sides that differ', run('border-block: 1px solid red; border-block-end-color: blue', ['border-block', 'border-block-color']),
+  'border-block= border-block-color=red blue || border-block-start: 1px solid red; border-block-end: 1px solid blue;');
+t('column-rule', run('column-rule: 2px dotted', ['column-rule', 'column-rule-color']), 'column-rule=2px dotted column-rule-color=currentcolor || column-rule: 2px dotted;');
+t('grid-row and grid-column', [run('grid-row: 1', ['grid-row', 'grid-row-start', 'grid-row-end']), run('grid-row: a', ['grid-row', 'grid-row-end']),
+  run('grid-row: span 2 / 3', ['grid-row', 'grid-row-start', 'grid-row-end']), run('grid-column: a / b', ['grid-column']), run('grid-row: auto', ['grid-row', 'grid-row-end'])].join(' ## '),
+  'grid-row=1 grid-row-start=1 grid-row-end=auto || grid-row: 1; ## grid-row=a grid-row-end=a || grid-row: a; ## grid-row=span 2 / 3 grid-row-start=span 2 grid-row-end=3 || grid-row: span 2 / 3; ## ' +
+  'grid-column=a / b || grid-column: a / b; ## grid-row=auto grid-row-end=auto || grid-row: auto;');
+t('grid-area', [run('grid-area: 1 / 2', ['grid-area', 'grid-row-start', 'grid-column-start', 'grid-row-end', 'grid-column-end']), run('grid-area: a', ['grid-area', 'grid-column-end']),
+  run('grid-area: a / b', ['grid-area', 'grid-row-end', 'grid-column-end']), run('grid-area: 1 / 2 / 3 / 4', ['grid-area']), run('grid-area: a / b / a / c', ['grid-area']),
+  run('grid-area: 2 a / auto', ['grid-area', 'grid-row-end', 'grid-column-end']), run('grid-area: auto / auto / auto / a', ['grid-area'])].join(' ## '),
+  'grid-area=1 / 2 grid-row-start=1 grid-column-start=2 grid-row-end=auto grid-column-end=auto || grid-area: 1 / 2; ## grid-area=a grid-column-end=a || grid-area: a; ## ' +
+  'grid-area=a / b grid-row-end=a grid-column-end=b || grid-area: a / b; ## grid-area=1 / 2 / 3 / 4 || grid-area: 1 / 2 / 3 / 4; ## grid-area=a / b / a / c || grid-area: a / b / a / c; ## ' +
+  'grid-area=2 a grid-row-end=auto grid-column-end=auto || grid-area: 2 a; ## grid-area=auto / auto / auto / a || grid-area: auto / auto / auto / a;');
+var gt = ['grid-template', 'grid-template-rows', 'grid-template-columns', 'grid-template-areas'];
+t('grid-template', [run('grid-template: none', gt), run('grid-template: 10px 1fr / 20px auto', gt), run('grid-template: "a b" "c d"', gt),
+  run('grid-template: "a b" 10px "c d" / 1fr 2fr', gt), run('grid-template: [x] "a" 10px [y] / 1fr', gt), run('grid-template: [a] "x" [b c] "y" 5px [d] / 1fr', ['grid-template', 'grid-template-rows']),
+  run('grid-template: 10px [a] 20px / [b] 1fr [c]', ['grid-template', 'grid-template-rows']), run('grid-template: repeat(2, 1fr) / auto', ['grid-template'])].join(' ## '),
+  'grid-template=none grid-template-rows=none grid-template-columns=none grid-template-areas=none || grid-template: none; ## ' +
+  'grid-template=10px 1fr / 20px auto grid-template-rows=10px 1fr grid-template-columns=20px auto grid-template-areas=none || grid-template: 10px 1fr / 20px auto; ## ' +
+  'grid-template="a b" "c d" grid-template-rows=auto auto grid-template-columns=none grid-template-areas="a b" "c d" || grid-template: "a b" "c d"; ## ' +
+  'grid-template="a b" 10px "c d" / 1fr 2fr grid-template-rows=10px auto grid-template-columns=1fr 2fr grid-template-areas="a b" "c d" || grid-template: "a b" 10px "c d" / 1fr 2fr; ## ' +
+  'grid-template=[x] "a" 10px [y] / 1fr grid-template-rows=[x] 10px [y] grid-template-columns=1fr grid-template-areas="a" || grid-template: [x] "a" 10px [y] / 1fr; ## ' +
+  'grid-template=[a] "x" [b c] "y" 5px [d] / 1fr grid-template-rows=[a] auto [b c] 5px [d] || grid-template: [a] "x" [b c] "y" 5px [d] / 1fr; ## ' +
+  'grid-template=10px [a] 20px / [b] 1fr [c] grid-template-rows=10px [a] 20px || grid-template: 10px [a] 20px / [b] 1fr [c]; ## grid-template=repeat(2, 1fr) / auto || grid-template: repeat(2, 1fr) / auto;');
+t('grid-template from longhands', [run('grid-template-rows: 10px; grid-template-columns: 1fr; grid-template-areas: none', ['grid-template']),
+  run('grid-template: "a b" 10px / 1fr; grid-template-rows: 10px 20px', ['grid-template', 'grid-template-areas']),
+  run('grid-template-areas: "a"; grid-template-rows: none; grid-template-columns: none', ['grid-template'])].join(' ## '),
+  'grid-template=10px / 1fr || grid-template: 10px / 1fr; ## grid-template= grid-template-areas="a b" || grid-template-columns: 1fr; grid-template-areas: "a b"; grid-template-rows: 10px 20px; ## ' +
+  'grid-template= || grid-template-areas: "a"; grid-template-rows: none; grid-template-columns: none;');
+var g = ['grid', 'grid-template-rows', 'grid-template-columns', 'grid-template-areas', 'grid-auto-flow', 'grid-auto-rows', 'grid-auto-columns'];
+t('grid', [run('grid: 10px / 1fr', g), run('grid: auto-flow / 1fr 1fr', g), run('grid: auto-flow dense 40px / 1fr', g), run('grid: 10px / auto-flow 20px', g), run('grid: none', ['grid']),
+  run('grid: "a" 10px / 1fr', ['grid', 'grid-template-areas']), run('grid: auto-flow 1fr 2fr / 5px', ['grid', 'grid-auto-rows'])].join(' ## '),
+  'grid=10px / 1fr grid-template-rows=10px grid-template-columns=1fr grid-template-areas=none grid-auto-flow=row grid-auto-rows=auto grid-auto-columns=auto || grid: 10px / 1fr; ## ' +
+  'grid=none / 1fr 1fr grid-template-rows=none grid-template-columns=1fr 1fr grid-template-areas=none grid-auto-flow=row grid-auto-rows=auto grid-auto-columns=auto || grid: none / 1fr 1fr; ## ' +
+  'grid=auto-flow dense 40px / 1fr grid-template-rows=none grid-template-columns=1fr grid-template-areas=none grid-auto-flow=dense grid-auto-rows=40px grid-auto-columns=auto || grid: auto-flow dense 40px / 1fr; ## ' +
+  'grid=10px / auto-flow 20px grid-template-rows=10px grid-template-columns=none grid-template-areas=none grid-auto-flow=column grid-auto-rows=auto grid-auto-columns=20px || grid: 10px / auto-flow 20px; ## ' +
+  'grid=none || grid: none; ## grid="a" 10px / 1fr grid-template-areas="a" || grid: "a" 10px / 1fr; ## grid=auto-flow 1fr 2fr / 5px grid-auto-rows=1fr 2fr || grid: auto-flow 1fr 2fr / 5px;');
+var twice = document.createElement('div');  // (where a declaration given twice goes in cssText is not what this page tests)
+twice.style.cssText = 'grid: 10px / 1fr; grid-auto-flow: column';
+t('grid that its longhands cannot say', [run('grid: auto-flow / 1fr; grid-auto-columns: 5px', ['grid']), JSON.stringify(twice.style.grid), twice.style.gridTemplate].join(' ## '),
+  'grid= || grid-template: none / 1fr; grid-auto-flow: row; grid-auto-rows: auto; grid-auto-columns: 5px; ## "" ## 10px / 1fr');
+t('container', [run('container: a', ['container', 'container-name', 'container-type']), run('container: a b / size', ['container', 'container-name', 'container-type']), run('container: none', ['container'])].join(' ## '),
+  'container=a container-name=a container-type=normal || container: a; ## container=a b / size container-name=a b container-type=size || container: a b / size; ## container=none || container: none;');
+t('overscroll-behavior', [run('overscroll-behavior: contain none', ['overscroll-behavior', 'overscroll-behavior-x', 'overscroll-behavior-y']), run('overscroll-behavior: auto', ['overscroll-behavior'])].join(' ## '),
+  'overscroll-behavior=contain none overscroll-behavior-x=contain overscroll-behavior-y=none || overscroll-behavior: contain none; ## overscroll-behavior=auto || overscroll-behavior: auto;');
+t('text-emphasis', [run('text-emphasis: circle red', ['text-emphasis', 'text-emphasis-style', 'text-emphasis-color']), run('text-emphasis: filled sesame', ['text-emphasis', 'text-emphasis-color']),
+  run('text-emphasis: none', ['text-emphasis']), run('text-emphasis: red', ['text-emphasis', 'text-emphasis-style'])].join(' ## '),
+  'text-emphasis=circle red text-emphasis-style=circle text-emphasis-color=red || text-emphasis: circle red; ## text-emphasis=filled sesame text-emphasis-color=currentcolor || text-emphasis: filled sesame; ## ' +
+  'text-emphasis=none || text-emphasis: none; ## text-emphasis=red text-emphasis-style=none || text-emphasis: red;');
+var el = document.createElement('div');
+el.style.gridArea = '2 / 3';
+el.style.gridRowEnd = 'span 2';
+t('through the properties of the style', [el.style.gridRowStart, el.style.gridColumnEnd, el.style.gridArea, el.style.gridRow, el.getAttribute('style')].join(' | '), '2 | auto | 2 / 3 / span 2 | 2 / span 2 | grid-area: 2 / 3 / span 2;');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'CSSOM shorthands test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

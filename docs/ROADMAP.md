@@ -428,14 +428,18 @@ and the new pages pass in a reference browser too.
   `border-image` reset) and its width, style, colour and side shorthands, `border-radius`, `flex`, `overflow`, `gap`,
   `place-*`, `transition`, `background` (its layers' image, position, size, repeat, attachment and boxes, and a
   colour), `font` (with the longhands it resets), `animation`, `outline`, `list-style`, `text-decoration`, `columns`,
-  `flex-flow` and the logical pairs (`margin-block`, `padding-inline`, `inset-block`, `scroll-margin-*`,
-  `border-block-width` and the like) set theirs, those left out to their initial values (CSS Cascade 4, 3; Chrome gives some as
+  `flex-flow`, the logical pairs (`margin-block`, `padding-inline`, `inset-block`, `scroll-margin-*`,
+  `border-block-width` and the like), `border-block` and `border-inline` and their sides, `column-rule`, `grid-row`,
+  `grid-column` and `grid-area` (a line left out repeats a line name, else is auto), `grid-template` (with its area
+  strings and line names), `grid` (a template, or auto-flow on one side), `container`, `overscroll-behavior` and
+  `text-emphasis` set theirs, those left out to their initial values (CSS Cascade 4, 3; Chrome gives some as
   `initial`), a later declaration of a property goes last, `setProperty()` changes one in
   place, and a shorthand reads back from its longhands when they are all there with one priority. `cssText` writes
   the shorthand with the most longhands whose value can be said, where the first of them is, else the longhands.
   `length`, `item()`, `style[i]` and `getPropertyPriority()` list and answer for the longhands, on elements and on
   rules. A keyframe's `keyText` is in percentages. `cssomvalues.html` passes 119/119 (Chrome all but the two cases
-  of left-out longhands).
+  of left-out longhands); `cssomshorthands.html` passes 16/16 (Chrome all but three: left-out parts of a logical
+  border side and of `text-emphasis` given as `initial`, and `border-block: none`, which it reads back as "").
 - **Text fragments** (URL Fragment Text Directives; CSS Pseudo 4, 3.5): a link ending in
   `#:~:text=[prefix-,]start[,end][,-suffix]` (several joined by `&`) finds that text in the page, case aside, at word
   boundaries, white space collapsed, a start and end spanning blocks; the first match is scrolled to the middle of
@@ -744,7 +748,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
   A declaration of an unknown property stays in `cssText`. The shorthands not named under "Declaration blocks" above
-  (`grid` and its parts, `border-block` and `border-inline`, `mask`, `container`, a system `font`) are kept as given, serialized part by part, and not split into longhands.
+  (`mask`, a system `font`) are kept as given, and not split into longhands.
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, Web Audio's HRTF panning
   (it pans as "equalpower"), `MediaElementAudioSourceNode`, `ScriptProcessorNode` and `AudioWorklet`, `OffscreenCanvas` in
   workers, the Reporting API.
