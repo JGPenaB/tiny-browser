@@ -1,0 +1,49 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Right-to-left scrolling test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.s{width:200px;height:50px;overflow:auto;border:2px solid #999;padding:3px}.wide{width:500px;height:20px;background:#cde}
+.cb{position:relative;width:300px;height:40px;border:1px solid #999;padding:0 10px;margin-top:10px}.abs{position:absolute;background:#fc8}</style></head>
+<body>
+<div id="r" class="s" dir="rtl"><div id="rw" class="wide"></div></div>
+<div id="l" class="s"><div id="lw" class="wide"></div></div>
+<div id="cb" class="cb" dir="rtl">text<div id="a" class="abs">abs</div></div>
+<div id="fcb" class="cb" dir="rtl" style="display:flex"><span>x</span><div id="fa" class="abs">abs</div></div>
+<div id="lcb" class="cb"><div id="la" class="abs">abs</div></div>
+<div id="results"></div>
+<script>
+// Right-to-left scroll containers and static positions (CSSOM View 7, CSS Overflow 3, CSS 2 10.3.7), as a reference
+// browser has them: content overflows a right-to-left scroll container to the left, which starts scrolled to its right
+// edge; scrollLeft there runs from 0 down to minus the range (and is clamped to it); an absolutely positioned box with
+// left and right auto in a right-to-left block or flex container goes at the right of its static position.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function $(id) { return document.getElementById(id); }
+function x(id, of) { return Math.round($(id).getBoundingClientRect().left - $(of).getBoundingClientRect().left); }
+window.addEventListener('load', function () {
+  var r = $('r'), l = $('l');
+  t('rtl at rest', [r.scrollWidth, r.scrollLeft, x('rw', 'r')].join(), '506,0,-295');
+  r.scrollLeft = -100;
+  t('rtl scrolled', [r.scrollLeft, x('rw', 'r')].join(), '-100,-195');
+  r.scrollLeft = -1000;
+  t('rtl clamped left', r.scrollLeft, '-300');
+  r.scrollLeft = 50;
+  t('rtl clamped right', r.scrollLeft, '0');
+  t('ltr at rest', [l.scrollWidth, l.scrollLeft, x('lw', 'l')].join(), '506,0,5');
+  l.scrollLeft = 1000;
+  t('ltr clamped', [l.scrollLeft, x('lw', 'l')].join(), '300,-295');
+  var cb = $('cb').getBoundingClientRect(), fcb = $('fcb').getBoundingClientRect(), lcb = $('lcb').getBoundingClientRect();
+  t('static position in a right-to-left block', Math.round(cb.right - $('a').getBoundingClientRect().right), '11');
+  t('static position in a right-to-left flex container', Math.round(fcb.right - $('fa').getBoundingClientRect().right), '11');
+  t('static position left to right', Math.round($('la').getBoundingClientRect().left - lcb.left), '11');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Right-to-left scrolling test: ' + pass + ' passed, ' + fail + ' failed';
+});
+</script></body></html>

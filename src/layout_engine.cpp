@@ -134,6 +134,10 @@ struct Box {
     size_t bgFirst = SIZE_MAX, bgEnd = SIZE_MAX;  // the background image items, then (at bgEnd) the borders over them
     float forcedW = -1, forcedH = -1;  // border-box size imposed by the parent formatting context
     float staticX = 0, staticY = 0;
+    // in a right-to-left block, flex or grid container (CSS 2 10.3.7): the static position's right edge, where the
+    // box's right margin edge goes when neither left nor right is given
+    float staticRight = 0;
+    bool staticRtl = false;
     bool fixed = false, oof = false, replaced = false;
     bool fillItem = false;  // (Anon inside a replaced wrapper) the image/control takes the wrapper's width
     bool topAbsorbed = false;  // its first child's top margin went into its own (collapsed through its top edge)
@@ -2662,6 +2666,7 @@ float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float
         if (k->kind == BK::Marker && k->target) {
             k->target->staticX = ix;
             k->target->staticY = iy;
+            k->target->staticRight = ix + W, k->target->staticRtl = s.rtl;
         }
     std::vector<Box*> items = orderedItems(b);
     if (rev) std::reverse(items.begin(), items.end());
@@ -3050,6 +3055,7 @@ float layoutGrid(Ctx& c, Box& b, float ix, float iy, float W, float H, float min
         if (k->kind == BK::Marker && k->target) {
             k->target->staticX = ix;
             k->target->staticY = iy;
+            k->target->staticRight = ix + W, k->target->staticRtl = s.rtl;
         }
     if (b.node) b.node->subgridSpan[0] = (uint16_t)b.subSpan[0], b.node->subgridSpan[1] = (uint16_t)b.subSpan[1];
     GridPlan plan = placeGrid(b, W, H);
@@ -3251,7 +3257,7 @@ void layoutAbs(Ctx& c, Box& cbBox, Box& A) {
     if (!s->height.definite() && T && Bm && !A.replaced && !s->heightKw) A.forcedH = std::max(0.f, ph - t - bo - A.m[0] - A.m[2]);
     else if (s->height.u == Len::Pct && !A.replaced) A.forcedH = std::max(0.f, s->height.resolve(ph) + (s->borderBox ? 0 : vpbOf(A)));
     float bw = A.forcedW >= 0 ? A.forcedW : s->width.resolve(pw) + (s->borderBox ? 0 : hpb);
-    float cx = L ? px + l : R ? px + pw - r - bw - hm : A.staticX;
+    float cx = L ? px + l : R ? px + pw - r - bw - hm : A.staticRtl ? A.staticRight - bw - hm : A.staticX;
     if (L && R && s->margin[3].u == Len::Auto && s->margin[1].u == Len::Auto) cx = px + l + std::max(0.f, (pw - l - r - bw) / 2);
     float topY = T ? py + t + A.m[0] : (Bm ? 0 : viewportY + A.staticY + A.m[0]);
     Mark a0 = mark(c);
@@ -3873,6 +3879,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
                     if (k->target) {
                         k->target->staticX = ix;
                         k->target->staticY = y + (firstKid ? 0 : pend);
+                        k->target->staticRight = ix + flowW, k->target->staticRtl = s && s->rtl;
                     }
                     continue;
                 }
@@ -4261,26 +4268,30 @@ void placeScrolled(Ctx& c) {
         Node* n = b->node;
         n->scrollRange = std::max(0.f, b->naturalH - (b->h - vpbOf(*b)));
         n->scrollTop = std::clamp(n->scrollTop, 0.f, n->scrollRange);
-        // across (CSS Overflow 3, 2.2): how far what it holds reaches past its padding box's right edge, its end padding
-        // after it; what it paints is the measure
-        float portRight = b->x + b->w - b->b[1], reach = portRight - b->p[1];
+        // across (CSS Overflow 3, 2.2): how far what it holds reaches past its padding box's end edge (the right; in
+        // right-to-left content the left, and scrollLeft runs from 0 there to minus the range, CSSOM View 7), its end
+        // padding after it; what it paints is the measure
+        bool rtl = b->st->rtl;
+        float portRight = b->x + b->w - b->b[1], portLeft = b->x + b->b[3];
+        float reach = rtl ? portLeft + b->p[3] : portRight - b->p[1];
+        auto add = [&](float x0, float x1) { reach = rtl ? std::min(reach, x0) : std::max(reach, x1); };
         for (size_t i = b->scroll0.d; i < b->scroll1.d && i < c.out.items.size(); ++i) {
             const DItem& d = c.out.items[i];
             if (d.k == DItem::K::Text || d.k == DItem::K::Image || d.k == DItem::K::Box || d.k == DItem::K::Rect || d.k == DItem::K::Widget ||
                 d.k == DItem::K::Svg || d.k == DItem::K::Frame)
-                reach = std::max(reach, d.x + d.w);
+                add(d.x, d.x + d.w);
         }
         for (size_t i = b->scroll0.b; i < b->scroll1.b && i < c.boxed.size(); ++i)  // and the boxes of what it holds
-            if (c.boxed[i] != n) reach = std::max(reach, c.boxed[i]->bx + c.boxed[i]->bw);
-        n->scrollRangeX = std::max(0.f, reach + b->p[1] - portRight);
-        n->scrollLeft = std::clamp(n->scrollLeft, 0.f, n->scrollRangeX);
+            if (c.boxed[i] != n) add(c.boxed[i]->bx, c.boxed[i]->bx + c.boxed[i]->bw);
+        n->scrollRangeX = std::max(0.f, rtl ? portLeft - (reach - b->p[3]) : reach + b->p[1] - portRight);
+        n->scrollLeft = rtl ? std::clamp(n->scrollLeft, -n->scrollRangeX, 0.f) : std::clamp(n->scrollLeft, 0.f, n->scrollRangeX);
         shift(c, b->scroll0, b->scroll1, -n->scrollLeft, -n->scrollTop, SIZE_MAX, n);
         if (n->scrollRange <= 0 || b->st->overflow != 2) continue;
         const DItem& port = c.out.items[b->clipIdx];
         DItem& thumb = c.out.items[b->thumbIdx];
         thumb.w = 5;
         thumb.h = std::max(20.f, port.h * port.h / (port.h + n->scrollRange));
-        thumb.x = port.x + port.w - thumb.w - 2;
+        thumb.x = b->st->rtl ? port.x + 2 : port.x + port.w - thumb.w - 2;  // (on the left in right-to-left content)
         thumb.y = port.y + (port.h - thumb.h) * n->scrollTop / n->scrollRange;
         thumb.c = {0, 0, 0, 0.35f};
     }

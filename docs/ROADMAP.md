@@ -388,6 +388,11 @@ and the new pages pass in a reference browser too.
 - **plaintext-only** (HTML 6.8.1): in a `contenteditable="plaintext-only"` host, Enter and Shift+Enter insert a newline
   in the text (`insertLineBreak`), and formatting is not enabled (no Ctrl+B, `execCommand('bold')` false), as in
   Chrome; `editplain.html` passes in both.
+- **Right-to-left scroll containers and static positions** (CSSOM View 7, CSS 2 10.3.7): content overflows a
+  right-to-left scroll container to the left, where it starts at its right edge; `scrollLeft` runs from 0 down to minus
+  the range, clamped there by scripts and the wheel, and the thumb is on the left. An absolutely positioned box with
+  `left` and `right` auto in a right-to-left block, flex or grid container goes at the right of its static position.
+  `rtlscroll.html` passes in Chrome too.
 - **Copy events for the page's selection** (Clipboard API 5.2): Ctrl+C outside editable content fires a cancelable
   `copy` at the element the selection ends in; cancelled, what script set on `clipboardData` goes on the clipboard.
   `copypage.html` checks it (the clipboard pages are not run in the reference browser, which would use the user's
@@ -535,8 +540,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   root element (the whole page), horizontal content inside vertical content, `text-orientation`,
   `text-combine-upright`, and moving the caret by lines; CSS transforms inside it keep their horizontal sense. A
   filter on an element inside another filtered element of an `<svg>` is not drawn (the outer one is). In right-to-left
-  content, a scroll container still starts at its left and keeps its scrollbar on the right, an absolutely
-  positioned box's static position is on the left, and multi-column columns run left to right. Opacity and masks are
+  content, multi-column columns run left to right, and an absolutely positioned box standing in a line keeps its
+  static position on the left. Opacity and masks are
   not backdrop roots yet (what lies behind them shows in a backdrop filter).
 - **Rendering.** SVG text has no `textPath`, per-character positions, stroke or text DOM methods
   (`getComputedTextLength()`). A `<clipPath>` clips with

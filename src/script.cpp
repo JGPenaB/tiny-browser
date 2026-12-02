@@ -2654,7 +2654,9 @@ JSFN(scrollTopFn) {  // data: 0 scrollTop, 1 scrollLeft (the page does not scrol
         if (!across) im.client.scrollTo(to);
         return Value::boolean(false);
     }
-    to = std::clamp(to, 0.f, across ? n->scrollRangeX : n->scrollRange);
+    // (across in right-to-left content: from 0 at the right to minus the range)
+    bool rtl = across && n->style && n->style->rtl;
+    to = rtl ? std::clamp(to, -n->scrollRangeX, 0.f) : std::clamp(to, 0.f, across ? n->scrollRangeX : n->scrollRange);
     if (to == was) return Value::boolean(false);
     at = to;
     im.client.elementScrolled();

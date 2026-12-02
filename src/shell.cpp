@@ -5671,7 +5671,8 @@ public:
             } else if (n->style->overflow != 2)
                 continue;
             float& at = across ? n->scrollLeft : n->scrollTop;
-            float to = std::clamp(at + dy, 0.f, across ? n->scrollRangeX : n->scrollRange);
+            bool rtl = across && n->style->rtl;  // (scrollLeft from 0 to minus the range)
+            float to = rtl ? std::clamp(at + dy, -n->scrollRangeX, 0.f) : std::clamp(at + dy, 0.f, across ? n->scrollRangeX : n->scrollRange);
             if (to == at) continue;
             at = to;
             t->page->scrollDirty = true;
