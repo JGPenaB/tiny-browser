@@ -41,7 +41,7 @@ constexpr double kNever = std::numeric_limits<double>::infinity();
 constexpr double kPi = 3.14159265358979323846;
 
 enum NodeType { Destination, Gain, Oscillator, BufferSource, ConstantSource, Biquad, Delay, StereoPanner, Analyser, Compressor, WaveShaper,
-                Splitter, Merger, IIRFilter };
+                Splitter, Merger, IIRFilter, Panner, Listener };
 
 // An automation event (1.6.3): setValueAtTime, linearRampToValueAtTime, exponentialRampToValueAtTime,
 // setTargetAtTime, setValueCurveAtTime
@@ -94,6 +94,8 @@ struct ANode {
     uint64_t smoothedAt = ~0ull;
     double envelope = 0;                          // a compressor's gain reduction now (dB), and what it reports
     float reduction = 0;
+    double refDistance = 1, maxDistance = 10000, rolloff = 1, coneInner = 360, coneOuter = 360, coneOuterGain = 0;  // a panner's
+    int distanceModel = 1;                        // (linear, inverse, exponential)
     std::vector<float> curve;                     // a wave shaper's curve
     bool hasCurve = false;
     std::vector<int> outChannels = {1};           // each output's channels
@@ -620,6 +622,62 @@ void pull(Context& c, int id) {
             if ((int)o < count) std::copy(in.begin() + o * kQuantum, in.begin() + (o + 1) * kQuantum, n.outs[o].begin());
         }
         break;
+    case Panner: {  // (6: azimuth from the listener, equal-power panning, the distance model's gain and the cone's)
+        setOutput(n, 0, 2);
+        ANode& L = c.nodes[-1];
+        if (L.rendered != c.frame) {
+            for (Param& p : L.params) computeParam(c, p);
+            L.rendered = c.frame;
+        }
+        double gl = 0, gr = 0, gain = 1, azimuth = 0, last[15] = {};
+        bool have = false;
+        for (int i = 0; i < kQuantum; ++i) {
+            double v[15];
+            for (int k = 0; k < 6; ++k) v[k] = n.params[k].out[i];
+            for (int k = 0; k < 9; ++k) v[6 + k] = L.params[k].out[i];
+            if (!have || !std::equal(v, v + 15, last)) {
+                std::copy(v, v + 15, last);
+                have = true;
+                using V3 = std::array<double, 3>;
+                auto sub = [](V3 a, V3 b) { return V3{a[0] - b[0], a[1] - b[1], a[2] - b[2]}; };
+                auto dot = [](V3 a, V3 b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+                auto cross = [](V3 a, V3 b) { return V3{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]}; };
+                auto norm = [&](V3 a) { double l = std::sqrt(dot(a, a)); return l > 0 ? V3{a[0] / l, a[1] / l, a[2] / l} : a; };
+                V3 src{v[0], v[1], v[2]}, orient{v[3], v[4], v[5]}, pos{v[6], v[7], v[8]}, fwd{v[9], v[10], v[11]}, up{v[12], v[13], v[14]};
+                V3 rel = sub(src, pos);
+                double distance = std::sqrt(dot(rel, rel));
+                azimuth = 0;
+                if (distance > 0) {  // (6.2 azimuth: on the listener's horizontal plane, from its front, turning right)
+                    V3 s = norm(rel), right = norm(cross(fwd, up)), front = norm(fwd), upn = cross(right, front);
+                    V3 projected = norm(sub(s, V3{upn[0] * dot(s, upn), upn[1] * dot(s, upn), upn[2] * dot(s, upn)}));
+                    azimuth = 180 / kPi * std::acos(std::clamp(dot(projected, right), -1.0, 1.0));
+                    if (dot(projected, front) < 0) azimuth = 360 - azimuth;
+                    azimuth = azimuth <= 270 ? 90 - azimuth : 450 - azimuth;
+                }
+                double a = std::clamp(azimuth, -180.0, 180.0);  // (6.3.1 equal power)
+                if (a < -90) a = -180 - a;
+                else if (a > 90) a = 180 - a;
+                double x = count == 1 ? (a + 90) / 180 : a <= 0 ? (a + 90) / 90 : a / 90;
+                gl = std::cos(x * kPi / 2), gr = std::sin(x * kPi / 2);
+                azimuth = a;
+                double d = distance, ref = n.refDistance, most = n.maxDistance, roll = n.rolloff;  // (6.4 distance)
+                if (n.distanceModel == 0) gain = 1 - std::clamp(roll, 0.0, 1.0) * (std::clamp(d, std::min(ref, most), std::max(ref, most)) - ref) / (most - ref == 0 ? 1 : most - ref);
+                else if (n.distanceModel == 1) gain = ref / (ref + roll * (std::max(d, ref) - ref));
+                else gain = std::pow(std::max(d, ref) / ref, -roll);
+                if (!(dot(orient, orient) == 0 || (n.coneInner >= 360 && n.coneOuter >= 360))) {  // (6.5 the cone)
+                    double angle = 180 / kPi * std::acos(std::clamp(dot(norm(sub(pos, src)), norm(orient)), -1.0, 1.0));
+                    double inner = n.coneInner / 2, outer = n.coneOuter / 2;
+                    if (angle > inner) gain *= angle >= outer ? n.coneOuterGain : (1 - (angle - inner) / (outer - inner)) + n.coneOuterGain * (angle - inner) / (outer - inner);
+                }
+            }
+            float* outL = n.outs[0].data();
+            float* outR = outL + kQuantum;
+            if (count == 1) outL[i] = (float)(in[i] * gl * gain), outR[i] = (float)(in[i] * gr * gain);
+            else if (azimuth <= 0) outL[i] = (float)((in[i] + in[kQuantum + i] * gl) * gain), outR[i] = (float)(in[kQuantum + i] * gr * gain);
+            else outL[i] = (float)(in[i] * gl * gain), outR[i] = (float)((in[kQuantum + i] + in[i] * gr) * gain);
+        }
+        break;
+    }
     case Merger: {  // (each input, mixed to one channel, a channel of the output: 1.14)
         int m = (int)n.inputs.size();
         setOutput(n, 0, m);
@@ -855,6 +913,11 @@ Value audioContext(CallInfo& ci) {  // context(sampleRate, channels) -> id
     d.type = Destination, d.mode = 2, d.channelCount = c->channels;
     d.inputs.resize(1);
     c->nodes[0] = d;
+    ANode listener;  // (the context's AudioListener: its position, forward and up, 1.? AudioListener)
+    float big = 3.4028235e38f;
+    listener.type = Listener;
+    for (float v : {0.f, 0.f, 0.f, 0.f, 0.f, -1.f, 0.f, 1.f, 0.f}) listener.params.push_back(param(v, -big, big));
+    c->nodes[-1] = listener;
     int id = nextContext++;
     contextsOf(ci.vm)[id] = std::move(c);
     return Value::i32(id);
@@ -883,6 +946,7 @@ Value audioCreate(CallInfo& ci) {  // create(context, type, n) -> node id; n: a 
     case Analyser: n.recent.assign(kAnalysed, 0.f); break;
     case Splitter: outputs = std::clamp((int)arg, 1, 32), n.channelCount = outputs, n.mode = 2, n.interpretation = 1; break;
     case Merger: inputs = std::clamp((int)arg, 1, 32), n.channelCount = 1, n.mode = 2; break;
+    case Panner: n.params = {param(0, -big, big), param(0, -big, big), param(0, -big, big), param(1, -big, big), param(0, -big, big), param(0, -big, big)}, n.mode = 1; break;
     default: break;
     }
     n.inputs.resize(inputs);
@@ -983,6 +1047,13 @@ Value audioSet(CallInfo& ci) {  // set(context, node, key, value, ...)
     else if (key == "loopStart") n->loopStart = vm.toNumber(v);
     else if (key == "loopEnd") n->loopEnd = vm.toNumber(v);
     else if (key == "filterType") n->filter = vm.toInt32(v);
+    else if (key == "distanceModel") n->distanceModel = vm.toInt32(v);
+    else if (key == "refDistance") n->refDistance = vm.toNumber(v);
+    else if (key == "maxDistance") n->maxDistance = vm.toNumber(v);
+    else if (key == "rolloffFactor") n->rolloff = vm.toNumber(v);
+    else if (key == "coneInnerAngle") n->coneInner = vm.toNumber(v);
+    else if (key == "coneOuterAngle") n->coneOuter = vm.toNumber(v);
+    else if (key == "coneOuterGain") n->coneOuterGain = vm.toNumber(v);
     else if (key == "curve") n->hasCurve = !v.isNullish(), n->curve = floatsOf(v);
     else if (key == "iir") n->ff = doublesOf(v), n->fb = doublesOf(ci.arg(4)), n->history.clear();
     else if (key == "channelCount") n->channelCount = std::clamp(vm.toInt32(v), 1, 32);

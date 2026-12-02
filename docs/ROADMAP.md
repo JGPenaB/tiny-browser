@@ -453,7 +453,10 @@ and the new pages pass in a reference browser too.
   `DynamicsCompressorNode` (the spec's 6 ms look-ahead, envelope follower and make-up gain; `reduction` is the gain
   it applies in dB, which Chrome gives without the make-up gain), `WaveShaperNode`, `ChannelSplitterNode` and
   `ChannelMergerNode` (connections by output and input index), with their factory methods, constraints and errors.
-  `webaudio-nodes.html` passes 23/23 (Chrome all but those three).
+  `webaudio-nodes.html` passes 23/23 (Chrome all but those three). `PannerNode` and the context's `AudioListener`
+  (6): the source's azimuth round the listener, equal-power panning, the inverse, linear and exponential distance
+  models and the sound cone, from a-rate positions and orientations; `webaudio-panner.html` passes 11/11 here and
+  in Chrome.
 - **Web Audio, live** (1.2): `AudioContext` renders to the default output device in shared mode (WASAPI), on a
   thread of its own, at the device's rate unless it is given one (then resampled); it starts at once (no user
   activation is recorded here; Chrome waits for a gesture), with `statechange`, `suspend()`, `resume()`, `close()`,
@@ -706,8 +709,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   A declaration of an unknown property stays in `cssText`. The shorthands not named under "Declaration blocks" above
   (`font`, `animation`, `outline`, `list-style`, `text-decoration`, `columns`, `grid` and its parts)
   are kept as given, serialized part by part, and not split into longhands.
-- **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, Web Audio's `PannerNode`
-  and `AudioListener`, `ConvolverNode`, `MediaElementAudioSourceNode`, `ScriptProcessorNode` and `AudioWorklet`, `OffscreenCanvas` in
+- **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, Web Audio's HRTF panning
+  (it pans as "equalpower"), `ConvolverNode`, `MediaElementAudioSourceNode`, `ScriptProcessorNode` and `AudioWorklet`, `OffscreenCanvas` in
   workers, the Reporting API.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child. In vertical writing: a vertical
   root element (the whole page), horizontal content inside vertical content, `text-orientation`,

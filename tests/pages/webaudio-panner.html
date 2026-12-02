@@ -1,0 +1,41 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Web Audio panner test</title></head>
+<body>
+<script>
+// PannerNode and AudioListener (Web Audio API 1.1, 6): the azimuth of a source round the listener (facing -z, up +y),
+// equal-power panning, the inverse, linear and exponential distance models, a sound cone, a listener moved, and what
+// the setters refuse. The numbers are the spec's formulas'. Chrome passes it too.
+var pass = 0, fail = 0, rate = 8000;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  console.log((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')'));
+}
+function r(v) { return Math.round(v * 1e4) / 1e4; }
+function place(name, setup, want) {
+  var c = new OfflineAudioContext(2, 128, rate), s = c.createConstantSource(), p = c.createPanner();
+  setup(p, c);
+  s.connect(p).connect(c.destination); s.start();
+  return c.startRendering().then(function (b) { t(name, r(b.getChannelData(0)[5]) + '/' + r(b.getChannelData(1)[5]), want); });
+}
+function threw(fn) { try { fn(); return 'none'; } catch (e) { return e.name; } }
+Promise.all([
+  place('to the right', function (p) { p.positionX.value = 1; }, '0/1'),
+  place('in front', function (p) { p.positionZ.value = -1; }, '0.7071/0.7071'),
+  place('to the left, behind: -135 folded to -45, at a distance of 1.414', function (p) { p.setPosition(-1, 0, 1); }, '0.6533/0.2706'),
+  place('three away, inverse', function (p) { p.positionZ.value = -3; }, '0.2357/0.2357'),
+  place('linear', function (p) { p.distanceModel = 'linear'; p.maxDistance = 10; p.positionZ.value = -5.5; }, '0.3536/0.3536'),
+  place('exponential', function (p) { p.distanceModel = 'exponential'; p.rolloffFactor = 2; p.positionZ.value = -2; }, '0.1768/0.1768'),
+  place('facing the listener', function (p) { p.positionZ.value = -1; p.setOrientation(0, 0, 1); p.coneInnerAngle = 60; p.coneOuterAngle = 120; p.coneOuterGain = 0.25; }, '0.7071/0.7071'),
+  place('facing away', function (p) { p.positionZ.value = -1; p.setOrientation(0, 0, -1); p.coneInnerAngle = 60; p.coneOuterAngle = 120; p.coneOuterGain = 0.25; }, '0.1768/0.1768'),
+  place('a listener moved', function (p, c) { c.listener.positionX.value = 1; p.setPosition(1, 0, -1); }, '0.7071/0.7071')
+]).then(function () {
+  var c = new OfflineAudioContext(1, 128, rate), p = c.createPanner();
+  t('refused', [threw(function () { p.refDistance = -1; }), threw(function () { p.coneOuterGain = 2; }), threw(function () { p.channelCount = 3; }),
+    threw(function () { p.maxDistance = 0; })].join(), 'RangeError,InvalidStateError,NotSupportedError,RangeError');
+  t('defaults', [p.panningModel, p.distanceModel, p.refDistance, p.maxDistance, p.rolloffFactor, p.coneInnerAngle, p.orientationX.value, c.listener.forwardZ.value, c.listener.upY.value, String(c.listener)].join(),
+    'equalpower,inverse,1,10000,1,360,1,-1,1,[object AudioListener]');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Web Audio panner test: ' + pass + ' passed, ' + fail + ' failed';
+});
+</script></body></html>

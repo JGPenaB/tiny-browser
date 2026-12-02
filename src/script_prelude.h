@@ -3132,6 +3132,91 @@ Object.assign(BaseAudioContext.prototype, {
   Object.defineProperty(c.prototype, Symbol.toStringTag, { value: c.name, configurable: true });
   Object.defineProperty(G, c.name, { value: c, writable: true, configurable: true });
 });
+// PannerNode and AudioListener (1.27, 1.?, 6): a source placed in space round the listener; "HRTF" pans as
+// "equalpower" here (no head-related impulse responses are kept)
+class AudioListener {
+  constructor(key, context) {
+    if (key !== audioKey) throw new TypeError('Illegal constructor');
+    var self = { _ctx: context, _id: -1 }, names = ['positionX', 'positionY', 'positionZ', 'forwardX', 'forwardY', 'forwardZ', 'upX', 'upY', 'upZ'];
+    var defaults = [0, 0, 0, 0, 0, -1, 0, 1, 0], listener = this;
+    names.forEach(function (n, i) { listener['_' + n] = new AudioParam(audioKey, self, i, defaults[i], -BIG, BIG, 'a-rate'); });
+  }
+  setPosition(x, y, z) { this._positionX.value = x; this._positionY.value = y; this._positionZ.value = z; }
+  setOrientation(x, y, z, ux, uy, uz) { this._forwardX.value = x; this._forwardY.value = y; this._forwardZ.value = z; this._upX.value = ux; this._upY.value = uy; this._upZ.value = uz; }
+}
+['positionX', 'positionY', 'positionZ', 'forwardX', 'forwardY', 'forwardZ', 'upX', 'upY', 'upZ'].forEach(function (n) {
+  Object.defineProperty(AudioListener.prototype, n, { get: function () { return this['_' + n]; }, enumerable: true, configurable: true });
+});
+Object.defineProperty(BaseAudioContext.prototype, 'listener', { get: function () {
+  if (!this._listener) this._listener = new AudioListener(audioKey, this);
+  return this._listener;
+}, enumerable: true, configurable: true });
+var distanceModels = ['linear', 'inverse', 'exponential'], panningModels = ['equalpower', 'HRTF'];
+class PannerNode extends AudioNode {
+  constructor(context, options) {
+    super(audioKey);
+    options = options || {};
+    var rule = atMostStereo('PannerNode');
+    this._countRule = rule.count; this._modeRule = rule.mode;
+    this._init(context, 14, 1, 1, options, 2, 'clamped-max');
+    var node = this;
+    ['positionX', 'positionY', 'positionZ', 'orientationX', 'orientationY', 'orientationZ'].forEach(function (n, i) {
+      node['_' + n] = node._param(i, i === 3 ? 1 : 0, -BIG, BIG);
+    });
+    this._distanceModel = 'inverse'; this._panningModel = 'equalpower';
+    this._refDistance = 1; this._maxDistance = 10000; this._rolloffFactor = 1;
+    this._coneInnerAngle = 360; this._coneOuterAngle = 360; this._coneOuterGain = 0;
+    ['panningModel', 'distanceModel', 'refDistance', 'maxDistance', 'rolloffFactor', 'coneInnerAngle', 'coneOuterAngle', 'coneOuterGain'].forEach(function (n) {
+      if (options[n] !== undefined) node[n] = options[n];
+    });
+    setOptions(this, options, ['positionX', 'positionY', 'positionZ', 'orientationX', 'orientationY', 'orientationZ']);
+  }
+  _set(name, v) { this['_' + name] = v; audioNative.set(this._ctx._id, this._id, name, v); }
+  get panningModel() { return this._panningModel; }
+  set panningModel(v) { v = String(v); if (panningModels.indexOf(v) >= 0) this._panningModel = v; }
+  get distanceModel() { return this._distanceModel; }
+  set distanceModel(v) { v = String(v); if (distanceModels.indexOf(v) < 0) return; this._distanceModel = v; audioNative.set(this._ctx._id, this._id, 'distanceModel', distanceModels.indexOf(v)); }
+  get refDistance() { return this._refDistance; }
+  set refDistance(v) {
+    v = finiteArg(v, 'refDistance');
+    if (v < 0) throw new RangeError("Failed to set the 'refDistance' property on 'PannerNode': The refDistance provided (" + v + ') is less than the minimum bound (0).');
+    this._set('refDistance', v);
+  }
+  get maxDistance() { return this._maxDistance; }
+  set maxDistance(v) {
+    v = finiteArg(v, 'maxDistance');
+    if (v <= 0) throw new RangeError("Failed to set the 'maxDistance' property on 'PannerNode': The maxDistance provided (" + v + ') is less than or equal to the minimum bound (0).');
+    this._set('maxDistance', v);
+  }
+  get rolloffFactor() { return this._rolloffFactor; }
+  set rolloffFactor(v) {
+    v = finiteArg(v, 'rolloffFactor');
+    if (v < 0) throw new RangeError("Failed to set the 'rolloffFactor' property on 'PannerNode': The rolloffFactor provided (" + v + ') is less than the minimum bound (0).');
+    this._set('rolloffFactor', v);
+  }
+  get coneInnerAngle() { return this._coneInnerAngle; }
+  set coneInnerAngle(v) { this._set('coneInnerAngle', finiteArg(v, 'coneInnerAngle')); }
+  get coneOuterAngle() { return this._coneOuterAngle; }
+  set coneOuterAngle(v) { this._set('coneOuterAngle', finiteArg(v, 'coneOuterAngle')); }
+  get coneOuterGain() { return this._coneOuterGain; }
+  set coneOuterGain(v) {
+    v = finiteArg(v, 'coneOuterGain');
+    if (v < 0 || v > 1) throw audioError('InvalidStateError', "Failed to set the 'coneOuterGain' property on 'PannerNode': The coneOuterGain provided (" + v + ') is outside the range [0, 1].');
+    this._set('coneOuterGain', v);
+  }
+  setPosition(x, y, z) { this._positionX.value = x; this._positionY.value = y; this._positionZ.value = z; }
+  setOrientation(x, y, z) { this._orientationX.value = x; this._orientationY.value = y; this._orientationZ.value = z; }
+}
+['positionX', 'positionY', 'positionZ', 'orientationX', 'orientationY', 'orientationZ'].forEach(function (n) {
+  Object.defineProperty(PannerNode.prototype, n, { get: function () { return this['_' + n]; }, enumerable: true, configurable: true });
+});
+BaseAudioContext.prototype.createPanner = function createPanner() { return new PannerNode(this); };
+[AudioListener, PannerNode].forEach(function (c) {
+  Object.defineProperty(c.prototype, Symbol.toStringTag, { value: c.name, configurable: true });
+  Object.defineProperty(G, c.name, { value: c, writable: true, configurable: true });
+});
+)JS"
+R"JS(
 // AudioContext (1.2): rendered in real time to the output (at the device's rate unless it is given one, resampled);
 // it is allowed to start at once (nothing records a user's activation here), and so is running from its first task
 var audioContexts = new Map();
