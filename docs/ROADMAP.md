@@ -420,6 +420,13 @@ and the new pages pass in a reference browser too.
   shortest, `flex` in three parts, shadows colour first and `inset` last, `transition` without its initial values;
   custom properties and values with `var()` as written. `cssText` drops invalid values, and a change through the
   CSSOM rewrites the attribute serialized. `cssomvalues.html` passes 55/55 here and in Chrome.
+- **Text fragments** (URL Fragment Text Directives; CSS Pseudo 4, 3.5): a link ending in
+  `#:~:text=[prefix-,]start[,end][,-suffix]` (several joined by `&`) finds that text in the page, case aside, at word
+  boundaries, white space collapsed, a start and end spanning blocks; the first match is scrolled to the middle of
+  the view and every match is painted as `::target-text` (by default in the Mark colours, as the spec has it; Chrome
+  paints it light purple) until the user clicks. The directive is no part of the document's URL (`location.hash` and
+  `href` leave it out), and there is a `document.fragmentDirective`. Not in frames. `textfragment.html` passes here
+  and in Chrome, which finds the same matches.
 - **Copying and pasting markup** (Clipboard API 5 and 7, Input Events 2): copying a selection puts its markup on the
   clipboard next to its text (Windows' "HTML Format"), in the inline elements round it up to its block, and a copy
   handler's `text/html` goes there too; pasting into editable content gives the paste event's `clipboardData` and
@@ -643,7 +650,9 @@ What the audit found still missing or approximate, roughly by how often pages me
   `defaultView` of its `contentDocument` (they are the same window in other browsers). A removed
   same-origin frame's document can no longer be reached from its old window (browsers keep it). A window opened by
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
-- **Pseudo-elements.** `::target-text`, `::spelling-error` and `::grammar-error` are not there, and of custom highlights only their colour and background are painted.
+- **Pseudo-elements.** `::spelling-error` and `::grammar-error` are not there (no spell checking), and of custom
+  highlights and `::target-text` only their colour and background are painted. Text directives do not yet skip text
+  that is hidden other than by `display: none`, nor follow the spec's word segmentation beyond letters and digits.
 - **DOM.** `Selection.modify()` does not move by lines or sentences, and the Range `getRangeAt()` gives is a new one after the tree changes;
   `Attr` nodes are approximations; there are no CDATASection or ProcessingInstruction nodes (XML's CDATA sections
   become text, its processing instructions are passed over), and setting outerHTML in an XML document parses HTML.

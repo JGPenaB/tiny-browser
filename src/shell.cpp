@@ -114,6 +114,7 @@ big{font-size:larger}
 sub{vertical-align:sub;font-size:smaller;line-height:normal}
 sup{vertical-align:super;font-size:smaller;line-height:normal}
 mark{background-color:yellow;color:black}
+::target-text{background-color:Mark;color:MarkText}
 nobr{white-space:nowrap}
 input,button,select,textarea{display:inline-block;font-family:Arial;font-size:13.33px;color:#000;font-weight:400;font-style:normal;
   letter-spacing:initial;word-spacing:initial;line-height:initial;text-transform:initial;text-indent:initial;text-shadow:initial}
@@ -274,6 +275,16 @@ struct SelPos {
 
 struct Page {
     std::string url;
+    // Text directives (URL Fragment Text Directives): what the URL's fragment directive asked for, until the page is
+    // scrolled to it, and the ranges found, painted as ::target-text until the user clicks
+    std::string textDirectives;
+    struct TargetText {
+        const Node* start;
+        uint32_t startOff;
+        const Node* end;
+        uint32_t endOff;
+    };
+    std::vector<TargetText> targetText;
     std::unique_ptr<Document> doc;
     // its selection (Selection API 2): anchor and focus
     bool hasSelection = false;
@@ -394,6 +405,40 @@ struct Tab {
     int openerId = 0;            // (top-level) the window whose script or link opened it, 0 when none or let go
     bool scriptOpened = false;   // opened by window.open or a link's target: its scripts may close it
 };
+
+// [x, y, width, height, ...] in the page's coordinates of some of a text node's characters, a line's words together
+static void pageTextRects(Page& page, const Node* text, uint32_t from, uint32_t to, std::vector<float>& out) {
+    Page* p = &page;
+    for (const DItem& d : p->lo.items) {
+        if (d.k != DItem::K::Text || !d.tl || !d.pieceCount || d.pieceFirst + d.pieceCount > p->lo.textPieces.size()) continue;
+        const TextPiece* pc = p->lo.textPieces.data() + d.pieceFirst;
+        for (uint32_t k = 0; k + 1 < d.pieceCount; ++k) {
+            if (pc[k].node != text) continue;
+            uint32_t len = pc[k + 1].at - pc[k].at, lo = std::max(from, pc[k].off), hi = std::min(to, pc[k].off + len);
+            // (a collapsed range: the caret's place, zero wide)
+            if (hi < lo || (hi == lo && !(from == to && from >= pc[k].off && from <= pc[k].off + len))) continue;
+            UINT32 n = 0;
+            d.tl->HitTestTextRange(pc[k].at + (lo - pc[k].off), hi - lo, 0, 0, nullptr, 0, &n);
+            std::vector<DWRITE_HIT_TEST_METRICS> m(n ? n : 1);
+            if (hi == lo) {
+                float px = 0, py = 0;
+                if (FAILED(d.tl->HitTestTextPosition(pc[k].at + (lo - pc[k].off), FALSE, &px, &py, &m[0]))) continue;
+                m[0].left = px, m[0].width = 0, n = 1;
+            } else if (!n || FAILED(d.tl->HitTestTextRange(pc[k].at + (lo - pc[k].off), hi - lo, 0, 0, m.data(), n, &n))) continue;
+            for (UINT32 i = 0; i < n; ++i) {
+                float x = d.x + m[i].left, y = d.y + m[i].top;
+                // (the words of one line, laid out one by one, make one box, as other browsers give it)
+                size_t last = out.size() >= 4 ? out.size() - 4 : SIZE_MAX;
+                if (last != SIZE_MAX && std::fabs(out[last + 1] - y) < 0.5f && std::fabs(out[last + 3] - m[i].height) < 0.5f &&
+                    x >= out[last] - 0.5f && x <= out[last] + out[last + 2] + 0.5f)
+                    out[last + 2] = std::max(out[last + 2], x + m[i].width - out[last]);
+                else
+                    out.insert(out.end(), {x, y, m[i].width, m[i].height});
+            }
+            if (from == to) return;
+        }
+    }
+}
 
 struct PendingSave {
     std::string origin, user, pass;
@@ -842,6 +887,7 @@ public:
         // Navigating to a fragment of the document that is shown (HTML 7.4.2.3.3) loads nothing: the entry is new
         // or replaced, the page scrolls there and its scripts are told.
         if (!req && t.page && t.page->doc && url.find('#') != std::string::npos && strip_fragment(url) == strip_fragment(t.page->url)) {
+            t.page->textDirectives = takeFragmentDirective(url);
             if (push) pushEntry(t, url, t.hi >= 0 ? t.hist[t.hi].doc : 0);
             else if (t.hi >= 0) t.hist[t.hi].url = url;
             t.page->url = url;
@@ -965,6 +1011,7 @@ public:
     void installPage(Tab& t, std::unique_ptr<LoadResult> r) {
         auto p = std::make_unique<Page>();
         p->url = r->url;
+        p->textDirectives = takeFragmentDirective(p->url);
         p->doc = std::move(r->doc);
         p->sandbox = r->sandbox;
         for (size_t i = 0; i < r->sheets.size(); ++i) {
@@ -1207,37 +1254,7 @@ public:
         Node* frameElementNode() override { return tab.frameElement; }
         void highlightsChanged() override { app.invalidate(); }
         void textRects(const Node* text, uint32_t from, uint32_t to, std::vector<float>& out) override {
-            Page* p = page();
-            if (!p) return;
-            for (const DItem& d : p->lo.items) {
-                if (d.k != DItem::K::Text || !d.tl || !d.pieceCount || d.pieceFirst + d.pieceCount > p->lo.textPieces.size()) continue;
-                const TextPiece* pc = p->lo.textPieces.data() + d.pieceFirst;
-                for (uint32_t k = 0; k + 1 < d.pieceCount; ++k) {
-                    if (pc[k].node != text) continue;
-                    uint32_t len = pc[k + 1].at - pc[k].at, lo = std::max(from, pc[k].off), hi = std::min(to, pc[k].off + len);
-                    // (a collapsed range: the caret's place, zero wide)
-                    if (hi < lo || (hi == lo && !(from == to && from >= pc[k].off && from <= pc[k].off + len))) continue;
-                    UINT32 n = 0;
-                    d.tl->HitTestTextRange(pc[k].at + (lo - pc[k].off), hi - lo, 0, 0, nullptr, 0, &n);
-                    std::vector<DWRITE_HIT_TEST_METRICS> m(n ? n : 1);
-                    if (hi == lo) {
-                        float px = 0, py = 0;
-                        if (FAILED(d.tl->HitTestTextPosition(pc[k].at + (lo - pc[k].off), FALSE, &px, &py, &m[0]))) continue;
-                        m[0].left = px, m[0].width = 0, n = 1;
-                    } else if (!n || FAILED(d.tl->HitTestTextRange(pc[k].at + (lo - pc[k].off), hi - lo, 0, 0, m.data(), n, &n))) continue;
-                    for (UINT32 i = 0; i < n; ++i) {
-                        float x = d.x + m[i].left, y = d.y + m[i].top;
-                        // (the words of one line, laid out one by one, make one box, as other browsers give it)
-                        size_t last = out.size() >= 4 ? out.size() - 4 : SIZE_MAX;
-                        if (last != SIZE_MAX && std::fabs(out[last + 1] - y) < 0.5f && std::fabs(out[last + 3] - m[i].height) < 0.5f &&
-                            x >= out[last] - 0.5f && x <= out[last] + out[last + 2] + 0.5f)
-                            out[last + 2] = std::max(out[last + 2], x + m[i].width - out[last]);
-                        else
-                            out.insert(out.end(), {x, y, m[i].width, m[i].height});
-                    }
-                    if (from == to) return;
-                }
-            }
+            if (Page* p = page()) pageTextRects(*p, text, from, to, out);
         }
         bool featureAllowed(const std::string& feature) override { return app.featureAllowed(tab, feature); }
         std::string windowName() override { return tab.windowName; }
@@ -2500,6 +2517,10 @@ public:
 
     void scrollToFragment(Tab& t) {
         if (!t.page || !t.page->doc) return;
+        if (!t.page->textDirectives.empty()) {
+            applyTextDirectives(t);
+            if (!t.page->targetText.empty()) return;
+        }
         size_t h = t.page->url.find('#');
         if (h == std::string::npos) return;
         if (h + 1 == t.page->url.size()) {
@@ -2510,6 +2531,146 @@ public:
             t.scroll = n->by;
             clampScroll(t);
         }
+    }
+    // ---- text directives (URL Fragment Text Directives, 3): "#:~:text=[prefix-,]start[,end][,-suffix]" (several joined
+    // by &) finds that text in the document; the first match is scrolled to the middle of the view and all are painted
+    // as ::target-text until the user clicks. The directive is no part of the document's URL.
+    static std::string takeFragmentDirective(std::string& url) {
+        size_t h = url.find('#');
+        size_t d = h == std::string::npos ? std::string::npos : url.find(":~:", h);
+        if (d == std::string::npos) return {};
+        std::string directive = url.substr(d + 3);
+        url.erase(d);
+        if (url.size() == h + 1) url.erase(h);  // (nothing left of the fragment: none)
+        return directive;
+    }
+    // The document's rendered text, lower case, white space collapsed, a newline between blocks; and where each
+    // character came from (a text node and offset, none for a block's edge)
+    struct SearchText {
+        std::wstring text;
+        std::vector<std::pair<const Node*, uint32_t>> from;
+    };
+    static void searchText(const Node* n, SearchText& s) {
+        auto edge = [&] {
+            if (!s.text.empty() && s.text.back() == L' ') s.text.back() = L'\n';
+            else if (!s.text.empty() && s.text.back() != L'\n') s.text += L'\n', s.from.push_back({nullptr, 0});
+        };
+        if (n->type == Node::T::Text) {
+            std::wstring w = widen(n->text);
+            for (uint32_t i = 0; i < w.size(); ++i) {
+                wchar_t c = w[i];
+                if (c == L' ' || c == L'\n' || c == L'\t' || c == L'\r' || c == L'\f') {
+                    if (!s.text.empty() && s.text.back() != L' ' && s.text.back() != L'\n') s.text += L' ', s.from.push_back({n, i});
+                } else
+                    s.text += (wchar_t)towlower(c), s.from.push_back({n, i});
+            }
+            return;
+        }
+        if (n->type == Node::T::Element) {
+            if (!n->style || n->style->display == Display::None || n->is("script") || n->is("style") || n->is("template") ||
+                n->is("head") || n->is("title") || n->is("noscript"))
+                return;
+            if (n->is("br")) {
+                edge();
+                return;
+            }
+        }
+        bool block = n->type == Node::T::Element && n->style->display != Display::Inline && n->style->display != Display::Contents;
+        if (block) edge();
+        for (auto& k : n->kids) searchText(k.get(), s);
+        if (block) edge();
+    }
+    static std::wstring searchTerm(const std::string& encoded) {  // percent-decoded, lower case, white space collapsed
+        std::wstring w = widen(percent_decode(encoded)), out;
+        for (wchar_t c : w) {
+            bool space = c == L' ' || c == L'\n' || c == L'\t' || c == L'\r';
+            if (space && (out.empty() || out.back() == L' ')) continue;
+            out += space ? L' ' : (wchar_t)towlower(c);
+        }
+        while (!out.empty() && out.back() == L' ') out.pop_back();
+        return out;
+    }
+    static void findTargetText(Page& p, const std::string& directives) {
+        p.targetText.clear();
+        if (!p.doc || !p.doc->root) return;
+        SearchText s;
+        searchText(p.doc->root.get(), s);
+        const std::wstring& T = s.text;
+        auto word = [](wchar_t c) { return iswalnum(c) != 0; };
+        // where a term is at i, beginning and ending at word boundaries (as far as its own ends are letters)
+        auto at = [&](const std::wstring& q, size_t i) {
+            if (q.empty() || T.compare(i, q.size(), q) != 0) return false;
+            if (word(q[0]) && i > 0 && word(T[i - 1])) return false;
+            size_t e = i + q.size();
+            return !(word(q.back()) && e < T.size() && word(T[e]));
+        };
+        auto next = [&](const std::wstring& q, size_t from) {
+            for (size_t i = T.find(q, from); i != std::wstring::npos; i = T.find(q, i + 1))
+                if (at(q, i)) return i;
+            return std::wstring::npos;
+        };
+        auto spaceBack = [&](size_t i) { while (i > 0 && (T[i - 1] == L' ' || T[i - 1] == L'\n')) --i; return i; };
+        auto spaceOn = [&](size_t i) { while (i < T.size() && (T[i] == L' ' || T[i] == L'\n')) ++i; return i; };
+        size_t a = 0;
+        while (a < directives.size()) {
+            size_t b = directives.find('&', a);
+            if (b == std::string::npos) b = directives.size();
+            std::string one = directives.substr(a, b - a);
+            a = b + 1;
+            if (one.rfind("text=", 0) != 0) continue;
+            std::vector<std::string> parts;
+            for (size_t i = 5, j; i <= one.size(); i = j + 1) {
+                j = one.find(',', i);
+                if (j == std::string::npos) j = one.size();
+                parts.push_back(one.substr(i, j - i));
+            }
+            std::wstring prefix, suffix;
+            if (parts.size() > 1 && !parts.front().empty() && parts.front().back() == '-') {
+                prefix = searchTerm(parts.front().substr(0, parts.front().size() - 1));
+                parts.erase(parts.begin());
+            }
+            if (parts.size() > 1 && !parts.back().empty() && parts.back()[0] == '-') {
+                suffix = searchTerm(parts.back().substr(1));
+                parts.pop_back();
+            }
+            if (parts.empty() || parts.size() > 2) continue;
+            std::wstring start = searchTerm(parts[0]), end = parts.size() > 1 ? searchTerm(parts[1]) : std::wstring();
+            if (start.empty() || (parts.size() > 1 && end.empty())) continue;
+            for (size_t i = next(start, 0); i != std::wstring::npos; i = next(start, i + 1)) {
+                if (!prefix.empty()) {
+                    size_t before = spaceBack(i);
+                    if (before < prefix.size() || !at(prefix, before - prefix.size())) continue;
+                }
+                size_t e = i + start.size(), found = std::wstring::npos;
+                for (size_t k = end.empty() ? i : next(end, e); k != std::wstring::npos; k = end.empty() ? std::wstring::npos : next(end, k + 1)) {
+                    size_t stop = end.empty() ? e : k + end.size();
+                    if (suffix.empty() || at(suffix, spaceOn(stop))) {
+                        found = stop;
+                        break;
+                    }
+                    if (end.empty()) break;
+                }
+                if (found == std::wstring::npos) continue;
+                auto first = s.from[i], last = s.from[found - 1];
+                if (!first.first || !last.first) continue;
+                p.targetText.push_back({first.first, first.second, last.first, last.second + 1});
+                break;
+            }
+        }
+    }
+    void applyTextDirectives(Tab& t) {  // (true when it found some and scrolled to the first)
+        Page& p = *t.page;
+        std::string directives = std::move(p.textDirectives);
+        p.textDirectives.clear();
+        if (directives.empty() || t.parent) return;
+        findTargetText(p, directives);
+        if (p.targetText.empty()) return;
+        const auto& r = p.targetText[0];
+        std::vector<float> rects;
+        pageTextRects(p, r.start, r.startOff, r.start == r.end ? r.endOff : (uint32_t)widen(r.start->text).size(), rects);
+        if (rects.size() < 4) return;
+        t.scroll = rects[1] + rects[3] / 2 - viewH(t) / 2;  // (the middle of the view: block center)
+        clampScroll(t);
     }
     // The element the URL's fragment indicates (HTML 7.4.6.3): the first with that id, else the first <a> of that name
     static Node* fragmentElement(Page& p) {
@@ -3899,7 +4060,9 @@ public:
         Node* a = p.hasSelection ? nodeAtPos(*p.doc, p.selAnchor) : nullptr;
         Node* f = p.hasSelection ? nodeAtPos(*p.doc, p.selFocus) : nullptr;
         if (p.hasSelection && (!a || !f)) p.hasSelection = false;
-        if (!p.hasSelection && ranges.empty()) return;
+        if (!p.hasSelection && ranges.empty() && p.targetText.empty()) return;
+        for (auto& tt : p.targetText)  // (::target-text, over custom highlights: CSS Pseudo 4, 3.5)
+            ranges.push_back({"::target-text", INT_MAX, const_cast<Node*>(tt.start), const_cast<Node*>(tt.end), tt.startOff, tt.endOff});
         uint32_t next = 0;
         std::vector<std::pair<const Node*, bool>> st{{p.doc->root.get(), false}};
         while (!st.empty()) {
@@ -5391,6 +5554,10 @@ public:
     // ------------------------------------------------------------------ input
     void onMouseDown(float x, float y, bool middle, bool ctrl) {
         restartBlink();
+        if (Page* p = curPage(); p && !p->targetText.empty()) {  // (the user's click: ::target-text goes)
+            p->targetText.clear();
+            invalidate();
+        }
         RectF fr;
         if (!routeTab)
             if (Tab* f = frameAt(x, y, fr)) {

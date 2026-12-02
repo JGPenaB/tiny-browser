@@ -7312,6 +7312,15 @@ HighlightRegistry.prototype[Symbol.iterator] = HighlightRegistry.prototype.entri
 Object.defineProperty(HighlightRegistry.prototype, Symbol.toStringTag, { value: 'HighlightRegistry', configurable: true });
 highlightRegistry = new HighlightRegistry(highlightKey);
 G.Highlight = Highlight; G.HighlightRegistry = HighlightRegistry;
+// document.fragmentDirective (URL Fragment Text Directives 3.6): an object with nothing to it yet
+class FragmentDirective { constructor() { throw new TypeError('Illegal constructor'); } }
+Object.defineProperty(FragmentDirective.prototype, Symbol.toStringTag, { value: 'FragmentDirective', configurable: true });
+var fragmentDirectives = new WeakMap();
+Object.defineProperty(Document.prototype, 'fragmentDirective', { configurable: true, enumerable: true, get: function () {
+  if (!fragmentDirectives.has(this)) fragmentDirectives.set(this, Object.create(FragmentDirective.prototype));
+  return fragmentDirectives.get(this);
+} });
+G.FragmentDirective = FragmentDirective;
 highlightHook(function () {  // (each range: its name, its highlight's priority and its boundary points)
   var out = [];
   highlightRegistry._map.forEach(function (h, name) {

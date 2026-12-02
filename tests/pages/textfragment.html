@@ -1,0 +1,94 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Text fragment test</title>
+<style>body{font:16px serif;margin:20px}p{margin:0 0 8px}</style></head>
+<body>
+<p id="p1">Paragraph 1 has some ordinary words in it.</p>
+<p id="p2">Paragraph 2 has some ordinary words in it.</p>
+<p id="p3">Paragraph 3 has some ordinary words in it.</p>
+<p id="p4">Paragraph 4 has some ordinary words in it.</p>
+<p id="p5">Paragraph 5 has some ordinary words in it.</p>
+<p id="p6">Paragraph 6 has some ordinary words in it.</p>
+<p id="p7">Paragraph 7 has some ordinary words in it.</p>
+<p id="p8">Paragraph 8 has some ordinary words in it.</p>
+<p id="p9">Paragraph 9 has some ordinary words in it.</p>
+<p id="p10">Paragraph 10 has some ordinary words in it.</p>
+<p id="p11">Paragraph 11 has some ordinary words in it.</p>
+<p id="p12">Paragraph 12 has some ordinary words in it.</p>
+<p id="p13">Paragraph 13 has some ordinary words in it.</p>
+<p id="p14">Paragraph 14 has some ordinary words in it.</p>
+<p id="p15">Paragraph 15 has some ordinary words in it.</p>
+<p id="p16">Paragraph 16 has some ordinary words in it.</p>
+<p id="p17">Paragraph 17 has some ordinary words in it.</p>
+<p id="p18">Paragraph 18 has some ordinary words in it.</p>
+<p id="p19">Paragraph 19 has some ordinary words in it.</p>
+<p id="p20">Paragraph 20 has some ordinary words in it.</p>
+<p id="p21">Paragraph 21 has some ordinary words in it.</p>
+<p id="p22">Paragraph 22 has some ordinary words in it.</p>
+<p id="p23">Paragraph 23 has some ordinary words in it.</p>
+<p id="p24">Paragraph 24 has some ordinary words in it.</p>
+<p id="p25">Paragraph 25 has some ordinary words in it.</p>
+<p id="p26">Paragraph 26 has some ordinary words in it.</p>
+<p id="p27">Paragraph 27 has some ordinary words in it.</p>
+<p id="p28">Paragraph 28 has some ordinary words in it.</p>
+<p id="p29">Paragraph 29 has some ordinary words in it.</p>
+<p id="p30">Paragraph 30 has some ordinary words in it.</p>
+<p id="p31">Paragraph 31 has some ordinary words in it.</p>
+<p id="p32">Paragraph 32 has some ordinary words in it.</p>
+<p id="p33">Paragraph 33 has some ordinary words in it.</p>
+<p id="p34">Paragraph 34 has some ordinary words in it.</p>
+<p id="p35">Paragraph 35 has some ordinary words in it.</p>
+<p id="p36">Paragraph 36 has some ordinary words in it.</p>
+<p id="p37">Paragraph 37 has some ordinary words in it.</p>
+<p id="p38">Paragraph 38 has some ordinary words in it.</p>
+<p id="p39">Paragraph 39 has some ordinary words in it.</p>
+<p id="p40">Paragraph 40 has some ordinary words in it.</p>
+<p id="target">The quick brown fox jumps over the lazy dog.</p>
+<p id="after">Another line with Fox in CAPITALS and foxes.</p>
+<p id="p41">Paragraph 41 has some ordinary words in it.</p>
+<p id="p42">Paragraph 42 has some ordinary words in it.</p>
+<p id="p43">Paragraph 43 has some ordinary words in it.</p>
+<p id="p44">Paragraph 44 has some ordinary words in it.</p>
+<p id="p45">Paragraph 45 has some ordinary words in it.</p>
+<p id="p46">Paragraph 46 has some ordinary words in it.</p>
+<p id="p47">Paragraph 47 has some ordinary words in it.</p>
+<p id="p48">Paragraph 48 has some ordinary words in it.</p>
+<p id="p49">Paragraph 49 has some ordinary words in it.</p>
+<p id="p50">Paragraph 50 has some ordinary words in it.</p>
+<p id="p51">Paragraph 51 has some ordinary words in it.</p>
+<p id="p52">Paragraph 52 has some ordinary words in it.</p>
+<p id="p53">Paragraph 53 has some ordinary words in it.</p>
+<p id="p54">Paragraph 54 has some ordinary words in it.</p>
+<p id="p55">Paragraph 55 has some ordinary words in it.</p>
+<p id="p56">Paragraph 56 has some ordinary words in it.</p>
+<p id="p57">Paragraph 57 has some ordinary words in it.</p>
+<p id="p58">Paragraph 58 has some ordinary words in it.</p>
+<p id="p59">Paragraph 59 has some ordinary words in it.</p>
+<p id="p60">Paragraph 60 has some ordinary words in it.</p>
+<script>
+// Text directives (URL Fragment Text Directives 3; CSS Pseudo 4, 3.5 ::target-text), loaded by the test runner as
+// textfragment.html#:~:text=the-,quick,-brown&text=fox,capitals&text=foxes&text=ordinary%20word : the directive is
+// no part of the document's URL (location.hash and href leave it out, the empty fragment going too), there is a
+// document.fragmentDirective, and the view is scrolled so that the first match ("quick", with the prefix "The" and
+// the suffix "brown") is in its middle. (The runner's screenshot shows the matches painted as ::target-text, with the
+// Mark colours: "quick", "fox jumps ... CAPITALS" across two blocks, "foxes", and not "ordinary words", which "ordinary
+// word" does not match at a word's end; Chrome finds the same, and paints them light purple.) Chrome passes it too,
+// loaded fresh in a tab of its own (it centres the match within 8px; a reload keeps the old scroll and no directive).
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  console.log((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')'));
+}
+function check() {
+  t('hash', location.hash, '');
+  t('href', location.href.replace(/^.*\//, ''), 'textfragment.html');
+  t('document.URL', document.URL.replace(/^.*\//, ''), 'textfragment.html');
+  t('fragmentDirective', String(document.fragmentDirective) + ' ' + (document.fragmentDirective === document.fragmentDirective), '[object FragmentDirective] true');
+  var r = document.getElementById('target').getBoundingClientRect();
+  t('the first match in the middle of the view', Math.abs(r.top + r.height / 2 - innerHeight / 2) <= r.height, true);  // (within a line: engines measure a range's box a little differently)
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Text fragment test: ' + pass + ' passed, ' + fail + ' failed';
+}
+addEventListener('load', function () { setTimeout(check, 100); });
+</script>
+</body></html>

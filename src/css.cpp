@@ -1421,6 +1421,13 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 spec += 1;
                 continue;
             }
+            if (name == "target-text" && elem && !functional) {  // CSS Pseudo 4, 3.1: a highlight of its own name
+                if (c.pseudoElement) c.never = true;
+                c.pseudoElement = 9;
+                c.highlight = "::target-text";
+                spec += 1;
+                continue;
+            }
             if (name == "selection" && elem && !functional) {  // CSS Pseudo 4, 3.1
                 if (c.pseudoElement) c.never = true;
                 c.pseudoElement = 8;
