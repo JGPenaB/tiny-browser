@@ -9,7 +9,10 @@
 <script>
 // object and embed (HTML 4.8.6, 4.8.7): an object with data and an embed with src show the document they name in a
 // nested browsing context (300 by 150 unless sized), whose scripts run; an object's children are its fallback, shown
-// only when it has no data. As in a reference browser.
+// only when it has no data. An object's contentDocument and contentWindow are its document's (same origin) and
+// window, which window[0] also gives (the reference browser gives the embed's there, as the object's document came
+// later, where the standard orders them as their elements were inserted); without data, null; getSVGDocument() gives null for an HTML document, and an
+// embed has no contentDocument. As in a reference browser.
 var pass = 0, fail = 0;
 function t(name, got, want) {
   var ok = String(got) === String(want);
@@ -28,6 +31,11 @@ setTimeout(function () {
   t('sizes', [size('o1'), size('e1')].join(' '), '300x150 120x40');
   t('fallback', [document.getElementById('fb1').getClientRects().length, document.getElementById('fb2').getClientRects().length].join(' '), '0 1');
   t('window.length', window.length, '2');
+  var o1 = document.getElementById('o1'), o2 = document.getElementById('o2'), e1 = document.getElementById('e1');
+  t('contentDocument', [o1.contentDocument && o1.contentDocument.location.search, o1.contentWindow === window[0], o1.contentWindow.location.search].join(),
+    '?object,true,?object');
+  t('no data', [o2.contentDocument, o2.contentWindow].join(), ',');
+  t('getSVGDocument', [o1.getSVGDocument(), e1.getSVGDocument(), 'contentDocument' in e1, e1 instanceof HTMLEmbedElement].join(), ',,false,true');
   console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
   document.title = 'object and embed test: ' + pass + ' passed, ' + fail + ' failed';
 }, 2000);

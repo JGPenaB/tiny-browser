@@ -394,6 +394,10 @@ and the new pages pass in a reference browser too.
   `left` and `right` auto in a right-to-left block, flex or grid container goes at the right of its static position.
   `rtlscroll.html` passes in Chrome too. Multi-column columns run from the right in right-to-left content (CSS
   Multicol 1, 4.1), the column rules between them; `multicolrtl.html` passes in Chrome too.
+- **An object's document** (HTML 4.8.7): an `<object>` showing a document has its `contentDocument` (same origin) and
+  `contentWindow`, and `getSVGDocument()` on iframe, object and embed gives an SVG document. Objects and embeds that
+  show a document are among the window's frames (`window[i]`, by name too), in the order of their elements, as the
+  standard has it (Chrome lists an object's after an embed's whose document came first). In `objectembed.html`.
 - **Selection.modify()** (Selection API 2, a draft): moves or extends by characters, words (as Ctrl with the arrows),
   and to a paragraph's or the document's start or end (in content that shows), left and right by the text's direction.
   `selmodify.html` passes in Chrome too. Moving forward by a word now stops at the end of a line after a word, as in
@@ -525,7 +529,8 @@ and the new pages pass in a reference browser too.
 
 What the audit found still missing or approximate, roughly by how often pages meet it.
 
-- **Frames.** Of the permissions policy only fullscreen is applied; an object's `contentDocument` is not there. A removed
+- **Frames.** Of the permissions policy only fullscreen is applied. A frame's `contentWindow` is a proxy, not the
+  `defaultView` of its `contentDocument` (they are the same window in other browsers). A removed
   same-origin frame's document can no longer be reached from its old window (browsers keep it). A window opened by
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
 - **Pseudo-elements.** `::file-selector-button` is not styled, other highlight pseudo-elements (`::target-text`, `::spelling-error`, `::highlight()`) are not there.

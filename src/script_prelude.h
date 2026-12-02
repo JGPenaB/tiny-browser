@@ -9891,11 +9891,23 @@ prop(HTMLIFrameElement, 'contentDocument', function () { return this.isConnected
 Object.defineProperty(G, 'frameElement', { get: function () { return framesNative.frameElement(); }, enumerable: true, configurable: true });
 // a window whose document went away (its iframe was removed) is closed (HTML 7.2.2.1)
 Object.defineProperty(G, 'closed', { get: function () { try { return !framesNative.alive(framesNative.self()); } catch (e) { return true; } }, enumerable: true, configurable: true });
-HTMLIFrameElement.prototype.getSVGDocument = function () { return null; };
+// an object's nested document (HTML 4.8.7): its window and, of the same origin, its document; none without data.
+// getSVGDocument() (on iframe, object and embed) gives that document when it is an SVG one
+prop(HTMLObjectElement, 'contentWindow', function () {
+  var id = this.isConnected ? framesNative.ofElement(this) : 0;
+  return id ? proxyFor(id) : null;
+});
+prop(HTMLObjectElement, 'contentDocument', function () { return this.isConnected && framesNative.ofElement(this) ? framesNative.frameDocument(this) : null; });
+[HTMLIFrameElement, HTMLObjectElement, HTMLEmbedElement].forEach(function (c) {
+  c.prototype.getSVGDocument = function getSVGDocument() {
+    var d = this.isConnected && framesNative.ofElement(this) ? framesNative.frameDocument(this) : null;
+    return d && d.contentType === 'image/svg+xml' ? d : null;
+  };
+});
 framesNative.hook({
   proxy: proxyFor,
-  child: function (key) {  // this window's child window by index or name, or undefined
-    var frames = document.querySelectorAll('iframe');
+  child: function (key) {  // this window's child window by index or name, or undefined (iframes, objects and embeds that show a document)
+    var frames = Array.from(document.querySelectorAll('iframe, object, embed')).filter(function (f) { return f.localName === 'iframe' || framesNative.ofElement(f); });
     if (typeof key === 'number') return key < frames.length ? frames[key].contentWindow : undefined;
     for (var f of frames) if (f.getAttribute('name') === key) return f.contentWindow;
     return undefined;

@@ -1195,7 +1195,7 @@ public:
         void ensureLayout() override { app.ensureLayout(tab); }
         int windowId() override { return tab.id; }
         ScriptHost* frameHost(Node* n, bool create) override {
-            if (!tab.page || !tab.page->doc || !n->is("iframe") || app.pageOf(n) != tab.page.get()) return nullptr;
+            if (!tab.page || !tab.page->doc || !frame_host(n) || app.pageOf(n) != tab.page.get()) return nullptr;
             return app.sharedFrameHost(app.frameFor(tab, n), create);
         }
         ScriptHost* windowHost(int id) override {
@@ -1214,7 +1214,7 @@ public:
         }
         std::vector<int> windowFrames() override { return app.frameIds(tab); }
         int frameOfElement(Node* n) override {
-            if (!tab.page || !tab.page->doc || !n->is("iframe") || app.pageOf(n) != tab.page.get()) return 0;
+            if (!tab.page || !tab.page->doc || !frame_host(n) || app.pageOf(n) != tab.page.get()) return 0;  // (an iframe, an object or an embed)
             return app.frameFor(tab, n).id;
         }
         bool windowAlive(int id) override {  // a frame whose iframe left its document is discarded (HTML 4.8.5)
