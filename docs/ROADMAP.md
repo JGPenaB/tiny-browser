@@ -717,6 +717,9 @@ and the new pages pass in a reference browser too.
   and `lookupPrefix` is there. `attrnodes.html` passes in Chrome too but for one case where Chrome departs from the
   standard: it matches a prefixed name in any case (`getAttribute('p:Ab')` finds p:Ab on an HTML element; the
   standard looks for p:ab).
+- **Elements by name** (DOM 4.4): `getElementsByTagNameNS` goes by namespace and local name, each may be `*` (it
+  ignored the namespace), and `getElementsByTagName` by the whole qualified name, prefix included, in lower case only
+  for HTML elements of an HTML document. `tagcollections.html` passes in Chrome too.
 
 ## Known gaps
 
@@ -729,8 +732,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Pseudo-elements.** `::spelling-error` and `::grammar-error` are not there (no spell checking), and of custom
   highlights and `::target-text` only their colour and background are painted. Text directives do not yet skip text
   that is hidden other than by `display: none`, nor follow the spec's word segmentation beyond letters and digits.
-- **DOM.** `getElementsByTagNameNS` matches by name and does not look at the namespace. On an SVG or MathML
-  element, an attribute named in lower case where the SVG name has capitals (`viewbox`) is the same attribute as
+- **DOM.** On an SVG or MathML element, an attribute named in lower case where the SVG name has capitals (`viewbox`) is the same attribute as
   `viewBox` (the standard keeps them apart). A script navigating another window sends that window's Referer and
   Origin, not its own document's. Documents of an XML type opened in a window or frame are parsed as HTML.
 - **Editing.** Of `execCommand` only the commands above (no `styleWithCSS` or `defaultParagraphSeparator`, so new

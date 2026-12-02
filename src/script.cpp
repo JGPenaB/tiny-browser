@@ -2282,6 +2282,11 @@ Value makeCollection(Impl& im, Node* root, int kind, const std::string& arg, boo
 JSFN(getElementsByTagName) {  // a live HTMLCollection (DOM 4.2.6, HTML 3.1.5)
     return makeCollection(I(ci.vm), thisNode(ci), CK_Tag, str8(ci.vm, ci.arg(0)), true);
 }
+JSFN(getElementsByTagNameNS) {  // (the namespace, "*" any, "" none; a NUL; the local name, "*" any)
+    std::string space = ci.arg(0).isNullish() ? std::string() : str8(ci.vm, ci.arg(0));
+    std::string key = space == "*" ? "*" : space.empty() ? "" : "=" + space;
+    return makeCollection(I(ci.vm), thisNode(ci), CK_TagNS, key + std::string(1, '\0') + str8(ci.vm, ci.arg(1)), true);
+}
 JSFN(allItem) {  // data: 0 for all(x) and item(x), which also take an index; 1 for namedItem(x)
     Vm& vm = ci.vm;
     Impl& im = I(vm);
@@ -2388,6 +2393,14 @@ void validateAndExtract(Impl& im, const std::string& ns, const std::string& qnam
     if ((qname == "xmlns" || prefix == "xmlns") != (ns == kXmlnsNs)) throwDom(im, "NamespaceError", "xmlns and the xmlns prefix go with the XMLNS namespace, and only they.");
 }
 JSFN(tagName) { return val8(ci.vm, qualifiedName(thisElem(ci))); }
+std::string elementQualifiedName(const Node* e) {  // (as the DOM names it: prefix and local name)
+    std::string local(foreign_element_name(e->ns, e->name));
+    return e->nsInfo && !e->nsInfo->prefix.empty() ? e->nsInfo->prefix + ":" + local : local;
+}
+std::string elementNamespace(const Node* e) {  // ("" for none)
+    static const char* const uris[] = {kHtmlNs, kSvgNs, kMathNs};
+    return e->ns > 2 ? (e->nsInfo ? e->nsInfo->uri : std::string()) : std::string(uris[e->ns]);
+}
 JSFN(localName) {
     Node* e = thisElem(ci);
     return val8(ci.vm, std::string(foreign_element_name(e->ns, e->name)));
@@ -5264,15 +5277,25 @@ std::vector<Node*> collect(Impl& im, Node* root, int kind, const std::string& ar
     switch (kind) {
         case CK_ChildNodes: kids([](Node*) { return true; }); break;
         case CK_Children: kids([](Node* k) { return k->type == Node::T::Element; }); break;
-        case CK_Tag: {  // qualified names: HTML elements in lower case, others as the DOM spells them (DOM 4.4)
+        case CK_Tag: {  // by qualified name (DOM 4.4): in an HTML document, an HTML element's in lower case
+            bool htmlDocument = !im.xmlDocuments.count(im.nodeDocument(root));
             std::string low = lower(arg);
             tree(root, [&](Node* e) {
                 if (arg == "*") return true;
-                return e->ns == 0 ? e->name == low : std::string(foreign_element_name(e->ns, e->name)) == arg;
+                std::string name = elementQualifiedName(e);
+                return htmlDocument && e->ns == 0 ? name == low : name == arg;
             });
             break;
         }
-        case CK_TagNS: tree(root, [&](Node* e) { return arg == "*" || e->name == lower(arg); }); break;
+        case CK_TagNS: {  // by namespace and local name, each "*" for any (DOM 4.4)
+            size_t cut = arg.rfind('\0');
+            std::string space = arg.substr(0, cut), local = arg.substr(cut + 1);
+            tree(root, [&](Node* e) {
+                if (space != "*" && elementNamespace(e) != (space.empty() ? std::string() : space.substr(1))) return false;
+                return local == "*" || std::string(foreign_element_name(e->ns, e->name)) == local;
+            });
+            break;
+        }
         case CK_Class: {
             std::vector<std::string> want;
             for (size_t i = 0; i < arg.size();) {
@@ -6600,6 +6623,7 @@ void ScriptHost::Impl::setup() {
     method(nodeProto, "querySelectorAll", querySelectorAll, 1);
     method(nodeProto, "getElementById", getElementById, 1);
     method(nodeProto, "getElementsByTagName", getElementsByTagName, 1);
+    method(nodeProto, "getElementsByTagNameNS", getElementsByTagNameNS, 2);
     method(nodeProto, "getElementsByClassName", getElementsByClassName, 1);
     const char* consts[] = {"ELEMENT_NODE", "ATTRIBUTE_NODE", "TEXT_NODE", "CDATA_SECTION_NODE", "ENTITY_REFERENCE_NODE", "ENTITY_NODE",
                             "PROCESSING_INSTRUCTION_NODE", "COMMENT_NODE", "DOCUMENT_NODE", "DOCUMENT_TYPE_NODE", "DOCUMENT_FRAGMENT_NODE", "NOTATION_NODE"};
@@ -7356,6 +7380,7 @@ void ScriptHost::Impl::setup() {
                      {"childElementCount", Parent},     {"firstElementChild", Parent},    {"lastElementChild", Parent},
                      {"append", Parent},                {"prepend", Parent},              {"replaceChildren", Parent},
                      {"getElementById", OnDocument | OnFragment}, {"getElementsByTagName", OnElement | OnDocument},
+                     {"getElementsByTagNameNS", OnElement | OnDocument},
                      {"getElementsByClassName", OnElement | OnDocument}, {"before", Child}, {"after", Child}, {"replaceWith", Child},
                      {"remove", Child}, {"nextElementSibling", Child}, {"previousElementSibling", Child}};
     for (auto& m : notOnNode) {

@@ -1,0 +1,41 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Tag name collections test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="box"><p>a</p><P>b</P><svg><foreignObject><p>c</p></foreignObject><linearGradient/><lineargradient/></svg><math><mi>x</mi></math></div>
+<div id="results"></div>
+<script>
+// getElementsByTagName and getElementsByTagNameNS (DOM 4.4, the lists of elements with a qualified name, and with a
+// namespace and local name): live collections of the descendants in tree order. By qualified name an HTML element of
+// an HTML document is matched in lower case and the others exactly (an XML document's all exactly, prefixes
+// included); by namespace and local name, each may be "*", and "" or null is no namespace.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var XHTML = 'http://www.w3.org/1999/xhtml', SVG = 'http://www.w3.org/2000/svg', MATH = 'http://www.w3.org/1998/Math/MathML';
+var box = document.getElementById('box'), names = function (list) { return Array.from(list, function (e) { return e.localName + (e.textContent ? '(' + e.textContent + ')' : ''); }).join(' '); };
+t('by qualified name in an HTML document', [names(box.getElementsByTagName('p')), names(box.getElementsByTagName('P')), names(box.getElementsByTagName('linearGradient')),
+  box.getElementsByTagName('lineargradient').length, box.getElementsByTagName('LINEARGRADIENT').length, box.getElementsByTagName('*').length, names(box.getElementsByTagName('mi'))].join(' | '),
+  'p(a) p(b) p(c) | p(a) p(b) p(c) | linearGradient linearGradient | 0 | 0 | 9 | mi(x)');
+t('by namespace and local name', [names(box.getElementsByTagNameNS(XHTML, 'p')), box.getElementsByTagNameNS(SVG, 'p').length, names(box.getElementsByTagNameNS(SVG, '*')),
+  names(box.getElementsByTagNameNS('*', 'p')), box.getElementsByTagNameNS('*', '*').length, names(box.getElementsByTagNameNS(MATH, 'mi')), box.getElementsByTagNameNS(XHTML, 'P').length,
+  box.getElementsByTagNameNS(null, 'p').length, box.getElementsByTagNameNS('', '*').length].join(' | '),
+  'p(a) p(b) p(c) | 0 | svg(c) foreignObject(c) linearGradient linearGradient | p(a) p(b) p(c) | 9 | mi(x) | 0 | 0 | 0');
+var live = box.getElementsByTagNameNS(XHTML, 'p'), before = live.length;
+box.appendChild(document.createElementNS(XHTML, 'p'));
+box.appendChild(document.createElementNS('urn:x', 'p'));
+t('live, and an HTMLCollection', [before, live.length, live instanceof HTMLCollection, box.getElementsByTagNameNS('urn:x', 'p').length, box.getElementsByTagNameNS(null, 'p').length,
+  typeof Node.prototype.getElementsByTagNameNS, typeof Element.prototype.getElementsByTagNameNS, typeof Document.prototype.getElementsByTagNameNS].join(), '3,4,true,1,0,undefined,function,function');
+var x = new DOMParser().parseFromString('<r xmlns="urn:d" xmlns:p="urn:p"><p:Item/><Item/><item/><p:item/><n xmlns="">no</n></r>', 'application/xml');
+t('in an XML document', [names(x.getElementsByTagName('Item')), names(x.getElementsByTagName('p:Item')), x.getElementsByTagName('p:item').length, x.getElementsByTagName('ITEM').length,
+  names(x.getElementsByTagNameNS('urn:p', '*')), names(x.getElementsByTagNameNS('urn:d', 'item')), names(x.getElementsByTagNameNS(null, 'n')), names(x.getElementsByTagNameNS('', '*')),
+  x.getElementsByTagNameNS('*', 'Item').length].join(' | '), 'Item | Item | 1 | 0 | Item item | item | n(no) | n(no) | 2');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Tag name collections test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

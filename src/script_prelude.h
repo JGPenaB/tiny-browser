@@ -5879,7 +5879,6 @@ E.getAttributeNS = function (ns, n) { return attrNS(this, 0, ns, String(n)); };
 E.setAttributeNS = function (ns, n, v) { attrNS(this, 3, ns, String(n), String(v)); };
 E.removeAttributeNS = function (ns, n) { attrNS(this, 2, ns, String(n)); };
 E.hasAttributeNS = function (ns, n) { return attrNS(this, 1, ns, String(n)); };
-E.getElementsByTagNameNS = function (ns, n) { return this.getElementsByTagName(n); };
 E.scrollIntoViewIfNeeded = E.scrollIntoView;
 Node.prototype.isSameNode = function (o) { return this === o; };
 )JS"
@@ -6252,7 +6251,6 @@ Node.prototype.normalize = function normalize() {
     node = following(node);
   }
 };
-Document.prototype.getElementsByTagNameNS = function (ns, n) { return this.getElementsByTagName(n); };
 prop(HTMLLabelElement, 'control', function () { var id = this.htmlFor; return id ? document.getElementById(id) : this.querySelector('input, select, textarea, button'); });
 ['protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'].forEach(function (part) {
   prop(HTMLAnchorElement, part, function () { try { return new URL(this.href)[part]; } catch (e) { return part === 'protocol' ? ':' : ''; } }, function (v) { try { var u = new URL(this.href); u[part] = v; this.href = u.href; } catch (e) {} });
