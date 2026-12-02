@@ -1,0 +1,33 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Right-to-left columns test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.mc{width:320px;column-count:3;column-gap:10px;border:1px solid #999;margin-bottom:10px}.mc div{height:20px;background:#cde;margin:0 0 4px}</style></head>
+<body>
+<div id="r" class="mc" dir="rtl"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div></div>
+<div id="l" class="mc"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div></div>
+<div id="results"></div>
+<script>
+// Multi-column layout in right-to-left content (CSS Multicol 1, 2 and 4.1): the columns run from the right, the first
+// at the container's right edge, as a reference browser has them; left to right they run from the left. Each block's
+// left edge from the container's content box is noted, with its top.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function places(id) {
+  var c = document.getElementById(id), box = c.getBoundingClientRect();
+  return Array.from(c.children).map(function (k) { var r = k.getBoundingClientRect(); return Math.round(r.left - box.left - 1) + ':' + Math.round(r.top - box.top - 1); }).join(' ');
+}
+window.addEventListener('load', function () {
+  t('right to left', places('r'), '220:0 220:24 110:0 110:24 0:0 0:24');
+  t('left to right', places('l'), '0:0 0:24 110:0 110:24 220:0 220:24');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Right-to-left columns test: ' + pass + ' passed, ' + fail + ' failed';
+});
+</script></body></html>

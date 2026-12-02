@@ -3337,7 +3337,8 @@ void placeFloat(Ctx& c, Box& k, float ix, float contentW, float top) {
 // than a column). The height is the least that fits the content in the columns there are (column-fill: balance)
 // or the container's own (auto). Column k shows its part of the strip moved beside the first: the first column is
 // the strip itself, clipped, and each other one a copy of it, clipped and moved, so that boxes that go on from one
-// column to the next are sliced between them. Element boxes, links and controls go where their top went.
+// column to the next are sliced between them. Element boxes, links and controls go where their top went. In
+// right-to-left content the columns run from the right (4.1): the first is the strip moved to the right edge.
 // Returns the height of the columns.
 float fragmentColumns(Ctx& c, Box& b, const Mark& from, size_t clipIdx, float ix, float iy, float colW, float gap, int count, float stripH, float definiteH) {
     const Style& s = *b.st;
@@ -3393,14 +3394,19 @@ float fragmentColumns(Ctx& c, Box& b, const Mark& from, size_t clipIdx, float ix
     for (int k = 0; k < cols; ++k) colH = std::max(colH, at[k + 1] - at[k]);
     if (definiteH >= 0) colH = definiteH;
     const float step = colW + gap, outside = 1e6f;
+    const bool rtl = s.rtl;
+    auto colX = [&](int k) { return rtl ? (count - 1 - k) * step : k * step; };  // (column k from where the strip is)
     auto clipFor = [&](int k, DItem& d) {  // column k's box, open to the outside on the first and the last column's far sides
-        d.x = k == 0 ? ix - outside : ix + k * step - gap / 2;
-        d.w = (k == cols - 1 ? ix + outside : ix + k * step + colW + gap / 2) - d.x;
+        float l = ix + colX(k) - gap / 2, r = ix + colX(k) + colW + gap / 2;
+        if (k == 0) (rtl ? r : l) = rtl ? ix + outside : ix - outside;
+        if (k == cols - 1) (rtl ? l : r) = rtl ? ix - outside : ix + outside;
+        d.x = l, d.w = r - l;
         d.y = k == 0 ? iy - outside : iy;
         d.h = (k == cols - 1 ? iy + outside : iy + at[k + 1] - at[k]) - d.y;
     };
     clipFor(0, c.out.items[clipIdx]);
     std::vector<DItem> strip(c.out.items.begin() + (ptrdiff_t)from.d, c.out.items.end());
+    shift(c, from, mark(c), colX(0), 0);  // (the first column where it goes: moved only from the right)
     DItem pop;
     pop.k = DItem::K::PopClip;
     push(c, DItem(pop));
@@ -3411,7 +3417,7 @@ float fragmentColumns(Ctx& c, Box& b, const Mark& from, size_t clipIdx, float ix
         push(c, std::move(clip));
         move.k = DItem::K::PushTransform;
         move.bw[0] = move.bw[3] = 1;
-        move.w = k * step;
+        move.w = colX(k);
         move.h = iy - at[k];
         push(c, std::move(move));
         for (const DItem& d : strip) c.out.items.push_back(d);
@@ -3426,17 +3432,17 @@ float fragmentColumns(Ctx& c, Box& b, const Mark& from, size_t clipIdx, float ix
         return k;
     };
     for (size_t i = from.l; i < c.out.links.size(); ++i)
-        if (int k = columnOf(c.out.links[i].y)) c.out.links[i].x += k * step, c.out.links[i].y += iy - at[k];
+        if (int k = columnOf(c.out.links[i].y)) c.out.links[i].x += colX(k) - colX(0), c.out.links[i].y += iy - at[k];
     for (size_t i = from.w; i < c.out.widgets.size(); ++i)
-        if (int k = columnOf(c.out.widgets[i].y)) c.out.widgets[i].x += k * step, c.out.widgets[i].y += iy - at[k];
+        if (int k = columnOf(c.out.widgets[i].y)) c.out.widgets[i].x += colX(k) - colX(0), c.out.widgets[i].y += iy - at[k];
     for (size_t i = from.b; i < c.boxed.size(); ++i)
-        if (int k = columnOf(c.boxed[i]->by)) c.boxed[i]->bx += k * step, c.boxed[i]->by += iy - at[k];
+        if (int k = columnOf(c.boxed[i]->by)) c.boxed[i]->bx += colX(k) - colX(0), c.boxed[i]->by += iy - at[k];
     // column-rule (4.1): in the middle of each gap between two columns with content
     if (s.columnRuleStyle && s.columnRuleWidth > 0 && !s.hidden)
         for (int k = 0; k + 1 < cols; ++k) {
             DItem rule;
             rule.k = DItem::K::Rect;
-            rule.x = ix + (k + 1) * step - gap / 2 - s.columnRuleWidth / 2;
+            rule.x = ix + std::max(colX(k), colX(k + 1)) - gap / 2 - s.columnRuleWidth / 2;
             rule.y = iy;
             rule.w = s.columnRuleWidth;
             rule.h = colH;

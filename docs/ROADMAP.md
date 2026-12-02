@@ -392,7 +392,8 @@ and the new pages pass in a reference browser too.
   right-to-left scroll container to the left, where it starts at its right edge; `scrollLeft` runs from 0 down to minus
   the range, clamped there by scripts and the wheel, and the thumb is on the left. An absolutely positioned box with
   `left` and `right` auto in a right-to-left block, flex or grid container goes at the right of its static position.
-  `rtlscroll.html` passes in Chrome too.
+  `rtlscroll.html` passes in Chrome too. Multi-column columns run from the right in right-to-left content (CSS
+  Multicol 1, 4.1), the column rules between them; `multicolrtl.html` passes in Chrome too.
 - **Copy events for the page's selection** (Clipboard API 5.2): Ctrl+C outside editable content fires a cancelable
   `copy` at the element the selection ends in; cancelled, what script set on `clipboardData` goes on the clipboard.
   `copypage.html` checks it (the clipboard pages are not run in the reference browser, which would use the user's
@@ -540,8 +541,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   root element (the whole page), horizontal content inside vertical content, `text-orientation`,
   `text-combine-upright`, and moving the caret by lines; CSS transforms inside it keep their horizontal sense. A
   filter on an element inside another filtered element of an `<svg>` is not drawn (the outer one is). In right-to-left
-  content, multi-column columns run left to right, and an absolutely positioned box standing in a line keeps its
-  static position on the left. Opacity and masks are
+  content an absolutely positioned box standing in a line keeps its static position on the left. Opacity and masks are
   not backdrop roots yet (what lies behind them shows in a backdrop filter).
 - **Rendering.** SVG text has no `textPath`, per-character positions, stroke or text DOM methods
   (`getComputedTextLength()`). A `<clipPath>` clips with
