@@ -445,6 +445,9 @@ and the new pages pass in a reference browser too.
   feTurbulence, feTile, feDisplacementMap and feConvolveMatrix, each drawn as Direct2D effects. Colours match
   Chrome's within one level in every case of `svgfilters.html`. A url() to no `<filter>` element still drops the
   whole filter, as the standard says, where Chrome applies the rest of it.
+- **SVG images of their own size** (SVG 2, 12.3): an `<image>` without a width or a height (auto) takes its picture's
+  size, or one side from the other by the picture's ratio, for drawing and for getBBox() (it was not drawn); a zero
+  width or height still draws nothing. Checked in `svgtext.html` against Chrome.
 - **Filters on SVG shapes** (Filter Effects 1, 5): a shape or group inside an `<svg>` with `filter` (the property or
   the presentation attribute) is drawn through it, with all it holds, in its own user space: the filter's user units
   are its coordinates as the viewBox and transforms scale them, and its objectBoundingBox is its geometry's box. CSS
@@ -525,7 +528,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   positioned box's static position is on the left, and multi-column columns run left to right. Opacity and masks are
   not backdrop roots yet (what lies behind them shows in a backdrop filter).
 - **Rendering.** SVG text has no `textPath`, per-character positions, stroke or text DOM methods
-  (`getComputedTextLength()`), and an SVG `<image>` without a width or a height is not drawn. A `<clipPath>` clips with
+  (`getComputedTextLength()`). A `<clipPath>` clips with
   its shapes but not its text, and each shape's `clip-rule` is that of the whole group.
 
 ## Milestone 5 - performance, security, graphics

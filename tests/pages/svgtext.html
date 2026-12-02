@@ -11,6 +11,8 @@
   <text id="t5" x="200" y="160" font-size="20" font-family="Arial" dominant-baseline="middle">mid</text>
   <image id="im" x="300" y="120" width="40" height="20" href="tile.png" preserveAspectRatio="none"/>
   <image id="im2" x="350" y="120" width="40" height="20" href="tile.png"/>
+  <image id="im3" x="300" y="150" href="wide.png"/>
+  <image id="im4" x="350" y="150" height="10" href="wide.png"/>
 </svg>
 <div id="results"></div>
 <script>
@@ -45,6 +47,8 @@ window.addEventListener('load', function () {
   near('tspan', [bbox('t4'), bbox('ts')].join(' '), '10,112,85,22 51,112,11,22');
   near('dominant-baseline middle', bbox('t5'), '200,147,32,22');
   t('image', [bbox('im'), client('im'), bbox('im2')].join(' '), '300,120,40,20 300,120,40,20 350,120,40,20');
+  // (no width or height: auto, the picture's size, or the other side by its ratio)
+  t('image of its own size', [bbox('im3'), bbox('im4')].join(' '), '300,150,40,20 350,150,20,10');
   t('text content', document.getElementById('t4').textContent, 'ab  c   d');
   console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
   document.title = 'SVG text test: ' + pass + ' passed, ' + fail + ' failed';

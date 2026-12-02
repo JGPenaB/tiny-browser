@@ -546,7 +546,7 @@ struct Builder {
     }
 
     // An image element (SVG 2, 12.3): its picture fitted into x y width height as its preserveAspectRatio says (a
-    // missing width or height: the picture's own)
+    // missing width or height, auto: from the picture's own size, which layout fills in)
     void image(const Node* n, const Matrix& m, const Viewport& vp) {
         if (!imgNode) return;
         auto it = imgNode->find(n);
@@ -554,7 +554,7 @@ struct Builder {
         SvgShape sh;
         sh.img = it->second;
         float x = lengthAttr(n, "x", vp.w), y = lengthAttr(n, "y", vp.h), w = lengthAttr(n, "width", vp.w, -1), h = lengthAttr(n, "height", vp.h, -1);
-        if (w <= 0 && h <= 0) return;  // (its own size is the painter's to know: an image without either is not drawn)
+        if (w == 0 || h == 0) return;  // (a zero size draws nothing)
         sh.box[0] = x, sh.box[1] = y, sh.box[2] = x + std::max(0.f, w), sh.box[3] = y + std::max(0.f, h);
         if (const std::string* p = attrOf(n, "preserveaspectratio", "preserveAspectRatio")) {
             std::string s = lower(*p);

@@ -3524,10 +3524,23 @@ std::shared_ptr<const FilterOps> appliedFilter(Ctx& c, const FilterOps& ops, con
     return list->empty() ? nullptr : list;
 }
 
-// An svg with the filters of the elements it draws through one resolved, as an element's filter is
+// An svg with the filters of the elements it draws through one resolved, as an element's filter is, and the size of
+// each image element without a width or a height (auto, SVG 2, 12.3) from its picture's: both missing, its size; one,
+// the other by its ratio
 SvgImage svgFilters(Ctx& c, SvgImage img) {
     for (SvgFiltered& f : img.filtered)
         if (f.node->style && f.node->style->filter) f.ops = appliedFilter(c, *f.node->style->filter, *f.node->style);
+    for (size_t i = img.first; i < img.first + img.count && i < c.out.svgShapes.size(); ++i) {
+        SvgShape& s = c.out.svgShapes[i];
+        if (s.img < 0 || !c.in.images || s.img >= (int)c.in.images->size()) continue;
+        const ImageRes& pic = (*c.in.images)[s.img];
+        float w = s.box[2] - s.box[0], h = s.box[3] - s.box[1];
+        if ((w > 0 && h > 0) || pic.w <= 0 || pic.h <= 0) continue;
+        if (w <= 0 && h <= 0) w = (float)pic.w, h = (float)pic.h;
+        else if (w <= 0) w = h * pic.w / pic.h;
+        else h = w * pic.h / pic.w;
+        s.box[2] = s.box[0] + w, s.box[3] = s.box[1] + h;
+    }
     return img;
 }
 
