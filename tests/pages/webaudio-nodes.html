@@ -1,0 +1,134 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Web Audio nodes test</title></head>
+<body>
+<script>
+// Web Audio's other nodes (Web Audio API 1.1, 1.8 to 1.31), rendered offline: biquad filters (the frequency response of
+// four types, a lowpass and a highpass on a constant), an IIR filter on an impulse, a delay and a delay in a feedback
+// cycle (at least a render quantum), equal-power stereo panning, a wave shaper's curve, a splitter and a merger
+// swapping two channels, an analyser's time-domain and frequency data, a compressor reducing, disconnect() and its
+// errors, and what the constructors refuse. Chrome passes all but three, where it departs from the spec: it adds a
+// render quantum to a feedback cycle, reports a compressor's reduction without its make-up gain, and throws
+// InvalidAccessError for a short wave shaper curve.
+var pass = 0, fail = 0, rate = 8000;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  console.log((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')'));
+}
+function r(v, digits) { var k = Math.pow(10, digits || 4); return Math.round(v * k) / k; }
+function pick(data, frames) { return frames.map(function (i) { return r(data[i]); }).join(); }
+function offline(channels, length, build) {
+  var ctx = new OfflineAudioContext(channels, length, rate), keep = build(ctx);
+  return ctx.startRendering().then(function (b) { return [b, keep]; });
+}
+function threw(fn) { try { fn(); return 'none'; } catch (e) { return e.name; } }
+var got = {}, checks = [];
+var c0 = new OfflineAudioContext(1, 128, rate);
+['lowpass', 'highpass', 'peaking', 'lowshelf'].forEach(function (type) {
+  var f = c0.createBiquadFilter(), freqs = new Float32Array([100, 1000, 3000, 5000]), mag = new Float32Array(4), phase = new Float32Array(4);
+  f.type = type; f.frequency.value = 1000; f.gain.value = 6;
+  f.getFrequencyResponse(freqs, mag, phase);
+  got['response ' + type] = [r(mag[0]), r(mag[1]), r(mag[2]), r(phase[1]), r(phase[2]), isNaN(mag[3])].join();
+});
+checks.push(offline(1, 4096, function (c) {
+  var s = c.createConstantSource(), lo = c.createBiquadFilter();
+  lo.frequency.value = 500; s.connect(lo).connect(c.destination); s.start();
+}).then(function (x) { got['lowpass on a constant'] = pick(x[0].getChannelData(0), [0, 1, 2, 10, 4000]); }));
+checks.push(offline(1, 4096, function (c) {
+  var s = c.createConstantSource(), hi = c.createBiquadFilter();
+  hi.type = 'highpass'; hi.frequency.value = 500; s.connect(hi).connect(c.destination); s.start();
+}).then(function (x) { got['highpass on a constant'] = pick(x[0].getChannelData(0), [0, 1, 2, 10, 4000]); }));
+function impulse(c, length) {
+  var b = c.createBuffer(1, length, rate), s = c.createBufferSource();
+  b.getChannelData(0)[0] = 1;
+  s.buffer = b;
+  return s;
+}
+checks.push(offline(1, 256, function (c) {
+  var s = impulse(c, 8), f = c.createIIRFilter([0.5, 0.5], [1, -0.5]);
+  s.connect(f).connect(c.destination); s.start();
+}).then(function (x) { got['IIR on an impulse'] = pick(x[0].getChannelData(0), [0, 1, 2, 3, 4]); }));
+checks.push(offline(1, 256, function (c) {
+  var s = c.createConstantSource(), d = c.createDelay();
+  d.delayTime.value = 80 / rate; s.connect(d).connect(c.destination); s.start();
+}).then(function (x) { got['a delay'] = pick(x[0].getChannelData(0), [79, 80, 200]); }));
+checks.push(offline(1, 1024, function (c) {
+  var s = impulse(c, 4), d = c.createDelay(), g = c.createGain();
+  d.delayTime.value = 200 / rate; g.gain.value = 0.5;
+  s.connect(d); d.connect(g); g.connect(d); d.connect(c.destination); s.start();
+}).then(function (x) { got['a delay in a feedback cycle'] = pick(x[0].getChannelData(0), [199, 200, 400, 600, 601]); }));
+[0, 1, -0.5].forEach(function (pan) {
+  checks.push(offline(2, 128, function (c) {
+    var s = c.createConstantSource(), p = c.createStereoPanner();
+    p.pan.value = pan; s.connect(p).connect(c.destination); s.start();
+  }).then(function (x) { got['panned ' + pan] = pick(x[0].getChannelData(0), [5]) + '/' + pick(x[0].getChannelData(1), [5]); }));
+});
+checks.push(offline(2, 128, function (c) {
+  var b = c.createBuffer(2, 128, rate), s = c.createBufferSource(), p = c.createStereoPanner();
+  b.getChannelData(0).fill(1); b.getChannelData(1).fill(0.5);
+  s.buffer = b; p.pan.value = 0.5; s.connect(p).connect(c.destination); s.start();
+}).then(function (x) { got['stereo panned 0.5'] = pick(x[0].getChannelData(0), [5]) + '/' + pick(x[0].getChannelData(1), [5]); }));
+[[0.5, [-1, 0, 1]], [0, [0, 1]], [2, [-1, 0, 1]]].forEach(function (k) {
+  checks.push(offline(1, 128, function (c) {
+    var s = c.createConstantSource(), w = c.createWaveShaper();
+    s.offset.value = k[0]; w.curve = new Float32Array(k[1]); s.connect(w).connect(c.destination); s.start();
+  }).then(function (x) { got['shaped ' + k[0] + ' by ' + k[1]] = pick(x[0].getChannelData(0), [5]); }));
+});
+checks.push(offline(2, 128, function (c) {
+  var b = c.createBuffer(2, 128, rate), s = c.createBufferSource(), split = c.createChannelSplitter(2), merge = c.createChannelMerger(2);
+  b.getChannelData(0).fill(1); b.getChannelData(1).fill(0.5);
+  s.buffer = b; s.connect(split); split.connect(merge, 0, 1); split.connect(merge, 1, 0); merge.connect(c.destination); s.start();
+}).then(function (x) { got['split and merged, swapped'] = pick(x[0].getChannelData(0), [5]) + '/' + pick(x[0].getChannelData(1), [5]); }));
+var an;
+checks.push(offline(1, 4096, function (c) {
+  var s = c.createConstantSource();
+  an = c.createAnalyser();
+  an.smoothingTimeConstant = 0;
+  s.offset.value = 0.5; s.connect(an); s.start();  // (an analyser takes in what comes to it, connected on or not)
+}).then(function () {
+  var time = new Float32Array(4), bytes = new Uint8Array(4), freq = new Float32Array(4), fb = new Uint8Array(4);
+  an.getFloatTimeDomainData(time); an.getByteTimeDomainData(bytes); an.getFloatFrequencyData(freq); an.getByteFrequencyData(fb);
+  got['analysed'] = [r(time[0]), bytes[0], r(freq[0], 2), r(freq[1], 2), fb[0], an.frequencyBinCount].join();
+}));
+var comp;
+checks.push(offline(1, 8000, function (c) {
+  var s = c.createConstantSource();
+  comp = c.createDynamicsCompressor();
+  s.offset.value = 0.5; s.connect(comp).connect(c.destination); s.start();
+}).then(function (x) {  // (a 6 ms look-ahead, 48 frames here; what it gives is the input by the reduction it reports, 1.19)
+  var d = x[0].getChannelData(0);
+  got['compressed'] = [d[47] === 0, d[48] !== 0, Math.abs(d[7999] / 0.5 - Math.pow(10, comp.reduction / 20)) < 1e-3, d[7999] > 0.25 && d[7999] < 1].join();
+}));
+checks.push(offline(1, 128, function (c) {
+  var s = c.createConstantSource(), g = c.createGain(), other = c.createGain();
+  s.connect(g); g.connect(c.destination); g.disconnect(c.destination); s.start();
+  got['disconnect errors'] = [threw(function () { g.disconnect(other); }), threw(function () { g.disconnect(5); }), threw(function () { g.disconnect(c.destination, 0, 3); })].join();
+}).then(function (x) { got['disconnected'] = pick(x[0].getChannelData(0), [5]); }));
+var c1 = new OfflineAudioContext(1, 128, rate);
+got['refused'] = [threw(function () { c1.createAnalyser().fftSize = 100; }), threw(function () { c1.createDelay(200); }),
+  threw(function () { c1.createStereoPanner().channelCount = 3; }), threw(function () { c1.createChannelSplitter(2).channelCount = 3; }),
+  threw(function () { c1.createIIRFilter([0, 0], [1]); }), threw(function () { c1.createWaveShaper().curve = new Float32Array(1); }),
+  threw(function () { c1.createDynamicsCompressor().channelCountMode = 'max'; })].join();
+got['shapes'] = [c1.createAnalyser().frequencyBinCount, r(c1.createBiquadFilter().gain.maxValue, 2), c1.createChannelSplitter().numberOfOutputs,
+  c1.createChannelMerger(3).numberOfInputs, c1.createDelay(2).delayTime.maxValue, c1.createDynamicsCompressor().attack.automationRate].join();
+var want = {
+  'response lowpass': '1.0054,1.122,0.03,-1.5708,-2.9853,true', 'response highpass': '0.009,1.122,1.0178,1.5708,0.1563,true',
+  'response peaking': '1.0068,1.9953,1.0227,0,-0.1202,true', 'response lowshelf': '1.9951,1.4125,1.0006,-0.4814,-0.0867,true',
+  'lowpass on a constant': '0.0325,0.1489,0.342,1.1799,1', 'highpass on a constant': '0.8218,0.4755,0.1682,-0.0926,0',
+  'IIR on an impulse': '0.5,0.75,0.375,0.1875,0.0938', 'a delay': '0,1,1',
+  // (in a cycle the delay is at least a render quantum, 1.18: 200 frames here; Chrome adds a quantum, 328)
+  'a delay in a feedback cycle': '0,1,0.5,0.25,0',
+  'panned 0': '0.7071/0.7071', 'panned 1': '0/1', 'panned -0.5': '0.9239/0.3827', 'stereo panned 0.5': '0.7071/1.2071',
+  'shaped 0.5 by -1,0,1': '0.5', 'shaped 0 by 0,1': '0.5', 'shaped 2 by -1,0,1': '1', 'split and merged, swapped': '0.5/1',
+  'analysed': '0.5,192,-13.56,-18.06,255,1024', 'compressed': 'true,true,true,true',
+  'disconnect errors': 'InvalidAccessError,IndexSizeError,IndexSizeError', 'disconnected': '0',
+  // (a wave shaper's curve shorter than 2: InvalidStateError, 1.31; Chrome throws InvalidAccessError)
+  'refused': 'IndexSizeError,NotSupportedError,NotSupportedError,InvalidStateError,InvalidStateError,InvalidStateError,NotSupportedError',
+  'shapes': '1024,1541.27,6,3,2,k-rate'
+};
+Promise.all(checks).then(function () {
+  Object.keys(want).forEach(function (k) { t(k, got[k], want[k]); });
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Web Audio nodes test: ' + pass + ' passed, ' + fail + ' failed';
+});
+</script></body></html>

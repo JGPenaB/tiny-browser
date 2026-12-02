@@ -2568,11 +2568,11 @@ class AudioParam {
 var countModes = ['max', 'clamped-max', 'explicit'], interpretations = ['speakers', 'discrete'];
 class AudioNode extends EventTarget {
   constructor(key) { if (key !== audioKey) throw new TypeError('Illegal constructor'); super(); }
-  _init(context, type, inputs, outputs, options, count, mode) {
+  _init(context, type, inputs, outputs, options, count, mode, arg, interpretation) {
     if (!(context instanceof BaseAudioContext)) throw new TypeError("Failed to construct '" + this.constructor.name + "': parameter 1 is not of type 'BaseAudioContext'.");
     this._ctx = context; this._inputs = inputs; this._outputs = outputs; this._targets = [];
-    this._id = type === 0 ? 0 : audioNative.create(context._id, type);
-    this._count = count || 2; this._mode = mode || 'max'; this._interp = 'speakers';
+    this._id = type === 0 ? 0 : audioNative.create(context._id, type, arg);
+    this._count = count || 2; this._mode = mode || 'max'; this._interp = interpretation || 'speakers';
     options = options || {};
     if (options.channelCount !== undefined) this.channelCount = options.channelCount;
     if (options.channelCountMode !== undefined) this.channelCountMode = options.channelCountMode;
@@ -2590,44 +2590,68 @@ class AudioNode extends EventTarget {
   set channelCount(v) {
     v = v >>> 0;
     if (v < 1 || v > 32) throw audioError('NotSupportedError', "Failed to set the 'channelCount' property on 'AudioNode': The channel count provided (" + v + ') is outside the range [1, 32].');
+    if (this._countRule) this._countRule(v);
     this._count = v;
     audioNative.set(this._ctx._id, this._id, 'channelCount', v);
   }
   get channelCountMode() { return this._mode; }
-  set channelCountMode(v) { v = String(v); if (countModes.indexOf(v) < 0) return; this._mode = v; audioNative.set(this._ctx._id, this._id, 'channelCountMode', countModes.indexOf(v)); }
+  set channelCountMode(v) {
+    v = String(v);
+    if (countModes.indexOf(v) < 0) return;
+    if (this._modeRule) this._modeRule(v);
+    this._mode = v;
+    audioNative.set(this._ctx._id, this._id, 'channelCountMode', countModes.indexOf(v));
+  }
   get channelInterpretation() { return this._interp; }
-  set channelInterpretation(v) { v = String(v); if (interpretations.indexOf(v) < 0) return; this._interp = v; audioNative.set(this._ctx._id, this._id, 'channelInterpretation', interpretations.indexOf(v)); }
+  set channelInterpretation(v) {
+    v = String(v);
+    if (interpretations.indexOf(v) < 0) return;
+    if (this._interpretationRule) this._interpretationRule(v);
+    this._interp = v;
+    audioNative.set(this._ctx._id, this._id, 'channelInterpretation', interpretations.indexOf(v));
+  }
   // connect() and disconnect() (1.5.?): to a node's input or to a parameter; the node is given back for chaining
   connect(destination, output, input) {
     output = output === undefined ? 0 : output >>> 0;
     if (output >= this._outputs) throw audioError('IndexSizeError', "Failed to execute 'connect' on 'AudioNode': output index (" + output + ') exceeds number of outputs (' + this._outputs + ').');
     if (destination instanceof AudioParam) {
       if (destination._node._ctx !== this._ctx) throw audioError('InvalidAccessError', "Failed to execute 'connect' on 'AudioNode': cannot connect to an AudioParam belonging to a different audio context.");
-      audioNative.connect(this._ctx._id, this._id, destination._node._id, destination._index);
-      if (this._targets.indexOf(destination) < 0) this._targets.push(destination);
+      audioNative.connect(this._ctx._id, this._id, output, destination._node._id, 0, destination._index);
+      this._connected(destination, output, 0);
       return undefined;
     }
     if (!(destination instanceof AudioNode)) throw new TypeError("Failed to execute 'connect' on 'AudioNode': Overload resolution failed.");
     if (destination._ctx !== this._ctx) throw audioError('InvalidAccessError', "Failed to execute 'connect' on 'AudioNode': cannot connect to an AudioNode belonging to a different audio context.");
     input = input === undefined ? 0 : input >>> 0;
     if (input >= destination._inputs) throw audioError('IndexSizeError', "Failed to execute 'connect' on 'AudioNode': input index (" + input + ') exceeds number of inputs (' + destination._inputs + ').');
-    audioNative.connect(this._ctx._id, this._id, destination._id, -1);
-    if (this._targets.indexOf(destination) < 0) this._targets.push(destination);
+    audioNative.connect(this._ctx._id, this._id, output, destination._id, input, -1);
+    this._connected(destination, output, input);
     return destination;
   }
+  _connected(d, o, i) { if (!this._targets.some(function (x) { return x.d === d && x.o === o && x.i === i; })) this._targets.push({ d: d, o: o, i: i }); }
+  // disconnect() (1.5.?): all, an output's, a destination's, from an output, to an input; a destination that is not
+  // connected that way is an InvalidAccessError
   disconnect(destination, output, input) {
-    var self = this;
+    var self = this, outputs = this._outputs;
+    function index(v, what, of) {
+      v = v >>> 0;
+      if (v >= of) throw audioError('IndexSizeError', "Failed to execute 'disconnect' on 'AudioNode': The " + what + ' index provided (' + v + ') is outside the range [0, ' + (of - 1) + '].');
+      return v;
+    }
     if (destination === undefined || typeof destination === 'number') {
-      if (typeof destination === 'number' && destination >>> 0 >= this._outputs) throw audioError('IndexSizeError', "Failed to execute 'disconnect' on 'AudioNode': The output index provided (" + destination + ') is outside the range [0, ' + (this._outputs - 1) + '].');
-      audioNative.disconnect(this._ctx._id, this._id, -1, -2);
-      this._targets = [];
+      var o = destination === undefined ? -1 : index(destination, 'output', outputs);
+      audioNative.disconnect(this._ctx._id, this._id, o, -1, -1, -2);
+      this._targets = this._targets.filter(function (x) { return o >= 0 && x.o !== o; });
       return;
     }
-    var at = this._targets.indexOf(destination);
-    if (at < 0) throw audioError('InvalidAccessError', "Failed to execute 'disconnect' on 'AudioNode': the given destination is not connected.");
-    this._targets.splice(at, 1);
-    if (destination instanceof AudioParam) audioNative.disconnect(this._ctx._id, this._id, destination._node._id, destination._index);
-    else audioNative.disconnect(this._ctx._id, this._id, destination._id, -1);
+    var isParam = destination instanceof AudioParam;
+    if (!isParam && !(destination instanceof AudioNode)) throw new TypeError("Failed to execute 'disconnect' on 'AudioNode': Overload resolution failed.");
+    var out = output === undefined ? -1 : index(output, 'output', outputs), inp = input === undefined || isParam ? -1 : index(input, 'input', destination._inputs);
+    var fits = function (x) { return x.d === destination && (out < 0 || x.o === out) && (inp < 0 || x.i === inp); };
+    if (!this._targets.some(fits)) throw audioError('InvalidAccessError', "Failed to execute 'disconnect' on 'AudioNode': the given destination is not connected.");
+    this._targets = this._targets.filter(function (x) { return !fits(x); });
+    if (isParam) audioNative.disconnect(this._ctx._id, this._id, out, destination._node._id, -1, destination._index);
+    else audioNative.disconnect(this._ctx._id, this._id, out, destination._id, inp, -1);
   }
 }
 class AudioDestinationNode extends AudioNode {
@@ -2900,6 +2924,214 @@ BaseAudioContext.prototype.decodeAudioData = function decodeAudioData(audioData,
     }, 0);
   });
 };
+)JS"
+R"JS(
+// The other nodes (1.13 to 1.31): filters, delay, stereo panner, analyser, compressor, wave shaper, splitter, merger
+var BIG = 3.4028234663852886e38, filterTypes = ['lowpass', 'highpass', 'bandpass', 'lowshelf', 'highshelf', 'peaking', 'notch', 'allpass'];
+function floatArrays(what, list) {
+  list.forEach(function (a) { if (!(a instanceof Float32Array)) throw new TypeError("Failed to execute 'getFrequencyResponse' on '" + what + "': parameter is not of type 'Float32Array'."); });
+  if (list[1].length !== list[0].length || list[2].length !== list[0].length)
+    throw audioError('InvalidAccessError', "Failed to execute 'getFrequencyResponse' on '" + what + "': the arrays must have the same length.");
+}
+function setOptions(node, options, names) { names.forEach(function (n) { if (options[n] !== undefined) node['_' + n].value = options[n]; }); }
+class BiquadFilterNode extends AudioNode {
+  constructor(context, options) {
+    super(audioKey);
+    options = options || {};
+    this._init(context, 5, 1, 1, options);
+    this._frequency = this._param(0, 350, 0, context.sampleRate / 2);
+    this._detune = this._param(1, 0, -153600, 153600);
+    this._Q = this._param(2, 1, -BIG, BIG);
+    this._gain = this._param(3, 0, -BIG, 1541.273681640625);
+    this._type = 'lowpass';
+    if (options.type !== undefined) this.type = options.type;
+    setOptions(this, options, ['frequency', 'detune', 'Q', 'gain']);
+  }
+  get type() { return this._type; }
+  set type(v) { v = String(v); if (filterTypes.indexOf(v) < 0) return; this._type = v; audioNative.set(this._ctx._id, this._id, 'filterType', filterTypes.indexOf(v)); }
+  get frequency() { return this._frequency; }
+  get detune() { return this._detune; }
+  get Q() { return this._Q; }
+  get gain() { return this._gain; }
+  getFrequencyResponse(frequencyHz, magResponse, phaseResponse) {
+    floatArrays('BiquadFilterNode', [frequencyHz, magResponse, phaseResponse]);
+    audioNative.response(this._ctx._id, this._id, frequencyHz, magResponse, phaseResponse);
+  }
+}
+class IIRFilterNode extends AudioNode {
+  constructor(context, options) {
+    super(audioKey);
+    if (!options || options.feedforward === undefined || options.feedback === undefined) throw new TypeError("Failed to construct 'IIRFilterNode': Failed to read the 'feedforward' property from 'IIRFilterOptions': Required member is undefined.");
+    var ff = Float64Array.from(options.feedforward), fb = Float64Array.from(options.feedback);
+    if (ff.length < 1 || ff.length > 20) throw audioError('NotSupportedError', "Failed to construct 'IIRFilterNode': The feedforward array length provided (" + ff.length + ') is outside the range [1, 20].');
+    if (fb.length < 1 || fb.length > 20) throw audioError('NotSupportedError', "Failed to construct 'IIRFilterNode': The feedback array length provided (" + fb.length + ') is outside the range [1, 20].');
+    if (ff.every(function (x) { return x === 0; })) throw audioError('InvalidStateError', "Failed to construct 'IIRFilterNode': At least one feedforward coefficient must be non-zero.");
+    if (fb[0] === 0) throw audioError('InvalidStateError', "Failed to construct 'IIRFilterNode': First feedback coefficient cannot be zero.");
+    this._init(context, 13, 1, 1, options);
+    audioNative.set(this._ctx._id, this._id, 'iir', ff, fb);
+  }
+  getFrequencyResponse(frequencyHz, magResponse, phaseResponse) {
+    floatArrays('IIRFilterNode', [frequencyHz, magResponse, phaseResponse]);
+    audioNative.response(this._ctx._id, this._id, frequencyHz, magResponse, phaseResponse);
+  }
+}
+class DelayNode extends AudioNode {
+  constructor(context, options) {
+    super(audioKey);
+    options = options || {};
+    var most = options.maxDelayTime === undefined ? 1 : Number(options.maxDelayTime);
+    if (!(most > 0 && most < 180)) throw audioError('NotSupportedError', "Failed to construct 'DelayNode': The max delay time provided (" + most + ') is outside the range (0, 180).');
+    this._init(context, 6, 1, 1, options, 2, 'max', most);
+    this._delayTime = this._param(0, 0, 0, most);
+    setOptions(this, options, ['delayTime']);
+  }
+  get delayTime() { return this._delayTime; }
+}
+function atMostStereo(name) {  // (a node of two channels at most, whose count is never "max": 1.25, 1.21)
+  return {
+    count: function (v) { if (v > 2) throw audioError('NotSupportedError', "Failed to set the 'channelCount' property on '" + name + "': The channel count provided (" + v + ') is greater than 2.'); },
+    mode: function (v) { if (v === 'max') throw audioError('NotSupportedError', "Failed to set the 'channelCountMode' property on '" + name + "': 'max' is not allowed."); }
+  };
+}
+class StereoPannerNode extends AudioNode {
+  constructor(context, options) {
+    super(audioKey);
+    options = options || {};
+    var rule = atMostStereo('StereoPannerNode');
+    this._countRule = rule.count; this._modeRule = rule.mode;
+    this._init(context, 7, 1, 1, options, 2, 'clamped-max');
+    this._pan = this._param(0, 0, -1, 1);
+    setOptions(this, options, ['pan']);
+  }
+  get pan() { return this._pan; }
+}
+)JS"
+R"JS(
+class AnalyserNode extends AudioNode {
+  constructor(context, options) {
+    super(audioKey);
+    options = options || {};
+    this._init(context, 8, 1, 1, options);
+    this._fft = 2048; this._min = -100; this._max = -30; this._smoothing = 0.8;
+    if (options.fftSize !== undefined) this.fftSize = options.fftSize;
+    if (options.minDecibels !== undefined || options.maxDecibels !== undefined) this._range(options.minDecibels === undefined ? -100 : options.minDecibels, options.maxDecibels === undefined ? -30 : options.maxDecibels, 'construct');
+    if (options.smoothingTimeConstant !== undefined) this.smoothingTimeConstant = options.smoothingTimeConstant;
+  }
+  _range(min, max, how) {
+    min = Number(min); max = Number(max);
+    if (!(min < max)) throw audioError('IndexSizeError', "Failed to " + how + " 'AnalyserNode': The minDecibels (" + min + ') must be less than the maxDecibels (' + max + ').');
+    this._min = min; this._max = max;
+  }
+  get fftSize() { return this._fft; }
+  set fftSize(v) {
+    v = v >>> 0;
+    if (v < 32 || v > 32768 || (v & (v - 1))) throw audioError('IndexSizeError', "Failed to set the 'fftSize' property on 'AnalyserNode': The value provided (" + v + ') is not a power of two in the range [32, 32768].');
+    this._fft = v;
+  }
+  get frequencyBinCount() { return this._fft / 2; }
+  get minDecibels() { return this._min; }
+  set minDecibels(v) { this._range(v, this._max, "set the 'minDecibels' property on"); }
+  get maxDecibels() { return this._max; }
+  set maxDecibels(v) { this._range(this._min, v, "set the 'maxDecibels' property on"); }
+  get smoothingTimeConstant() { return this._smoothing; }
+  set smoothingTimeConstant(v) {
+    v = Number(v);
+    if (!(v >= 0 && v <= 1)) throw audioError('IndexSizeError', "Failed to set the 'smoothingTimeConstant' property on 'AnalyserNode': The smoothing value provided (" + v + ') is outside the range [0, 1].');
+    this._smoothing = v;
+  }
+  _data(kind, array, type, what) {
+    if (!(array instanceof type)) throw new TypeError("Failed to execute '" + what + "' on 'AnalyserNode': parameter 1 is not of type '" + type.name + "'.");
+    audioNative.analyse(this._ctx._id, this._id, kind, array, this._fft, this._smoothing, this._min, this._max);
+  }
+  getFloatTimeDomainData(array) { this._data(0, array, Float32Array, 'getFloatTimeDomainData'); }
+  getByteTimeDomainData(array) { this._data(1, array, Uint8Array, 'getByteTimeDomainData'); }
+  getFloatFrequencyData(array) { this._data(2, array, Float32Array, 'getFloatFrequencyData'); }
+  getByteFrequencyData(array) { this._data(3, array, Uint8Array, 'getByteFrequencyData'); }
+}
+class DynamicsCompressorNode extends AudioNode {
+  constructor(context, options) {
+    super(audioKey);
+    options = options || {};
+    var rule = atMostStereo('DynamicsCompressorNode');
+    this._countRule = rule.count; this._modeRule = rule.mode;
+    this._init(context, 9, 1, 1, options, 2, 'clamped-max');
+    this._threshold = this._param(0, -24, -100, 0, 'k-rate', true);
+    this._knee = this._param(1, 30, 0, 40, 'k-rate', true);
+    this._ratio = this._param(2, 12, 1, 20, 'k-rate', true);
+    this._attack = this._param(3, 0.003, 0, 1, 'k-rate', true);
+    this._release = this._param(4, 0.25, 0, 1, 'k-rate', true);
+    setOptions(this, options, ['threshold', 'knee', 'ratio', 'attack', 'release']);
+  }
+  get threshold() { return this._threshold; }
+  get knee() { return this._knee; }
+  get ratio() { return this._ratio; }
+  get attack() { return this._attack; }
+  get release() { return this._release; }
+  get reduction() { return audioNative.reduction(this._ctx._id, this._id); }
+}
+var oversamples = ['none', '2x', '4x'];
+class WaveShaperNode extends AudioNode {
+  constructor(context, options) {
+    super(audioKey);
+    options = options || {};
+    this._init(context, 10, 1, 1, options);
+    this._curve = null; this._oversample = 'none';
+    if (options.curve !== undefined && options.curve !== null) this.curve = Float32Array.from(options.curve);
+    if (options.oversample !== undefined) this.oversample = options.oversample;
+  }
+  get curve() { return this._curve; }
+  set curve(v) {
+    if (v !== null && !(v instanceof Float32Array)) throw new TypeError("Failed to set the 'curve' property on 'WaveShaperNode': The provided value is not of type 'Float32Array'.");
+    if (v && v.length < 2) throw audioError('InvalidStateError', "Failed to set the 'curve' property on 'WaveShaperNode': The curve length provided (" + v.length + ') is less than the minimum bound (2).');
+    if (v && this._curve) throw audioError('InvalidStateError', "Failed to set the 'curve' property on 'WaveShaperNode': Cannot set the curve more than once.");
+    this._curve = v ? v.slice() : null;
+    audioNative.set(this._ctx._id, this._id, 'curve', this._curve);
+  }
+  get oversample() { return this._oversample; }
+  set oversample(v) { v = String(v); if (oversamples.indexOf(v) >= 0) this._oversample = v; }
+}
+function fixed(name, what, value) {  // (a channel setting a node keeps: 1.14, 1.15)
+  return function (v) { if (v !== value) throw audioError('InvalidStateError', "Failed to set the '" + what + "' property on '" + name + "': It cannot be changed from " + value + '.'); };
+}
+class ChannelSplitterNode extends AudioNode {
+  constructor(context, options) {
+    super(audioKey);
+    options = options || {};
+    var n = options.numberOfOutputs === undefined ? 6 : options.numberOfOutputs >>> 0;
+    if (n < 1 || n > 32) throw audioError('IndexSizeError', "Failed to construct 'ChannelSplitterNode': The number of outputs provided (" + n + ') is outside the range [1, 32].');
+    this._init(context, 11, 1, n, null, n, 'explicit', n, 'discrete');
+    this._countRule = fixed('ChannelSplitterNode', 'channelCount', n);
+    this._modeRule = fixed('ChannelSplitterNode', 'channelCountMode', 'explicit');
+    this._interpretationRule = fixed('ChannelSplitterNode', 'channelInterpretation', 'discrete');
+  }
+}
+class ChannelMergerNode extends AudioNode {
+  constructor(context, options) {
+    super(audioKey);
+    options = options || {};
+    var n = options.numberOfInputs === undefined ? 6 : options.numberOfInputs >>> 0;
+    if (n < 1 || n > 32) throw audioError('IndexSizeError', "Failed to construct 'ChannelMergerNode': The number of inputs provided (" + n + ') is outside the range [1, 32].');
+    this._init(context, 12, n, 1, null, 1, 'explicit', n);
+    this._countRule = fixed('ChannelMergerNode', 'channelCount', 1);
+    this._modeRule = fixed('ChannelMergerNode', 'channelCountMode', 'explicit');
+  }
+}
+Object.assign(BaseAudioContext.prototype, {
+  createBiquadFilter: function createBiquadFilter() { return new BiquadFilterNode(this); },
+  createIIRFilter: function createIIRFilter(feedforward, feedback) { return new IIRFilterNode(this, { feedforward: feedforward, feedback: feedback }); },
+  createDelay: function createDelay(maxDelayTime) { return new DelayNode(this, { maxDelayTime: maxDelayTime === undefined ? 1 : maxDelayTime }); },
+  createStereoPanner: function createStereoPanner() { return new StereoPannerNode(this); },
+  createAnalyser: function createAnalyser() { return new AnalyserNode(this); },
+  createDynamicsCompressor: function createDynamicsCompressor() { return new DynamicsCompressorNode(this); },
+  createWaveShaper: function createWaveShaper() { return new WaveShaperNode(this); },
+  createChannelSplitter: function createChannelSplitter(n) { return new ChannelSplitterNode(this, { numberOfOutputs: n === undefined ? 6 : n }); },
+  createChannelMerger: function createChannelMerger(n) { return new ChannelMergerNode(this, { numberOfInputs: n === undefined ? 6 : n }); }
+});
+[BiquadFilterNode, IIRFilterNode, DelayNode, StereoPannerNode, AnalyserNode, DynamicsCompressorNode, WaveShaperNode, ChannelSplitterNode,
+ ChannelMergerNode].forEach(function (c) {
+  Object.defineProperty(c.prototype, Symbol.toStringTag, { value: c.name, configurable: true });
+  Object.defineProperty(G, c.name, { value: c, writable: true, configurable: true });
+});
 // AudioContext (1.2): rendered in real time to the output (at the device's rate unless it is given one, resampled);
 // it is allowed to start at once (nothing records a user's activation here), and so is running from its first task
 var audioContexts = new Map();

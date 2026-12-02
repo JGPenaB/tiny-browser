@@ -446,6 +446,14 @@ and the new pages pass in a reference browser too.
   (`webaudio.cpp`). `decodeAudioData()` decodes what Media Foundation's source reader can (WAV, MP3, AAC, FLAC
   and the rest Windows has codecs for) to float samples, resampled to the context's rate by a windowed sinc, in a
   task of its own, detaching the ArrayBuffer (`EncodingError` when there is no audio). `webaudio.html` passes 21/21.
+- **Web Audio's other nodes** (1.8 to 1.31): `BiquadFilterNode` (the eight types from the spec's cookbook formulas,
+  `getFrequencyResponse()`), `IIRFilterNode`, `DelayNode` (in a feedback cycle at least a render quantum, as the spec
+  has it; Chrome adds a quantum), `StereoPannerNode` (equal power), `AnalyserNode` (time-domain data, and frequency
+  data through a Blackman window, an FFT and smoothing; it takes in its input whether or not it is connected on),
+  `DynamicsCompressorNode` (the spec's 6 ms look-ahead, envelope follower and make-up gain; `reduction` is the gain
+  it applies in dB, which Chrome gives without the make-up gain), `WaveShaperNode`, `ChannelSplitterNode` and
+  `ChannelMergerNode` (connections by output and input index), with their factory methods, constraints and errors.
+  `webaudio-nodes.html` passes 23/23 (Chrome all but those three).
 - **Web Audio, live** (1.2): `AudioContext` renders to the default output device in shared mode (WASAPI), on a
   thread of its own, at the device's rate unless it is given one (then resampled); it starts at once (no user
   activation is recorded here; Chrome waits for a gesture), with `statechange`, `suspend()`, `resume()`, `close()`,
@@ -698,8 +706,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   A declaration of an unknown property stays in `cssText`. The shorthands not named under "Declaration blocks" above
   (`font`, `animation`, `outline`, `list-style`, `text-decoration`, `columns`, `grid` and its parts)
   are kept as given, serialized part by part, and not split into longhands.
-- **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, Web Audio's other nodes
-  (and `MediaElementAudioSourceNode`, `AudioWorklet`), `OffscreenCanvas` in
+- **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, Web Audio's `PannerNode`
+  and `AudioListener`, `ConvolverNode`, `MediaElementAudioSourceNode`, `ScriptProcessorNode` and `AudioWorklet`, `OffscreenCanvas` in
   workers, the Reporting API.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child. In vertical writing: a vertical
   root element (the whole page), horizontal content inside vertical content, `text-orientation`,

@@ -10,6 +10,8 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
+#include <complex>
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -38,7 +40,8 @@ constexpr int kQuantum = 128;  // the render quantum (Web Audio 2.4)
 constexpr double kNever = std::numeric_limits<double>::infinity();
 constexpr double kPi = 3.14159265358979323846;
 
-enum NodeType { Destination, Gain, Oscillator, BufferSource, ConstantSource };
+enum NodeType { Destination, Gain, Oscillator, BufferSource, ConstantSource, Biquad, Delay, StereoPanner, Analyser, Compressor, WaveShaper,
+                Splitter, Merger, IIRFilter };
 
 // An automation event (1.6.3): setValueAtTime, linearRampToValueAtTime, exponentialRampToValueAtTime,
 // setTargetAtTime, setValueCurveAtTime
@@ -47,11 +50,15 @@ struct Event {
     double time, value = 0, constant = 0, duration = 0;
     std::vector<float> curve;
 };
+struct Conn {  // (one node's output)
+    int node = 0, output = 0;
+    bool operator==(const Conn& o) const { return node == o.node && output == o.output; }
+};
 struct Param {
     float value = 0, minValue = -3.4028235e38f, maxValue = 3.4028235e38f;
     bool aRate = true;
     std::vector<Event> events;  // in time order
-    std::vector<int> inputs;    // nodes whose output is added to it
+    std::vector<Conn> inputs;   // the outputs added to it
     float out[kQuantum] = {};   // its value at each frame of the quantum rendered last
 };
 struct Buffer {
@@ -59,23 +66,38 @@ struct Buffer {
     std::vector<std::vector<float>> channels;
     size_t length() const { return channels.empty() ? 0 : channels[0].size(); }
 };
+constexpr size_t kAnalysed = 32768;  // (the most an analyser looks back: its largest fftSize)
 struct ANode {
     NodeType type = Gain;
     int channelCount = 2, mode = 0, interpretation = 0;  // (mode: max, clamped-max, explicit; interpretation: speakers, discrete)
-    std::vector<int> inputs;                              // nodes connected to its input
+    std::vector<std::vector<Conn>> inputs;                // each input's connections
     std::vector<Param> params;
     double start = kNever, stop = kNever, offset = 0, duration = kNever;  // a scheduled source's times, in seconds
     bool ended = false;
     int wave = 0;  // an oscillator's: sine, square, sawtooth, triangle, custom
-    std::vector<float> real, imag;
-    bool normalize = true;
     std::vector<std::vector<float>> tables;  // its custom wave's tables, as many partials as each allows
     double phase = 0;
     std::shared_ptr<Buffer> buffer;
     bool loop = false;
     double loopStart = 0, loopEnd = 0, playhead = 0, played = 0;
-    int outChannels = 1;
-    std::vector<float> out;  // outChannels * kQuantum
+    int filter = 0;                               // a biquad's type: lowpass, highpass, bandpass, lowshelf, highshelf, peaking, notch, allpass
+    std::vector<std::array<double, 4>> state;     // a biquad's last two inputs and outputs, for each channel
+    std::vector<double> ff, fb;                   // an IIR filter's coefficients
+    std::vector<std::vector<double>> history;     // its past inputs, then outputs, for each channel
+    std::vector<std::vector<float>> line;         // a delay's line, for each channel
+    size_t lineAt = 0;                            // (where this quantum's input goes in it)
+    double maxDelay = 1;
+    bool early = false;                           // (its output this quantum was made before its input was taken: a cycle)
+    std::vector<float> recent;                    // an analyser's last input, mixed to one channel (kAnalysed of it)
+    size_t recentAt = 0;
+    std::vector<double> smoothed;                 // its smoothed magnitudes, and when they were made
+    uint64_t smoothedAt = ~0ull;
+    double envelope = 0;                          // a compressor's gain reduction now (dB), and what it reports
+    float reduction = 0;
+    std::vector<float> curve;                     // a wave shaper's curve
+    bool hasCurve = false;
+    std::vector<int> outChannels = {1};           // each output's channels
+    std::vector<std::vector<float>> outs = {std::vector<float>(kQuantum)};  // each output: its channels, one after another
     uint64_t rendered = ~0ull;
     bool busy = false;
 };
@@ -117,6 +139,22 @@ JSTypedArray* floats(Value v) {
     if (!v.isObject() || v.asObject()->cls != Cls::TypedArray) return nullptr;
     auto* t = (JSTypedArray*)v.asObject();
     return t->type == TA::F32 && !typedOutOfBounds(t) ? t : nullptr;
+}
+std::vector<double> doublesOf(Value v) {  // (a Float64Array's numbers)
+    std::vector<double> out;
+    if (v.isObject() && v.asObject()->cls == Cls::TypedArray) {
+        auto* t = (JSTypedArray*)v.asObject();
+        if (t->type == TA::F64 && !typedOutOfBounds(t)) {
+            const double* p = (const double*)(t->buffer->data() + t->offset);
+            out.assign(p, p + typedLength(t));
+        }
+    }
+    return out;
+}
+float* floatData(Value v, uint32_t& length) {  // (a Float32Array's memory, to write into)
+    JSTypedArray* t = floats(v);
+    length = t ? typedLength(t) : 0;
+    return t ? (float*)(t->buffer->data() + t->offset) : nullptr;
 }
 std::vector<float> floatsOf(Value v) {
     std::vector<float> out;
@@ -258,20 +296,30 @@ const std::vector<std::vector<float>>& builtInTables(int type) {
     return made[type];
 }
 
-// ---- rendering (2.4): a node's output for the quantum, its inputs and parameters first
+// ---- rendering (2.4): a node's outputs for the quantum, its inputs and parameters first
 void pull(Context& c, int id);
+const std::vector<float>* outputOf(Context& c, Conn k, int& channels) {
+    ANode* n = nodeOf(c, k.node);
+    if (!n || k.output >= (int)n->outs.size()) return nullptr;
+    channels = n->outChannels[k.output];
+    return &n->outs[k.output];
+}
 // The channels of an input, mixed (computedNumberOfChannels: 1.5.? channelCountMode)
-int mixInput(Context& c, const ANode& n, const std::vector<int>& from, std::vector<float>& into) {
-    int widest = 0;
-    for (int f : from) {
-        pull(c, f);
-        if (ANode* src = nodeOf(c, f)) widest = std::max(widest, src->outChannels);
+int mixInput(Context& c, const ANode& n, const std::vector<Conn>& from, std::vector<float>& into) {
+    int widest = 0, ch = 0;
+    for (const Conn& k : from) {
+        pull(c, k.node);
+        if (outputOf(c, k, ch)) widest = std::max(widest, ch);
     }
     int count = n.mode == 2 ? n.channelCount : n.mode == 1 ? std::min(std::max(widest, 1), n.channelCount) : std::max(widest, 1);
     into.assign((size_t)count * kQuantum, 0.f);
-    for (int f : from)
-        if (ANode* src = nodeOf(c, f)) mixInto(into.data(), count, src->out.data(), src->outChannels, n.interpretation == 0);
+    for (const Conn& k : from)
+        if (const auto* src = outputOf(c, k, ch)) mixInto(into.data(), count, src->data(), ch, n.interpretation == 0);
     return count;
+}
+void setOutput(ANode& n, int output, int channels) {
+    n.outChannels[output] = channels;
+    n.outs[output].assign((size_t)channels * kQuantum, 0.f);
 }
 void computeParam(Context& c, Param& p) {
     double t0 = c.frame / c.sampleRate;
@@ -300,51 +348,102 @@ void endSource(Context& c, ANode& n, int id) {
     n.ended = true;
     c.ended.push_back(id);
 }
+// A biquad filter's coefficients (1.13.?, from the Audio EQ Cookbook): b0, b1, b2, a1, a2, divided by a0
+void biquadCoefficients(int type, double f, double q, double g, double sr, double co[5]) {
+    double w0 = 2 * kPi * std::clamp(f, 0.0, sr / 2) / sr, cw = std::cos(w0), sw = std::sin(w0), A = std::pow(10.0, g / 40);
+    double aQ = sw / (2 * std::max(q, 1e-30)), aQdB = sw / (2 * std::pow(10.0, q / 20)), aS = sw / 2 * std::sqrt(2.0), sA = 2 * aS * std::sqrt(A);
+    double b0 = 1, b1 = 0, b2 = 0, a0 = 1, a1 = 0, a2 = 0;
+    switch (type) {
+    case 0: b0 = (1 - cw) / 2, b1 = 1 - cw, b2 = (1 - cw) / 2, a0 = 1 + aQdB, a1 = -2 * cw, a2 = 1 - aQdB; break;
+    case 1: b0 = (1 + cw) / 2, b1 = -(1 + cw), b2 = (1 + cw) / 2, a0 = 1 + aQdB, a1 = -2 * cw, a2 = 1 - aQdB; break;
+    case 2: b0 = aQ, b1 = 0, b2 = -aQ, a0 = 1 + aQ, a1 = -2 * cw, a2 = 1 - aQ; break;
+    case 3: b0 = A * ((A + 1) - (A - 1) * cw + sA), b1 = 2 * A * ((A - 1) - (A + 1) * cw), b2 = A * ((A + 1) - (A - 1) * cw - sA);
+            a0 = (A + 1) + (A - 1) * cw + sA, a1 = -2 * ((A - 1) + (A + 1) * cw), a2 = (A + 1) + (A - 1) * cw - sA; break;
+    case 4: b0 = A * ((A + 1) + (A - 1) * cw + sA), b1 = -2 * A * ((A - 1) + (A + 1) * cw), b2 = A * ((A + 1) + (A - 1) * cw - sA);
+            a0 = (A + 1) - (A - 1) * cw + sA, a1 = 2 * ((A - 1) - (A + 1) * cw), a2 = (A + 1) - (A - 1) * cw - sA; break;
+    case 5: b0 = 1 + aQ * A, b1 = -2 * cw, b2 = 1 - aQ * A, a0 = 1 + aQ / A, a1 = -2 * cw, a2 = 1 - aQ / A; break;
+    case 6: b0 = 1, b1 = -2 * cw, b2 = 1, a0 = 1 + aQ, a1 = -2 * cw, a2 = 1 - aQ; break;
+    case 7: b0 = 1 - aQ, b1 = -2 * cw, b2 = 1 + aQ, a0 = 1 + aQ, a1 = -2 * cw, a2 = 1 - aQ; break;
+    }
+    co[0] = b0 / a0, co[1] = b1 / a0, co[2] = b2 / a0, co[3] = a1 / a0, co[4] = a2 / a0;
+}
+// A delay's output for this quantum, from its line: `cycle` when its input cannot come first (it is in a cycle, so
+// its delay is at least a quantum: 1.18)
+void delayOut(Context& c, ANode& n, bool cycle) {
+    int chs = n.line.empty() ? 1 : (int)n.line.size();
+    setOutput(n, 0, chs);
+    if (n.line.empty()) return;
+    size_t L = n.line[0].size();
+    for (int i = 0; i < kQuantum; ++i) {
+        double d = std::clamp((double)n.params[0].out[i], 0.0, n.maxDelay) * c.sampleRate;
+        if (cycle) d = std::max(d, (double)kQuantum);
+        double at = (double)(n.lineAt + i) - d;
+        while (at < 0) at += L;
+        size_t a = (size_t)at % L, b = (a + 1) % L;
+        double frac = at - std::floor(at);
+        for (int ch = 0; ch < chs; ++ch) n.outs[0][ch * kQuantum + i] = (float)(n.line[ch][a] + (n.line[ch][b] - n.line[ch][a]) * frac);
+    }
+}
 void pull(Context& c, int id) {
     ANode* np = nodeOf(c, id);
     if (!np || np->rendered == c.frame) return;
     ANode& n = *np;
-    if (n.busy) {  // (a cycle: what it gave last time is all there is; cycles need a delay, and there is none yet)
-        std::fill(n.out.begin(), n.out.end(), 0.f);
+    if (n.busy) {
+        if (n.type == Delay && !n.early) {  // (a cycle through a delay: its output from what it had)
+            delayOut(c, n, true);
+            n.early = true;
+        } else if (n.type != Delay)
+            for (auto& o : n.outs) std::fill(o.begin(), o.end(), 0.f);  // (any other cycle is silent: 1.? cycles need a delay)
         return;
     }
     n.busy = true;
     for (Param& p : n.params) computeParam(c, p);
     std::vector<float> in;
+    int count = 1;
+    if (!n.inputs.empty() && n.type != Merger) count = mixInput(c, n, n.inputs[0], in);
     switch (n.type) {
     case Destination:
-    case Gain: {
-        int count = mixInput(c, n, n.inputs, in);
-        n.outChannels = count;
-        n.out = in;
+    case Gain:
+    case Analyser: {
+        setOutput(n, 0, count);
+        n.outs[0] = in;
         if (n.type == Gain)
             for (int ch = 0; ch < count; ++ch)
-                for (int i = 0; i < kQuantum; ++i) n.out[ch * kQuantum + i] *= n.params[0].out[i];
+                for (int i = 0; i < kQuantum; ++i) n.outs[0][ch * kQuantum + i] *= n.params[0].out[i];
+        if (n.type == Analyser)  // (what it saw, mixed to one channel: 1.8)
+            for (int i = 0; i < kQuantum; ++i) {
+                float m = 0;
+                if (count == 2 && n.interpretation == 0) m = 0.5f * (in[i] + in[kQuantum + i]);
+                else for (int ch = 0; ch < count; ++ch) m += in[ch * kQuantum + i];
+                if (count > 2 && n.interpretation == 0) m /= count;  // (an approximation of the speakers' down-mix beyond stereo)
+                n.recent[n.recentAt] = m;
+                n.recentAt = (n.recentAt + 1) % kAnalysed;
+            }
         break;
     }
     case Oscillator:
     case ConstantSource: {
-        n.outChannels = 1;
-        n.out.assign(kQuantum, 0.f);
+        setOutput(n, 0, 1);
+        float* out = n.outs[0].data();
         int from, to;
         playing(c, n, from, to);
         const auto& tables = n.type == Oscillator && n.wave > 0 ? (n.wave == 4 ? n.tables : builtInTables(n.wave)) : n.tables;
         for (int i = from; i < to; ++i) {
             if (n.type == ConstantSource) {
-                n.out[i] = n.params[0].out[i];
+                out[i] = n.params[0].out[i];
                 continue;
             }
             double f = n.params[0].out[i] * std::pow(2.0, n.params[1].out[i] / 1200), nyquist = c.sampleRate / 2;
             if (std::fabs(f) >= nyquist) f = 0;  // (above the Nyquist frequency: silence, 1.27)
-            if (n.wave == 0) n.out[i] = (float)std::sin(2 * kPi * n.phase);
+            if (n.wave == 0) out[i] = (float)std::sin(2 * kPi * n.phase);
             else if (!tables.empty()) {
                 size_t which = 0;  // (the table with the most partials that stay below the Nyquist frequency)
                 while (which + 1 < tables.size() && (double)(1u << (which + 1)) * std::fabs(f) < nyquist) ++which;
                 double x = n.phase * kTable;
                 int a = (int)x;
                 double frac = x - a;
-                const auto& t = tables[which];
-                n.out[i] = (float)(t[a % kTable] + (t[(a + 1) % kTable] - t[a % kTable]) * frac);
+                const auto& tb = tables[which];
+                out[i] = (float)(tb[a % kTable] + (tb[(a + 1) % kTable] - tb[a % kTable]) * frac);
             }
             n.phase += f / c.sampleRate;
             n.phase -= std::floor(n.phase);
@@ -355,8 +454,7 @@ void pull(Context& c, int id) {
     case BufferSource: {
         Buffer* b = n.buffer.get();
         int chs = b && b->length() ? (int)b->channels.size() : 1;
-        n.outChannels = chs;
-        n.out.assign((size_t)chs * kQuantum, 0.f);
+        setOutput(n, 0, chs);
         int from, to;
         playing(c, n, from, to);
         if (!b || !b->length()) {
@@ -387,12 +485,148 @@ void pull(Context& c, int id) {
                 if (n.loop && a1 >= (size_t)le) a1 = (size_t)ls;
                 // (past the last frame: on the line through the last two, as other engines go on; how is the engine's choice)
                 s1 = a1 < data.size() ? data[a1] : n.loop ? data[(size_t)ls] : a >= 1 && a < data.size() ? 2 * s0 - data[a - 1] : s0;
-                n.out[ch * kQuantum + i] = (float)(s0 + (s1 - s0) * frac);
+                n.outs[0][ch * kQuantum + i] = (float)(s0 + (s1 - s0) * frac);
             }
             n.playhead += rate;
             n.played += std::fabs(rate);
         }
         if (stopped || (to < kQuantum && n.stop != kNever && (c.frame + kQuantum) / c.sampleRate >= n.stop)) endSource(c, n, id);
+        break;
+    }
+    case Biquad: {
+        setOutput(n, 0, count);
+        n.state.resize(count, {0, 0, 0, 0});
+        double co[5], last[3] = {-1, -1, -1};
+        for (int i = 0; i < kQuantum; ++i) {
+            double f = n.params[0].out[i] * std::pow(2.0, n.params[1].out[i] / 1200), q = n.params[2].out[i], g = n.params[3].out[i];
+            if (f != last[0] || q != last[1] || g != last[2]) {
+                biquadCoefficients(n.filter, f, q, g, c.sampleRate, co);
+                last[0] = f, last[1] = q, last[2] = g;
+            }
+            for (int ch = 0; ch < count; ++ch) {
+                auto& s = n.state[ch];
+                double x = in[ch * kQuantum + i], y = co[0] * x + co[1] * s[0] + co[2] * s[1] - co[3] * s[2] - co[4] * s[3];
+                s[1] = s[0], s[0] = x, s[3] = s[2], s[2] = y;
+                n.outs[0][ch * kQuantum + i] = (float)y;
+            }
+        }
+        break;
+    }
+    case IIRFilter: {
+        setOutput(n, 0, count);
+        size_t nf = n.ff.size(), nb = n.fb.size();
+        n.history.resize(count, std::vector<double>(nf + nb, 0.0));
+        for (int ch = 0; ch < count; ++ch) {
+            auto& h = n.history[ch];  // (x[n-1..], then y[n-1..])
+            for (int i = 0; i < kQuantum; ++i) {
+                double x = in[ch * kQuantum + i], y = nf ? n.ff[0] * x : 0;
+                for (size_t k = 1; k < nf; ++k) y += n.ff[k] * h[k - 1];
+                for (size_t k = 1; k < nb; ++k) y -= n.fb[k] * h[nf - 1 + k - 1];
+                y /= nb && n.fb[0] != 0 ? n.fb[0] : 1;
+                for (size_t k = nf - 1; k > 1; --k) h[k - 1] = h[k - 2];
+                if (nf > 1) h[0] = x;
+                for (size_t k = nb - 1; k > 1; --k) h[nf - 1 + k - 1] = h[nf - 1 + k - 2];
+                if (nb > 1) h[nf - 1] = y;
+                n.outs[0][ch * kQuantum + i] = (float)y;
+            }
+        }
+        break;
+    }
+    case Delay: {
+        size_t L = (size_t)std::ceil(n.maxDelay * c.sampleRate) + 2 * kQuantum;
+        if ((int)n.line.size() != count || n.line[0].size() != L) {  // (as many lines as the input has channels)
+            n.line.assign(count, std::vector<float>(L, 0.f));
+            n.lineAt = 0;
+            n.early = false;
+        }
+        for (int ch = 0; ch < count; ++ch)
+            for (int i = 0; i < kQuantum; ++i) n.line[ch][(n.lineAt + i) % L] = in[ch * kQuantum + i];
+        if (!n.early) delayOut(c, n, false);
+        n.lineAt = (n.lineAt + kQuantum) % L;
+        n.early = false;
+        break;
+    }
+    case StereoPanner: {  // (equal-power: 1.25.?)
+        setOutput(n, 0, 2);
+        float* L = n.outs[0].data();
+        float* R = L + kQuantum;
+        for (int i = 0; i < kQuantum; ++i) {
+            double pan = std::clamp((double)n.params[0].out[i], -1.0, 1.0);
+            if (count == 1) {
+                double x = (pan + 1) / 2;
+                L[i] = (float)(in[i] * std::cos(x * kPi / 2));
+                R[i] = (float)(in[i] * std::sin(x * kPi / 2));
+            } else {
+                double x = pan <= 0 ? pan + 1 : pan, gl = std::cos(x * kPi / 2), gr = std::sin(x * kPi / 2);
+                double l = in[i], r = in[kQuantum + i];
+                if (pan <= 0) L[i] = (float)(l + r * gl), R[i] = (float)(r * gr);
+                else L[i] = (float)(l * gl), R[i] = (float)(r + l * gr);
+            }
+        }
+        break;
+    }
+    case Compressor: {  // (1.19 Processing: a 6 ms look-ahead, an envelope follower, a make-up gain from the curve)
+        setOutput(n, 0, count);
+        double T = n.params[0].out[0], K = n.params[1].out[0], R = std::max(1.0f, n.params[2].out[0]);
+        double sr = c.sampleRate, attack = std::max(1.0, n.params[3].out[0] * sr), release = std::max(1.0, n.params[4].out[0] * sr);
+        auto curve = [&](double x) {  // (identity to the threshold, a quadratic knee in dB to threshold + knee, then 1 / ratio)
+            double db = x > 0 ? 20 * std::log10(x) : -1000, y;
+            if (db <= T) y = db;
+            else if (K > 0 && db < T + K) y = db + (1 / R - 1) * (db - T) * (db - T) / (2 * K);
+            else y = K > 0 ? T + K / 2 + K / (2 * R) + (db - T - K) / R : T + (db - T) / R;
+            return std::pow(10.0, y / 20);
+        };
+        double makeup = std::pow(1 / curve(1.0), 0.6), ka = 1 - std::exp(-1 / attack), kr = 1 - std::exp(-1 / release);
+        size_t D = (size_t)std::lround(0.006 * sr) + 1;
+        if ((int)n.line.size() != count || n.line[0].size() != D) n.line.assign(count, std::vector<float>(D, 0.f)), n.lineAt = 0;
+        double gain = n.envelope == 0 ? 1 : n.envelope, reductionGain = gain * makeup;
+        for (int i = 0; i < kQuantum; ++i) {
+            double x = 0;
+            for (int ch = 0; ch < count; ++ch) x = std::max(x, (double)std::fabs(in[ch * kQuantum + i]));
+            double attenuation = x < 0.0001 ? 1 : curve(x) / x, detector = std::min(1.0, attenuation);
+            if (attenuation > gain) gain = std::min(1.0, gain * std::pow(detector / gain, kr));  // (releasing)
+            else gain += (detector - gain) * ka;                                                 // (attacking)
+            reductionGain = gain * makeup;
+            for (int ch = 0; ch < count; ++ch) {
+                float delayed = n.line[ch][(n.lineAt + 1) % D];
+                n.line[ch][n.lineAt] = in[ch * kQuantum + i];
+                n.outs[0][ch * kQuantum + i] = (float)(delayed * reductionGain);
+            }
+            n.lineAt = (n.lineAt + 1) % D;
+        }
+        n.envelope = gain;
+        n.reduction = (float)(20 * std::log10(reductionGain));  // (the metering gain: 1.19)
+        break;
+    }
+    case WaveShaper: {  // (the curve from -1 to 1, interpolated: 1.31)
+        setOutput(n, 0, count);
+        size_t N = n.curve.size();
+        for (int k = 0; k < count * kQuantum; ++k) {
+            double x = in[k];
+            if (!n.hasCurve || !N) { n.outs[0][k] = (float)x; continue; }
+            double v = (N - 1) * (x + 1) / 2;
+            if (v <= 0) n.outs[0][k] = n.curve[0];
+            else if (v >= N - 1) n.outs[0][k] = n.curve[N - 1];
+            else {
+                size_t a = (size_t)v;
+                n.outs[0][k] = (float)(n.curve[a] + (n.curve[a + 1] - n.curve[a]) * (v - a));
+            }
+        }
+        break;
+    }
+    case Splitter:  // (each output one channel of the input: 1.15)
+        for (size_t o = 0; o < n.outs.size(); ++o) {
+            setOutput(n, (int)o, 1);
+            if ((int)o < count) std::copy(in.begin() + o * kQuantum, in.begin() + (o + 1) * kQuantum, n.outs[o].begin());
+        }
+        break;
+    case Merger: {  // (each input, mixed to one channel, a channel of the output: 1.14)
+        int m = (int)n.inputs.size();
+        setOutput(n, 0, m);
+        for (int k = 0; k < m; ++k) {
+            mixInput(c, n, n.inputs[k], in);
+            std::copy(in.begin(), in.begin() + kQuantum, n.outs[0].begin() + k * kQuantum);
+        }
         break;
     }
     }
@@ -401,9 +635,11 @@ void pull(Context& c, int id) {
 }
 void renderQuantum(Context& c, float* dst, int channels) {  // (the destination's channels, one after another)
     pull(c, 0);
+    for (auto& [id, n] : c.nodes)  // (an analyser takes in what comes to it, whether or not it goes on: 1.8)
+        if (n.type == Analyser) pull(c, id);
     ANode& d = c.nodes[0];
     for (int ch = 0; ch < channels; ++ch)
-        for (int i = 0; i < kQuantum; ++i) dst[ch * kQuantum + i] = ch < d.outChannels ? d.out[ch * kQuantum + i] : 0.f;
+        for (int i = 0; i < kQuantum; ++i) dst[ch * kQuantum + i] = ch < d.outChannels[0] ? d.outs[0][ch * kQuantum + i] : 0.f;
     c.frame += kQuantum;
 }
 
@@ -617,47 +853,73 @@ Value audioContext(CallInfo& ci) {  // context(sampleRate, channels) -> id
     c->channels = std::clamp(ci.vm.toInt32(ci.arg(1)), 1, 32);
     ANode d;
     d.type = Destination, d.mode = 2, d.channelCount = c->channels;
+    d.inputs.resize(1);
     c->nodes[0] = d;
     int id = nextContext++;
     contextsOf(ci.vm)[id] = std::move(c);
     return Value::i32(id);
 }
-Value audioCreate(CallInfo& ci) {  // create(context, type) -> node id
+Value audioCreate(CallInfo& ci) {  // create(context, type, n) -> node id; n: a splitter's outputs, a merger's inputs, a delay's most
     Context* c = contextOf(ci);
     if (!c) return Value::i32(0);
     std::lock_guard<std::mutex> lk(c->mu);
     ANode n;
     n.type = (NodeType)ci.vm.toInt32(ci.arg(1));
-    float nyquist = (float)(c->sampleRate / 2);
-    if (n.type == Gain) n.params = {param(1)};
-    else if (n.type == Oscillator) n.params = {param(440, -nyquist, nyquist), param(0, -153600, 153600)};
-    else if (n.type == BufferSource) n.params = {param(1, -3.4028235e38f, 3.4028235e38f, false), param(0, -3.4028235e38f, 3.4028235e38f, false)};
-    else if (n.type == ConstantSource) n.params = {param(1)};
-    n.out.assign(kQuantum, 0.f);
+    double arg = ci.vm.toNumber(ci.arg(2));
+    float nyquist = (float)(c->sampleRate / 2), big = 3.4028235e38f;
+    int inputs = 1, outputs = 1;
+    switch (n.type) {
+    case Gain: n.params = {param(1)}; break;
+    case Oscillator: n.params = {param(440, -nyquist, nyquist), param(0, -153600, 153600)}, inputs = 0; break;
+    case BufferSource: n.params = {param(1, -big, big, false), param(0, -big, big, false)}, inputs = 0; break;
+    case ConstantSource: n.params = {param(1)}, inputs = 0; break;
+    case Biquad: n.params = {param(350, 0, nyquist), param(0, -153600, 153600), param(1), param(0, -big, 1541.27f)}; break;
+    case Delay: n.maxDelay = arg > 0 ? arg : 1, n.params = {param(0, 0, (float)n.maxDelay)}; break;
+    case StereoPanner: n.params = {param(0, -1, 1)}, n.mode = 1; break;
+    case Compressor:
+        n.params = {param(-24, -100, 0, false), param(30, 0, 40, false), param(12, 1, 20, false), param(0.003f, 0, 1, false), param(0.25f, 0, 1, false)};
+        n.mode = 1;
+        break;
+    case Analyser: n.recent.assign(kAnalysed, 0.f); break;
+    case Splitter: outputs = std::clamp((int)arg, 1, 32), n.channelCount = outputs, n.mode = 2, n.interpretation = 1; break;
+    case Merger: inputs = std::clamp((int)arg, 1, 32), n.channelCount = 1, n.mode = 2; break;
+    default: break;
+    }
+    n.inputs.resize(inputs);
+    n.outChannels.assign(outputs, 1);
+    n.outs.assign(outputs, std::vector<float>(kQuantum));
     int id = c->next++;
     c->nodes[id] = std::move(n);
     return Value::i32(id);
 }
-Value audioConnect(CallInfo& ci) {  // connect(context, from, to, param): to's input, or its parameter `param` (>= 0)
+Value audioConnect(CallInfo& ci) {  // connect(context, from, output, to, input, param): to's input, or its parameter `param` (>= 0)
+    Vm& vm = ci.vm;
     Context* c = contextOf(ci);
     if (!c) return Value::undef();
     std::lock_guard<std::mutex> lk(c->mu);
-    int from = ci.vm.toInt32(ci.arg(1)), to = ci.vm.toInt32(ci.arg(2)), p = ci.vm.toInt32(ci.arg(3));
+    Conn k{vm.toInt32(ci.arg(1)), vm.toInt32(ci.arg(2))};
+    int to = vm.toInt32(ci.arg(3)), input = vm.toInt32(ci.arg(4)), p = vm.toInt32(ci.arg(5));
     ANode* t = nodeOf(*c, to);
-    if (!t || !nodeOf(*c, from)) return Value::undef();
-    std::vector<int>& list = p >= 0 && p < (int)t->params.size() ? t->params[p].inputs : t->inputs;
-    if (std::find(list.begin(), list.end(), from) == list.end()) list.push_back(from);
+    if (!t || !nodeOf(*c, k.node)) return Value::undef();
+    std::vector<Conn>* list = p >= 0 && p < (int)t->params.size() ? &t->params[p].inputs : input >= 0 && input < (int)t->inputs.size() ? &t->inputs[input] : nullptr;
+    if (list && std::find(list->begin(), list->end(), k) == list->end()) list->push_back(k);
     return Value::undef();
 }
-Value audioDisconnect(CallInfo& ci) {  // disconnect(context, from, to (-1: all), param (-1: input, -2: both))
+Value audioDisconnect(CallInfo& ci) {  // disconnect(context, from, output, to, input, param): -1 any (param -1: no
+                                       // parameter, -2: any), the connections from `from` that fit
+    Vm& vm = ci.vm;
     Context* c = contextOf(ci);
     if (!c) return Value::undef();
     std::lock_guard<std::mutex> lk(c->mu);
-    int from = ci.vm.toInt32(ci.arg(1)), to = ci.vm.toInt32(ci.arg(2)), p = ci.vm.toInt32(ci.arg(3));
-    auto drop = [&](std::vector<int>& v) { v.erase(std::remove(v.begin(), v.end(), from), v.end()); };
+    int from = vm.toInt32(ci.arg(1)), output = vm.toInt32(ci.arg(2)), to = vm.toInt32(ci.arg(3)), input = vm.toInt32(ci.arg(4)), p = vm.toInt32(ci.arg(5));
+    auto drop = [&](std::vector<Conn>& v) {
+        v.erase(std::remove_if(v.begin(), v.end(), [&](const Conn& k) { return k.node == from && (output < 0 || k.output == output); }), v.end());
+    };
     for (auto& [id, n] : c->nodes) {
         if (to >= 0 && id != to) continue;
-        if (p == -1 || p == -2) drop(n.inputs);
+        if (p == -1 || p == -2)
+            for (size_t i = 0; i < n.inputs.size(); ++i)
+                if (input < 0 || input == (int)i) drop(n.inputs[i]);
         for (size_t k = 0; k < n.params.size(); ++k)
             if (p == -2 || p == (int)k) drop(n.params[k].inputs);
     }
@@ -720,6 +982,9 @@ Value audioSet(CallInfo& ci) {  // set(context, node, key, value, ...)
     } else if (key == "loop") n->loop = vm.toBool(v);
     else if (key == "loopStart") n->loopStart = vm.toNumber(v);
     else if (key == "loopEnd") n->loopEnd = vm.toNumber(v);
+    else if (key == "filterType") n->filter = vm.toInt32(v);
+    else if (key == "curve") n->hasCurve = !v.isNullish(), n->curve = floatsOf(v);
+    else if (key == "iir") n->ff = doublesOf(v), n->fb = doublesOf(ci.arg(4)), n->history.clear();
     else if (key == "channelCount") n->channelCount = std::clamp(vm.toInt32(v), 1, 32);
     else if (key == "channelCountMode") n->mode = vm.toInt32(v);
     else if (key == "channelInterpretation") n->interpretation = vm.toInt32(v);
@@ -838,6 +1103,112 @@ Value audioDecode(CallInfo& ci) {  // decode(bytes (a Uint8Array), rate) -> [Flo
     }
     return keep;
 }
+Value audioResponse(CallInfo& ci) {  // response(context, node, frequencies, magnitudes, phases): a filter's, at the values now
+    Vm& vm = ci.vm;
+    Context* c = contextOf(ci);
+    if (!c) return Value::undef();
+    std::lock_guard<std::mutex> lk(c->mu);
+    ANode* n = nodeOf(*c, vm.toInt32(ci.arg(1)));
+    uint32_t nf, nm, np;
+    float *freqs = floatData(ci.arg(2), nf), *mags = floatData(ci.arg(3), nm), *phases = floatData(ci.arg(4), np);
+    if (!n || !freqs) return Value::undef();
+    double now = c->frame / c->sampleRate, nyquist = c->sampleRate / 2;
+    std::vector<double> b, a;
+    if (n->type == Biquad) {
+        auto at = [&](int k) { const Param& p = n->params[k]; return std::clamp(valueAt(p, now, p.events.size()), (double)p.minValue, (double)p.maxValue); };
+        double co[5];
+        biquadCoefficients(n->filter, at(0) * std::pow(2.0, at(1) / 1200), at(2), at(3), c->sampleRate, co);
+        b = {co[0], co[1], co[2]}, a = {1, co[3], co[4]};
+    } else b = n->ff, a = n->fb;
+    for (uint32_t i = 0; i < std::min({nf, nm, np}); ++i) {
+        double f = freqs[i];
+        if (!(f >= 0 && f <= nyquist)) {
+            mags[i] = phases[i] = std::numeric_limits<float>::quiet_NaN();
+            continue;
+        }
+        std::complex<double> z = std::polar(1.0, -kPi * f / nyquist), num = 0, den = 0, zk = 1;
+        for (size_t k = 0; k < std::max(b.size(), a.size()); ++k, zk *= z) {
+            if (k < b.size()) num += b[k] * zk;
+            if (k < a.size()) den += a[k] * zk;
+        }
+        std::complex<double> h = num / den;
+        mags[i] = (float)std::abs(h);
+        phases[i] = (float)std::arg(h);
+    }
+    return Value::undef();
+}
+void fft(std::vector<std::complex<double>>& x) {  // (in place, radix 2)
+    size_t n = x.size();
+    for (size_t i = 1, j = 0; i < n; ++i) {
+        size_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap(x[i], x[j]);
+    }
+    for (size_t len = 2; len <= n; len <<= 1) {
+        std::complex<double> w = std::polar(1.0, -2 * kPi / len);
+        for (size_t i = 0; i < n; i += len) {
+            std::complex<double> wk = 1;
+            for (size_t k = 0; k < len / 2; ++k, wk *= w) {
+                auto u = x[i + k], v = x[i + k + len / 2] * wk;
+                x[i + k] = u + v, x[i + k + len / 2] = u - v;
+            }
+        }
+    }
+}
+Value audioAnalyse(CallInfo& ci) {  // analyse(context, node, kind, into, fftSize, smoothing, minDb, maxDb): an analyser's data
+                                    // (kind 0 float and 1 byte time domain, 2 float and 3 byte frequency: 1.8.?)
+    Vm& vm = ci.vm;
+    Context* c = contextOf(ci);
+    if (!c) return Value::undef();
+    std::lock_guard<std::mutex> lk(c->mu);
+    ANode* n = nodeOf(*c, vm.toInt32(ci.arg(1)));
+    int kind = vm.toInt32(ci.arg(2));
+    Value into = ci.arg(3);
+    size_t size = (size_t)vm.toNumber(ci.arg(4));
+    if (!n || n->recent.empty() || !into.isObject() || into.asObject()->cls != Cls::TypedArray || size < 32 || size > kAnalysed) return Value::undef();
+    auto* t = (JSTypedArray*)into.asObject();
+    if (typedOutOfBounds(t)) return Value::undef();
+    uint32_t length = typedLength(t);
+    uint8_t* bytes = t->buffer->data() + t->offset;
+    double minDb = vm.toNumber(ci.arg(6)), maxDb = vm.toNumber(ci.arg(7));
+    auto sample = [&](size_t i) { return n->recent[(n->recentAt + kAnalysed - size + i) % kAnalysed]; };  // (the last `size`, oldest first)
+    if (kind <= 1) {
+        for (uint32_t i = 0; i < std::min<size_t>(length, size); ++i) {
+            if (kind == 0) ((float*)bytes)[i] = sample(i);
+            else bytes[i] = (uint8_t)std::clamp(std::floor(128.0 * (sample(i) + 1)), 0.0, 255.0);
+        }
+        return Value::undef();
+    }
+    if (n->smoothed.size() != size / 2) n->smoothed.assign(size / 2, 0.0), n->smoothedAt = ~0ull;
+    if (n->smoothedAt != c->frame) {  // (once a quantum: Blackman window, FFT, smoothed over time)
+        double tau = std::clamp(vm.toNumber(ci.arg(5)), 0.0, 1.0);
+        std::vector<std::complex<double>> x(size);
+        for (size_t i = 0; i < size; ++i) {
+            double a = 2 * kPi * i / size, w = 0.42 - 0.5 * std::cos(a) + 0.08 * std::cos(2 * a);
+            x[i] = sample(i) * w;
+        }
+        fft(x);
+        for (size_t k = 0; k < size / 2; ++k) {
+            double mag = std::abs(x[k]) / size;
+            n->smoothed[k] = tau * n->smoothed[k] + (1 - tau) * (std::isfinite(mag) ? mag : 0);
+        }
+        n->smoothedAt = c->frame;
+    }
+    for (uint32_t k = 0; k < std::min<size_t>(length, size / 2); ++k) {
+        double db = n->smoothed[k] > 0 ? 20 * std::log10(n->smoothed[k]) : -std::numeric_limits<double>::infinity();
+        if (kind == 2) ((float*)bytes)[k] = (float)db;
+        else bytes[k] = (uint8_t)std::clamp(std::floor(255 / (maxDb - minDb) * (db - minDb)), 0.0, 255.0);
+    }
+    return Value::undef();
+}
+Value audioReduction(CallInfo& ci) {  // reduction(context, node): a compressor's gain reduction, in dB
+    Context* c = contextOf(ci);
+    if (!c) return Value::num(0);
+    std::lock_guard<std::mutex> lk(c->mu);
+    ANode* n = nodeOf(*c, ci.vm.toInt32(ci.arg(1)));
+    return Value::num(n ? n->reduction : 0);
+}
 Value audioHooks(CallInfo& ci) {  // hooks(fn): fn(context) when sources of that context ended
     hooks()[{&ci.vm, ci.vm.currentRealm}].hook = ci.arg(0);
     return Value::undef();
@@ -861,7 +1232,7 @@ void webaudio_install(Vm& vm, JSObject* G, std::function<void()> wake, bool audi
                             {"param", audioParam}, {"set", audioSet}, {"start", audioStart}, {"stop", audioStop},
                             {"render", audioRender}, {"ended", audioEnded}, {"time", audioTime}, {"close", audioClose},
                             {"device", audioDevice}, {"realtime", audioRealtime}, {"run", audioRun}, {"hooks", audioHooks},
-                            {"decode", audioDecode}};
+                            {"decode", audioDecode}, {"response", audioResponse}, {"analyse", audioAnalyse}, {"reduction", audioReduction}};
     for (const F& f : fns) vm.defFn(o, f.name, f.fn, 2);
     vm.def(G, "__audio", Value::cell(o), PF_W | PF_C);
 }
