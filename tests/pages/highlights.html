@@ -10,6 +10,7 @@
 // type; CSS.highlights (a HighlightRegistry) names them; ::highlight(name) paints what they cover, its background
 // under the text and its colour on it. Painted (checked by eye and by pixel against the reference browser): "world"
 // red on yellow; "hello" on green; in the second line "nested" red on blue (#q's rule over the one for every element).
+// highlightsFromPoint() is checked as the standard has it; the reference browser gives none at that point.
 var pass = 0, fail = 0;
 function t(name, got, want) {
   var ok = String(got) === String(want);
@@ -42,6 +43,16 @@ var seen = [];
 found.forEach(function (v, k, set) { seen.push(v === k && set === found); });
 t('forEach', seen.join(), 'true,true');
 found.priority = 0;
+// highlightsFromPoint (5.3): at a point of "world", its highlight and range; nowhere else; on top first (the
+// reference browser gives none here)
+var at = r1.getBoundingClientRect(), mid = [at.left + at.width / 2, at.top + at.height / 2];
+var whole = new Range(); whole.setStart(text, 0); whole.setEnd(text, 24);
+var over = new Highlight(whole); over.priority = 5;
+CSS.highlights.set('over', over);
+var hits = CSS.highlights.highlightsFromPoint(mid[0], mid[1]);
+t('highlightsFromPoint', [hits.length, hits[0].highlight === over, hits[1].highlight === found, hits[1].ranges.length === 1 && hits[1].ranges[0] === r1,
+                          CSS.highlights.highlightsFromPoint(at.left - 200, mid[1]).length, CSS.highlights.highlightsFromPoint(-1, 0).length].join(), '2,true,true,true,0,0');
+CSS.highlights.delete('over');
 console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
 document.title = 'Custom highlights test: ' + pass + ' passed, ' + fail + ' failed';
 </script></body></html>

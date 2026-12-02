@@ -126,6 +126,9 @@ public:
         // replaced from offset index, x code units of it by y; 3 Text a split at index, the rest the new node b after
         // it; 4 Text a about to merge into b, its data after b's first `index` code units (normalize)
         virtual void selectionAdjust(int kind, Node* a, Node* b, int index, uint32_t x, uint32_t y) {}
+        // The boxes (x y w h, document coordinates) of characters [from, to) of a text node as laid out, one for
+        // each piece of a line they are on (CSSOM View 10: a Range's client rects for its text)
+        virtual void textRects(const Node* text, uint32_t from, uint32_t to, std::vector<float>& out) {}
         // A text control's selection (HTML 4.10.20.8): the browser's while it has the focus, else the one it keeps;
         // direction 0 none, 1 forward, 2 backward
         virtual void textSelection(Node* control, uint32_t& start, uint32_t& end, uint8_t& direction) {

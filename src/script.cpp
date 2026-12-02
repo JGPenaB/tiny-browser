@@ -2585,6 +2585,22 @@ JSFN(getBoundingClientRect) {
     for (int i = 0; i < 8; ++i) vm.def(r, names[i], Value::num(vals[i]), PF_ALL);
     return V(r);
 }
+JSFN(textRectsFn) {  // __textRects(text, from, to): [x, y, w, h, ...] of those characters, in the viewport's coordinates
+    Vm& vm = ci.vm;
+    Impl& im = I(vm);
+    Node* n = toNode(ci.arg(0));
+    JSArray* a = vm.newArray();
+    Value keep = V(a);
+    if (!n || n->type != Node::T::Text) return keep;
+    layoutForScript(im);
+    std::vector<float> rects;
+    im.client.textRects(n, vm.toUint32(ci.arg(1)), vm.toUint32(ci.arg(2)), rects);
+    float vw, vh, sy;
+    im.client.viewport(vw, vh, sy);
+    for (size_t i = 0; i + 3 < rects.size(); i += 4)
+        for (int k = 0; k < 4; ++k) a->elems.push_back(Value::num(k == 1 ? rects[i + 1] - sy : rects[i + k]));
+    return keep;
+}
 JSFN(getBBoxFn) {  // SVGGraphicsElement.getBBox() (SVG 2, 8.10)
     Vm& vm = ci.vm;
     Impl& im = I(vm);
@@ -6822,6 +6838,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__showPicker", showPickerFn, 1);
     vm.defFn(G, "__editHook", editHookSet, 1);
     vm.defFn(G, "__highlightHook", highlightHookSet, 1);
+    vm.defFn(G, "__textRects", textRectsFn, 3);
     vm.defFn(G, "__highlightsChanged", highlightsChangedFn, 1);
     vm.defFn(G, "__featureAllowed", featureAllowedFn, 1);
     vm.defFn(G, "__trustedEvent", trustedEventFn, 3);

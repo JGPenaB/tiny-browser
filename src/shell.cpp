@@ -1206,6 +1206,39 @@ public:
         }
         Node* frameElementNode() override { return tab.frameElement; }
         void highlightsChanged() override { app.invalidate(); }
+        void textRects(const Node* text, uint32_t from, uint32_t to, std::vector<float>& out) override {
+            Page* p = page();
+            if (!p) return;
+            for (const DItem& d : p->lo.items) {
+                if (d.k != DItem::K::Text || !d.tl || !d.pieceCount || d.pieceFirst + d.pieceCount > p->lo.textPieces.size()) continue;
+                const TextPiece* pc = p->lo.textPieces.data() + d.pieceFirst;
+                for (uint32_t k = 0; k + 1 < d.pieceCount; ++k) {
+                    if (pc[k].node != text) continue;
+                    uint32_t len = pc[k + 1].at - pc[k].at, lo = std::max(from, pc[k].off), hi = std::min(to, pc[k].off + len);
+                    // (a collapsed range: the caret's place, zero wide)
+                    if (hi < lo || (hi == lo && !(from == to && from >= pc[k].off && from <= pc[k].off + len))) continue;
+                    UINT32 n = 0;
+                    d.tl->HitTestTextRange(pc[k].at + (lo - pc[k].off), hi - lo, 0, 0, nullptr, 0, &n);
+                    std::vector<DWRITE_HIT_TEST_METRICS> m(n ? n : 1);
+                    if (hi == lo) {
+                        float px = 0, py = 0;
+                        if (FAILED(d.tl->HitTestTextPosition(pc[k].at + (lo - pc[k].off), FALSE, &px, &py, &m[0]))) continue;
+                        m[0].left = px, m[0].width = 0, n = 1;
+                    } else if (!n || FAILED(d.tl->HitTestTextRange(pc[k].at + (lo - pc[k].off), hi - lo, 0, 0, m.data(), n, &n))) continue;
+                    for (UINT32 i = 0; i < n; ++i) {
+                        float x = d.x + m[i].left, y = d.y + m[i].top;
+                        // (the words of one line, laid out one by one, make one box, as other browsers give it)
+                        size_t last = out.size() >= 4 ? out.size() - 4 : SIZE_MAX;
+                        if (last != SIZE_MAX && std::fabs(out[last + 1] - y) < 0.5f && std::fabs(out[last + 3] - m[i].height) < 0.5f &&
+                            x >= out[last] - 0.5f && x <= out[last] + out[last + 2] + 0.5f)
+                            out[last + 2] = std::max(out[last + 2], x + m[i].width - out[last]);
+                        else
+                            out.insert(out.end(), {x, y, m[i].width, m[i].height});
+                    }
+                    if (from == to) return;
+                }
+            }
+        }
         bool featureAllowed(const std::string& feature) override { return app.featureAllowed(tab, feature); }
         std::string windowName() override { return tab.windowName; }
         void setWindowName(const std::string& name) override { tab.windowName = name; }

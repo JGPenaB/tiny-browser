@@ -505,6 +505,11 @@ and the new pages pass in a reference browser too.
   whole filter, as the standard says, where Chrome applies the rest of it.
 - **Computed url()s** (CSSOM 6.7.2): a computed `<url>` is absolute and quoted, a `style` attribute's too (they
   stayed as written); a fragment alone stays a local reference (CSS Values 4, 4.5.1). `cssurls.html` passes in Chrome too.
+- **A Range's client rects** (CSSOM View 10): `getClientRects()` and `getBoundingClientRect()` of a Range give, for
+  its text, the boxes of the part it holds, one for each line (they gave the boxes of the elements round it), and for
+  an element it holds whole, that element's; a collapsed range in text, the caret's place. `rangerects.html` passes
+  in Chrome too. With them, `CSS.highlights.highlightsFromPoint()` (CSS Custom Highlight API 1, 5.3) gives the
+  highlights whose ranges' text holds a point, top first, with those ranges (Chrome gives none in `highlights.html`).
 - **Opacity as a group, and backdrop roots** (CSS Color 4 14.1, Filter Effects 2 3.1): an element that is a box with
   opacity below 1 (not inline, not the root) is painted as a group, all it holds in one layer made see-through (each
   thing it painted was faded on its own, so overlapping children showed through each other), and it makes a stacking
@@ -583,7 +588,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   `defaultView` of its `contentDocument` (they are the same window in other browsers). A removed
   same-origin frame's document can no longer be reached from its old window (browsers keep it). A window opened by
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
-- **Pseudo-elements.** `::target-text`, `::spelling-error` and `::grammar-error` are not there, and of custom highlights `highlightsFromPoint()` is not there and only their colour and background are painted.
+- **Pseudo-elements.** `::target-text`, `::spelling-error` and `::grammar-error` are not there, and of custom highlights only their colour and background are painted.
 - **DOM.** `Selection.modify()` does not move by lines or sentences, and the Range `getRangeAt()` gives is a new one after the tree changes;
   `Attr` nodes are approximations; there are no CDATASection or ProcessingInstruction nodes (XML's CDATA sections
   become text, its processing instructions are passed over), and setting outerHTML in an XML document parses HTML.

@@ -1,0 +1,39 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Range rects test</title>
+<style>body{font:16px Arial;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}#w{width:150px}</style></head>
+<body><p id="p">Hello <b id="b">world</b>, hello again</p><p id="w">one two three four five six seven</p><div id="results"></div>
+<script>
+// A Range's client rects (CSSOM View 10), as a reference browser has them: for text, the boxes of the part it holds
+// (one for each line it is on), not its element's; an element it holds whole, that element's boxes; a collapsed range
+// in text, the caret's place, zero wide. Positions within a pixel (the reference browser rounds font metrics).
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function near(name, got, want) {
+  var g = got.split(/[ ,]/).map(Number), w = want.split(/[ ,]/).map(Number);
+  t(name, g.length === w.length && g.every(function (v, i) { return Math.abs(v - w[i]) <= 1; }) ? want : got, want);
+}
+var p = document.getElementById('p'), text = p.firstChild, base = p.getBoundingClientRect();
+function rel(rs) { return Array.from(rs).map(function (r) { return [r.left - base.left, r.top - base.top, r.width, r.height].map(Math.round).join(','); }).join(' '); }
+var r = new Range(); r.setStart(text, 1); r.setEnd(text, 4);
+var two = new Range(); two.setStart(text, 3); two.setEnd(p.lastChild, 2);
+var caret = new Range(); caret.setStart(text, 2);
+var w = document.getElementById('w').firstChild, lines = new Range(); lines.setStart(w, 4); lines.setEnd(w, 22);
+near('part of a text', rel(r.getClientRects()), '12,0,16,17');
+near('across an element', rel(two.getClientRects()), '24,0,17,17 41,0,43,17 41,0,43,17 84,0,9,17');
+near('collapsed', rel(caret.getClientRects()), '20,0,0,17');
+near('bounding', String(Math.round(r.getBoundingClientRect().width)), '16');
+// (across: where each line's box starts and how wide it is, from the paragraph's edge; lines are a pixel or two
+// apart in the two browsers, which round line heights differently)
+var wb = document.getElementById('w').getBoundingClientRect();
+near('one box for each line', Array.from(lines.getClientRects()).map(function (x) { return [x.left - wb.left, x.width].map(Math.round).join(','); }).join(' '), '31,98 0,16');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Range rects test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

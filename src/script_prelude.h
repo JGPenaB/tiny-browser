@@ -2871,16 +2871,27 @@ class Range extends AbstractRange {
     while (t.firstChild) f.appendChild(t.firstChild);
     return f;
   }
-  // the boxes of what it holds (CSSOM View 10): the elements fully inside it, and the elements around its text
+  // the boxes of what it holds (CSSOM View 10): of each element it selects whose parent it does not, the element's
+  // boxes; of each text node it selects some of, the boxes of that part as laid out (a collapsed range in text: the
+  // caret's place, zero wide)
   getClientRects() {
-    var rects = [], seen = new Set(), self = this;
-    var walker = document.createTreeWalker(this.commonAncestorContainer, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    var rects = [], self = this, root = this.commonAncestorContainer;
+    var selected = function (n) {  // (wholly inside the range)
+      var p = n.parentNode;
+      if (!p) return false;
+      var i = indexOf(n);
+      return comparePoints(self.startContainer, self.startOffset, p, i) <= 0 && comparePoints(p, i + 1, self.endContainer, self.endOffset) <= 0;
+    };
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
     for (var n = walker.currentNode; n; n = walker.nextNode()) {
-      if (!this.intersectsNode(n) && n !== this._sc) continue;
-      var el = n.nodeType === 3 ? n.parentElement : n;
-      if (!el || seen.has(el) || (n.nodeType === 1 && el.contains(self._sc) && el !== self._sc)) continue;
-      seen.add(el);
-      Array.prototype.forEach.call(el.getClientRects(), function (r) { rects.push(r); });
+      if (n.nodeType === 3) {
+        if (n !== this.startContainer && n !== this.endContainer && !selected(n)) continue;
+        var from = n === this.startContainer ? this.startOffset : 0, to = n === this.endContainer ? this.endOffset : n.length;
+        var r = textRects(n, from, to);
+        for (var i = 0; i + 3 < r.length; i += 4) rects.push(new DOMRect(r[i], r[i + 1], r[i + 2], r[i + 3]));
+      } else if (n !== root && selected(n) && !selected(n.parentNode)) {
+        Array.prototype.forEach.call(n.getClientRects(), function (x) { rects.push(x); });
+      }
     }
     return rects;
   }
@@ -2890,6 +2901,7 @@ class Range extends AbstractRange {
     return rs.length ? new DOMRect(l, t, r - l, b - t) : new DOMRect(0, 0, 0, 0);
   }
 }
+var textRects = G.__textRects; delete G.__textRects;
 Range.START_TO_START = 0; Range.START_TO_END = 1; Range.END_TO_END = 2; Range.END_TO_START = 3;
 ['START_TO_START', 'START_TO_END', 'END_TO_END', 'END_TO_START'].forEach(function (k) { Range.prototype[k] = Range[k]; });
 G.AbstractRange = AbstractRange; G.StaticRange = StaticRange; G.Range = Range;
@@ -6653,6 +6665,26 @@ class HighlightRegistry {
   delete(name) { var gone = this._map.delete(String(name)); if (gone) highlightsChanged(); return gone; }
   clear() { this._map.clear(); highlightsChanged(); }
   forEach(callback, thisArg) { var self = this; this._map.forEach(function (h, name) { callback.call(thisArg, h, name, self); }); }
+  // highlightsFromPoint() (5.3): the highlights with a range whose text's boxes hold the point (in the viewport), each
+  // with those ranges, the one painted on top first (by priority, then the later registered)
+  highlightsFromPoint(x, y) {
+    if (arguments.length < 2) throw new TypeError("Failed to execute 'highlightsFromPoint' on 'HighlightRegistry': 2 arguments required, but only " + arguments.length + ' present.');
+    x = Number(x); y = Number(y);
+    var hits = [], order = 0;
+    if (!(x >= 0 && y >= 0 && x <= innerWidth && y <= innerHeight)) return hits;
+    this._map.forEach(function (h) {
+      var ranges = [];
+      h._set.forEach(function (r) {
+        var live = r;
+        if (!(r instanceof Range)) { live = new Range(); try { live.setStart(r.startContainer, r.startOffset); live.setEnd(r.endContainer, r.endOffset); } catch (e) { return; } }
+        if (Array.from(live.getClientRects()).some(function (b) { return x >= b.left && x < b.right && y >= b.top && y < b.bottom; })) ranges.push(r);
+      });
+      if (ranges.length) hits.push({ highlight: h, ranges: ranges, order: order });
+      order++;
+    });
+    hits.sort(function (a, b) { return b.highlight._priority - a.highlight._priority || b.order - a.order; });
+    return hits.map(function (hit) { return { highlight: hit.highlight, ranges: hit.ranges }; });
+  }
   keys() { return this._map.keys(); }
   values() { return this._map.values(); }
   entries() { return this._map.entries(); }
