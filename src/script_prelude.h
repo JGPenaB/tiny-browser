@@ -8387,12 +8387,14 @@ function cssSplitBlock(t) {
 }
 function cssCamelToProperty(k) { return k === 'cssFloat' ? 'float' : k.replace(/^webkit/, '-webkit').replace(/[A-Z]/g, function (m) { return '-' + m.toLowerCase(); }); }
 
-// The declarations of a rule (CSSOM 6.6): its style; a change marks the sheet changed
+// The declarations of a rule (CSSOM 6.6): its style, read back serialized (6.7.2); a change marks the sheet changed
+var cssValue = G.__cssValue;
+delete G.__cssValue;
 class RuleStyleDeclaration {
   constructor(decls, owner) { Object.defineProperty(this, '_d', { value: decls, writable: true }); Object.defineProperty(this, '_owner', { value: owner }); }
   get length() { return this._d.length; }
   item(i) { var d = this._d[i]; return d ? d[0] : ''; }
-  getPropertyValue(name) { var d = this._find(name); return d ? d[1] : ''; }
+  getPropertyValue(name) { var d = this._find(name); return d ? cssValue(d[0], d[1]) : ''; }
   getPropertyPriority(name) { var d = this._find(name); return d && d[2] ? 'important' : ''; }
   setProperty(name, value, priority) {
     name = String(name);
@@ -8410,7 +8412,7 @@ class RuleStyleDeclaration {
     this._owner._changed();
     return d[1];
   }
-  get cssText() { return this._d.map(function (d) { return d[0] + ': ' + d[1] + (d[2] ? ' !important' : '') + ';'; }).join(' '); }
+  get cssText() { return this._d.map(function (d) { return d[0] + ': ' + cssValue(d[0], d[1]) + (d[2] ? ' !important' : '') + ';'; }).join(' '); }
   set cssText(v) { this._d = cssSplitBlock(String(v)).decls; this._owner._changed(); }
   get parentRule() { return this._owner instanceof CSSRule ? this._owner : null; }
   _find(name) { name = String(name); if (!name.startsWith('--')) name = name.toLowerCase(); for (var d of this._d) if (d[0] === name) return d; return null; }

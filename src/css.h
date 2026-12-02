@@ -583,6 +583,8 @@ bool property_rule(std::string_view prelude, std::string_view body, PropertyRule
 const std::string* custom_property(const Document& d, const Style& s, const std::string& name);
 // Whether a value fits a property's grammar, as far as this engine checks it (true for a property it does not check)
 bool css_value_valid(std::string_view prop, std::string_view value);
+// A declaration's value as CSSOM serializes a specified one (what style.getPropertyValue() and cssText give)
+std::string css_specified_value(std::string_view prop, std::string_view value);
 const char* display_name(Display d);
 // The value of a keyword property kept for scripts (Style::inheritedKw, ownKw), or its initial value; null for a
 // property that is not one of them

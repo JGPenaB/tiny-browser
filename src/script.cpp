@@ -3035,12 +3035,22 @@ std::string cssName(const std::u16string& prop) {
     if (k.rfind("webkit-", 0) == 0 || k.rfind("moz-", 0) == 0 || k.rfind("ms-", 0) == 0) k = "-" + k;
     return k;
 }
-std::string styleValue(const Node* n, const std::string& name) {
+std::string styleValue(const Node* n, const std::string& name) {  // (serialized: CSSOM 6.7.2)
     std::string val;
     if (const std::string* st = n->attr("style"))
         for (auto& d : parse_decls(*st))
             if (d.prop == name) val = d.val;
-    return val;
+    return val.empty() ? val : css_specified_value(name, val);
+}
+// A declaration block as CSSOM serializes one (6.7.2): each valid declaration, its value serialized, "; " between
+std::string styleText(const std::vector<Decl>& decls) {
+    std::string out;
+    for (auto& d : decls) {
+        if (d.prop.rfind("--", 0) != 0 && !css_value_valid(d.prop, d.val)) continue;
+        out += d.prop + ": " + css_specified_value(d.prop, d.val) + (d.important ? " !important" : "") + "; ";
+    }
+    if (!out.empty()) out.pop_back();
+    return out;
 }
 void setStyleProp(Impl& im, Node* n, const std::string& name, const std::string& value, bool important = false) {
     if (!value.empty() && !css_value_valid(name, value)) return;  // (CSSOM 6.7.3 setProperty(): a value that does not parse is dropped)
@@ -3048,9 +3058,7 @@ void setStyleProp(Impl& im, Node* n, const std::string& name, const std::string&
     if (const std::string* st = n->attr("style")) decls = parse_decls(*st);
     decls.erase(std::remove_if(decls.begin(), decls.end(), [&](const Decl& d) { return d.prop == name; }), decls.end());
     if (!value.empty()) decls.push_back({name, value, important});
-    std::string out;
-    for (auto& d : decls) out += d.prop + ": " + d.val + (d.important ? " !important" : "") + "; ";
-    if (!out.empty()) out.pop_back();
+    std::string out = styleText(decls);
     im.changeAttribute(n, "style", &out);
 }
 // Whether a name is the prototype chain's (toString, valueOf, the interface's own members) rather than one that lives in
@@ -3103,7 +3111,10 @@ JSFN(styleRemoveProperty) {
 }
 JSFN(styleCssTextGet) {
     const std::string* st = ((Node*)thisHost(ci, HK_Style)->ptr)->attr("style");
-    return st ? val8(ci.vm, *st) : V(ci.vm.a.empty);
+    return st ? val8(ci.vm, styleText(parse_decls(*st))) : V(ci.vm.a.empty);
+}
+JSFN(cssValueFn) {  // __cssValue(property, value): a rule's declaration serialized, as element.style's are
+    return val8(ci.vm, css_specified_value(str8(ci.vm, ci.arg(0)), str8(ci.vm, ci.arg(1))));
 }
 JSFN(styleCssTextSet) {
     std::string value = str8(ci.vm, ci.arg(0));
@@ -7215,6 +7226,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__netAbort", netAbortFn, 1);
     vm.defFn(G, "__netStream", netStreamFn, 6);
     vm.defFn(G, "__treeVersion", treeVersionFn, 0);
+    vm.defFn(G, "__cssValue", cssValueFn, 2);
     vm.defFn(G, "__cssAnims", cssAnimsFn, 2);
     vm.defFn(G, "__cssAnimOp", cssAnimOpFn, 4);
     vm.defFn(G, "__rangeHook", rangeHookFn, 2);

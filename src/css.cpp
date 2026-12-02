@@ -1674,7 +1674,10 @@ std::string color_text(const Color& c) {  // rgb() or rgba(), as CSSOM serialize
     char buf[64];
     int r = (int)std::lround(c.r * 255), g = (int)std::lround(c.g * 255), b = (int)std::lround(c.b * 255);
     if (c.a >= 1) snprintf(buf, sizeof buf, "rgb(%d, %d, %d)", r, g, b);
-    else snprintf(buf, sizeof buf, "rgba(%d, %d, %d, %s)", r, g, b, number_text(std::round(c.a * 1000) / 1000).c_str());
+    else {  // (alpha in the fewest decimals, two or three, that give the same 8-bit value: CSS Color 4, 15.2)
+        double two = std::round(c.a * 100) / 100, alpha = std::lround(two * 255) == std::lround(c.a * 255) ? two : std::round(c.a * 1000) / 1000;
+        snprintf(buf, sizeof buf, "rgba(%d, %d, %d, %s)", r, g, b, number_text(alpha).c_str());
+    }
     return buf;
 }
 // One value of a data type, computed (6.2): lengths absolute against the font size, numbers and colours canonical,
@@ -7192,6 +7195,397 @@ bool css_value_valid(std::string_view prop, std::string_view value) {
     std::string v = lower(trim(value));
     if (v.find("var(") != npos || in(v, {"inherit", "initial", "unset", "revert", "revert-layer"})) return true;
     return value_valid(lower(prop), v);
+}
+
+// ---- serializing a specified value (CSSOM 6.7.2 "serialize a CSS value"), for the declarations scripts read back:
+// tokens (CSS Syntax 4) written the canonical way. Numbers shortest (six significant digits, no sign but a minus),
+// units, function names and keywords in lower case (names a property takes as written keep their case), colours of
+// the legacy sRGB forms as rgb() or rgba(), url() and strings in double quotes, one space between components and
+// after a comma, a slash spaced; a 0 length in a length property 0px; the box-side shorthands in their shortest form
+// and flex in its three parts. A custom property, or a value with var() or env(), is kept as written.
+namespace {
+struct ValueToken {
+    enum Kind { Space, Ident, Function, Close, Hash, String, Url, Number, Percentage, Dimension, Comma, Delim } kind;
+    std::string text, unit;  // (Function: its name; Dimension: its unit)
+    double number = 0;
+    size_t start = 0, end = 0;  // (in the source)
+};
+bool identStart(std::string_view v, size_t i) {
+    auto letter = [](unsigned char c) { return std::isalpha(c) || c == '_' || c >= 0x80; };
+    if (i >= v.size()) return false;
+    unsigned char c = (unsigned char)v[i];
+    if (letter(c) || c == '\\') return true;
+    return c == '-' && i + 1 < v.size() && (letter((unsigned char)v[i + 1]) || v[i + 1] == '-' || v[i + 1] == '\\');
+}
+size_t identEnd(std::string_view v, size_t i) {
+    while (i < v.size()) {
+        unsigned char c = (unsigned char)v[i];
+        if (c == '\\' && i + 1 < v.size()) i += 2;
+        else if (std::isalnum(c) || c == '_' || c == '-' || c >= 0x80) ++i;
+        else break;
+    }
+    return i;
+}
+bool numberStart(std::string_view v, size_t i) {
+    auto digit = [&](size_t k) { return k < v.size() && std::isdigit((unsigned char)v[k]); };
+    if (v[i] == '+' || v[i] == '-') ++i;
+    return digit(i) || (i < v.size() && v[i] == '.' && digit(i + 1));
+}
+std::vector<ValueToken> valueTokens(std::string_view v) {
+    std::vector<ValueToken> out;
+    size_t i = 0;
+    while (i < v.size()) {
+        ValueToken t{ValueToken::Delim};
+        t.start = i;
+        char c = v[i];
+        if (std::isspace((unsigned char)c)) {
+            while (i < v.size() && std::isspace((unsigned char)v[i])) ++i;
+            t.kind = ValueToken::Space;
+        } else if (c == '"' || c == '\'') {
+            t.kind = ValueToken::String;
+            for (++i; i < v.size() && v[i] != c; ++i) {
+                if (v[i] == '\\' && i + 1 < v.size()) {
+                    if (v[++i] != '\n') t.text += v[i];
+                } else
+                    t.text += v[i];
+            }
+            ++i;
+        } else if (numberStart(v, i)) {
+            size_t s = i;
+            if (v[i] == '+' || v[i] == '-') ++i;
+            while (i < v.size() && std::isdigit((unsigned char)v[i])) ++i;
+            if (i + 1 < v.size() && v[i] == '.' && std::isdigit((unsigned char)v[i + 1]))
+                for (++i; i < v.size() && std::isdigit((unsigned char)v[i]);) ++i;
+            if (i < v.size() && (v[i] == 'e' || v[i] == 'E')) {
+                size_t k = i + 1;
+                if (k < v.size() && (v[k] == '+' || v[k] == '-')) ++k;
+                if (k < v.size() && std::isdigit((unsigned char)v[k]))
+                    for (i = k; i < v.size() && std::isdigit((unsigned char)v[i]);) ++i;
+            }
+            t.number = std::strtod(std::string(v.substr(s, i - s)).c_str(), nullptr);
+            t.kind = ValueToken::Number;
+            if (i < v.size() && v[i] == '%') {
+                t.kind = ValueToken::Percentage;
+                ++i;
+            } else if (identStart(v, i)) {
+                size_t e = identEnd(v, i);
+                t.kind = ValueToken::Dimension;
+                t.unit = lower(v.substr(i, e - i));
+                i = e;
+            }
+        } else if (identStart(v, i)) {
+            size_t e = identEnd(v, i);
+            t.text = std::string(v.substr(i, e - i));
+            i = e;
+            t.kind = ValueToken::Ident;
+            if (i < v.size() && v[i] == '(') {
+                ++i;
+                t.kind = ValueToken::Function;
+                if (lower(t.text) == "url") {  // (an unquoted url is a token of its own)
+                    size_t k = i;
+                    while (k < v.size() && std::isspace((unsigned char)v[k])) ++k;
+                    if (k >= v.size() || (v[k] != '"' && v[k] != '\'')) {
+                        size_t close = v.find(')', k);
+                        if (close == npos) close = v.size();
+                        t.kind = ValueToken::Url;
+                        t.text = std::string(trim(v.substr(k, close - k)));
+                        i = close < v.size() ? close + 1 : close;
+                    }
+                }
+            }
+        } else if (c == '#' && i + 1 < v.size() && identEnd(v, i + 1) > i + 1) {
+            size_t e = identEnd(v, i + 1);
+            t.kind = ValueToken::Hash;
+            t.text = std::string(v.substr(i + 1, e - i - 1));
+            i = e;
+        } else {
+            t.kind = c == ',' ? ValueToken::Comma : c == ')' ? ValueToken::Close : ValueToken::Delim;
+            t.text = std::string(1, c);
+            ++i;
+        }
+        t.end = i;
+        out.push_back(std::move(t));
+    }
+    return out;
+}
+std::string numberShort(double v) {  // (six significant digits, as other engines write them)
+    char buf[48];
+    snprintf(buf, sizeof buf, "%.6g", v);
+    std::string s = buf;
+    return s == "-0" ? "0" : s;
+}
+std::string quoted(const std::string& s) {
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"' || c == '\\') out += '\\';
+        if (c == '\n') out += "\\a ";
+        else out += c;
+    }
+    return out + "\"";
+}
+// Properties whose names of things (font families, animation and counter names, grid lines...) keep their case
+bool namesKeepCase(std::string_view p) {
+    static const char* names[] = {"font-family", "font", "animation", "animation-name", "counter-reset", "counter-increment", "counter-set",
+                                  "grid-area", "grid-row", "grid-column", "grid-row-start", "grid-row-end", "grid-column-start",
+                                  "grid-column-end", "grid-template", "grid-template-columns", "grid-template-rows", "grid", "list-style",
+                                  "list-style-type", "view-transition-name", "container", "container-name", "content", "quotes",
+                                  "font-palette", "scroll-timeline", "scroll-timeline-name", "view-timeline", "view-timeline-name",
+                                  "animation-timeline", "timeline-scope", "font-feature-settings", "font-variation-settings"};
+    for (const char* n : names)
+        if (p == n) return true;
+    return false;
+}
+bool lengthProperty(std::string_view p) {
+    static const char* names[] = {"margin", "padding", "inset", "top", "right", "bottom", "left", "width", "height", "min-width",
+                                  "min-height", "max-width", "max-height", "border-width", "gap", "row-gap", "column-gap", "flex-basis",
+                                  "outline-width", "outline-offset", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width", "border-spacing", "text-indent", "inline-size", "block-size",
+                                  "border-radius", "scroll-margin", "scroll-padding", "column-width", "column-rule-width"};
+    for (const char* n : names) {
+        size_t l = strlen(n);
+        if (p == n || (p.size() > l && p.substr(0, l) == n && p[l] == '-')) return true;
+    }
+    return false;
+}
+std::string tokensText(std::string_view prop, std::string_view source, const std::vector<ValueToken>& toks) {
+    bool keepCase = namesKeepCase(prop), lengths = lengthProperty(prop);
+    std::string out;
+    bool space = false;
+    int depth = 0;
+    auto put = [&](const std::string& s, bool spaced) {
+        if (space && spaced && !out.empty() && out.back() != '(' && out.back() != ' ') out += ' ';
+        space = false;
+        out += s;
+    };
+    for (size_t i = 0; i < toks.size(); ++i) {
+        const ValueToken& t = toks[i];
+        switch (t.kind) {
+        case ValueToken::Space: space = true; break;
+        case ValueToken::Comma:
+            while (!out.empty() && out.back() == ' ') out.pop_back();
+            out += ',';
+            space = true;
+            break;
+        case ValueToken::Close:
+            while (!out.empty() && out.back() == ' ') out.pop_back();
+            out += ')';
+            space = false;
+            if (depth > 0) --depth;
+            break;
+        case ValueToken::Delim:
+            if (t.text == "/") {
+                if (!out.empty() && out.back() != ' ' && out.back() != '(') out += ' ';
+                out += '/';
+                space = true;
+            } else
+                put(t.text, true);
+            break;
+        case ValueToken::Hash: {
+            Color c;
+            put(parse_color("#" + t.text, c) ? color_text(c) : "#" + t.text, true);
+            break;
+        }
+        case ValueToken::String: put(quoted(t.text), true); break;
+        case ValueToken::Url: put("url(" + quoted(t.text) + ")", true); break;
+        case ValueToken::Number: put(lengths && depth == 0 && t.number == 0 ? "0px" : numberShort(t.number), true); break;
+        case ValueToken::Percentage: put(numberShort(t.number) + "%", true); break;
+        case ValueToken::Dimension: put(numberShort(t.number) + t.unit, true); break;
+        case ValueToken::Ident: {
+            std::string l = lower(t.text);
+            bool wide = in(l, {"inherit", "initial", "unset", "revert", "revert-layer"});
+            put(t.text.rfind("--", 0) == 0 || (keepCase && !wide) ? t.text : l, true);
+            break;
+        }
+        case ValueToken::Function: {
+            std::string name = lower(t.text);
+            if (in(name, {"rgb", "rgba", "hsl", "hsla", "hwb"})) {  // (a colour of these forms: as rgb() or rgba())
+                size_t k = i + 1;
+                for (int open = 1; k < toks.size() && open; ++k)
+                    if (toks[k].kind == ValueToken::Function) ++open;
+                    else if (toks[k].kind == ValueToken::Close) --open;
+                Color c;
+                if (parse_color(source.substr(t.start, toks[k - 1].end - t.start), c)) {
+                    put(color_text(c), true);
+                    i = k - 1;
+                    break;
+                }
+            }
+            put(name + "(", true);
+            ++depth;
+            break;
+        }
+        }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+// The parts of a value, split at spaces outside functions (each serialized)
+std::vector<std::string> topLevelParts(const std::string& text) {
+    std::vector<std::string> parts;
+    std::string cur;
+    int depth = 0;
+    char quote = 0;
+    for (char c : text) {
+        if (quote) {
+            cur += c;
+            if (c == quote) quote = 0;
+            continue;
+        }
+        if (c == '"' || c == '\'') quote = c;
+        if (c == '(') ++depth;
+        if (c == ')') --depth;
+        if (c == ' ' && depth == 0) {
+            if (!cur.empty()) parts.push_back(cur);
+            cur.clear();
+        } else
+            cur += c;
+    }
+    if (!cur.empty()) parts.push_back(cur);
+    return parts;
+}
+// calc() with no functions inside, simplified (CSS Values 4, 10.10): products and quotients by numbers worked out,
+// terms of a unit summed, then numbers, percentages and dimensions by unit name. Left as it is when it is more.
+std::string simplifiedCalc(const std::string& inner) {
+    auto parts = topLevelParts(inner);
+    if (parts.empty() || parts.size() % 2 == 0 || inner.find('(') != npos) return {};
+    auto operand = [](const std::string& s, double& v, std::string& unit) {
+        char* end = nullptr;
+        v = std::strtod(s.c_str(), &end);
+        if (end == s.c_str()) return false;
+        unit = end;
+        return unit.empty() || unit == "%" || std::all_of(unit.begin(), unit.end(), [](char c) { return std::isalpha((unsigned char)c); });
+    };
+    std::vector<std::pair<std::string, double>> sums;  // (unit, value), in the order met
+    double v, w;
+    std::string u, u2;
+    if (!operand(parts[0], v, u)) return {};
+    double sign = 1;
+    auto add = [&]() {
+        for (auto& s : sums)
+            if (s.first == u) {
+                s.second += sign * v;
+                return;
+            }
+        sums.push_back({u, sign * v});
+    };
+    for (size_t i = 1; i < parts.size(); i += 2) {
+        const std::string& op = parts[i];
+        if (!operand(parts[i + 1], w, u2)) return {};
+        if (op == "*" || op == "/") {
+            if (op == "*" && u.empty()) {
+                v *= w;
+                u = u2;
+            } else if (u2.empty() && (op == "*" || w != 0))
+                v = op == "*" ? v * w : v / w;
+            else
+                return {};
+        } else if (op == "+" || op == "-") {
+            add();
+            sign = op == "+" ? 1 : -1;
+            v = w;
+            u = u2;
+        } else
+            return {};
+    }
+    add();
+    std::stable_sort(sums.begin(), sums.end(), [](const auto& a, const auto& b) {
+        auto rank = [](const std::string& x) { return x.empty() ? 0 : x == "%" ? 1 : 2; };
+        return rank(a.first) != rank(b.first) ? rank(a.first) < rank(b.first) : a.first < b.first;
+    });
+    std::string out;
+    for (auto& s : sums) {
+        if (out.empty()) out = numberShort(s.second) + s.first;
+        else out += (s.second < 0 ? " - " : " + ") + numberShort(std::fabs(s.second)) + s.first;
+    }
+    return "calc(" + out + ")";
+}
+std::string withSimpleCalcs(std::string text) {
+    for (size_t at = text.find("calc("); at != npos; at = text.find("calc(", at + 1)) {
+        size_t close = text.find(')', at);
+        if (close == npos) break;
+        std::string simple = simplifiedCalc(text.substr(at + 5, close - at - 5));
+        if (!simple.empty()) text.replace(at, close + 1 - at, simple);
+    }
+    return text;
+}
+std::vector<std::string> commaItems(const std::string& text) {  // (at commas outside functions)
+    std::vector<std::string> items;
+    std::string cur;
+    int depth = 0;
+    for (char c : text) {
+        if (c == '(') ++depth;
+        if (c == ')') --depth;
+        if (c == ',' && depth == 0) {
+            items.push_back(std::string(trim(cur)));
+            cur.clear();
+        } else
+            cur += c;
+    }
+    items.push_back(std::string(trim(cur)));
+    return items;
+}
+std::string joinItems(const std::vector<std::string>& items, const char* sep) {
+    std::string out;
+    for (auto& s : items) out += (out.empty() ? "" : sep) + s;
+    return out;
+}
+bool lengthPart(const std::string& s) { return !s.empty() && (std::isdigit((unsigned char)s[0]) || s[0] == '-' || s[0] == '.' || s.rfind("calc(", 0) == 0); }
+}  // namespace
+
+std::string css_specified_value(std::string_view prop, std::string_view value) {
+    std::string raw(trim(value)), l = lower(raw);
+    if (prop.substr(0, 2) == "--" || l.find("var(") != npos || l.find("env(") != npos) return raw;
+    std::string text = withSimpleCalcs(tokensText(lower(prop), raw, valueTokens(raw)));
+    std::string p = lower(prop);
+    static const char* sides[] = {"margin", "padding", "inset", "border-width", "border-style", "border-color", "scroll-margin", "scroll-padding"};
+    bool boxSides = false;
+    for (const char* s : sides) boxSides |= p == s;
+    if (boxSides && text.find(',') == npos) {  // (top, right, bottom, left, in as few as say the same)
+        auto v = topLevelParts(text);
+        if (v.size() >= 1 && v.size() <= 4) {
+            std::string t = v[0], r = v.size() > 1 ? v[1] : t, b = v.size() > 2 ? v[2] : t, lft = v.size() > 3 ? v[3] : r;
+            text = lft != r ? t + " " + r + " " + b + " " + lft : b != t ? t + " " + r + " " + b : r != t ? t + " " + r : t;
+        }
+    }
+    if (p == "flex") {  // (grow, shrink and basis: CSS Flexbox 7.1.1)
+        auto v = topLevelParts(text);
+        auto number = [](const std::string& s) { return !s.empty() && s.find_first_not_of("0123456789.-+e") == npos; };
+        if (v.size() == 1 && number(v[0])) text = v[0] + " 1 0%";
+        else if (v.size() == 1 && !in(v[0], {"auto", "none", "inherit", "initial", "unset", "revert", "revert-layer"})) text = "1 1 " + v[0];
+        else if (v.size() == 2 && number(v[0]) && number(v[1])) text = v[0] + " " + v[1] + " 0%";
+        else if (v.size() == 2 && number(v[0])) text = v[0] + " 1 " + v[1];
+        else if (text == "auto") text = "1 1 auto";
+        else if (text == "none") text = "0 0 auto";
+    }
+    if ((p == "box-shadow" || p == "text-shadow") && text != "none") {  // (each: its colour first, inset last)
+        auto items = commaItems(text);
+        for (auto& item : items) {
+            std::string colour, inset, lengths;
+            for (auto& part : topLevelParts(item)) {
+                if (part == "inset") inset = part;
+                else if (lengthPart(part)) lengths += (lengths.empty() ? "" : " ") + part;
+                else colour = part;
+            }
+            item = colour + (colour.empty() || lengths.empty() ? "" : " ") + lengths + (inset.empty() ? "" : " " + inset);
+        }
+        text = joinItems(items, ", ");
+    }
+    if (p == "transition") {  // (each: what is not the initial value; all when that is all)
+        auto items = commaItems(text);
+        for (auto& item : items) {
+            std::vector<std::string> kept;
+            int times = 0;
+            for (auto& part : topLevelParts(item)) {
+                bool time = lengthPart(part) && (part.back() == 's');
+                if (time && ++times == 2 && (part == "0s" || part == "0ms")) continue;  // (no delay)
+                if (part == "all" || part == "ease" || part == "normal") continue;
+                kept.push_back(part);
+            }
+            if (kept.size() == 1 && (kept[0] == "0s" || kept[0] == "0ms")) kept.clear();
+            item = kept.empty() ? "all" : joinItems(kept, " ");
+        }
+        text = joinItems(items, ", ");
+    }
+    return text;
 }
 
 std::string computed_overflow(const Style& s, int axis) {

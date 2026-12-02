@@ -412,6 +412,14 @@ and the new pages pass in a reference browser too.
   inline element, an item, term or heading out of one of its kind, a link out of a link; then an item outside a list
   becomes a `div`, a term or description outside a `dl` goes into one, table parts outside a table give their content,
   and a `pre` inside a `pre` its text.
+- **Specified values read back serialized** (CSSOM 6.7.2, CSS Color 4 15, CSS Values 4 10.10): `element.style` and a
+  rule's style give their values as other engines serialize them, not as written: colours of the legacy forms as
+  `rgb()` or `rgba()` (alpha in the fewest digits that keep its 8-bit value, as computed colours now too), numbers
+  shortest, units and keywords lower case (font, animation, counter and grid line names as written), `url()` and
+  strings double-quoted, commas and slashes spaced, `calc()` simplified, a 0 length `0px`, the box-side shorthands
+  shortest, `flex` in three parts, shadows colour first and `inset` last, `transition` without its initial values;
+  custom properties and values with `var()` as written. `cssText` drops invalid values, and a change through the
+  CSSOM rewrites the attribute serialized. `cssomvalues.html` passes 55/55 here and in Chrome.
 - **Copying and pasting markup** (Clipboard API 5 and 7, Input Events 2): copying a selection puts its markup on the
   clipboard next to its text (Windows' "HTML Format"), in the inline elements round it up to its block, and a copy
   handler's `text/html` goes there too; pasting into editable content gives the paste event's `clipboardData` and
@@ -647,7 +655,9 @@ What the audit found still missing or approximate, roughly by how often pages me
   not in the user's locale.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
-  Values read back as written rather than serialized (a specified url() unquoted, as written).
+  A declaration of an unknown property stays in `cssText`. Shorthands are not split into longhands (reading
+  `marginTop` after setting `margin` gives ""), and of the shorthands only those named above are written in
+  canonical order (`animation`, `outline`, `font` and the like as given, serialized part by part).
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, `AudioContext`, `OffscreenCanvas` in
   workers, the Reporting API.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child. In vertical writing: a vertical

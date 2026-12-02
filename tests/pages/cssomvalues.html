@@ -1,0 +1,57 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>CSSOM values test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#probe { COLOR: #FFF; margin: 1PX 2px 1px 2px; transition: all 1S }</style></head>
+<body><div id="d"></div><div id="results"></div>
+<script>
+// Declarations read back through the CSSOM (CSSOM 6.7.2, serialize a CSS value; CSS Color 4, 15; CSS Values 4,
+// 10.10) as a reference browser serializes them: colours of the legacy forms as rgb() or rgba() (alpha in the fewest
+// digits that keep its 8-bit value), named colours lower case; numbers shortest, units and keywords lower case,
+// names of things as written; url() and strings double-quoted; commas and slashes spaced; calc() simplified; the box
+// sides, flex, shadows and transitions in their shortest or canonical order; a 0 length 0px. Through element.style
+// (getPropertyValue, cssText, which also drops what is invalid) and a rule's style.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var d = document.getElementById('d');
+var cases = [
+  ['color', '#FFF', 'rgb(255, 255, 255)'], ['color', 'RED', 'red'], ['color', '#12345678', 'rgba(18, 52, 86, 0.47)'],
+  ['color', 'rgb(1 2 3)', 'rgb(1, 2, 3)'], ['color', 'RGBA(1,2,3,0.5)', 'rgba(1, 2, 3, 0.5)'], ['color', 'hsl(120, 100%, 50%)', 'rgb(0, 255, 0)'],
+  ['color', 'transparent', 'transparent'], ['color', 'currentcolor', 'currentcolor'], ['margin', '10PX', '10px'],
+  ['margin', '0.50em 1e1px', '0.5em 10px'], ['width', 'calc(1px + 2PX)', 'calc(3px)'], ['width', 'calc(10px - 2px + 1px)', 'calc(9px)'],
+  ['width', 'calc(1px + 2em)', 'calc(2em + 1px)'], ['width', 'calc(50% - 10px)', 'calc(50% - 10px)'], ['width', 'calc(2 * 3px)', 'calc(6px)'],
+  ['width', 'calc(10px / 2)', 'calc(5px)'], ['margin', 'calc(1px + 1px) 0', 'calc(2px) 0px'], ['width', '+.5em', '0.5em'],
+  ['background-image', 'url(a.png)', 'url("a.png")'], ['background-image', "url('a b.png')", 'url("a b.png")'],
+  ['font-family', 'Arial, "Times New Roman" , serif', 'Arial, "Times New Roman", serif'], ['transform', 'rotate(90DEG)', 'rotate(90deg)'],
+  ['opacity', '.50', '0.5'], ['z-index', '+3', '3'], ['line-height', '1.50', '1.5'], ['border', '1px SOLID red', '1px solid red'],
+  ['margin', '1px 1px 1px 1px', '1px'], ['margin', '1px 2px 1px 2px', '1px 2px'], ['padding', '0 0', '0px'], ['transition', 'all 1s', '1s'],
+  ['transition', 'opacity 1s', 'opacity 1s'], ['transition', 'all 0s ease 0s', 'all'], ['transition', 'opacity 1s linear 0s, color 2s', 'opacity 1s linear, color 2s'],
+  ['flex', '1', '1 1 0%'], ['flex', 'auto', '1 1 auto'], ['flex', 'none', '0 0 auto'], ['flex', '2 3', '2 3 0%'], ['flex', '10px', '1 1 10px'], ['flex', '2 10px', '2 1 10px'],
+  ['background', 'url(a.png) no-repeat red', 'url("a.png") no-repeat red'], ['font', 'bold 12px/1.5 serif', 'bold 12px / 1.5 serif'],
+  ['content', "'x'", '"x"'], ['box-shadow', '1px 2px RED', 'red 1px 2px'], ['box-shadow', 'inset 1px 1px 2px red', 'red 1px 1px 2px inset'],
+  ['box-shadow', '1px 1px red, 2px 2px 3px 4px blue', 'red 1px 1px, blue 2px 2px 3px 4px'], ['text-shadow', '1px 1px red', 'red 1px 1px'],
+  ['width', '10.000px', '10px'], ['width', '1e3px', '1000px'], ['top', '-0px', '0px'], ['grid-template-columns', 'repeat(2, 1FR)', 'repeat(2, 1fr)'],
+  ['--Custom', ' Keep  AS  is ', 'Keep  AS  is'], ['width', 'var(--W, 10PX)', 'var(--W, 10PX)']
+];
+cases.forEach(function (c) {
+  d.removeAttribute('style');
+  d.style.setProperty(c[0], c[1]);
+  t(c[0] + ': ' + c[1], d.style.getPropertyValue(c[0]), c[2]);
+});
+d.setAttribute('style', 'COLOR:#FFF;width: 10PX ; height: nonsense');
+t('cssText of an attribute', d.style.cssText + ' | ' + d.style.color + ' | ' + d.getAttribute('style'), 'color: rgb(255, 255, 255); width: 10px; | rgb(255, 255, 255) | COLOR:#FFF;width: 10PX ; height: nonsense');
+d.style.height = '2EM';
+t('a change writes it all serialized', d.getAttribute('style'), 'color: rgb(255, 255, 255); width: 10px; height: 2em;');
+var rule = Array.from(document.styleSheets[0].cssRules).filter(function (r) { return r.selectorText === '#probe'; })[0];
+t('a rule\'s style', rule.style.color + ' | ' + rule.style.margin + ' | ' + rule.style.transition + ' | ' + rule.cssText,
+  'rgb(255, 255, 255) | 1px 2px | 1s | #probe { color: rgb(255, 255, 255); margin: 1px 2px; transition: 1s; }');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'CSSOM values test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>
