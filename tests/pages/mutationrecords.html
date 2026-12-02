@@ -5,7 +5,8 @@
 <script>
 // Mutation records (DOM 4.3) as a reference browser has them: attributes and character data with the value before
 // when asked for it (attributeOldValue, characterDataOldValue) and null when not; childList with the node added or
-// removed and its siblings there; a node moved elsewhere is removed from where it was first.
+// removed and its siblings there; a node moved elsewhere is removed from where it was first; innerHTML and
+// textContent replace all in one record.
 var pass = 0, fail = 0;
 function t(name, got, want) {
   var ok = String(got) === String(want);
@@ -40,6 +41,9 @@ root.removeChild(c);
 t('a removal', show(mo.takeRecords()), 'childList root  null  c a b');
 other.appendChild(b);
 t('a move', show(mo.takeRecords()), 'childList root  null  b a hr | childList other  null b  - -');
+other.innerHTML = '<i>1</i><i>2</i>';
+other.textContent = 'plain';
+t('replace all: one record each', show(mo.takeRecords()), 'childList other  null i+i b - - | childList other  null #plain i+i - -');
 var quiet = new MutationObserver(function () {});
 quiet.observe(a, { attributes: true, characterData: true, subtree: true });
 a.setAttribute('lang', 'en'); a.firstChild.data = 'one';

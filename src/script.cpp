@@ -536,7 +536,8 @@ struct ScriptHost::Impl {
         record("childList", parent, nullptr, n, nullptr, prev, next);
         if (wasConnected) noteTree(n, false);
     }
-    void clearChildren(Node* el) {
+    // (silent: the caller makes one record of all that goes and comes, as replace all does: DOM 4.2.3)
+    void clearChildren(Node* el, std::vector<Node*>* silent = nullptr) {
         bool wasConnected = connected(el);
         for (auto& k : el->kids) rangeChange(1, k.get(), el, 0);  // (each goes from the front, in tree order)
         std::vector<Node*> gone;
@@ -548,9 +549,10 @@ struct ScriptHost::Impl {
         }
         el->kids.clear();
         for (size_t i = 0; i < gone.size(); ++i) {  // (as if taken from the front one by one)
-            record("childList", el, nullptr, gone[i], nullptr, nullptr, i + 1 < gone.size() ? gone[i + 1] : nullptr);
+            if (!silent) record("childList", el, nullptr, gone[i], nullptr, nullptr, i + 1 < gone.size() ? gone[i + 1] : nullptr);
             if (wasConnected) noteTree(gone[i], false);
         }
+        if (silent) *silent = std::move(gone);
     }
     // Whether a node is in this window's document, where scripts run, styles apply and custom elements react. A node
     // of a document that script made (DOMParser, createHTMLDocument) is connected in the DOM's sense (isConnected) but
@@ -769,14 +771,19 @@ struct ScriptHost::Impl {
     // siblings there (prev, next); for attributes and characterData, the value before (old: null, none)
     void record(const char* type, Node* target, Node* added, Node* removed, const std::string* attrName, Node* prev = nullptr, Node* next = nullptr,
                 const std::string* old = nullptr) {
+        std::vector<Node*> a, d;
+        if (added) a.push_back(added);
+        if (removed) d.push_back(removed);
+        record(type, target, a, d, attrName, prev, next, old);
+    }
+    void record(const char* type, Node* target, const std::vector<Node*>& addedNodes, const std::vector<Node*>& removedNodes, const std::string* attrName,
+                Node* prev, Node* next, const std::string* old) {
         ++treeVersion;
         noteSlots(type, target, attrName);
-        if (removed && doc.fullscreen) {  // the fullscreen element left the tree: fullscreen ends (Fullscreen 3, removing steps)
-            for (Node* n = doc.fullscreen; n; n = n->parent)
-                if (n == removed) {
-                    vm.enqueueJob({3, fullscreenGoneFn, Value::undef(), Value::undef()});
-                    break;
-                }
+        if (!removedNodes.empty() && doc.fullscreen) {  // the fullscreen element left the tree: fullscreen ends (Fullscreen 3, removing steps)
+            bool gone = false;
+            for (Node* n = doc.fullscreen; n && !gone; n = n->parent) gone = std::find(removedNodes.begin(), removedNodes.end(), n) != removedNodes.end();
+            if (gone) vm.enqueueJob({3, fullscreenGoneFn, Value::undef(), Value::undef()});
         }
         if (observers.empty()) return;
         for (auto& ob : observers) {
@@ -800,11 +807,8 @@ struct ScriptHost::Impl {
             JSObject* r = vm.newObject();
             vm.def(r, "type", vm.strv(type), PF_ALL);
             vm.def(r, "target", wrap(target), PF_ALL);
-            std::vector<Node*> a, d;
-            if (added) a.push_back(added);
-            if (removed) d.push_back(removed);
-            vm.def(r, "addedNodes", list(a), PF_ALL);
-            vm.def(r, "removedNodes", list(d), PF_ALL);
+            vm.def(r, "addedNodes", list(addedNodes), PF_ALL);
+            vm.def(r, "removedNodes", list(removedNodes), PF_ALL);
             vm.def(r, "attributeName", attrName ? vm.strv(utf8to16(*attrName)) : Value::null(), PF_ALL);
             vm.def(r, "attributeNamespace", Value::null(), PF_ALL);
             vm.def(r, "oldValue", keepOld && old ? vm.strv(utf8to16(*old)) : Value::null(), PF_ALL);
@@ -1014,7 +1018,8 @@ struct ScriptHost::Impl {
                     if (maybeCustom(e)) enqueueReaction({e, 3});
                 });
             }
-        clearChildren(el);
+        std::vector<Node*> gone;
+        clearChildren(el, &gone);
         for (auto& k : made) {
             k->parent = el;
             std::vector<Node*> inert;  // scripts that arrive through innerHTML never run
@@ -1025,20 +1030,22 @@ struct ScriptHost::Impl {
         reindex(el);
         changed(sheets ? nullptr : el);
         bool isConnected = connected(el);
-        for (size_t i = 0; i < el->kids.size(); ++i) {  // (as if appended one by one)
-            record("childList", el, el->kids[i].get(), nullptr, nullptr, i > 0 ? el->kids[i - 1].get() : nullptr);
-            if (isConnected) noteTree(el->kids[i].get(), true);
-        }
+        std::vector<Node*> came;
+        for (auto& k : el->kids) came.push_back(k.get());
+        if (!gone.empty() || !came.empty()) record("childList", el, came, gone, nullptr, nullptr, nullptr, nullptr);  // (one record: replace all)
+        for (auto& k : el->kids)
+            if (isConnected) noteTree(k.get(), true);
     }
     void setText(Node* n, const std::string& text) {
         bool sheets = n->type == Node::T::Element && holdsSheet(n);
         std::string was;
+        std::vector<Node*> goneKids;
         if (n->type == Node::T::Text || n->type == Node::T::Comment) {
             rangeChange(2, n, nullptr, 0);
             was = std::move(n->text);
             n->text = text;
         } else if (n->type == Node::T::Element) {
-            clearChildren(n);
+            clearChildren(n, &goneKids);
             if (!text.empty()) {
                 auto t = std::make_unique<Node>();
                 t->type = Node::T::Text;
@@ -1048,7 +1055,8 @@ struct ScriptHost::Impl {
         }
         changed(sheets ? nullptr : n);
         if (n->type != Node::T::Element) record("characterData", n, nullptr, nullptr, nullptr, nullptr, nullptr, &was);
-        else if (!n->kids.empty()) record("childList", n, n->kids.back().get(), nullptr, nullptr);  // (the text it holds now)
+        else if (!n->kids.empty() || !goneKids.empty())  // (one record: replace all, with the text it holds now)
+            record("childList", n, n->kids.empty() ? std::vector<Node*>{} : std::vector<Node*>{n->kids.back().get()}, goneKids, nullptr, nullptr, nullptr, nullptr);
     }
     Node* clone(const Node* src, bool deep) {
         auto n = std::make_unique<Node>();
