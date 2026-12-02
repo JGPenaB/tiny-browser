@@ -1,0 +1,26 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Filters on SVG shapes</title>
+<style>body{margin:0;font:12px sans-serif}svg{position:absolute}p{position:absolute;left:20px;top:250px;width:640px}</style></head>
+<body>
+<svg width="0" height="0">
+  <filter id="blur"><feGaussianBlur stdDeviation="4"/></filter>
+  <filter id="offset"><feOffset dx="10"/></filter>
+  <filter id="yellow"><feFlood flood-color="yellow"/><feComposite in2="SourceAlpha" operator="in"/></filter>
+  <filter id="half" primitiveUnits="objectBoundingBox"><feOffset dx="0.5"/></filter>
+  <filter id="cut" filterUnits="userSpaceOnUse" x="0" y="0" width="50" height="100"><feOffset/></filter>
+  <filter id="shadow"><feDropShadow dx="6" dy="6" stdDeviation="0" flood-color="black"/></filter>
+</svg>
+<svg style="left:20px;top:20px" width="100" height="100"><rect x="20" y="20" width="60" height="60" fill="blue" filter="url(#blur)"/></svg>
+<svg style="left:140px;top:20px" width="100" height="100"><circle cx="40" cy="40" r="30" fill="blue" style="filter:drop-shadow(8px 8px 0 red)"/></svg>
+<svg style="left:260px;top:20px" width="100" height="100" viewBox="0 0 50 50"><rect x="5" y="5" width="20" height="20" fill="green" filter="url(#offset)"/></svg>
+<svg style="left:380px;top:20px" width="100" height="100"><g filter="url(#yellow)"><rect x="10" y="10" width="30" height="30" fill="red"/><circle cx="70" cy="70" r="20" fill="blue"/></g></svg>
+<svg style="left:500px;top:20px" width="120" height="100"><rect x="10" y="20" width="40" height="40" fill="purple" filter="url(#half)"/></svg>
+<svg style="left:20px;top:140px" width="100" height="100"><rect x="10" y="10" width="80" height="80" fill="orange" filter="url(#cut)"/></svg>
+<svg style="left:140px;top:140px" width="100" height="100"><rect x="20" y="20" width="50" height="50" fill="teal" transform="translate(10 0)" filter="url(#shadow)"/></svg>
+<p>Filters on shapes inside an svg (Filter Effects 1, 5), checked against a reference browser. Row 1: a blue square
+blurred by 4; a blue circle with a red copy 8px down and right (drop-shadow()); green 24px wide and 40px tall (a 40px
+square moved 20px right, feOffset 10 in a viewBox at twice the size, cut at its filter region 4px past it); a yellow
+square and a yellow circle (a group through one filter); purple 24px wide (a 40px square moved by half its width, in
+its box's units, cut the same way). Row 2: the left 50px of an orange square
+(a filter region in user units); a teal square with a black copy 6px down and right, moved by its transform.</p>
+</body></html>

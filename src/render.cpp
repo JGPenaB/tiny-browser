@@ -660,6 +660,30 @@ float filterLength(const std::string& v, bool boxUnits, float of, float def) {
 float toLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
 float toSrgb(float c) { return c <= 0.0031308f ? 12.92f * c : 1.055f * std::pow(c, 1 / 2.4f) - 0.055f; }
 
+// Where an SVG filter's user space is on the page (Filter Effects 1, 9): its origin and the size of a user unit, and the
+// box its objectBoundingBox units measure. An element's CSS box: its border box, whose corner is the origin.
+struct FilterSpace {
+    D2D1_RECT_F bbox;
+    float ox, oy, unit = 1;
+};
+// A filter's region or a primitive's subregion on the page: x y width height in the box's units or in user units
+// (a percentage of the box either way), any not given (or not a length) as in `def`
+D2D1_RECT_F filterRect(const std::string& x, const std::string& y, const std::string& w, const std::string& h, bool boxUnits,
+                       const FilterSpace& sp, const D2D1_RECT_F& def) {
+    float unit = boxUnits ? 1 : sp.unit;
+    auto at = [&](const std::string& v, bool across, float defAt) {
+        float base = boxUnits ? (across ? sp.bbox.left : sp.bbox.top) : (across ? sp.ox : sp.oy);
+        float of = across ? sp.bbox.right - sp.bbox.left : sp.bbox.bottom - sp.bbox.top;
+        return base + filterLength(v, boxUnits, of / unit, (defAt - base) / unit) * unit;
+    };
+    auto size = [&](const std::string& v, bool across, float defSize) {
+        float of = across ? sp.bbox.right - sp.bbox.left : sp.bbox.bottom - sp.bbox.top;
+        return std::max(0.f, filterLength(v, boxUnits, of / unit, defSize / unit) * unit);
+    };
+    float l = at(x, true, def.left), t = at(y, false, def.top);
+    return D2D1::RectF(l, t, l + size(w, true, def.right - def.left), t + size(h, false, def.bottom - def.top));
+}
+
 struct FilterResult {
     ImagePtr img;
     D2D1_RECT_F sub;  // its subregion, in the picture's pixels
@@ -734,22 +758,24 @@ D2D1_VECTOR_4F floodColour(const SvgFilterPrimitive& p, bool linear, const char*
 
 }  // namespace
 
-// An SVG filter on a picture whose pixel (0, 0) is at (px, py) of the page, for an element whose border box is bbox
-// (whose top left corner is the origin of the filter's user space): each primitive a Direct2D effect on its inputs
+// An SVG filter on a picture whose pixel (0, 0) is at (px, py) of the page, for an element whose filter space is sp:
+// each primitive a Direct2D effect on its inputs
 // (SourceGraphic, SourceAlpha, an earlier result by name, else the one before), cut to its subregion, all in the
 // filter's colour space; the last one's result cut to the filter region. For feImage, `picture` gives the page's
 // pictures and `drawing` draws an element (one of the layout's svgs) with a matrix from its user space to the picture.
-static ImagePtr svg_filter(ID2D1DeviceContext* dc, ImagePtr source, float px, float py, const D2D1_RECT_F& bbox, const SvgFilter& f,
+static ImagePtr svg_filter(ID2D1DeviceContext* dc, ImagePtr source, float px, float py, const FilterSpace& sp, const SvgFilter& f,
                            const std::function<ID2D1Bitmap*(int)>& picture, const std::function<ImagePtr(int, const D2D1_MATRIX_3X2_F&)>& drawing) {
+    const D2D1_RECT_F& bbox = sp.bbox;
     float bw = bbox.right - bbox.left, bh = bbox.bottom - bbox.top;
     auto region = [&](const std::string& x, const std::string& y, const std::string& w, const std::string& h, bool boxUnits, const D2D1_RECT_F& def) {
-        float rx = filterLength(x, boxUnits, bw, def.left - bbox.left), ry = filterLength(y, boxUnits, bh, def.top - bbox.top);
-        float rw = filterLength(w, boxUnits, bw, def.right - def.left), rh = filterLength(h, boxUnits, bh, def.bottom - def.top);
-        return D2D1::RectF(bbox.left + rx - px, bbox.top + ry - py, bbox.left + rx + std::max(0.f, rw) - px, bbox.top + ry + std::max(0.f, rh) - py);
+        D2D1_RECT_F r = filterRect(x, y, w, h, boxUnits, sp, def);  // (in the picture's pixels)
+        return D2D1::RectF(r.left - px, r.top - py, r.right - px, r.bottom - py);
     };
-    D2D1_RECT_F whole = region(f.x, f.y, f.w, f.h, !f.regionUser, bbox);  // (in the picture's pixels)
+    D2D1_RECT_F whole = region(f.x, f.y, f.w, f.h, !f.regionUser, bbox);
     D2D1_RECT_F wholeDoc = D2D1::RectF(whole.left + px, whole.top + py, whole.right + px, whole.bottom + py);
-    float ux = f.primitivesBox ? bw : 1, uy = f.primitivesBox ? bh : 1;  // (a primitive's numbers in its units)
+    // (a primitive's numbers in its units, and the origin they are from)
+    float ux = f.primitivesBox ? bw : sp.unit, uy = f.primitivesBox ? bh : sp.unit;
+    float originX = f.primitivesBox ? bbox.left : sp.ox, originY = f.primitivesBox ? bbox.top : sp.oy;
     auto crop = [&](ImagePtr img, const D2D1_RECT_F& r) {
         Microsoft::WRL::ComPtr<ID2D1Effect> fx;
         if (FAILED(dc->CreateEffect(CLSID_D2D1Crop, &fx))) return img;
@@ -919,7 +945,7 @@ static ImagePtr svg_filter(ID2D1DeviceContext* dc, ImagePtr source, float px, fl
                 n = filterNumbers(p.attr("baseFrequency", "0"));
                 auto fx = effect(CLSID_D2D1Turbulence), move = effect(CLSID_D2D12DAffineTransform);
                 float fxq = n.empty() ? 0 : n[0] / ux, fyq = n.size() > 1 ? n[1] / uy : fxq * ux / uy;
-                fx->SetValue(D2D1_TURBULENCE_PROP_OFFSET, D2D1::Vector2F(sub.left + px - bbox.left, sub.top + py - bbox.top));
+                fx->SetValue(D2D1_TURBULENCE_PROP_OFFSET, D2D1::Vector2F(sub.left + px - originX, sub.top + py - originY));
                 fx->SetValue(D2D1_TURBULENCE_PROP_SIZE, D2D1::Vector2F(sub.right - sub.left, sub.bottom - sub.top));
                 fx->SetValue(D2D1_TURBULENCE_PROP_BASE_FREQUENCY, D2D1::Vector2F(std::max(0.f, fxq), std::max(0.f, fyq)));
                 fx->SetValue(D2D1_TURBULENCE_PROP_NUM_OCTAVES, (UINT32)std::clamp(std::atoi(p.attr("numOctaves", "1").c_str()), 1, 64));
@@ -1013,9 +1039,9 @@ static ImagePtr svg_filter(ID2D1DeviceContext* dc, ImagePtr source, float px, fl
                         std::string v = e.attr(name);
                         return v.empty() ? def : std::strtof(v.c_str(), nullptr);
                     };
-                    float uz = f.primitivesBox ? std::sqrt((bw * bw + bh * bh) / 2) : 1;
+                    float uz = f.primitivesBox ? std::sqrt((bw * bw + bh * bh) / 2) : sp.unit;
                     auto place = [&](float x, float y, float z) {
-                        return D2D1::Vector3F(bbox.left + x * ux - px, bbox.top + y * uy - py, z * uz);
+                        return D2D1::Vector3F(originX + x * ux - px, originY + y * uy - py, z * uz);
                     };
                     auto angle = [](float degrees) {  // (Direct2D takes 0 to 360)
                         float a = std::fmod(degrees, 360.f);
@@ -1093,24 +1119,16 @@ static ImagePtr svg_filter(ID2D1DeviceContext* dc, ImagePtr source, float px, fl
     }
 }
 
-// The items of a filter group whose filter has blur(), drop-shadow() or url() (Filter Effects 1, 12): painted into a picture
-// of the region they cover, as far as the effects carry it, which then goes through the functions in order as
-// Direct2D effects, and then through the colour filters around the group. Only the band of the page being painted
-// (top to bottom, unless it is the whole page) is painted, with what the effects carry into it.
-static bool paint_filtered(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo, std::vector<ImageRes>& imgs, size_t from,
-                           size_t to, float top, float bottom, uint64_t gen, WidgetPainter* wp, const FilterOps& ops, const D2D1_RECT_F& bbox) {
-    float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
-    for (size_t i = from; i < to; ++i) {
-        const DItem& d = lo.items[i];
-        if (d.k == DItem::K::Text || d.k == DItem::K::Image || d.k == DItem::K::Rect || d.k == DItem::K::Box || d.k == DItem::K::Widget ||
-            d.k == DItem::K::Svg || d.k == DItem::K::Background || d.k == DItem::K::Frame) {
-            float out = 0;  // (and the shadows that fall outside it)
-            if (d.shadows)
-                for (const Shadow& sh : *d.shadows)
-                    if (!sh.inset) out = std::max(out, std::max(std::fabs(sh.dx), std::fabs(sh.dy)) + sh.blur + std::max(sh.spread, 0.f));
-            x0 = std::min(x0, d.x - out), y0 = std::min(y0, d.y - out), x1 = std::max(x1, d.x + d.w + out), y1 = std::max(y1, d.y + d.h + out);
-        }
-    }
+// What a filter with blur(), drop-shadow() or url() applies to (Filter Effects 1, 12), which `paint` paints (into a
+// target, between two heights of the page) and which covers x0 y0 x1 y1 of the page: painted into a picture of that
+// region, as far as the effects carry it, which then goes through the functions in order as Direct2D effects, and then
+// through the colour filters around it. Only the band of the page being painted (top to bottom, unless it is the
+// whole page) is painted, with what the effects carry into it. (backdropFrom: the item that is a backdrop root, if
+// any.) Too large a picture, or no effects: painted without them.
+static bool paint_through(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo, std::vector<ImageRes>& imgs, uint64_t gen, float x0,
+                          float y0, float x1, float y1, float top, float bottom, const FilterOps& ops, const FilterSpace& sp, size_t backdropFrom,
+                          const std::function<bool(ID2D1RenderTarget*, float, float)>& paint) {
+    const D2D1_RECT_F& bbox = sp.bbox;
     float reach = 0;  // how far the effects carry what is painted: three deviations of each blur, and the offsets
     for (const FilterOp& op : ops) {
         if (op.kind == FilterOp::Kind::Blur) reach += 3 * op.blur;
@@ -1120,26 +1138,23 @@ static bool paint_filtered(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, Layo
     y1 = std::ceil(std::min(y1 + reach, bottom + reach));
     for (const FilterOp& op : ops)  // (and an SVG filter's region, which it may fill: a flood, an offset)
         if (op.svg) {
-            float bw = bbox.right - bbox.left, bh = bbox.bottom - bbox.top;
-            float rx = filterLength(op.svg->x, !op.svg->regionUser, bw, -bw / 10), ry = filterLength(op.svg->y, !op.svg->regionUser, bh, -bh / 10);
-            float rw = filterLength(op.svg->w, !op.svg->regionUser, bw, bw * 1.2f), rh = filterLength(op.svg->h, !op.svg->regionUser, bh, bh * 1.2f);
-            x0 = std::min(x0, std::floor(bbox.left + rx)), x1 = std::max(x1, std::ceil(bbox.left + rx + std::max(0.f, rw)));
-            y0 = std::min(y0, std::floor(std::max(bbox.top + ry, top - reach))), y1 = std::max(y1, std::ceil(std::min(bbox.top + ry + std::max(0.f, rh), bottom + reach)));
+            D2D1_RECT_F r = filterRect(op.svg->x, op.svg->y, op.svg->w, op.svg->h, !op.svg->regionUser, sp, bbox);
+            x0 = std::min(x0, std::floor(r.left)), x1 = std::max(x1, std::ceil(r.right));
+            y0 = std::min(y0, std::floor(std::max(r.top, top - reach))), y1 = std::max(y1, std::ceil(std::min(r.bottom, bottom + reach)));
         }
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc;
     Microsoft::WRL::ComPtr<ID2D1BitmapRenderTarget> brt;
-    // (nothing to paint here; or too large a picture, or no effects: painted without them)
     if (x0 >= x1 || y0 >= y1 || x1 - x0 > 8192 || y1 - y0 > 8192 || FAILED(rt->QueryInterface(IID_PPV_ARGS(&dc))) ||
         FAILED(rt->CreateCompatibleRenderTarget(D2D1::SizeF(x1 - x0, y1 - y0), &brt)))
-        return paint_range(rt, br, lo, imgs, from, to, top, bottom, gen, wp);
-    std::vector<const FilterOps*> around;  // (the colour filters around the group apply to its picture, after it)
+        return paint(rt, top, bottom);
+    std::vector<const FilterOps*> around;  // (the colour filters around it apply to its picture, after it)
     around.swap(g_colorFilters);
     brt->BeginDraw();
     brt->Clear(D2D1::ColorF(0, 0, 0, 0));
     brt->SetTransform(D2D1::Matrix3x2F::Translation(-x0, -y0));
-    g_backdropRoots.push_back({from, D2D1::Matrix3x2F::Translation(-x0, -y0)});  // (a filter is a backdrop root)
-    bool running = paint_range(brt.Get(), br, lo, imgs, from, to, top - reach, bottom + reach, gen, wp);
-    g_backdropRoots.pop_back();
+    if (backdropFrom != SIZE_MAX) g_backdropRoots.push_back({backdropFrom, D2D1::Matrix3x2F::Translation(-x0, -y0)});  // (a filter is a backdrop root)
+    bool running = paint(brt.Get(), top - reach, bottom + reach);
+    if (backdropFrom != SIZE_MAX) g_backdropRoots.pop_back();
     g_colorFilters.swap(around);
     Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
     if (FAILED(brt->EndDraw()) || FAILED(brt->GetBitmap(&bitmap))) return running;
@@ -1187,12 +1202,31 @@ static bool paint_filtered(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, Layo
                 if (FAILED(target->EndDraw()) || FAILED(target->GetBitmap(&drawn))) return nullptr;
                 return drawn.Get();
             };
-            picture = svg_filter(dc.Get(), picture, x0, y0, bbox, *op.svg, pictureOf, drawing);
+            picture = svg_filter(dc.Get(), picture, x0, y0, sp, *op.svg, pictureOf, drawing);
         }
     }
     then_colour_filters(dc.Get(), picture);
     dc->DrawImage(picture.Get(), D2D1::Point2F(x0, y0));
     return running;
+}
+
+// The items of a filter group (its element's border box bbox), through the filter
+static bool paint_filtered(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo, std::vector<ImageRes>& imgs, size_t from,
+                           size_t to, float top, float bottom, uint64_t gen, WidgetPainter* wp, const FilterOps& ops, const D2D1_RECT_F& bbox) {
+    float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
+    for (size_t i = from; i < to; ++i) {
+        const DItem& d = lo.items[i];
+        if (d.k == DItem::K::Text || d.k == DItem::K::Image || d.k == DItem::K::Rect || d.k == DItem::K::Box || d.k == DItem::K::Widget ||
+            d.k == DItem::K::Svg || d.k == DItem::K::Background || d.k == DItem::K::Frame) {
+            float out = 0;  // (and the shadows that fall outside it)
+            if (d.shadows)
+                for (const Shadow& sh : *d.shadows)
+                    if (!sh.inset) out = std::max(out, std::max(std::fabs(sh.dx), std::fabs(sh.dy)) + sh.blur + std::max(sh.spread, 0.f));
+            x0 = std::min(x0, d.x - out), y0 = std::min(y0, d.y - out), x1 = std::max(x1, d.x + d.w + out), y1 = std::max(y1, d.y + d.h + out);
+        }
+    }
+    return paint_through(rt, br, lo, imgs, gen, x0, y0, x1, y1, top, bottom, ops, FilterSpace{bbox, bbox.left, bbox.top}, from,
+                         [&](ID2D1RenderTarget* t, float a, float b) { return paint_range(t, br, lo, imgs, from, to, a, b, gen, wp); });
 }
 
 // backdrop-filter (Filter Effects 2, 3): the items from the backdrop root up to this one, painted again into a
@@ -1503,10 +1537,24 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
                 running = paint_backdrop(rt, br, lo, imgs, at, gen, wp) || running;
                 break;
             case DItem::K::Svg:
-                if (it.img >= 0 && it.img < (int)lo.svgs.size())
+                if (it.img >= 0 && it.img < (int)lo.svgs.size()) {
+                    // an element inside with a filter: through it, its user space where the svg puts it, the lengths
+                    // of its CSS functions in user units
+                    auto through = [&](const SvgFilterCall& call) {
+                        FilterOps ops = call.ops;
+                        for (FilterOp& op : ops) op.blur *= call.unit, op.dx *= call.unit, op.dy *= call.unit;
+                        running = paint_through(rt, br, lo, imgs, gen, call.covers.left, call.covers.top, call.covers.right, call.covers.bottom, y0,
+                                                y1, ops, FilterSpace{call.box, call.ox, call.oy, call.unit}, SIZE_MAX,
+                                                [&](ID2D1RenderTarget* t, float, float) {
+                                                    call.draw(t);
+                                                    return false;
+                                                }) ||
+                                  running;
+                    };
                     svg_paint(rt, br, lo.svgs[it.img], lo.svgShapes, it.x, it.y, it.w, it.h, [&](int n) -> ID2D1Bitmap* {
                         return n >= 0 && n < (int)imgs.size() && imgs[n].w > 0 ? image_bitmap(rt, imgs[n], gen) : nullptr;
-                    });
+                    }, through);
+                }
                 break;
             case DItem::K::Image: {
                 D2D1_RECT_F r = D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h);

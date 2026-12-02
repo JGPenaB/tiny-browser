@@ -829,6 +829,8 @@ void turnTree(Ctx& c, Box& b) {
     for (auto& k : b.abs) turnTree(c, *k);
 }
 
+SvgImage svgFilters(Ctx& c, SvgImage img);
+
 void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color bg) {
     if (n->type == Node::T::Text) {
         addText(b, n->text, st, link, inl, bg, n);
@@ -948,8 +950,9 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
         // ratio for the height, else 150px. Sizes that depend on the line are settled there.
         it.k = Item::Image;
         it.img = -2;
-        it.svg = (int)c.out.svgs.size();
-        c.out.svgs.push_back(svg_build(n, c.in.doc, c.out.svgShapes, c.in.imgNode));
+        SvgImage drawn = svgFilters(c, svg_build(n, c.in.doc, c.out.svgShapes, c.in.imgNode));
+        it.svg = (int)c.out.svgs.size();  // (after the svgs its filters may have added)
+        c.out.svgs.push_back(std::move(drawn));
         it.aspect = svg_aspect(n);
         // an auto width with a fixed height follows the viewBox's ratio (CSS 2 10.3.2), also where no line settles it
         // (as a flex or grid item)
@@ -3485,9 +3488,14 @@ std::shared_ptr<const SvgFilter> svgFilter(Ctx& c, const Node* f) {
             const Node* e = svgReference(c, std::string(trim(*href)), nullptr);
             for (const Node* a = f; e && a; a = a->parent)
                 if (a == e) e = nullptr;
-            if (e) {
-                p.svg = (int)c.out.svgs.size();
-                c.out.svgs.push_back(svg_build_element(e, c.in.doc, c.out.svgShapes, c.in.imgNode));
+            // (an element whose filter draws it again through feImage goes only so deep)
+            static thread_local int depth = 0;
+            if (e && depth < 4) {
+                ++depth;
+                SvgImage drawn = svgFilters(c, svg_build_element(e, c.in.doc, c.out.svgShapes, c.in.imgNode));
+                p.svg = (int)c.out.svgs.size();  // (after the svgs its filters may have added)
+                c.out.svgs.push_back(std::move(drawn));
+                --depth;
             }
         }
         for (auto& g : k->kids)
@@ -3514,6 +3522,13 @@ std::shared_ptr<const FilterOps> appliedFilter(Ctx& c, const FilterOps& ops, con
         if (op.kind == FilterOp::Kind::Drop) list->back().c = faded(op.c.a < 0 ? s.color : op.c, s);
     }
     return list->empty() ? nullptr : list;
+}
+
+// An svg with the filters of the elements it draws through one resolved, as an element's filter is
+SvgImage svgFilters(Ctx& c, SvgImage img) {
+    for (SvgFiltered& f : img.filtered)
+        if (f.node->style && f.node->style->filter) f.ops = appliedFilter(c, *f.node->style->filter, *f.node->style);
+    return img;
 }
 
 void layoutTurned(Ctx& c, Box& b, float cx, float top, float cw);

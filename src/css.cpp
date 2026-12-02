@@ -5351,7 +5351,7 @@ void hints(const Node* e, std::vector<Decl>& out) {
     // SVG presentation attributes (SVG 2, section 6.6) are author rules that come before all others. Only elements
     // inside an svg element have them; width and height are ones on the svg element itself.
     static const char* presentation[] = {"fill", "stroke", "stroke-width", "fill-rule", "fill-opacity", "stroke-opacity", "opacity", "color", "display", "visibility",
-                                         "text-anchor", "dominant-baseline", "font-family", "font-size", "font-weight", "font-style"};
+                                         "text-anchor", "dominant-baseline", "font-family", "font-size", "font-weight", "font-style", "filter"};
     bool anyPresentation = n == "svg";
     for (const char* a : presentation) anyPresentation = anyPresentation || e->attr(a);
     if (anyPresentation) {

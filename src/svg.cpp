@@ -300,6 +300,8 @@ struct Builder {
     const Style* placeStyle = nullptr;
     const Node* useNode = nullptr;  // the outermost use element being drawn through
     std::vector<std::pair<const Node*, std::array<float, 6>>> frames;
+    std::vector<SvgFiltered> filtered;
+    int inFilter = 0;  // (inside an element drawn through its filter)
 
     void paintOf(const Node* n, SvgShape& s) {
         const Style* st = n->style.get();
@@ -403,9 +405,20 @@ struct Builder {
         if (n->type != Node::T::Element || depth > 64 || shapes.size() > 20000) return;
         const Style* st = n->style.get();
         if (st && st->display == Display::None) return;
-        const std::string& name = n->name;
         Matrix m = multiply(outer, transformAttr(n));
         if (!useNode) frames.push_back({n, m});
+        // an element with a filter is drawn through it, with all it holds (Filter Effects 1, 5)
+        bool filter = st && st->filter && !inFilter;
+        size_t start = shapes.size();
+        inFilter += filter;
+        content(n, outer, m, vp, depth);
+        inFilter -= filter;
+        if (filter && shapes.size() > start) filtered.push_back({n, start, shapes.size() - start, m, nullptr});
+    }
+
+    // What an element draws, `m` its matrix (`outer` with its transform)
+    void content(const Node* n, const Matrix& outer, const Matrix& m, const Viewport& vp, int depth) {
+        const std::string& name = n->name;
         if (name == "g" || name == "a" || name == "switch") {
             children(n, m, vp, depth);
         } else if (name == "svg") {  // a nested viewport, placed at x y and sized by width and height
@@ -577,6 +590,7 @@ SvgImage svg_build(const Node* svg, const Document* doc, std::vector<SvgShape>& 
     b.children(svg, kIdentity, vp, 0);
     img.count = shapes.size() - img.first;
     img.frames = std::move(b.frames);
+    img.filtered = std::move(b.filtered);
     img.frames.insert(img.frames.begin(), {svg, kIdentity});
     return img;
 }
@@ -587,6 +601,7 @@ SvgImage svg_build_element(const Node* e, const Document* doc, std::vector<SvgSh
     Builder b{doc, shapes, imgNode};
     b.element(e, kIdentity, Viewport{}, 0);
     img.count = shapes.size() - img.first;
+    img.filtered = std::move(b.filtered);
     return img;
 }
 
@@ -769,7 +784,7 @@ void svg_clip_outlines(const Node* clipPath, const Document* doc, ClipShape& out
 }
 
 void svg_paint(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const SvgImage& img, std::vector<SvgShape>& shapes, float x, float y,
-               float w, float h, const std::function<ID2D1Bitmap*(int)>& picture) {
+               float w, float h, const std::function<ID2D1Bitmap*(int)>& picture, const SvgFilterHook& filtered) {
     if (!img.count || w <= 0 || h <= 0) return;
     Microsoft::WRL::ComPtr<ID2D1Factory> factory;
     rt->GetFactory(&factory);
@@ -778,14 +793,15 @@ void svg_paint(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const SvgImage& 
     Matrix fit = viewBoxMatrix(img, w, h);
     fit[4] += x, fit[5] += y;
     rt->PushAxisAlignedClip(D2D1::RectF(x, y, x + w, y + h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);  // svg:not(:root) clips
-    for (size_t i = img.first; i < img.first + img.count && i < shapes.size(); ++i) {
+    // one shape, `base` the target's transform (as on the page)
+    auto drawShape = [&](ID2D1RenderTarget* t, size_t i, const D2D1_MATRIX_3X2_F& base) {
         SvgShape& s = shapes[i];
         if (s.text || s.img >= 0) {
             Matrix m = multiply(fit, Matrix{s.m[0], s.m[1], s.m[2], s.m[3], s.m[4], s.m[5]});
-            rt->SetTransform(D2D1::Matrix3x2F(m[0], m[1], m[2], m[3], m[4], m[5]) * *D2D1::Matrix3x2F::ReinterpretBaseType(&around));
+            t->SetTransform(D2D1::Matrix3x2F(m[0], m[1], m[2], m[3], m[4], m[5]) * *D2D1::Matrix3x2F::ReinterpretBaseType(&base));
             if (s.text) {
                 br->SetColor(D2D1::ColorF(s.fillColor.r, s.fillColor.g, s.fillColor.b, s.fillColor.a));
-                if (s.fillColor.a > 0) rt->DrawTextLayout(D2D1::Point2F(s.tx, s.ty - s.baseline), s.text.Get(), br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                if (s.fillColor.a > 0) t->DrawTextLayout(D2D1::Point2F(s.tx, s.ty - s.baseline), s.text.Get(), br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             } else if (ID2D1Bitmap* bmp = picture ? picture(s.img) : nullptr) {
                 D2D1_SIZE_F size = bmp->GetSize();
                 float bx = s.box[0], by = s.box[1], bw = s.box[2] - s.box[0], bh = s.box[3] - s.box[1];
@@ -795,25 +811,60 @@ void svg_paint(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const SvgImage& 
                 if (!s.stretch) sx = sy = s.slice ? std::max(sx, sy) : std::min(sx, sy);
                 float dw = size.width * sx, dh = size.height * sy;
                 float dx = bx + (s.alignX == 1 ? (bw - dw) / 2 : s.alignX == 2 ? bw - dw : 0), dy = by + (s.alignY == 1 ? (bh - dh) / 2 : s.alignY == 2 ? bh - dh : 0);
-                rt->PushAxisAlignedClip(D2D1::RectF(bx, by, bx + bw, by + bh), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                rt->DrawBitmap(bmp, D2D1::RectF(dx, dy, dx + dw, dy + dh), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-                rt->PopAxisAlignedClip();
+                t->PushAxisAlignedClip(D2D1::RectF(bx, by, bx + bw, by + bh), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                t->DrawBitmap(bmp, D2D1::RectF(dx, dy, dx + dw, dy + dh), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                t->PopAxisAlignedClip();
             }
-            continue;
+            return;
         }
         if (!s.geometry) s.geometry = svg_outline_geometry(factory.Get(), s.ops, s.args, s.evenOdd);
-        if (!s.geometry) continue;
+        if (!s.geometry) return;
         Matrix m = multiply(fit, Matrix{s.m[0], s.m[1], s.m[2], s.m[3], s.m[4], s.m[5]});
         D2D1::Matrix3x2F local(m[0], m[1], m[2], m[3], m[4], m[5]);
-        rt->SetTransform(local * *D2D1::Matrix3x2F::ReinterpretBaseType(&around));
+        t->SetTransform(local * *D2D1::Matrix3x2F::ReinterpretBaseType(&base));
         if (s.fill) {
             br->SetColor(D2D1::ColorF(s.fillColor.r, s.fillColor.g, s.fillColor.b, s.fillColor.a));
-            rt->FillGeometry(s.geometry.Get(), br);
+            t->FillGeometry(s.geometry.Get(), br);
         }
         if (s.stroke) {
             br->SetColor(D2D1::ColorF(s.strokeColor.r, s.strokeColor.g, s.strokeColor.b, s.strokeColor.a));
-            rt->DrawGeometry(s.geometry.Get(), br, s.strokeWidth);
+            t->DrawGeometry(s.geometry.Get(), br, s.strokeWidth);
         }
+    };
+    size_t end = std::min(img.first + img.count, shapes.size()), next = 0;  // (next: the filtered element to come)
+    for (size_t i = img.first; i < end;) {
+        while (next < img.filtered.size() && img.filtered[next].first < i) ++next;
+        if (filtered && next < img.filtered.size() && img.filtered[next].first == i && img.filtered[next].ops) {
+            // an element through its filter: the page boxes of its geometry and of what it paints, and its user space
+            const SvgFiltered& f = img.filtered[next];
+            size_t to = std::min(end, f.first + f.count);
+            float box[4] = {1e30f, 1e30f, -1e30f, -1e30f}, stroke = 0;
+            for (size_t k = f.first; k < to; ++k) {
+                float b[4];
+                if (!outlineBox(shapes[k], b)) continue;
+                Matrix m = multiply(fit, Matrix{shapes[k].m[0], shapes[k].m[1], shapes[k].m[2], shapes[k].m[3], shapes[k].m[4], shapes[k].m[5]});
+                for (int corner = 0; corner < 4; ++corner) {
+                    float cx = b[corner & 1 ? 2 : 0], cy = b[corner & 2 ? 3 : 1];
+                    float px = m[0] * cx + m[2] * cy + m[4], py = m[1] * cx + m[3] * cy + m[5];
+                    box[0] = std::min(box[0], px), box[1] = std::min(box[1], py), box[2] = std::max(box[2], px), box[3] = std::max(box[3], py);
+                }
+                if (shapes[k].stroke) stroke = std::max(stroke, shapes[k].strokeWidth * std::sqrt(std::fabs(m[0] * m[3] - m[1] * m[2])));
+            }
+            Matrix u = multiply(fit, Matrix{f.m[0], f.m[1], f.m[2], f.m[3], f.m[4], f.m[5]});
+            if (box[0] <= box[2]) {
+                D2D1_RECT_F geometry = D2D1::RectF(box[0], box[1], box[2], box[3]);
+                D2D1_RECT_F covers = D2D1::RectF(box[0] - stroke, box[1] - stroke, box[2] + stroke, box[3] + stroke);
+                filtered({*f.ops, geometry, covers, u[4], u[5], std::sqrt(std::fabs(u[0] * u[3] - u[1] * u[2])), [&, from = f.first](ID2D1RenderTarget* t) {
+                              D2D1_MATRIX_3X2_F base;
+                              t->GetTransform(&base);
+                              for (size_t k = from; k < to; ++k) drawShape(t, k, base);
+                              t->SetTransform(base);
+                          }});
+            }
+            i = to;
+            continue;
+        }
+        drawShape(rt, i++, around);
     }
     rt->SetTransform(around);
     rt->PopAxisAlignedClip();

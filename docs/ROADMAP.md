@@ -428,6 +428,10 @@ and the new pages pass in a reference browser too.
   feTurbulence, feTile, feDisplacementMap and feConvolveMatrix, each drawn as Direct2D effects. Colours match
   Chrome's within one level in every case of `svgfilters.html`. A url() to no `<filter>` element still drops the
   whole filter, as the standard says, where Chrome applies the rest of it.
+- **Filters on SVG shapes** (Filter Effects 1, 5): a shape or group inside an `<svg>` with `filter` (the property or
+  the presentation attribute) is drawn through it, with all it holds, in its own user space: the filter's user units
+  are its coordinates as the viewBox and transforms scale them, and its objectBoundingBox is its geometry's box. CSS
+  filter functions' lengths are in user units too. `svgshapefilters.html` matches Chrome's geometry pixel for pixel.
 - **SVG lighting and feImage** (Filter Effects 1, 9.10, 9.15, 9.19): feDiffuseLighting and feSpecularLighting light
   their input's alpha with their first light source (feDistantLight, fePointLight or feSpotLight; none gives
   transparent black), with `lighting-color` in the filter's colour space, through Direct2D's lighting effects. The
@@ -497,8 +501,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   workers, the Reporting API.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child. In vertical writing: a vertical
   root element (the whole page), horizontal content inside vertical content, `text-orientation`,
-  `text-combine-upright`, and moving the caret by lines; CSS transforms inside it keep their horizontal sense. The
-  `filter` of a shape inside an `<svg>` is not drawn. In right-to-left
+  `text-combine-upright`, and moving the caret by lines; CSS transforms inside it keep their horizontal sense. A
+  filter on an element inside another filtered element of an `<svg>` is not drawn (the outer one is). In right-to-left
   content, a scroll container still starts at its left and keeps its scrollbar on the right, an absolutely
   positioned box's static position is on the left, and multi-column columns run left to right. Opacity and masks are
   not backdrop roots yet (what lies behind them shows in a backdrop filter).

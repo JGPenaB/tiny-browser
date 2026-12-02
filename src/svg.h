@@ -46,6 +46,15 @@ struct SvgShape {
     float box[4] = {0, 0, 0, 0};  // text and images: x0 y0 x1 y1 of what they cover, in their coordinates
 };
 
+// An element drawn through its filter (Filter Effects 1, 5): the shapes it draws (with all it holds), the matrix from
+// its user space to the svg's coordinates, and the filter's functions as layout resolved them (null: none)
+struct SvgFiltered {
+    const Node* node = nullptr;
+    size_t first = 0, count = 0;
+    std::array<float, 6> m{};
+    std::shared_ptr<const FilterOps> ops;
+};
+
 // An outermost <svg> element: its viewBox, how that is fitted into the element's box, and its shapes.
 struct SvgImage {
     bool hasViewBox = false;
@@ -55,7 +64,20 @@ struct SvgImage {
     size_t first = 0, count = 0;  // its shapes in the list they share
     // Each element inside, with the matrix from its user space (its own transform applied) to viewBox coordinates
     std::vector<std::pair<const Node*, std::array<float, 6>>> frames;
+    std::vector<SvgFiltered> filtered;  // the outermost elements with a filter, in order (one inside another goes unfiltered)
 };
+
+// What painting an element through its filter needs: its filter's functions; the box on the page of its geometry
+// (its objectBoundingBox) and of all it paints (strokes too); where its user space's origin is on the page and how
+// large a user unit is there; and `draw`, which paints its shapes into a target (in the target's current transform,
+// as on the page)
+struct SvgFilterCall {
+    const FilterOps& ops;
+    D2D1_RECT_F box, covers;
+    float ox, oy, unit;
+    std::function<void(ID2D1RenderTarget*)> draw;
+};
+using SvgFilterHook = std::function<void(const SvgFilterCall&)>;
 
 // The outline of an SVG path's d attribute (SVG 2, 9.3), with every point absolute
 void svg_path_data(const std::string& d, SvgShape& out);
@@ -82,8 +104,9 @@ void svg_clip_outlines(const Node* clipPath, const Document* doc, ClipShape& out
 // The Direct2D geometry of an outline (ops and args as SvgShape has them)
 Microsoft::WRL::ComPtr<ID2D1PathGeometry> svg_outline_geometry(ID2D1Factory* f, const std::vector<SvgShape::Op>& ops, const std::vector<float>& args,
                                                                bool evenOdd);
-// Draws an svg into the box x y w h, clipped to that box. picture: the bitmap of picture n of the page, or null
+// Draws an svg into the box x y w h, clipped to that box. picture: the bitmap of picture n of the page, or null;
+// filtered: paints an element through its filter (none: elements are drawn without their filters)
 void svg_paint(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const SvgImage& img, std::vector<SvgShape>& shapes, float x, float y,
-               float w, float h, const std::function<ID2D1Bitmap*(int)>& picture = {});
+               float w, float h, const std::function<ID2D1Bitmap*(int)>& picture = {}, const SvgFilterHook& filtered = {});
 
 }  // namespace tb
