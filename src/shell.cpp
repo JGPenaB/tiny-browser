@@ -850,9 +850,11 @@ public:
         return "https://html.duckduckgo.com/html/?q=" + form_encode(s);
     }
 
-    // `req` carries POST data; `fromPage` marks navigations started by page content (links, forms, refresh).
+    // `req` carries POST data; `fromPage` marks navigations started by page content (links, forms, refresh);
+    // `source` is the document that started it when that is not t's own (a link or form targeting another window):
+    // the request is that document's (HTML 7.4.2.2, the navigation's sourceDocument), for its referrer and origin.
     void navigate(Tab& t, const std::string& input, bool push = true, const FetchOpts* req = nullptr, bool fromPage = false,
-                  bool userInitiated = false) {
+                  bool userInitiated = false, const Page* source = nullptr) {
         std::string url = input;
         if (istarts(url, "javascript:")) {  // run in the document there when a page asked for it, never from the address bar
             if (fromPage) runJavascriptUrl(t, url);
@@ -901,7 +903,7 @@ public:
             return;
         }
         if (push) pushEntry(t, url, 0);
-        startLoad(t, url, req, fromPage);
+        startLoad(t, url, req, fromPage, source);
     }
     // A new session history entry after the current one. What lay ahead of it is gone.
     void pushEntry(Tab& t, const std::string& url, int doc) {
@@ -938,14 +940,18 @@ public:
         }
     }
 
-    void startLoad(Tab& t, const std::string& url, const FetchOpts* req = nullptr, bool fromPage = false) {
+    void startLoad(Tab& t, const std::string& url, const FetchOpts* req = nullptr, bool fromPage = false, const Page* source = nullptr) {
         t.navPending = false;  // (a navigation that starts now goes after any that a script asked for before)
+        t.frameLoadPending = false;  // (and after a frame's load of its src still to come: HTML 7.4.2.2, a newer one wins)
         t.jsUrls.clear();
         uint32_t sandbox = creationSandbox(t);
         bool scripting = !(sandbox & SB_Scripts);
         FetchOpts o = req ? *req : FetchOpts{};
         o.topLevel = !t.parent;
-        const Page* from = fromPage && t.page ? t.page.get() : t.parent && t.parent->page ? t.parent->page.get() : nullptr;
+        const Page* from = source              ? source
+                           : fromPage && t.page ? t.page.get()
+                           : t.parent && t.parent->page ? t.parent->page.get()
+                                                        : nullptr;
         if (from) {
             Url pu = Url::parse(from->url);
             if (pu.valid && pu.special && !pu.host.empty()) {
@@ -1651,7 +1657,7 @@ public:
         if (istarts(url, "javascript:") && originOf(*to) != originOf(t)) return;
         if (fromScript) requestNavigation(*to, url, false);
         else
-            navigate(*to, url, true, nullptr, true, activated);
+            navigate(*to, url, true, nullptr, true, activated, t.page.get());
     }
     // Whether t's document may open a new top-level window (HTML 7.3.1.7): not from a sandbox without allow-popups,
     // and only for a user action, whose activation it uses up (as other browsers' popup blockers do)
@@ -3240,7 +3246,7 @@ public:
                 o.body = text_plain_form(entries);
                 o.contentType = "text/plain";
             }
-            if (to) navigate(*to, url, true, &o, true);
+            if (to) navigate(*to, url, true, &o, true, false, &p);
             else if (popupAllowed(*t, url, activated)) conAdd(2, L"A form posted to a new window is not supported: it was not sent.");
             secure_wipe(o.body);
         } else {
@@ -3249,7 +3255,7 @@ public:
             u.query = body;
             u.hasQuery = true;
             u.hasFragment = false;
-            if (to) navigate(*to, u.str(), true, nullptr, true);
+            if (to) navigate(*to, u.str(), true, nullptr, true, false, &p);
             else if (popupAllowed(*t, u.str(), activated)) openTab(u.str(), ieq(target, "_blank") ? "" : target, 0);
         }
         secure_wipe(body);

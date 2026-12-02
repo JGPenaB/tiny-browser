@@ -8893,9 +8893,9 @@ function xmlSerialize(root) {
   return node(root, null, start);
 }
 // innerHTML and outerHTML of what is in an XML document read as XML (HTML 8.5.2: its fragment serializing algorithm);
-// innerHTML set there parses XML (the XML fragment parsing algorithm: the markup inside a start tag that declares the
-// namespaces in scope; not well-formed, a SyntaxError)
-function xmlFragment(el, markup) {
+// set there they parse XML (the XML fragment parsing algorithm: the markup inside a start tag that declares the
+// namespaces in scope of the context element; not well-formed, a SyntaxError)
+function xmlNodes(el, markup, what) {
   var decls = Object.create(null), def;
   for (var e = el; e && e.nodeType === 1; e = e.parentNode) {
     for (var a of Array.from(e.attributes)) {
@@ -8910,11 +8910,25 @@ function xmlFragment(el, markup) {
   for (var p in decls) if (p !== 'xml') start += ' xmlns:' + p + '="' + String(decls[p]).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;') + '"';
   var holder = newDocument(2);
   try { parseXML(start + '>' + markup + '</w>', holder); } catch (x) {
-    throw new DOMException("Failed to set the 'innerHTML' property on 'Element': The provided markup is invalid XML, and therefore cannot be inserted into an XML document.", 'SyntaxError');
+    throw new DOMException("Failed to set the '" + what + "' property on 'Element': The provided markup is invalid XML, and therefore cannot be inserted into an XML document.", 'SyntaxError');
   }
+  return Array.from(holder.documentElement.childNodes).map(function (k) { return el.ownerDocument.adoptNode(k); });
+}
+function xmlFragment(el, markup) {
+  var nodes = xmlNodes(el, markup, 'innerHTML');
   while (el.firstChild) el.removeChild(el.firstChild);
-  var from = holder.documentElement;
-  while (from.firstChild) el.appendChild(el.ownerDocument.adoptNode(from.firstChild));
+  nodes.forEach(function (k) { el.appendChild(k); });
+}
+// outerHTML set (HTML 8.5, the outerHTML setter): parsed in its parent's context (a body for a fragment), in its
+// place; nothing without a parent; under the document, NoModificationAllowedError
+function xmlOuter(el, markup) {
+  var parent = el.parentNode;
+  if (!parent) return;
+  if (parent.nodeType === 9) throw new DOMException("Failed to set the 'outerHTML' property on 'Element': This element's parent is of type '#document', which is not an element node.", 'NoModificationAllowedError');
+  var context = parent.nodeType === 11 ? el.ownerDocument.createElementNS('http://www.w3.org/1999/xhtml', 'body') : parent;
+  var frag = el.ownerDocument.createDocumentFragment();
+  xmlNodes(context, markup, 'outerHTML').forEach(function (k) { frag.appendChild(k); });
+  parent.replaceChild(frag, el);
 }
 ['innerHTML', 'outerHTML'].forEach(function (name) {
   var was = Object.getOwnPropertyDescriptor(Element.prototype, name);
@@ -8927,10 +8941,10 @@ function xmlFragment(el, markup) {
       for (var k = this.firstChild; k; k = k.nextSibling) out += xmlSerialize(k);
       return out;
     },
-    set: name === 'innerHTML' ? function (v) {
+    set: function (v) {
       if (!xmlDocumentTypes.has(this.ownerDocument)) return was.set.call(this, v);
-      xmlFragment(this, v === null ? '' : String(v));
-    } : was.set,
+      (name === 'innerHTML' ? xmlFragment : xmlOuter)(this, v === null ? '' : String(v));
+    },
     enumerable: was.enumerable, configurable: true
   });
 });

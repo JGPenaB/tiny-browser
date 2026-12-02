@@ -6,7 +6,7 @@
 // XMLSerializer and the innerHTML and outerHTML of what is in an XML document (DOM Parsing 3.2, HTML 8.5.2), as a
 // reference browser writes them: namespace declarations where a namespace needs one (a prefix kept, or ns1 made for
 // an attribute with none), elements with no children closed in their start tag, an HTML element in its namespace
-// with " />" for a void one, text and attribute values escaped; innerHTML set there parses XML.
+// with " />" for a void one, text and attribute values escaped; innerHTML and outerHTML set there parse XML.
 var pass = 0, fail = 0;
 function t(name, got, want) {
   var ok = String(got) === String(want);
@@ -36,6 +36,19 @@ var r = d.documentElement, err = '';
 r.innerHTML = '<n p:y="2">1</n><p:m/>';
 try { r.innerHTML = '<bad>'; } catch (x) { err = x.name; }
 t('innerHTML set', [r.firstChild.namespaceURI, r.firstChild.getAttributeNS('urn:p', 'y'), r.lastChild.namespaceURI, r.childNodes.length, err].join(), 'urn:a,2,urn:p,2,SyntaxError');
+// outerHTML set there: XML in the parent's namespaces, in its place; under the document, NoModificationAllowedError;
+// with no parent, nothing
+var errs = [];
+r.firstChild.outerHTML = '<o p:z="3"/>x';
+try { r.lastChild.outerHTML = '<bad>'; } catch (x) { errs.push(x.name); }
+try { r.outerHTML = '<r2/>'; } catch (x) { errs.push(x.name); }
+var lone = d.createElementNS('urn:a', 'lone');
+lone.outerHTML = '<other/>';
+t('outerHTML set', [r.firstChild.localName, r.firstChild.namespaceURI, r.firstChild.getAttributeNS('urn:p', 'z'), r.childNodes[1].data,
+  r.lastChild.localName, r.childNodes.length, errs, d.documentElement === r, lone.localName].join(), 'o,urn:a,3,x,m,3,SyntaxError,NoModificationAllowedError,true,lone');
+var f = d.createDocumentFragment(), fe = f.appendChild(d.createElementNS('urn:a', 'fe'));
+fe.outerHTML = '<g/>';
+t('outerHTML set in a fragment', [f.firstChild.localName, f.firstChild.namespaceURI].join(), 'g,http://www.w3.org/1999/xhtml');
 console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
 document.title = 'XML serialization test: ' + pass + ' passed, ' + fail + ' failed';
 </script></body></html>

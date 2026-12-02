@@ -303,7 +303,11 @@ and the new pages pass in a reference browser too.
 - **Form entry lists** (HTML 4.10.21.4): one construction for `FormData` and for submissions (disabled fieldsets,
   datalists, the submitter, image buttons, file inputs, `dirname`, `_charset_`), the `formdata` event with
   `FormDataEvent`, `new FormData(form, submitter)` and its errors; line breaks sent as CR LF; a submission goes to
-  the window its `formtarget`, `target` or base target names (it went to the form's own window).
+  the window its `formtarget`, `target` or base target names (it went to the form's own window). A link or form
+  that targets another window sends that window the request of its own document (its Referer and Origin; it sent
+  the target's, `Origin: null` from a frame showing about:blank), and a frame's navigation takes the place of the
+  load of its src still to come (that load could follow and replace a form's response). `formnavigate.html`
+  passes in Chrome too.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,
@@ -520,8 +524,9 @@ and the new pages pass in a reference browser too.
 - **XML serialization** (DOM Parsing 3.2): XMLSerializer, and innerHTML and outerHTML in XML documents, write XML:
   namespace declarations where a namespace needs one (an attribute's prefix kept where free, as browsers keep it,
   else ns1, ns2...; the standard makes one every time), childless elements closed in their start tag (" />" for an
-  HTML void element), text and attribute values escaped. Setting innerHTML in an XML document parses XML in the
-  namespaces in scope (a SyntaxError when not well-formed). `xmlserialize.html` passes in Chrome too.
+  HTML void element), text and attribute values escaped. Setting innerHTML or outerHTML in an XML document parses
+  XML in the namespaces in scope (a SyntaxError when not well-formed; outerHTML in its parent's, and a
+  NoModificationAllowedError under the document). `xmlserialize.html` passes in Chrome too.
 - **Computed styles of pseudo-elements** (CSSOM 9): `getComputedStyle(element, pseudo)` gives the pseudo-element's
   style (it gave the element's): ::before, ::after, ::marker, ::first-letter, ::first-line, ::selection,
   ::placeholder, ::backdrop and ::file-selector-button, named with their colons (one for the four of CSS 2) in any
@@ -706,7 +711,8 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Pseudo-elements.** `::spelling-error` and `::grammar-error` are not there (no spell checking), and of custom
   highlights and `::target-text` only their colour and background are painted. Text directives do not yet skip text
   that is hidden other than by `display: none`, nor follow the spec's word segmentation beyond letters and digits.
-- **DOM.** `Attr` nodes are approximations, and setting outerHTML in an XML document parses HTML.
+- **DOM.** `Attr` nodes are approximations. A script navigating another window sends that window's Referer and
+  Origin, not its own document's.
 - **Editing.** Of `execCommand` only the commands above (no `styleWithCSS` or `defaultParagraphSeparator`, so new
   paragraphs are always divs; making a list does not turn an indentation into a nested list; pasting does not take
   the typing style), copied markup carries no computed styles (Chrome writes them inline) and pasted style sheets

@@ -1,0 +1,58 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Form navigation test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><form id="f" action="/api/echo" method="post"><input name="a" value="1"></form>
+<iframe name="shown" id="shown" style="width:10px;height:10px"></iframe>
+<div id="results"></div>
+<script>
+// A form submitted into an iframe (HTML 4.10.21.3, 7.4.2.2): the request is the form's document's, so its Origin is
+// that document's origin whatever the frame shows; and the navigation takes the place of the frame's own first one
+// still to come, so the frame's load event fires once, for the response, and nothing loads there after it (here a
+// message posted to the frame gives it the chance). (An iframe inserted with no src has its about:blank document,
+// and its load event, at once: before this script sets onload, HTML 4.8.5.)
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+// the frame's load events until none has come for a while: how many, and what the last showed
+function loads(frame) {
+  return new Promise(function (resolve) {
+    var n = 0, quiet;
+    frame.onload = function () {
+      if (++n === 1) frame.contentWindow.postMessage('ping', '*');
+      clearTimeout(quiet);
+      quiet = setTimeout(function () {
+        var text = frame.contentDocument.body.textContent, j = {};
+        try { j = JSON.parse(text); } catch (x) {}
+        resolve([n, frame.contentWindow.location.pathname, j.method, j.origin, j.body].join());
+      }, 500);
+    };
+  });
+}
+(async function () {
+  var f = document.getElementById('f'), origin = location.origin;
+  var fresh = document.createElement('iframe');
+  fresh.name = 'fresh';
+  document.body.appendChild(fresh);
+  f.target = 'fresh';
+  var got = loads(fresh);
+  f.submit();
+  t('into a frame inserted just now', await got, '1,/api/echo,POST,' + origin + ',a=1');
+  var shown = document.getElementById('shown');
+  shown.contentDocument.body;  // (its about:blank document, there already)
+  await sleep(300);
+  f.target = 'shown';
+  got = loads(shown);
+  f.submit();
+  t('into a frame showing about:blank', await got, '1,/api/echo,POST,' + origin + ',a=1');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Form navigation test: ' + pass + ' passed, ' + fail + ' failed';
+})();
+</script></body></html>
