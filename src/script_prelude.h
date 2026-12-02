@@ -758,8 +758,8 @@ function inText(at) {
 )JS"
 R"JS(
 // Moving by words (as other engines do on Windows): to the start of the next word, over the rest of this one and the
-// space after it (a line's or a block's edge is space then); or back to the start of this word or the one before,
-// stopping at the end of the line before. A word is a run of letters, digits and marks, or of other visible characters.
+// space after it as far as its line's end (from a space, a line's or a block's edge is space too); or back to the start
+// of this word or the one before, stopping at the end of the line before. A word is a run of letters, digits and marks, or of other visible characters.
 function stepOver(at, host, back) {  // [where one step goes, the character it passes ('\n' for an edge)], or null
   var to = editMove({ focusNode: at[0], focusOffset: at[1] }, host, back ? 'left' : 'right');
   if (!to) return null;
@@ -772,7 +772,12 @@ function wordMove(at, host, back) {
   var run = function (pos, k) { var s; while ((s = stepOver(pos, host, back)) && charClass(s[1]) === k) pos = s[0]; return pos; };
   var s = stepOver(at, host, back);
   if (!s) return null;
-  if (!back) return run(charClass(s[1]) ? run(at, charClass(s[1])) : at, 0);
+  if (!back && !charClass(s[1])) return run(at, 0);
+  if (!back) {  // (the space after a word, but not on past the line's end)
+    var end = run(at, charClass(s[1]));
+    while ((s = stepOver(end, host, false)) && s[1] !== '\n' && charClass(s[1]) === 0) end = s[0];
+    return end;
+  }
   var pos = at;
   while ((s = stepOver(pos, host, true)) && s[1] !== '\n' && charClass(s[1]) === 0) pos = s[0];
   if (s && s[1] === '\n') return s[0];
@@ -2956,7 +2961,39 @@ class Selection {
     if (allowPartial) return comparePoints(r.startContainer, r.startOffset, parent, i + 1) < 0 && comparePoints(parent, i, r.endContainer, r.endOffset) < 0;
     return before <= 0 && after <= 0;
   }
-  modify() {}
+  // modify() (Selection API 2, a draft): the focus moved, or the caret, by a character, a word (as Ctrl with the arrows
+  // moves it), or to its paragraph's or the document's start or end; left and right by the text's direction. Lines and
+  // sentences are not measured here: those granularities do nothing.
+  modify(alter, direction, granularity) {
+    alter = String(alter).toLowerCase(); direction = String(direction).toLowerCase(); granularity = String(granularity).toLowerCase();
+    if (!this.rangeCount || (alter !== 'move' && alter !== 'extend')) return;
+    var node = this.focusNode, offset = this.focusOffset, host = editingHost(node) || document.body;
+    if (!host || !host.contains(node)) return;
+    var el = node.nodeType === 1 ? node : node.parentNode, rtl = getComputedStyle(el).direction === 'rtl';
+    var back = direction === 'backward' || (direction === 'left' && !rtl) || (direction === 'right' && rtl);
+    if (!back && direction !== 'forward' && direction !== 'left' && direction !== 'right') return;
+    var to = null;
+    var shown = function (n) {  // (content: text, a <br> or a picture, not inside an element that is not rendered, as a script)
+      if (n.nodeType === 1 && n.nodeName !== 'BR' && n.nodeName !== 'IMG') return false;
+      for (var e = n.parentNode; e && e !== host; e = e.parentNode) if (e.nodeType === 1 && getComputedStyle(e).display === 'none') return false;
+      return true;
+    };
+    var edge = function (box) {  // (its first or last place in text that shows, else its own start or end)
+      var leaf = back ? leafAfter(box, 0, host) : leafBefore(box, box.childNodes.length, host);
+      while (leaf && !shown(leaf)) leaf = back ? leafAfter(leaf, leaf.nodeType === 3 ? leaf.length : 0, host) : leafBefore(leaf, 0, host);
+      if (!leaf || !box.contains(leaf)) return [box, back ? 0 : box.childNodes.length];
+      if (leaf.nodeType === 3) return [leaf, back ? 0 : leaf.length];
+      return [leaf.parentNode, indexOf(leaf) + (back ? 0 : 1)];
+    };
+    if (granularity === 'character') to = editMove({ focusNode: node, focusOffset: offset }, host, back ? 'left' : 'right');
+    else if (granularity === 'word') to = wordMove([node, offset], host, back);
+    else if (granularity === 'paragraphboundary') to = edge(blockOf(node, host) || host);
+    else if (granularity === 'documentboundary') to = edge(host);
+    if (!to) return;
+    to = inText(to);
+    if (alter === 'move') this.collapse(to[0], to[1]);
+    else this.extend(to[0], to[1]);
+  }
   // the range's text, less what cannot be selected (CSS UI 4, 6.2: user-select's used value none), as other engines
   // give it
   toString() {

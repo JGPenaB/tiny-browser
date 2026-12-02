@@ -1,0 +1,37 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Selection.modify test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="doc"><p id="p">Hello brave, new world</p><p id="q">second line</p></div>
+<div id="results"></div>
+<script>
+// Selection.modify() (Selection API 2, a draft) as a reference browser has it: by words forward and back (to the start
+// of the next word, the end of a line, the next line's start; back the same way), by characters (extending, and right
+// as forward in left-to-right text), and to a paragraph's or the document's end. Each step notes where the focus is.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var tp = document.getElementById('p').firstChild, tq = document.getElementById('q').firstChild, s = getSelection(), out = [];
+function at() { return (s.focusNode === tp ? 'p' : s.focusNode === tq ? 'q' : s.focusNode.nodeName) + '@' + s.focusOffset + (s.isCollapsed ? '' : '/' + s.anchorOffset); }
+s.collapse(tp, 0);
+for (var i = 0; i < 6; i++) { s.modify('move', 'forward', 'word'); out.push(at()); }
+for (var i = 0; i < 6; i++) { s.modify('move', 'backward', 'word'); out.push(at()); }
+s.collapse(tp, 2);
+s.modify('extend', 'forward', 'character'); out.push(at());
+s.modify('extend', 'forward', 'word'); out.push(at());
+s.modify('move', 'forward', 'documentboundary'); out.push(at());
+s.collapse(tp, 3);
+s.modify('move', 'right', 'character'); out.push(at());
+s.modify('move', 'forward', 'paragraphboundary'); out.push(at());
+s.modify('move', 'backward', 'paragraphboundary'); out.push(at());
+s.modify('jump', 'forward', 'character'); out.push(at());
+t('steps', out.join(' '), 'p@6 p@11 p@13 p@17 p@22 q@0 p@22 p@17 p@13 p@11 p@6 p@0 p@3/2 p@6/2 q@11 p@4 p@22 p@0 p@0');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Selection.modify test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

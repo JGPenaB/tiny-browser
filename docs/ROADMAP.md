@@ -394,6 +394,10 @@ and the new pages pass in a reference browser too.
   `left` and `right` auto in a right-to-left block, flex or grid container goes at the right of its static position.
   `rtlscroll.html` passes in Chrome too. Multi-column columns run from the right in right-to-left content (CSS
   Multicol 1, 4.1), the column rules between them; `multicolrtl.html` passes in Chrome too.
+- **Selection.modify()** (Selection API 2, a draft): moves or extends by characters, words (as Ctrl with the arrows),
+  and to a paragraph's or the document's start or end (in content that shows), left and right by the text's direction.
+  `selmodify.html` passes in Chrome too. Moving forward by a word now stops at the end of a line after a word, as in
+  Chrome.
 - **Copy events for the page's selection** (Clipboard API 5.2): Ctrl+C outside editable content fires a cancelable
   `copy` at the element the selection ends in; cancelled, what script set on `clipboardData` goes on the clipboard.
   `copypage.html` checks it (the clipboard pages are not run in the reference browser, which would use the user's
@@ -525,7 +529,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   same-origin frame's document can no longer be reached from its old window (browsers keep it). A window opened by
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
 - **Pseudo-elements.** `::file-selector-button` is not styled, other highlight pseudo-elements (`::target-text`, `::spelling-error`, `::highlight()`) are not there.
-- **DOM.** `Selection.modify()` is not there, and the Range `getRangeAt()` gives is a new one after the tree changes;
+- **DOM.** `Selection.modify()` does not move by lines or sentences, and the Range `getRangeAt()` gives is a new one after the tree changes;
   `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML).
 - **Editing.** Of `execCommand` only the commands above (no links, lists, colours, fonts, `insertHTML`, undo; with a
   collapsed selection formatting does nothing rather than styling what is typed next), pasting keeps only the text (no HTML), no
