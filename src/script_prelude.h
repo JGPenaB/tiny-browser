@@ -874,6 +874,11 @@ function editEvent(type, kind, data, pasted) {
 // What the editing keys and commands do (scripted: by execCommand, which fires no beforeinput)
 function editHook(kind, data, scripted) {
   var sel = document.getSelection();
+  if (kind === 'copyPage') {  // (a copy outside editable content: at the element the selection ends in, else the body)
+    var at = sel.rangeCount ? sel.focusNode : null, target = at && (at.nodeType === 1 ? at : at.parentElement);
+    var c = clipboardEvent('copy', target || document.body || document.documentElement);
+    return c[0] ? true : c[1].getData('text/plain');
+  }
   if (!sel.rangeCount && document.activeElement && document.activeElement.isContentEditable) {  // (a focused host: the caret at its start)
     var a = document.activeElement, first = leafAfter(a, 0, a);
     first && first.nodeType === 3 ? sel.collapse(first, 0) : sel.collapse(a, 0);

@@ -5773,9 +5773,19 @@ public:
             if (ch == 1 && p->doc && p->doc->body) {
                 select(*p, p->doc->body, 0, p->doc->body, (uint32_t)p->doc->body->kids.size());
                 if (Tab* t = cur()) selectionChanged(*t);
-            } else if (ch == 3) {
-                std::wstring s = selectionText(*p);
-                if (!s.empty()) setClipboard(s);
+            } else if (ch == 3) {  // (a copy event first, whose cancelling puts what script set on the clipboard)
+                std::optional<std::string> given;
+                Tab* t = cur();
+                if (p->script && t) {
+                    p->script->editAction("copyPage", "", &given);
+                    afterScript(*t);
+                }
+                if (curPage() != p) return;
+                if (given) {
+                    if (!given->empty()) setClipboard(widen(*given));
+                } else if (std::wstring s = selectionText(*p); !s.empty()) {
+                    setClipboard(s);
+                }
             }
             return;
         }

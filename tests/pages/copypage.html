@@ -1,0 +1,44 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Copy event test</title>
+<style>body{font:14px sans-serif;margin:0}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#p{position:absolute;left:20px;top:20px;margin:0}#ed{position:absolute;left:20px;top:60px;width:200px;height:24px;border:1px solid #999}
+#results{position:absolute;top:120px;left:20px}</style></head>
+<body><p id="p">Hello world</p><div id="ed" contenteditable></div>
+<div id="results"></div>
+<script>
+// Copying a selection outside editable content (Clipboard API 5.2): a copy event, cancelable, at the element the
+// selection ends in; when not cancelled what is selected goes on the clipboard, when cancelled what script set on its
+// clipboardData. The run presses Ctrl+C with "world" selected, clicks the editable box and pastes there (the paste is
+// noted and cancelled); selects "Hello" again and presses Ctrl+C, cancelled with "custom" set; clicks and pastes.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var p = document.getElementById('p'), ed = document.getElementById('ed'), log = [], copies = 0, text = p.firstChild;
+document.addEventListener('copy', function (e) {
+  log.push('copy ' + e.target.id + ' ' + e.cancelable + ' ' + (e instanceof ClipboardEvent));
+  if (++copies === 2) { e.clipboardData.setData('text/plain', 'custom'); e.preventDefault(); }
+});
+ed.addEventListener('paste', function (e) { log.push('paste ' + e.clipboardData.getData('text/plain')); e.preventDefault(); });
+document.addEventListener('keyup', function (e) {
+  if (e.key === 'v') { ed.blur(); getSelection().setBaseAndExtent(text, 0, text, 5); }
+  if (e.key === 'Escape') setTimeout(summary, 0);
+});
+getSelection().setBaseAndExtent(text, 6, text, 11);
+var summarized = false;
+setTimeout(summary, 30000);
+function summary() {
+  if (summarized) return;
+  summarized = true;
+  t('events', log.join(' | '), 'copy p true true | paste world | copy p true true | paste custom');
+  t('the editable box untouched', ed.innerHTML, '');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Copy event test: ' + pass + ' passed, ' + fail + ' failed';
+}
+</script></body></html>

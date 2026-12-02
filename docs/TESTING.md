@@ -85,6 +85,7 @@ Some want scripted input with `--do`:
 | `editlines.html` | `wait:200;key:backspace;key:enter;key:enter;key:up;type:e;key:down;key:end;key:shift+left;key:shift+left;type:f;key:down;key:tab;key:end;key:enter;type:g;key:backspace;key:backspace;key:escape;wait:300` |
 | `editwords.html` | `wait:200;key:ctrl+right;key:ctrl+right;key:ctrl+right;key:ctrl+shift+right;key:ctrl+shift+left;key:right;key:ctrl+backspace;key:ctrl+delete;key:end;key:ctrl+right;key:ctrl+left;key:ctrl+left;key:ctrl+a;key:escape;wait:300` |
 | `editformat.html` | `wait:200;key:ctrl+b;wait:300` |
+| `copypage.html` | `wait:200;key:ctrl+c;click:60,184;key:ctrl+v;key:ctrl+c;click:60,184;key:ctrl+v;key:escape;wait:300` |
 | `editplain.html` | `wait:200;key:enter;key:shift+enter;key:ctrl+a;key:ctrl+b;key:escape;wait:300` |
 | `editscroll.html` | `wait:200;key:end;key:enter;key:enter;key:enter;key:enter;key:enter;type:x;key:tab;key:end;key:left;key:down;key:down;key:escape;wait:300` |
 | `editclipboard.html` | `wait:200;key:ctrl+c;key:end;key:ctrl+v;key:ctrl+a;key:ctrl+c;key:end;key:ctrl+v;key:shift+home;key:ctrl+x;key:ctrl+v;key:escape;wait:300` |

@@ -388,6 +388,10 @@ and the new pages pass in a reference browser too.
 - **plaintext-only** (HTML 6.8.1): in a `contenteditable="plaintext-only"` host, Enter and Shift+Enter insert a newline
   in the text (`insertLineBreak`), and formatting is not enabled (no Ctrl+B, `execCommand('bold')` false), as in
   Chrome; `editplain.html` passes in both.
+- **Copy events for the page's selection** (Clipboard API 5.2): Ctrl+C outside editable content fires a cancelable
+  `copy` at the element the selection ends in; cancelled, what script set on `clipboardData` goes on the clipboard.
+  `copypage.html` checks it (the clipboard pages are not run in the reference browser, which would use the user's
+  clipboard).
 - **The caret blinks** at the system's rate (not at all when Windows is set not to), in text fields and editable
   content, shown again at each key and press; headless runs always draw it.
 - **Subgrid** (CSS Grid 2, 9): `grid-template-columns` and `-rows` take `subgrid` with a line-name list
@@ -519,7 +523,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML).
 - **Editing.** Of `execCommand` only the commands above (no links, lists, colours, fonts, `insertHTML`, undo; with a
   collapsed selection formatting does nothing rather than styling what is typed next), pasting keeps only the text (no HTML), no
-  IME composition, copy events outside editable content are not fired.
+  IME composition.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,
   not in the user's locale.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
