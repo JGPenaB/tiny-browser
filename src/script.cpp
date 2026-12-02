@@ -3411,9 +3411,30 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     if (name == "outline-color") return rgb(s.outlineColor);
     return styleValue(n, name);
 }
+// The node whose style a computed style object shows: the element, or one of its pseudo-elements (slotA: its kind,
+// -1 for one that is not valid, which shows nothing): its box's node, else its style as kept or as made now
+Node* computedTarget(JSHost* h) {
+    Node* n = (Node*)h->ptr;
+    int kind = h->slotA.isInt() ? h->slotA.asInt() : 0;
+    if (kind == 0) return n;
+    static Node empty;  // (no style: every value empty)
+    if (kind < 0 || !n->style) return &empty;
+    Node* box = kind == 1 ? n->before.get() : kind == 2 ? n->after.get() : kind == 3 ? n->backdrop.get() : kind == 4 ? n->placeholder.get()
+              : kind == 5 ? n->marker.get() : kind == 6 ? n->firstLetter.get() : kind == 10 ? n->fileButton.get() : nullptr;
+    if (box && box->style) return box;
+    if (n->pseudoProbes.size() <= (size_t)kind) n->pseudoProbes.resize(kind + 1);
+    auto& probe = n->pseudoProbes[kind];
+    if (!probe) {
+        probe = std::make_unique<Node>();
+        probe->type = Node::T::Element;
+        probe->parent = n;
+        probe->style = pseudo_style_without_rules(*n->style, (uint8_t)kind);
+    }
+    return probe.get();
+}
 bool computedHookGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
     if (ownsKey(o, k)) return false;
-    Node* n = (Node*)((JSHost*)o)->ptr;
+    Node* n = computedTarget((JSHost*)o);
     std::string name = cssName(k.str()->s);
     if (n->style && name.rfind("--", 0) == 0) {  // a custom property: its value, or a registered one's initial value
         const std::string* v = custom_property(I(vm).doc, *n->style, name);
@@ -3430,8 +3451,24 @@ JSFN(getComputedStyle) {
     Node* n = toNode(ci.arg(0));
     if (!n || n->type != Node::T::Element) vm.throwError(Err::TypeError, "getComputedStyle: parameter 1 is not an Element");
     layoutForScript(im);
+    // a pseudo-element (CSSOM 9): one named with its colon or colons (one for the four of CSS 2), any case; another
+    // name gives an empty style, and none (or a string without a colon) the element's
+    int kind = 0;
+    if (ci.argc > 1 && !ci.arg(1).isNullish()) {
+        std::string pe = lower(str8(vm, ci.arg(1)));
+        if (!pe.empty() && pe[0] == ':') {
+            bool two = pe.size() > 1 && pe[1] == ':';
+            std::string name = pe.substr(two ? 2 : 1);
+            static const std::pair<const char*, int> kinds[] = {{"before", 1}, {"after", 2}, {"backdrop", 3}, {"placeholder", 4}, {"marker", 5},
+                                                                {"first-letter", 6}, {"first-line", 7}, {"selection", 8}, {"file-selector-button", 10}};
+            kind = -1;
+            for (auto& [nm, k] : kinds)
+                if (name == nm && (two || k == 1 || k == 2 || k == 6 || k == 7)) kind = k;
+        }
+    }
     JSHost* h = vm.alloc<JSHost>();
     h->hostKind = HK_Computed;
+    h->slotA = Value::i32(kind);
     h->ptr = n;
     h->proto = im.computedProto;
     h->hooks = &kComputedHooks;

@@ -394,6 +394,12 @@ and the new pages pass in a reference browser too.
   `left` and `right` auto in a right-to-left block, flex or grid container goes at the right of its static position.
   `rtlscroll.html` passes in Chrome too. Multi-column columns run from the right in right-to-left content (CSS
   Multicol 1, 4.1), the column rules between them; `multicolrtl.html` passes in Chrome too.
+- **Computed styles of pseudo-elements** (CSSOM 9): `getComputedStyle(element, pseudo)` gives the pseudo-element's
+  style (it gave the element's): ::before, ::after, ::marker, ::first-letter, ::first-line, ::selection,
+  ::placeholder, ::backdrop and ::file-selector-button, named with their colons (one for the four of CSS 2) in any
+  case, whether or not they have a box (their rules are kept, or what they inherit made when asked); an unknown name
+  gives an empty style, and one without a colon the element's, as the standard reads it (Chrome takes "before" alone
+  for ::before). `pseudocomputed.html`.
 - **File inputs and ::file-selector-button** (HTML 15.5.9, CSS Pseudo 4 4.4): a file input shows its button ("Choose
   File") and then what was chosen ("No file chosen", the file's name, or how many), the button drawn in its
   `::file-selector-button` style (background, border, radius, padding, colour and font; display none hides it), with

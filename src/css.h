@@ -258,6 +258,10 @@ struct FilterOp {
     std::shared_ptr<const SvgFilter> svg;  // Url, once layout has found the <filter> element it refers to
 };
 using FilterOps = std::vector<FilterOp>;
+struct Style;
+// The style of an element's pseudo-element (Compound::pseudoElement's kinds) that no rule styles: what it inherits,
+// and its kind's display (inline; a ::placeholder block, a ::marker inline-block, as other browsers compute them)
+std::unique_ptr<Style> pseudo_style_without_rules(const Style& parent, uint8_t kind);
 struct Style {
     Display display = Display::Inline;
     // which of the LineProp properties the element's own rules set (not to inherit or unset): what it keeps on a
@@ -647,6 +651,8 @@ private:
     using Cascade = std::vector<std::pair<uint64_t, const Decl*>>;
     // (in: for a ::first-letter in a descendant's text, that descendant, which holds it and whose style it inherits)
     void computePseudo(Node* e, uint8_t kind, Cascade& L, Node* in = nullptr);
+    // A pseudo-element's style from its rules, over what it inherits from `parent`
+    std::unique_ptr<Style> pseudoStyleOf(uint8_t kind, Cascade& L, const Style& parent);
     // A ::first-letter of `origin` in `text`, a child of `holder`: the punctuation before the first letter, the
     // letter and what closes it (CSS Pseudo 4, 2.2.1)
     void letterInto(Node* origin, Node* holder, const Node* text, Cascade& L);

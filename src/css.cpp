@@ -3675,6 +3675,7 @@ void inherit(Style& s, const Style& p) {
     s.highlights = p.highlights;
 }
 
+
 namespace {
 // The keyword properties kept for scripts, whether they are inherited, and their initial values
 struct KeptKeyword {
@@ -6333,6 +6334,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     e->backdrop.reset();
     e->placeholder.reset();
     e->fileButton.reset();
+    e->pseudoProbes.clear();
     bool keepLetter = false;  // (an ancestor's, when that ancestor is not restyled in this pass)
     if (e->firstLetterOrigin)
         for (const Node* a = e->parent; a; a = a->parent)
@@ -6401,6 +6403,18 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     if (topLayer && !P[3].empty()) computePseudo(e, 3, P[3]);
     if (placeholder) computePseudo(e, 4, P[4]);
     if (rendered && e->ns == 0 && e->name == "input" && input_type(e) == "file") computePseudo(e, 10, P[10]);
+    // the rules of pseudo-elements that have no box (an element that is no list item, a first letter that is
+    // generated content's), kept for getComputedStyle
+    for (uint8_t kind : {3, 4, 5, 6, 7})
+        if (!P[kind].empty() && !(kind == 3 ? e->backdrop.get() : kind == 4 ? e->placeholder.get() : kind == 5 ? e->marker.get() : kind == 6 ? e->firstLetter.get() : nullptr) &&
+            (e->pseudoProbes.size() <= kind || !e->pseudoProbes[kind])) {
+            if (e->pseudoProbes.size() <= kind) e->pseudoProbes.resize(kind + 1);
+            auto probe = std::make_unique<Node>();
+            probe->type = Node::T::Element;
+            probe->parent = e;
+            probe->style = pseudoStyleOf(kind, P[kind], *e->style);
+            e->pseudoProbes[kind] = std::move(probe);
+        }
     if (generated && !P[6].empty() && !e->before) {
         // ::first-letter of a block container whose first content is its own text: the punctuation before the first
         // letter, and the letter (CSS Pseudo 4, 2.2.1)
@@ -6672,11 +6686,9 @@ void StyleEngine::letterInto(Node* origin, Node* holder, const Node* text, Casca
     holder->firstLetterOrigin = holder == origin ? nullptr : origin;
 }
 
-void StyleEngine::computePseudo(Node* e, uint8_t kind, Cascade& L, Node* in) {
+std::unique_ptr<Style> StyleEngine::pseudoStyleOf(uint8_t kind, Cascade& L, const Style& parent) {
     std::stable_sort(L.begin(), L.end(), [](auto& a, auto& b) { return a.first < b.first; });
-    const Style& parent = in ? *in->style : *e->style;
-    auto s = std::make_unique<Style>();
-    inherit(*s, parent);
+    auto s = pseudo_style_without_rules(parent, kind);
     std::unordered_map<std::string, std::string> set;
     for (auto& p : L)
         if (p.second->prop.size() > 2 && p.second->prop[0] == '-' && p.second->prop[1] == '-') set[p.second->prop] = p.second->val;
@@ -6696,6 +6708,12 @@ void StyleEngine::computePseudo(Node* e, uint8_t kind, Cascade& L, Node* in) {
     // the animations of ::before and ::after do not run yet, so they show their own opacity
     if (s->opacity0) s->hidden = true;
     s->alpha = parent.alpha * s->opacity;
+    return s;
+}
+
+void StyleEngine::computePseudo(Node* e, uint8_t kind, Cascade& L, Node* in) {
+    const Style& parent = in ? *in->style : *e->style;
+    auto s = pseudoStyleOf(kind, L, parent);
     if (s->position == 2 || s->position == 3) {
         if (s->display == Display::Inline || s->display == Display::InlineBlock) s->display = Display::Block;
         else if (s->display == Display::InlineFlex) s->display = Display::Flex;
@@ -6714,7 +6732,15 @@ void StyleEngine::computePseudo(Node* e, uint8_t kind, Cascade& L, Node* in) {
         return;
     }
     std::string content = lower(trim(s->content));
-    if (s->display == Display::None || content.empty() || content == "none" || content == "normal") return;
+    if (s->display == Display::None || content.empty() || content == "none" || content == "normal") {  // (no box: kept for getComputedStyle)
+        if (e->pseudoProbes.size() <= kind) e->pseudoProbes.resize(kind + 1);
+        auto probe = std::make_unique<Node>();
+        probe->type = Node::T::Element;
+        probe->parent = e;
+        probe->style = std::move(s);
+        e->pseudoProbes[kind] = std::move(probe);
+        return;
+    }
     std::string text;
     if (kind == 1) {
         applyCounters(*s, false, depth_ + 1);
@@ -7181,6 +7207,18 @@ std::vector<std::vector<std::string>> subgrid_names(const GridTrackList& L, size
     }
     if (out.size() > lines) out.resize(lines);
     return out;
+}
+
+std::unique_ptr<Style> pseudo_style_without_rules(const Style& parent, uint8_t kind) {
+    auto s = std::make_unique<Style>();
+    inherit(*s, parent);
+    s->alpha = parent.alpha;
+    s->display = kind == 4 ? Display::Block : kind == 5 ? Display::InlineBlock : Display::Inline;
+    if (kind == 8) {  // (::selection: what its rules gave, kept on the element)
+        if (parent.selColor.a >= 0) s->color = parent.selColor;
+        if (parent.selBg.a >= 0) s->bg = parent.selBg;
+    }
+    return s;
 }
 
 }  // namespace tb

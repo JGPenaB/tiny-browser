@@ -1,0 +1,36 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Computed styles of pseudo-elements test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#a::before{content:"x";color:rgb(255,0,0)} #a::after{color:rgb(0,0,255)} #a::marker{color:rgb(0,128,0)} #a::first-letter{color:rgb(1,2,3)}
+#i::placeholder{color:rgb(9,9,9)} #f::file-selector-button{color:rgb(7,7,7)} #a::selection{color:rgb(5,5,5)}</style></head>
+<body><p id="a">hello</p><input id="i" placeholder="x"><input id="f" type="file">
+<div id="results"></div>
+<script>
+// getComputedStyle(element, pseudoElement) (CSSOM 9): the style of the pseudo-element named, with its colon or colons
+// (one for the four of CSS 2) in any case, whether or not it has a box (an ::after without content too); an unknown
+// one gives an empty style; a name without a colon, or none, the element's own (the standard's reading: a reference
+// browser takes "before" alone for ::before). Values as the reference browser has them.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var a = document.getElementById('a'), i = document.getElementById('i'), f = document.getElementById('f');
+function g(e, p) { var s = getComputedStyle(e, p); return [s.color, s.display].join('/'); }
+t('element', g(a), 'rgb(0, 0, 0)/block');
+t('::before and :before', [g(a, '::before'), g(a, ':before'), g(a, '::BEFORE'), getComputedStyle(a, '::before').content].join(' '),
+  'rgb(255, 0, 0)/inline rgb(255, 0, 0)/inline rgb(255, 0, 0)/inline "x"');
+t('::after without content', g(a, '::after'), 'rgb(0, 0, 255)/inline');
+t('::marker, ::first-letter', [g(a, '::marker'), g(a, '::first-letter')].join(' '), 'rgb(0, 128, 0)/inline-block rgb(1, 2, 3)/inline');
+t('::placeholder, ::file-selector-button', [g(i, '::placeholder'), getComputedStyle(f, '::file-selector-button').color].join(' '), 'rgb(9, 9, 9)/block rgb(7, 7, 7)');
+t('::first-line, ::selection', [g(a, '::first-line'), getComputedStyle(a, '::selection').color].join(' '), 'rgb(0, 0, 0)/inline rgb(5, 5, 5)');
+t('unknown', [g(a, '::foo'), g(a, ':marker')].join(' '), '/ /');
+t('no colon', [g(a, 'before'), g(a, ''), g(a, null)].join(' '), 'rgb(0, 0, 0)/block rgb(0, 0, 0)/block rgb(0, 0, 0)/block');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Computed styles of pseudo-elements test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

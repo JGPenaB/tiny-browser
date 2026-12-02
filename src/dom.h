@@ -92,6 +92,9 @@ struct Node {
     std::unique_ptr<Node> placeholder;
     // A file input's ::file-selector-button (CSS Pseudo 4, 4.4): the style its button is drawn with
     std::unique_ptr<Node> fileButton;
+    // The styles of its pseudo-elements that have no box here, for getComputedStyle (by the kind's number, as
+    // Compound::pseudoElement has it): what their rules gave, or made when asked; gone when it is styled again
+    std::vector<std::unique_ptr<Node>> pseudoProbes;
     // A list item's outside ::marker (CSS Lists 3, 3.1): its style and text, which layout draws beside the first line
     // (an inside one is `marker`, among its children)
     std::unique_ptr<Node> outsideMarker;
