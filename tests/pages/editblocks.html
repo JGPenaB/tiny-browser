@@ -1,0 +1,137 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Block editing commands test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#ed{position:absolute;left:10px;top:10px;width:400px;font:16px serif;border:1px solid #999}#ed p{margin:0}#results{margin-top:200px}</style></head>
+<body><div id="ed" contenteditable><p>one</p></div>
+<div id="results"></div>
+<script>
+// The block commands of execCommand (Editing APIs draft 7), with the results the draft's tests in web-platform-tests
+// (editing/data: insertorderedlist.js, indent.js, outdent.js, justifycenter.js) have for the same markup:
+// insertOrderedList and insertUnorderedList make each selected paragraph an item of a list (a p or div becoming the li,
+// a run of text up to a <br> going into one, joining a list of the kind next to it), take items of a list of that
+// kind out of it as divs, or move items of the other kind into one; indent puts a paragraph in a blockquote styled as
+// an indentation, or a list item into a list of its own in its list; outdent undoes either; the justify commands put
+// paragraphs in a div with text-align, the alignment set on what is all selected going first; queryCommandState and
+// queryCommandValue answer for lists (no value) and alignment. Cases 18, 21 and 22 follow the draft's algorithm (its
+// tests have none like them). Chrome differs from the draft in 20 (it puts a list inside the paragraph, an item
+// inside an item when outdenting, a text-align on the paragraph itself, leaves a list item or an outdented blockquote's
+// content as bare text, does not join an aligned div, gives the lists' state as their value, and puts the caret at the
+// start of a new list item): cases 1-3, 5-8, 14, 15, 17-19, 21-24, 26-28 and 30 fail there.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var ed = document.getElementById('ed'), events = [];
+ed.addEventListener('beforeinput', function (e) { events.push('before ' + e.inputType); });
+ed.addEventListener('input', function (e) { events.push(e.inputType + (e.data ? ' ' + e.data : '')); });
+function where(node, offset) {
+  var path = [];
+  for (var n = node; n && n !== ed; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+  return path.join('.') + '@' + offset;
+}
+function state() {
+  var s = getSelection();
+  return ed.innerHTML + ' ' + where(s.anchorNode, s.anchorOffset) + (s.isCollapsed ? '' : '-' + where(s.focusNode, s.focusOffset));
+}
+function textAt(path) { var n = ed; path.forEach(function (i) { n = n.childNodes[i]; }); return n; }
+function run(name, html, from, to, commands) {
+  ed.innerHTML = html;
+  events = [];
+  ed.focus();
+  getSelection().setBaseAndExtent(textAt(from[0]), from[1], textAt(to[0]), to[1]);
+  var results = commands.map(function (c) { return document.execCommand(c[0], false, c[1]); });
+  return name + ': ' + results.join() + ' ' + state() + ' [' + events.join(', ') + ']';
+}
+function query(html, at, names) {
+  ed.innerHTML = html;
+  ed.focus();
+  getSelection().collapse(textAt(at[0]), at[1]);
+  return names.map(function (c) { return c + ' ' + document.queryCommandState(c) + ' ' + JSON.stringify(document.queryCommandValue(c)); }).join(', ');
+}
+var got = [
+  run('ol', '<p>one</p>', [[0, 0], 1], [[0, 0], 1], [['insertOrderedList']]),
+  run('ul two', '<p>one</p><p>two</p>', [[0, 0], 1], [[1, 0], 1], [['insertUnorderedList']]),
+  run('ol off', '<ol><li>one</li></ol>', [[0, 0, 0], 1], [[0, 0, 0], 1], [['insertOrderedList']]),
+  run('ol to ul', '<ol><li>one</li><li>two</li></ol>', [[0, 0, 0], 1], [[0, 0, 0], 1], [['insertUnorderedList']]),
+  run('ol bare', 'one', [[0], 1], [[0], 1], [['insertOrderedList']]),
+  run('ol line', 'one<br>two', [[2], 1], [[2], 1], [['insertOrderedList']]),
+  run('ol off middle', '<ol><li>one</li><li>two</li><li>three</li></ol>', [[0, 1, 0], 1], [[0, 1, 0], 1], [['insertOrderedList']]),
+  run('ol joins', '<ol><li>one</li></ol><p>two</p>', [[1, 0], 1], [[1, 0], 1], [['insertOrderedList']]),
+  run('indent', '<p>one</p>', [[0, 0], 1], [[0, 0], 1], [['indent']]),
+  run('indent twice', '<p>one</p>', [[0, 0], 1], [[0, 0], 1], [['indent'], ['indent']]),
+  run('outdent', '<p>one</p>', [[0, 0], 1], [[0, 0], 1], [['indent'], ['outdent']]),
+  run('outdent none', '<p>one</p>', [[0, 0], 1], [[0, 0], 1], [['outdent']]),
+  run('indent li', '<ul><li>one</li><li>two</li></ul>', [[0, 1, 0], 1], [[0, 1, 0], 1], [['indent']]),
+  run('outdent li', '<ul><li>one<ul><li>two</li></ul></li></ul>', [[0, 0, 1, 0, 0], 1], [[0, 0, 1, 0, 0], 1], [['outdent']]),
+  run('outdent top li', '<ul><li>one</li><li>two</li></ul>', [[0, 1, 0], 1], [[0, 1, 0], 1], [['outdent']]),
+  run('indent bare', 'one', [[0], 1], [[0], 1], [['indent']]),
+  run('center', '<p>one</p>', [[0, 0], 1], [[0, 0], 1], [['justifyCenter']]),
+  run('right then left', '<p>one</p>', [[0, 0], 1], [[0, 0], 1], [['justifyRight'], ['justifyLeft']]),
+  run('full', '<p>one</p><p>two</p>', [[0, 0], 1], [[1, 0], 1], [['justifyFull']]),
+  run('center bare', 'one', [[0], 1], [[0], 1], [['justifyCenter']]),
+  run('center li', '<ul><li>one</li></ul>', [[0, 0, 0], 1], [[0, 0, 0], 1], [['justifyCenter']]),
+  run('center an item', '<ul><li>one</li><li>two</li></ul>', [[0, 0, 0], 1], [[0, 0, 0], 1], [['justifyCenter']]),
+  run('center joins', '<div style="text-align: center;">one</div>two', [[1], 1], [[1], 1], [['justifyCenter']]),
+  run('ol p br', '<p>one<br>two</p>', [[0, 0], 1], [[0, 0], 1], [['insertOrderedList']]),
+  run('indent line', 'one<br>two', [[0], 1], [[0], 1], [['indent']]),
+  run('outdent part', '<blockquote><p>one</p><p>two</p></blockquote>', [[0, 0, 0], 1], [[0, 0, 0], 1], [['outdent']]),
+  run('outdent id', '<blockquote id="q">one</blockquote>', [[0, 0], 1], [[0, 0], 1], [['outdent']]),
+  run('ol nested', '<ul><li>one<ul><li>two</li><li>three</li></ul></li><li>four</li></ul>', [[0, 0, 1, 0, 0], 1], [[0, 0, 1, 0, 0], 1], [['insertOrderedList']]),
+  run('ol undo', '<p>one</p>', [[0, 0], 1], [[0, 0], 1], [['insertOrderedList'], ['undo']]),
+  query('<ol><li>one</li></ol>', [[0, 0, 0], 1], ['insertOrderedList', 'insertUnorderedList']),
+  query('<p style="text-align: center">one</p>', [[0, 0], 1], ['justifyCenter', 'justifyLeft']),
+  query('<p>one</p>', [[0, 0], 1], ['justifyLeft', 'justifyFull']),
+  'supported ' + ['insertOrderedList', 'insertUnorderedList', 'indent', 'outdent', 'justifyCenter', 'justifyFull', 'justifyLeft', 'justifyRight'].map(function (c) { return document.queryCommandSupported(c); }).join()
+];
+var want = [
+  'ol: true <ol><li>one</li></ol> 0.0.0@1 [insertOrderedList]',
+  'ul two: true <ul><li>one</li><li>two</li></ul> 0.0.0@1-0.1.0@1 [insertUnorderedList]',
+  'ol off: true <div>one</div> 0.0@1 [insertOrderedList]',
+  'ol to ul: true <ul><li>one</li></ul><ol><li>two</li></ol> 0.0.0@1 [insertUnorderedList]',
+  'ol bare: true <ol><li>one</li></ol> 0.0.0@1 [insertOrderedList]',
+  'ol line: true one<ol><li>two</li></ol> 1.0.0@1 [insertOrderedList]',
+  'ol off middle: true <ol><li>one</li></ol><div>two</div><ol><li>three</li></ol> 1.0@1 [insertOrderedList]',
+  'ol joins: true <ol><li>one</li><li>two</li></ol> 0.1.0@1 [insertOrderedList]',
+  'indent: true <blockquote style="margin: 0 0 0 40px; border: none; padding: 0px;"><p>one</p></blockquote> 0.0.0@1 [formatIndent]',
+  'indent twice: true,true <blockquote style="margin: 0 0 0 40px; border: none; padding: 0px;"><blockquote style="margin: 0 0 0 40px; border: none; padding: 0px;"><p>one</p></blockquote></blockquote> 0.0.0.0@1 [formatIndent, formatIndent]',
+  'outdent: true,true <p>one</p> 0.0@1 [formatIndent, formatOutdent]',
+  'outdent none: true <p>one</p> 0.0@1 [formatOutdent]',
+  'indent li: true <ul><li>one</li><ul><li>two</li></ul></ul> 0.1.0.0@1 [formatIndent]',
+  'outdent li: true <ul><li>one</li><li>two</li></ul> 0.1.0@1 [formatOutdent]',
+  'outdent top li: true <ul><li>one</li></ul><div>two</div> 1.0@1 [formatOutdent]',
+  'indent bare: true <blockquote style="margin: 0 0 0 40px; border: none; padding: 0px;">one</blockquote> 0.0@1 [formatIndent]',
+  'center: true <div style="text-align: center;"><p>one</p></div> 0.0.0@1 [formatJustifyCenter]',
+  'right then left: true,true <p>one</p> 0.0@1 [formatJustifyRight, formatJustifyLeft]',
+  'full: true <div style="text-align: justify;"><p>one</p><p>two</p></div> 0.0.0@1-0.1.0@1 [formatJustifyFull]',
+  'center bare: true <div style="text-align: center;">one</div> 0.0@1 [formatJustifyCenter]',
+  'center li: true <div style="text-align: center;"><ul><li>one</li></ul></div> 0.0.0.0@1 [formatJustifyCenter]',
+  'center an item: true <ul><li><div style="text-align: center;">one</div></li><li>two</li></ul> 0.0.0.0@1 [formatJustifyCenter]',
+  'center joins: true <div style="text-align: center;">one<br>two</div> 0.2@1 [formatJustifyCenter]',
+  'ol p br: true <ol><li>one</li></ol><p>two</p> 0.0.0@1 [insertOrderedList]',
+  'indent line: true <blockquote style="margin: 0 0 0 40px; border: none; padding: 0px;">one</blockquote>two 0.0@1 [formatIndent]',
+  'outdent part: true <p>one</p><blockquote><p>two</p></blockquote> 0.0@1 [formatOutdent]',
+  'outdent id: true <div id="q">one</div> 0.0@1 [formatOutdent]',
+  'ol nested: true <ul><li>one</li><ol><li>two</li></ol><ul><li>three</li></ul><li>four</li></ul> 0.1.0.0@1 [insertOrderedList]',
+  'ol undo: true,true <p>one</p> 0.0@1 [insertOrderedList, historyUndo]',
+  'insertOrderedList true "", insertUnorderedList false ""',
+  'justifyCenter true "center", justifyLeft false "center"',
+  'justifyLeft true "left", justifyFull false "left"',
+  'supported true,true,true,true,true,true,true,true'
+];
+var summarized = false;
+setTimeout(summary, 0);
+function summary() {
+  if (summarized) return;
+  summarized = true;
+  t('cases', got.length, want.length);
+  got.forEach(function (g, i) { t('case ' + (i + 1), g, want[i]); });
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Block editing commands test: ' + pass + ' passed, ' + fail + ' failed';
+}
+</script></body></html>

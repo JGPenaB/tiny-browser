@@ -386,7 +386,20 @@ and the new pages pass in a reference browser too.
   `backColor`, `hiliteColor`, `fontName` and `fontSize` put the selection in a `<font>` (color as #rrggbb, a legacy
   size 1 to 7) or a `<span>` with a background colour, setting one round just it again; `removeFormat` takes it out of
   the inline formatting elements (formatRemove); `insertHorizontalRule` splits its block round a rule.
-  `editformat.html` matches Chrome in all 35 cases.
+  `editformat.html` matches Chrome in all 35 cases. `queryCommandValue` is "" for all but the justify commands, as the
+  draft has it (Chrome gives bold's and the lists' state as "true" or "false").
+- **Lists, indenting and alignment** (Editing APIs draft 7): `insertOrderedList` and `insertUnorderedList` make each
+  selected paragraph (a block, or a run of text up to a `<br>`, cut out of a block that holds more) an item of a list,
+  a `p` or `div` becoming the `li`, joining a list of the kind next to it; when all are in such a list they come out
+  of it as `div`s (an item of a nested list goes up a level), and items of the other kind move into one of their
+  own. `indent` puts a paragraph in a blockquote styled as an indentation (`margin: 0 0 0 40px; border: none;
+  padding: 0px`), or a list item into a list of its own inside its list; `outdent` takes it out of the nearest
+  indentation or list. The justify commands put paragraphs in a `div` with `text-align`, after taking off the
+  alignment set on what is all selected. Each takes the outermost element that holds only selected paragraphs, as
+  the draft's block-extended range does, and a `<br>` left ending a line before a block goes. `editblocks.html` has
+  the results of the draft's own tests (web-platform-tests editing/data) for the same markup; Chrome differs from
+  them in 20 of its 34 cases (it puts a list inside the paragraph, an item inside an item when outdenting, and
+  `text-align` on the paragraph itself).
 - **Undo and redo** (Editing APIs 8, Input Events 2): Ctrl+Z undoes the last edit in an editing host, Ctrl+Y and
   Ctrl+Shift+Z redo it, and `execCommand('undo'/'redo')` too, with historyUndo and historyRedo events; the selection goes
   back where it was. Each edit keeps the mutations it made and undoing makes their inverse, so nodes keep their
@@ -607,8 +620,9 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **DOM.** `Selection.modify()` does not move by lines or sentences, and the Range `getRangeAt()` gives is a new one after the tree changes;
   `Attr` nodes are approximations; there are no CDATASection or ProcessingInstruction nodes (XML's CDATA sections
   become text, its processing instructions are passed over), and setting outerHTML in an XML document parses HTML.
-- **Editing.** Of `execCommand` only the commands above (no lists, indenting, alignment; with a
-  collapsed selection formatting does nothing rather than styling what is typed next), pasting keeps only the text (no HTML), no
+- **Editing.** Of `execCommand` only the commands above (with a collapsed selection formatting does nothing rather
+  than styling what is typed next; no `styleWithCSS` or `defaultParagraphSeparator`, so new paragraphs are always
+  divs; making a list does not turn an indentation into a nested list), pasting keeps only the text (no HTML), no
   IME composition.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,
   not in the user's locale.

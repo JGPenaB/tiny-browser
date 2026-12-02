@@ -967,6 +967,305 @@ function setValue(sel, host, s) {
   });
   if (pieces.length) sel.setBaseAndExtent(pieces[0], 0, pieces[pieces.length - 1], pieces[pieces.length - 1].length);
 }
+)JS"
+R"JS(
+// ---- the block commands (Editing APIs draft 7: insertOrderedList, insertUnorderedList, indent, outdent, the justify
+// commands), with the results the draft's tests have (web-platform-tests editing/data). They act on the paragraphs the
+// selection has some of: a block that holds one, or a run of inline nodes that a <br> or a block ends (cut, when its
+// block holds more, into a copy of that block of its own). Indenting, outdenting and aligning take the outermost
+// element that holds only selected paragraphs, as the draft's block-extended range has it. A <br> that ended a line a
+// block now ends goes.
+var paragraphTags = /^(P|DIV|H[1-6]|PRE|ADDRESS|LI|DT|DD|LISTING|XMP)$/;
+var indentStyle = 'margin: 0 0 0 40px; border: none; padding: 0px;';
+var blockTouched = [];  // (what a command made or split: where a <br> may now show nothing)
+function blankText(n) { return n.nodeType === 3 && /^[ \t\n\r]*$/.test(n.data); }
+function shown(kids) { return Array.prototype.filter.call(kids, function (k) { return !blankText(k); }); }
+function lastShown(el) { var s = shown(el.childNodes); return s[s.length - 1] || null; }
+function sibling(n, dir) {  // the sibling before (dir < 0) or after, past white space
+  var s = dir < 0 ? n.previousSibling : n.nextSibling;
+  while (s && blankText(s)) s = dir < 0 ? s.previousSibling : s.nextSibling;
+  return s;
+}
+function blockNode(n) { return !!n && n.nodeType === 1 && isBlock(n); }
+function isList(n) { return !!n && (n.nodeName === 'OL' || n.nodeName === 'UL'); }
+function firstOf(u) { return Array.isArray(u) ? u[0] : u; }
+function itemOf(n, host) {  // the list item round a node, inside host
+  for (var e = n; e && e !== host; e = e.parentNode) if (e.nodeName === 'LI' && isList(e.parentNode)) return e;
+  return null;
+}
+function textPoint(at) {  // a boundary point between nodes moved into the text next to it, where there is some
+  var n = at[0], o = at[1], l;
+  if (n.nodeType !== 1) return at;
+  if (n.childNodes[o] && (l = firstLeaf(n.childNodes[o])).nodeType === 3) return [l, 0];
+  if (n.childNodes[o - 1] && (l = lastLeaf(n.childNodes[o - 1])).nodeType === 3) return [l, l.length];
+  return at;
+}
+function paragraphOf(leaf, host) {
+  var box = leaf !== host && blockNode(leaf) ? leaf : blockOf(leaf, host) || host;
+  var kids = box.childNodes, breaks = Array.prototype.some.call(kids, function (k) { return k.nodeName === 'BR' && sibling(k, 1); });
+  if (box !== host && !breaks && !Array.prototype.some.call(kids, blockNode)) return box;
+  var c = leaf;
+  while (c.parentNode !== box) c = c.parentNode;
+  if (blockNode(c)) return c;
+  var first = c, last = c, run = [];
+  while (first.previousSibling && !blockNode(first.previousSibling) && first.previousSibling.nodeName !== 'BR') first = first.previousSibling;
+  while (last.nodeName !== 'BR' && last.nextSibling && !blockNode(last.nextSibling)) last = last.nextSibling;
+  for (var n = first; ; n = n.nextSibling) { run.push(n); if (n === last) break; }
+  if (box !== host && paragraphTags.test(box.nodeName)) run.cut = true;  // (to be cut into a block of its own)
+  return run;
+}
+function selectedParagraphs(range, host) {
+  var units = [], keys = [];
+  var add = function (leaf) {
+    if (!leaf || leaf === host || !host.contains(leaf)) return;
+    var u = paragraphOf(leaf, host), key = firstOf(u);
+    if (keys.indexOf(key) < 0) { keys.push(key); units.push(u); }
+  };
+  var root = range.commonAncestorContainer, n = range.startContainer, o = range.startOffset;
+  if (range.collapsed) add(n.nodeType !== 1 ? n : n.childNodes[o] ? firstLeaf(n.childNodes[o]) : n.childNodes[o - 1] ? lastLeaf(n.childNodes[o - 1]) : n);
+  else if (root.nodeType !== 1) add(root);
+  else for (var w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT), k = w.nextNode(); k; k = w.nextNode()) {
+    if (k.firstChild || !range.intersectsNode(k)) continue;
+    if (k.nodeType === 3 && (unseen(k) || (k === range.endContainer && range.endOffset === 0) || (k === range.startContainer && range.startOffset === k.length))) continue;
+    add(k);
+  }
+  return units;
+}
+// The outermost element (inside host) for each paragraph that holds only selected ones, or the paragraph
+function extendUnits(units, host) {
+  var covered = new Set(), tops = [], out = [];
+  units.forEach(function (u) { (Array.isArray(u) ? u : [u]).forEach(function (n) { covered.add(n); }); });
+  units.forEach(function (u) {
+    var top = u;
+    for (var p = firstOf(u).parentNode; p && p !== host && shown(p.childNodes).every(function (k) { return covered.has(k); }); p = p.parentNode) {
+      covered.add(p);
+      top = p;
+    }
+    tops.push(top);
+  });
+  tops.forEach(function (t) {
+    var n = firstOf(t);
+    if (out.indexOf(t) < 0 && !tops.some(function (o) { return !Array.isArray(o) && o !== n && o.contains(n); })) out.push(t);
+  });
+  return out;
+}
+function unwrap(el) { var kids = Array.from(el.childNodes); kids.forEach(function (k) { el.before(k); }); el.remove(); return kids; }
+function rename(el, tag) {  // (attributes kept)
+  var made = document.createElement(tag);
+  Array.prototype.forEach.call(el.attributes, function (a) { made.setAttribute(a.name, a.value); });
+  el.before(made);
+  while (el.firstChild) made.appendChild(el.firstChild);
+  el.remove();
+  return made;
+}
+function wrapIn(nodes, el) {  // (a run's last <br> goes: el ends its line)
+  var last = nodes[nodes.length - 1];
+  if (nodes.length > 1 && last.nodeName === 'BR') { last.remove(); nodes = nodes.slice(0, -1); }
+  nodes[0].before(el);
+  nodes.forEach(function (n) { el.appendChild(n); });
+  blockTouched.push(el);
+  return el;
+}
+// Nodes in a row in parent moved out of it, to its level: at its start before it, at its end after it, else between it
+// and a copy of it (no id) that takes what was after them. A parent left with nothing but white space goes.
+function splitAround(parent, nodes) {
+  var first = nodes[0], last = nodes[nodes.length - 1], i;
+  var stop = last.nextSibling;
+  if (!sibling(first, -1)) { while (parent.firstChild !== stop && parent.firstChild) parent.before(parent.firstChild); }
+  else if (!sibling(last, 1)) { var moving = []; for (var n = first; n; n = n.nextSibling) moving.push(n); for (i = moving.length - 1; i >= 0; i--) parent.after(moving[i]); }
+  else {
+    var rest = parent.cloneNode(false);
+    rest.removeAttribute('id');
+    while (last.nextSibling) rest.appendChild(last.nextSibling);
+    parent.after(rest);
+    for (i = nodes.length - 1; i >= 0; i--) parent.after(nodes[i]);
+    blockTouched.push(rest);
+  }
+  if (!shown(parent.childNodes).length) unwrap(parent);
+  else blockTouched.push(parent);
+}
+function ownBlock(u) {  // a run cut out of its block into a copy of its own, now
+  if (!Array.isArray(u) || !u.cut) return u;
+  var box = u[0].parentNode, copy = box.cloneNode(false);
+  copy.removeAttribute('id');
+  splitAround(box, u);
+  return wrapIn(u, copy);
+}
+function mergeLines(a, b) {  // b's content after a's, in a, with a line break between inline content
+  while (a.nextSibling !== b) a.appendChild(a.nextSibling);
+  var end = lastShown(a), start = shown(b.childNodes)[0];
+  if (end && start && !blockNode(end) && end.nodeName !== 'BR' && !blockNode(start)) a.appendChild(document.createElement('br'));
+  while (b.firstChild) a.appendChild(b.firstChild);
+  b.remove();
+  return a;
+}
+function joinSiblings(el, same) {  // el joined with an element next to it that same() accepts
+  var next = sibling(el, 1), prev = sibling(el, -1);
+  if (next && same(next)) mergeLines(el, next);
+  if (prev && same(prev)) el = mergeLines(prev, el);
+  blockTouched.push(el);
+  return el;
+}
+function tidyBreaks() {
+  var endsText = function (br) { var p = sibling(br, -1); return !!p && p.nodeName !== 'BR' && !blockNode(p); };
+  blockTouched.forEach(function (n) {
+    if (!n.parentNode) return;
+    var before = sibling(n, -1), last = lastShown(n);
+    if (blockNode(n) && before && before.nodeName === 'BR' && endsText(before)) before.remove();
+    if (last && last.nodeName === 'BR' && endsText(last)) last.remove();
+  });
+}
+)JS"
+R"JS(
+// Lists: a list in an item, made the item's sibling (as the commands' sublists are), with what followed it in an item
+function sublistOut(li) {
+  var list = li.parentNode, owner = list.parentNode, rest = [];
+  if (!owner || owner.nodeName !== 'LI' || !isList(owner.parentNode)) return;
+  for (var n = list.nextSibling; n; n = n.nextSibling) rest.push(n);
+  owner.after(list);
+  if (shown(rest).length) { var item = document.createElement('li'); list.after(item); rest.forEach(function (k) { item.appendChild(k); }); }
+}
+function runsInDivs(el) {  // the runs of inline content in el, each in a div (as the default paragraph separator)
+  var run = [];
+  var flush = function () { if (shown(run).length) wrapIn(run, document.createElement('div')); run = []; };
+  Array.from(el.childNodes).forEach(function (k) { if (blockNode(k)) flush(); else { run.push(k); if (k.nodeName === 'BR') flush(); } });
+  flush();
+}
+function outOfList(li, host) {  // a list item one level out: an item of the list round its list, or out of lists (a div)
+  sublistOut(li);
+  splitAround(li.parentNode, [li]);
+  if (isList(li.parentNode)) return;
+  if (Array.prototype.some.call(li.childNodes, blockNode)) { runsInDivs(li); unwrap(li); }
+  else blockTouched.push(rename(li, 'div'));
+}
+function intoList(li, tag) {  // into a list of its kind next to it, else a new one
+  var list = document.createElement(tag);
+  li.before(list);
+  list.appendChild(li);
+  return joinSiblings(list, function (n) { return n.nodeName === tag; });
+}
+function listState(units, tag, host) {
+  return units.length > 0 && units.every(function (u) { var li = itemOf(firstOf(u), host); return !!li && li.parentNode.nodeName === tag; });
+}
+function toggleList(units, tag, host) {  // (all in lists of the kind: out of them; else each paragraph an item of one)
+  var on = !listState(units, tag, host);
+  units.map(ownBlock).forEach(function (u) {
+    var li = itemOf(firstOf(u), host);
+    if (!on) { if (li) outOfList(li, host); return; }
+    if (li && li.parentNode.nodeName === tag) return;
+    if (li) { sublistOut(li); splitAround(li.parentNode, [li]); }
+    else if (!Array.isArray(u) && /^(P|DIV)$/.test(u.nodeName)) li = rename(u, 'li');
+    else li = wrapIn(Array.isArray(u) ? u : [u], document.createElement('li'));
+    intoList(li, tag);
+  });
+}
+// Indenting: an item into a list of its own in its list (joining one next to it), anything else into a blockquote
+function simpleIndent(el) {
+  return el.nodeName === 'BLOCKQUOTE' && Array.prototype.every.call(el.attributes, function (a) {
+    return a.name === 'style' && /^\s*((margin|border|padding)(-[a-z]+)*\s*:[^;]*(;\s*|$))*$/.test(a.value);
+  });
+}
+function indentNode(t) {
+  var nodes = Array.isArray(t) ? t : [t], parent = nodes[0].parentNode;
+  if (isList(parent)) {
+    var prev = sibling(nodes[0], -1), tail = prev && prev.nodeName === 'LI' && lastShown(prev);
+    if (tail && tail.nodeName === parent.nodeName && shown(prev.childNodes).length > 1) prev.after(tail);  // (to join it)
+    tail = nodes[0].nodeName === 'LI' && lastShown(nodes[0]);
+    if (tail && tail.nodeName === parent.nodeName && shown(nodes[0].childNodes).length > 1) nodes[0].after(tail);
+    var list = document.createElement(parent.nodeName);
+    nodes[0].before(list);
+    nodes.forEach(function (n) { list.appendChild(n); });
+    joinSiblings(list, function (n) { return n.nodeName === list.nodeName; });
+    return;
+  }
+  var bq = document.createElement('blockquote');
+  bq.setAttribute('style', indentStyle);
+  joinSiblings(wrapIn(nodes, bq), simpleIndent);
+}
+function outdentNode(t, host) {  // out of the indentation or list item nearest round it
+  var nodes = Array.isArray(t) ? t : [t];
+  if (isList(nodes[0])) { Array.from(nodes[0].children).forEach(function (li) { if (li.nodeName === 'LI') outOfList(li, host); }); return; }
+  for (var a = nodes[0]; a && a !== host; a = a.parentNode) {
+    if (a.nodeName === 'LI' && isList(a.parentNode)) return outOfList(a, host);
+    if (a.nodeName !== 'BLOCKQUOTE') continue;
+    if (a !== nodes[0]) while (nodes[0].parentNode !== a) nodes = [nodes[0].parentNode];
+    var all = a === nodes[0] || shown(a.childNodes).every(function (k) { return nodes.indexOf(k) >= 0; });
+    if (simpleIndent(a)) all ? unwrap(a) : splitAround(a, nodes);
+    else {  // (one with more to it than an indentation: a div, what else is in it indented still)
+      var div = rename(a, 'div'), group = [];
+      var flush = function () { if (shown(group).length) wrapIn(group, document.createElement('blockquote')); group = []; };
+      if (!all) Array.from(div.childNodes).forEach(function (k) { if (nodes.indexOf(k) >= 0) flush(); else group.push(k); });
+      flush();
+    }
+    return;
+  }
+}
+// Aligning: the alignment set on what is selected goes (a div or span that had only that, too); then each paragraph
+// aligned otherwise goes into a div with text-align (joining one of that alignment next to it), or a list item's content
+var justifyValues = { formatJustifyCenter: 'center', formatJustifyFull: 'justify', formatJustifyLeft: 'left', formatJustifyRight: 'right' };
+function alignmentOf(u) {
+  var el = Array.isArray(u) || u.nodeType !== 1 ? firstOf(u).parentNode : u, cs = getComputedStyle(el), a = cs.textAlign, rtl = cs.direction === 'rtl';
+  return a === 'start' || !a ? (rtl ? 'right' : 'left') : a === 'end' ? (rtl ? 'left' : 'right') : a.replace(/^-webkit-/, '');
+}
+function simpleAlign(el) {
+  return el.nodeName === 'DIV' && el.attributes.length > 0 && Array.prototype.every.call(el.attributes, function (a) {
+    return a.name === 'align' || (a.name === 'style' && /^\s*text-align\s*:[^;]*;?\s*$/.test(a.value));
+  });
+}
+function clearAlign(el) {  // its alignment taken off; true when nothing is left of it
+  if (!el.hasAttribute('align') && !el.style.textAlign) return false;
+  el.removeAttribute('align');
+  el.style.removeProperty('text-align');
+  if (el.getAttribute('style') === '') el.removeAttribute('style');
+  return /^(DIV|SPAN)$/.test(el.nodeName) && !el.attributes.length;
+}
+function groupsOf(nodes, groups) {  // nodes in a row: each block a group, and each run of inline content
+  var run = [];
+  var flush = function () { if (shown(run).length) groups.push(run); run = []; };
+  nodes.forEach(function (n) { if (blockNode(n)) { flush(); groups.push(n); } else { run.push(n); if (n.nodeName === 'BR') flush(); } });
+  flush();
+}
+function justify(units, host, align) {
+  var groups = [];
+  extendUnits(units, host).map(ownBlock).forEach(function (t) {
+    var nodes = [];
+    (Array.isArray(t) ? t : [t]).forEach(function (n) {
+      if (n.nodeType === 1) Array.from(n.querySelectorAll('[align], [style]')).forEach(function (e) { if (clearAlign(e)) unwrap(e); });
+      nodes = nodes.concat(n.nodeType === 1 && clearAlign(n) ? unwrap(n) : [n]);
+    });
+    groupsOf(nodes, groups);
+  });
+  groups.forEach(function (g) {
+    if (alignmentOf(g) === align) return;
+    var div = document.createElement('div');
+    div.setAttribute('style', 'text-align: ' + align + ';');
+    var nodes = Array.isArray(g) ? g : g.nodeName === 'LI' ? Array.from(g.childNodes) : [g];
+    if (!nodes.length) return;
+    joinSiblings(wrapIn(nodes, div), function (n) { return simpleAlign(n) && alignmentOf(n) === align; });
+  });
+}
+function blockCommand(sel, host, kind) {
+  var units = selectedParagraphs(sel.getRangeAt(0), host);
+  if (!units.length) return;
+  var a = textPoint([sel.anchorNode, sel.anchorOffset]), f = textPoint([sel.focusNode, sel.focusOffset]);
+  blockTouched = [];
+  if (kind === 'insertOrderedList' || kind === 'insertUnorderedList') toggleList(units, kind === 'insertOrderedList' ? 'OL' : 'UL', host);
+  else if (kind === 'formatIndent') extendUnits(units, host).map(ownBlock).forEach(indentNode);
+  else if (kind === 'formatOutdent') extendUnits(units, host).map(ownBlock).forEach(function (t) { outdentNode(t, host); });
+  else justify(units, host, justifyValues[kind]);
+  tidyBreaks();
+  blockTouched = [];
+  var fit = function (p) { return [p[0], Math.min(p[1], p[0].nodeType === 1 ? p[0].childNodes.length : p[0].length)]; };
+  if (host.contains(a[0]) && host.contains(f[0])) sel.setBaseAndExtent.apply(sel, fit(a).concat(fit(f)));
+}
+function blockQuery(doc, c) {  // queryCommandState and queryCommandValue for them: [state, value]
+  var host = commandHost(doc), sel = doc.getSelection(), units = host ? selectedParagraphs(sel.getRangeAt(0), host) : [];
+  if (c === 'insertorderedlist' || c === 'insertunorderedlist') return [listState(units, c === 'insertorderedlist' ? 'OL' : 'UL', host), ''];
+  var value = units.length ? alignmentOf(units[0]) : 'left', want = justifyValues[commands[c]];
+  return [units.length > 0 && units.every(function (u) { return alignmentOf(u) === want; }), value];
+}
+)JS"
+R"JS(
 var removable = /^(ABBR|ACRONYM|B|BDI|BDO|BIG|BLINK|CITE|CODE|DFN|EM|FONT|I|INS|KBD|MARK|NOBR|Q|S|SAMP|SMALL|SPAN|STRIKE|STRONG|SUB|SUP|TT|U|VAR)$/;
 function editEvent(type, kind, data, pasted) {
   var e = trustedEvent(type, true, type === 'beforeinput');
@@ -1055,6 +1354,12 @@ function editStep(kind, data, scripted) {
     host.dispatchEvent(editEvent('input', type, data, null));
     return true;
   }
+  if (kind === 'insertOrderedList' || kind === 'insertUnorderedList' || kind === 'formatIndent' || kind === 'formatOutdent' || kind in justifyValues) {
+    if (plain) return true;
+    blockCommand(sel, host, kind);
+    host.dispatchEvent(editEvent('input', kind, null, null));
+    return true;
+  }
   var formats = { formatBold: 'bold', formatItalic: 'italic', formatUnderline: 'underline', formatStrikeThrough: 'strikethrough' };
   if (kind in formats) {  // (nothing selected: nothing done, and no events)
     if (plain || sel.isCollapsed || (!scripted && !host.dispatchEvent(editEvent('beforeinput', kind, null, null)))) return true;
@@ -1120,7 +1425,7 @@ R"JS(
 // made (recorded as they happen) and where the selection was before and after it; undoing makes their inverse, in
 // reverse order, which is itself recorded so that redoing can make the inverse of that. Nodes keep their identity.
 // Typing runs on in one step until another kind of edit comes.
-var undoSteps = [], redoSteps = [], mutating = /^(insertText|insertFromPaste|insertParagraph|insertLineBreak|delete|format|insertHTML|createLink|unlink|foreColor|backColor|hiliteColor|fontName|fontSize|removeFormat|insertHorizontalRule|paste)/;
+var undoSteps = [], redoSteps = [], mutating = /^(insertText|insertFromPaste|insertParagraph|insertLineBreak|delete|format|insertHTML|createLink|unlink|foreColor|backColor|hiliteColor|fontName|fontSize|removeFormat|insertHorizontalRule|insertOrderedList|insertUnorderedList|paste)/;
 function recording(host, fn) {
   var rec = new MutationObserver(function () {});
   rec.observe(host, { childList: true, subtree: true, characterData: true, characterDataOldValue: true, attributes: true, attributeOldValue: true });
@@ -1189,13 +1494,17 @@ var commands = { bold: 'formatBold', italic: 'formatItalic', underline: 'formatU
                  inserthtml: 'insertHTML', createlink: 'createLink', unlink: 'unlink', forecolor: 'foreColor', backcolor: 'backColor',
                  hilitecolor: 'hiliteColor', fontname: 'fontName', fontsize: 'fontSize', removeformat: 'removeFormat',
                  inserthorizontalrule: 'insertHorizontalRule', undo: 'historyUndo', redo: 'historyRedo',
+                 insertorderedlist: 'insertOrderedList', insertunorderedlist: 'insertUnorderedList', indent: 'formatIndent',
+                 outdent: 'formatOutdent', justifycenter: 'formatJustifyCenter', justifyfull: 'formatJustifyFull',
+                 justifyleft: 'formatJustifyLeft', justifyright: 'formatJustifyRight',
                  inserttext: 'insertText', delete: 'deleteContentBackward', forwarddelete: 'deleteContentForward',
                  insertparagraph: 'insertParagraph', insertlinebreak: 'insertLineBreak', selectall: 'selectAll' };
+var blockCommands = /^(insert(un)?orderedlist|indent|outdent|justify(center|full|left|right))$/;
 function commandHost(doc) { var s = doc.getSelection(); return doc === document && s && s.rangeCount ? editingHost(s.focusNode) : null; }
 function commandEnabled(doc, command) {  // (formatting: not in a host of plain text only)
   var c = String(command).toLowerCase(), host = commandHost(doc);
   if (c === 'undo' || c === 'redo') return !!host;
-  return c in commands && !!host && !(c in formatStyles && /^plaintext-only$/i.test(host.getAttribute('contenteditable') || ''));
+  return c in commands && !!host && !((c in formatStyles || blockCommands.test(c)) && /^plaintext-only$/i.test(host.getAttribute('contenteditable') || ''));
 }
 Document.prototype.execCommand = function execCommand(command, showUI, value) {
   var kind = commands[String(command).toLowerCase()];
@@ -1212,12 +1521,15 @@ Document.prototype.queryCommandEnabled = function queryCommandEnabled(command) {
 };
 Document.prototype.queryCommandState = function queryCommandState(command) {
   var c = String(command).toLowerCase();
+  if (blockCommands.test(c) && c !== 'indent' && c !== 'outdent') return !!commandHost(this) && blockQuery(this, c)[0];
   return c in formatStyles && !!commandHost(this) && formatState(this.getSelection(), c);
 };
 Document.prototype.queryCommandIndeterm = function queryCommandIndeterm() { return false; };
+// (a command's value: the alignment for the justify commands, and none, '', for the others here, as the draft has it;
+// Chrome gives a state's "true" or "false" for bold and the lists)
 Document.prototype.queryCommandValue = function queryCommandValue(command) {
   var c = String(command).toLowerCase();
-  return c in formatStyles ? String(this.queryCommandState(c)) : '';
+  return /^justify/.test(c) && blockCommands.test(c) && commandHost(this) ? blockQuery(this, c)[1] : '';
 };
 )JS"
 R"JS(
