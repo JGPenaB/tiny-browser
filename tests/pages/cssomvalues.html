@@ -55,7 +55,8 @@ t('a rule\'s style', rule.style.color + ' | ' + rule.style.margin + ' | ' + rule
 t('rule longhands', rule.style.marginRight + ' ' + rule.style.length + ' ' + rule.style.item(1) + ' ' + rule.style.transitionDuration, '2px 10 margin-top 1s');
 // The declaration block (CSSOM 6.7): a shorthand sets its longhands (style.length and item() list them), a longhand
 // set later changes one in place, and cssText writes each shorthand whose longhands are all there (the one with the
-// most first) where the first of them is, else the longhands
+// most first) where the first of them is, else the longhands. Chrome fails one case: it gives the longhands a shorthand
+// leaves out as "initial", where the spec has their initial values
 function S(css, ops) {
   d.setAttribute('style', css);
   (ops || []).forEach(function (o) { d.style.setProperty(o[0], o[1], o[2] || ''); });
@@ -91,6 +92,26 @@ t('read: border-radius', G('border-radius: 1px 2px 3px 4px / 5px', ['border-top-
   'border-top-left-radius=1px 5px border-top-right-radius=2px 5px border-radius=1px 2px 3px 4px / 5px');
 t('read: not all longhands', G('margin-top: 1px; margin-right: 1px; margin-bottom: 1px', ['margin']), 'margin=');
 t('read: place-content', G('place-content: center start', ['align-content', 'justify-content', 'place-content']), 'align-content=center justify-content=start place-content=center start');
+var bg9 = 'background-image,background-position-x,background-position-y,background-size,background-repeat,background-attachment,background-origin,background-clip,background-color';
+t('block: background', S('background: red'), 'background: red; | 9 | ' + bg9);
+t('block: background image', S('background: url(a.png) no-repeat red'), 'background: url("a.png") no-repeat red; | 9 | ' + bg9);
+t('block: background all', S('background: url(a.png) center / cover no-repeat fixed padding-box content-box blue'),
+  'background: url("a.png") center center / cover no-repeat fixed padding-box content-box blue; | 9 | ' + bg9);
+t('block: background layers', S('background: url(a.png), linear-gradient(red, blue) 10px 20px'), 'background: url("a.png"), linear-gradient(red, blue) 10px 20px; | 9 | ' + bg9);
+t('block: background none', S('background: none'), 'background: none; | 9 | ' + bg9);
+t('block: background colour changed', S('background: red', [['background-color', 'blue']]), 'background: blue; | 9 | ' + bg9);
+t('block: background image added', S('background: red', [['background-image', 'url(b.png)']]), 'background: url("b.png") red; | 9 | ' + bg9);
+t('block: background repeat', S('background: repeat-x'), 'background: repeat-x; | 9 | ' + bg9);
+t('block: background position', S('background: left top'), 'background: left top; | 9 | ' + bg9);
+t('block: background zeros', S('background: 0 0'), 'background: 0px 0px; | 9 | ' + bg9);
+t('block: background box', S('background: border-box'), 'background: border-box border-box; | 9 | ' + bg9);
+t('block: background inherit', S('background: inherit'), 'background: inherit; | 9 | ' + bg9);
+t('read: background', G('background: url(a.png) center / cover no-repeat fixed padding-box content-box blue', bg9.split(',')),
+  'background-image=url("a.png") background-position-x=center background-position-y=center background-size=cover background-repeat=no-repeat background-attachment=fixed background-origin=padding-box background-clip=content-box background-color=blue');
+t('read: background from a colour', G('background-color: red', ['background', 'background-color']), 'background= background-color=red');
+// (the longhands a shorthand leaves out have their initial values, as CSS Cascade 4, 3 says; Chrome gives "initial")
+t('read: what background leaves out', G('background: red', ['background-image', 'background-position-x', 'background-size', 'background-repeat']),
+  'background-image=none background-position-x=0% background-size=auto background-repeat=repeat');
 d.setAttribute('style', 'margin: 1px; color: red');
 t('camel case and priority', d.style.marginTop + ' ' + d.style.getPropertyPriority('color') + '|' + d.style.item(4) + '|' + d.style.item(9), '1px |color|');
 console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');

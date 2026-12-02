@@ -7545,7 +7545,7 @@ namespace {
 struct Shorthand {
     const char* name;
     std::vector<std::string> longhands;
-    enum Kind { Box, BorderSide, Border, Image, Radius, Flex, Pair, Transition } kind;
+    enum Kind { Box, BorderSide, Border, Image, Radius, Flex, Pair, Transition, Background } kind;
 };
 std::vector<std::string> sidesOf(const std::string& prefix, const std::string& suffix) {
     std::vector<std::string> out;
@@ -7572,6 +7572,8 @@ const std::vector<Shorthand>& shorthands() {  // (the most longhands first: the 
             std::string n = std::string("border-") + side;
             l.push_back({nullptr, {n + "-width", n + "-style", n + "-color"}, Shorthand::BorderSide});
         }
+        l.push_back({"background", {"background-image", "background-position-x", "background-position-y", "background-size", "background-repeat",
+                                    "background-attachment", "background-origin", "background-clip", "background-color"}, Shorthand::Background});
         l.push_back({"transition", {"transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior"},
                      Shorthand::Transition});
         l.push_back({"flex", {"flex-grow", "flex-shrink", "flex-basis"}, Shorthand::Flex});
@@ -7646,6 +7648,52 @@ std::vector<std::string> expandShorthand(const Shorthand& s, const std::string& 
         for (int i = 0; i < 4; ++i) v[i] = a[i] == b[i] ? a[i] : a[i] + " " + b[i];
         break;
     }
+    case Shorthand::Background: {  // (each layer: image, position, size, repeat, attachment, boxes; the last a colour too)
+        auto layers = commaItems(value);
+        for (size_t li = 0; li < layers.size(); ++li) {
+            std::string part[9] = {"none", "0%", "0%", "auto", "repeat", "scroll", "padding-box", "border-box", "transparent"};
+            std::vector<std::string> position, boxes;
+            bool size = false;
+            int repeats = 0;
+            std::string sizeText;
+            for (auto& p : topLevelParts(layers[li])) {
+                if (p == "/") { size = true; continue; }
+                if (size) {  // (one or two values after the slash)
+                    sizeText += (sizeText.empty() ? "" : " ") + p;
+                    if (sizeText.find(' ') != npos || in(p, {"cover", "contain"})) size = false;
+                    continue;
+                }
+                if (p == "none" || p.find('(') != npos && !in(p.substr(0, p.find('(')), {"calc", "rgb", "rgba", "hsl", "hsla", "hwb", "color", "lab", "lch", "oklab", "oklch"}))
+                    part[0] = p;
+                else if (in(p, {"left", "right", "top", "bottom", "center"}) || lengthPart(p)) position.push_back(p == "0" ? "0px" : p);
+                else if (in(p, {"repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round"})) part[4] = repeats++ ? part[4] + " " + p : p;
+                else if (in(p, {"scroll", "fixed", "local"})) part[5] = p;
+                else if (in(p, {"border-box", "padding-box", "content-box", "text"})) boxes.push_back(p);
+                else if (li + 1 == layers.size()) part[8] = p;
+                else return {};
+            }
+            if (!sizeText.empty()) part[3] = sizeText;
+            if (!position.empty()) {  // (x and y: a lone value or keyword pairs, top and bottom saying y)
+                std::vector<std::string> groups;
+                for (auto& p : position) {
+                    if (!groups.empty() && lengthPart(p) && in(groups.back(), {"left", "right", "top", "bottom"})) groups.back() += " " + p;
+                    else groups.push_back(p);
+                }
+                if (groups.size() > 2) return {};
+                auto vertical = [](const std::string& g) { return g.rfind("top", 0) == 0 || g.rfind("bottom", 0) == 0; };
+                auto horizontal = [](const std::string& g) { return g.rfind("left", 0) == 0 || g.rfind("right", 0) == 0; };
+                if (groups.size() == 1) {
+                    if (vertical(groups[0])) part[1] = "center", part[2] = groups[0];
+                    else part[1] = groups[0], part[2] = "center";
+                } else if (vertical(groups[0]) || horizontal(groups[1])) part[1] = groups[1], part[2] = groups[0];
+                else part[1] = groups[0], part[2] = groups[1];
+            }
+            if (!boxes.empty()) part[6] = boxes[0], part[7] = boxes.size() > 1 ? boxes[1] : boxes[0];
+            for (int i = 0; i < 8; ++i) v[i] += (li ? ", " : "") + part[i];
+            if (li + 1 == layers.size()) v[8] = part[8];
+        }
+        break;
+    }
     case Shorthand::Transition: {  // (each of its comma's items: property, duration, timing function, delay, behaviour)
         for (auto& item : commaItems(value)) {
             std::string part[5] = {"all", "0s", "ease", "0s", "normal"};
@@ -7713,6 +7761,29 @@ std::string composeShorthand(const Shorthand& s, const std::vector<std::string>&
         for (int i = 0; i < 5; ++i)
             if (v[i] != imageInitial(i)) return "";
         return "none";
+    case Shorthand::Background: {  // (each layer what is not initial; none when nothing is)
+        std::vector<std::vector<std::string>> lists;
+        for (int i = 0; i < 8; ++i) lists.push_back(commaItems(v[i]));
+        std::string out;
+        for (size_t li = 0; li < lists[0].size(); ++li) {
+            std::string part[8];
+            for (int i = 0; i < 8; ++i) {
+                if (lists[i].size() != lists[0].size()) return "";
+                part[i] = lists[i][li];
+            }
+            std::string layer;
+            auto add = [&](const std::string& s) { layer += (layer.empty() ? "" : " ") + s; };
+            if (part[0] != "none") add(part[0]);
+            if (part[1] != "0%" || part[2] != "0%" || part[3] != "auto") add(part[1] + " " + part[2]);
+            if (part[3] != "auto") add("/ " + part[3]);
+            if (part[4] != "repeat") add(part[4]);
+            if (part[5] != "scroll") add(part[5]);
+            if (part[6] != "padding-box" || part[7] != "border-box") add(part[6] + " " + part[7]);
+            if (li + 1 == lists[0].size() && v[8] != "transparent") add(v[8]);
+            out += (out.empty() ? "" : ", ") + (layer.empty() ? "none" : layer);
+        }
+        return out;
+    }
     case Shorthand::Transition: {  // (as many items in each; then written without what is initial)
         std::vector<std::vector<std::string>> lists;
         for (auto& x : v) lists.push_back(commaItems(x));
