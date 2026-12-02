@@ -3619,9 +3619,11 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
     // An element whose opacity or transform animations and transitions run: painting works them out (anim.h), and
     // its own transform is theirs to apply
     bool animated = own && (s->animOpacity || s->animTransform) && &b != c.root && b.node && b.node->anim;
+    // an element with opacity below 1 is painted as a group, as one whose opacity runs is (CSS Color 4, 14.1)
+    bool grouped = own && b.node && s->opacityGroup && !animated && &b != c.root;
     // A transformed box is painted like a positioned one with z-index auto (CSS Transforms 1, section 2).
     bool transformed = own && s->transform && !(animated && s->animTransform) && &b != c.root;
-    if (own && (s->position != 0 || transformed || animated) && &b != c.root) {
+    if (own && (s->position != 0 || transformed || animated || grouped) && &b != c.root) {
         int L = s->position == 0 || s->zAuto ? 1 : std::clamp(s->zIndex >= 0 ? s->zIndex + 1 : s->zIndex, -30000, 30000);
         c.layer = L < 0 ? L : std::max(c.layer, L);
     }
@@ -3649,21 +3651,20 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         filterIdx = push(c, std::move(d));
     }
     size_t animIdx = SIZE_MAX;
-    if (animated) {
+    if (animated || grouped) {
         auto paint = std::make_shared<AnimPaint>();
-        paint->anims = s->animations;
-        paint->state = *b.node->anim;
+        if (animated) paint->anims = s->animations, paint->state = *b.node->anim;
         paint->baseOpacity = s->opacity;
         paint->baseTransform = s->transform;
         paint->origin[0] = s->transformOrigin[0];
         paint->origin[1] = s->transformOrigin[1];
-        paint->opacity = s->animOpacity;
-        paint->transform = s->animTransform;
+        paint->opacity = animated ? s->animOpacity : true;
+        paint->transform = animated && s->animTransform;
         DItem d;
         d.k = DItem::K::PushAnim;
         d.anim = std::move(paint);
         animIdx = push(c, std::move(d));
-        c.out.animations = true;
+        if (animated) c.out.animations = true;
     }
     size_t transformIdx = SIZE_MAX;
     if (transformed) {

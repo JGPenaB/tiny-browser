@@ -1,0 +1,17 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Opacity groups</title>
+<style>body{margin:0;font:12px sans-serif}.g{position:absolute;width:120px;height:80px}.a,.b{position:absolute;width:60px;height:60px}
+.a{left:0;top:0;background:red}.b{left:30px;top:20px;background:blue}p{position:absolute;left:20px;top:240px;width:600px}
+.stripes{position:absolute;left:0;top:0;width:100px;height:100px;background:repeating-linear-gradient(90deg,#000 0 10px,#fff 10px 20px)}
+.frost{position:absolute;left:20px;top:20px;width:60px;height:60px;backdrop-filter:blur(6px)}</style></head>
+<body>
+<div class="g" style="left:20px;top:20px;opacity:.5"><div class="a"></div><div class="b"></div></div>
+<div class="g" style="left:160px;top:20px"><div class="a" style="opacity:.5"></div><div class="b" style="opacity:.5"></div></div>
+<div class="g" style="left:300px;top:20px;opacity:.5"><span style="background:red">inline</span> <span style="background:blue;opacity:.5">half</span></div>
+<div style="position:absolute;left:20px;top:120px;width:100px;height:100px;background:#fc0"><div style="position:absolute;left:0;top:0;width:100px;height:100px;opacity:.99"><div class="stripes"></div><div class="frost"></div></div></div>
+<p>Opacity (CSS Color 4, 14.1) and backdrop roots (Filter Effects 2, 3.1), checked by eye and by pixel against a
+reference browser. Left: a half-transparent group of a red and a blue square, where they overlap only blue shows
+(paler); middle: each square half transparent on its own, where they overlap purple; right: inline boxes in a group.
+Below: stripes with a frosted square over them inside an opacity group, which is the frost's backdrop root (the
+yellow behind the group does not bleed in).</p>
+</body></html>

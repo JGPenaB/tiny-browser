@@ -505,6 +505,11 @@ and the new pages pass in a reference browser too.
   whole filter, as the standard says, where Chrome applies the rest of it.
 - **Computed url()s** (CSSOM 6.7.2): a computed `<url>` is absolute and quoted, a `style` attribute's too (they
   stayed as written); a fragment alone stays a local reference (CSS Values 4, 4.5.1). `cssurls.html` passes in Chrome too.
+- **Opacity as a group, and backdrop roots** (CSS Color 4 14.1, Filter Effects 2 3.1): an element that is a box with
+  opacity below 1 (not inline, not the root) is painted as a group, all it holds in one layer made see-through (each
+  thing it painted was faded on its own, so overlapping children showed through each other), and it makes a stacking
+  context as the standard has it; such a group and a mask are backdrop roots for the backdrop filters inside them.
+  `opacitygroup.html` matches Chrome's colours to a level or two.
 - **list-style-image** (CSS Lists 3, 3.2): a list item's marker is the picture it names (also from the `list-style`
   shorthand, and with `list-style-type: none`), once it has loaded: outside, ending a little before the first line on
   its baseline, which a taller picture pushes down as in Chrome; inside, the picture and a space. One that does not
@@ -596,8 +601,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   root element (the whole page), horizontal content inside vertical content, `text-orientation`,
   `text-combine-upright`, and moving the caret by lines; CSS transforms inside it keep their horizontal sense. A
   filter on an element inside another filtered element of an `<svg>` is not drawn (the outer one is). In right-to-left
-  content an absolutely positioned box standing in a line keeps its static position on the left. Opacity and masks are
-  not backdrop roots yet (what lies behind them shows in a backdrop filter).
+  content an absolutely positioned box standing in a line keeps its static position on the left. An inline box's
+  opacity fades each thing it paints on its own (not as a group).
 - **Rendering.** SVG text has no `textPath`, per-character positions or stroke, and of its DOM methods only
   `getComputedTextLength()`, `getNumberOfChars()` and `getSubStringLength()`.
 

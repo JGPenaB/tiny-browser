@@ -1367,15 +1367,19 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
                 rt->SetTransform(local * *D2D1::Matrix3x2F::ReinterpretBaseType(&now));
             }
             bool faded = a.opacity && opacity < 0.999f;
-            if (faded)
+            if (faded) {  // (a group, and a backdrop root: Filter Effects 2, 3.1)
                 rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), opacity),
                               nullptr);
+                D2D1_MATRIX_3X2_F here;
+                rt->GetTransform(&here);
+                g_backdropRoots.push_back({at + 1, here});
+            }
             animLayers.push_back(faded);
             continue;
         }
         if (it.k == DItem::K::PopAnim) {
             if (!animLayers.empty()) {
-                if (animLayers.back()) rt->PopLayer();
+                if (animLayers.back()) rt->PopLayer(), g_backdropRoots.pop_back();
                 animLayers.pop_back();
             }
             if (!outer.empty()) {
@@ -1437,6 +1441,9 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
                                                         brush.Get()),
                                   nullptr);
                     pushed = true;
+                    D2D1_MATRIX_3X2_F here;  // (a mask makes a backdrop root: Filter Effects 2, 3.1)
+                    rt->GetTransform(&here);
+                    g_backdropRoots.push_back({at + 1, here});
                 }
             }
             masks.push_back(pushed);
@@ -1444,7 +1451,7 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
         }
         if (it.k == DItem::K::PopMask) {
             if (!masks.empty()) {
-                if (masks.back()) rt->PopLayer();
+                if (masks.back()) rt->PopLayer(), g_backdropRoots.pop_back();
                 masks.pop_back();
             }
             continue;
@@ -1634,9 +1641,9 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
         else rt->PopAxisAlignedClip();
     }
     for (; !animLayers.empty(); animLayers.pop_back())
-        if (animLayers.back()) rt->PopLayer();
+        if (animLayers.back()) rt->PopLayer(), g_backdropRoots.pop_back();
     for (; !masks.empty(); masks.pop_back())
-        if (masks.back()) rt->PopLayer();
+        if (masks.back()) rt->PopLayer(), g_backdropRoots.pop_back();
     if (!outer.empty()) rt->SetTransform(outer.front());
     return running;
 }

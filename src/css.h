@@ -369,6 +369,10 @@ struct Style {
     std::shared_ptr<const std::vector<AnimationDecl>> animations;
     std::shared_ptr<const std::vector<TransitionDecl>> transitions;
     bool animOpacity = false, animTransform = false;
+    // opacity < 1 on an element that is a box (not inline, not the root, HTML's or an outermost svg): it is painted as
+    // a group, all its content into one layer that is then made see-through (CSS Color 4, 14.1), rather than each
+    // thing it paints faded on its own
+    bool opacityGroup = false;
     // opacity: the element's own value, and `alpha`, that value times the ancestors'. There is no compositor yet,
     // so an element is not blended as a group: each thing it paints is made that much see-through instead.
     float opacity = 1, alpha = 1;

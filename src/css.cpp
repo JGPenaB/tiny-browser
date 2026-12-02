@@ -6304,8 +6304,11 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     // No compositor yet: fully transparent elements are simply not painted (unless an animation would reveal them).
     resolveAnimations(e, *s, parent);
     if (s->opacity0 && !s->animOpacity) s->hidden = true;  // (an animation of something else leaves it unseen)
-    // an element whose opacity runs is painted with it (anim.h)
-    s->alpha = parent.alpha * (s->animOpacity ? 1.f : s->opacity);
+    // an element whose opacity runs is painted with it (anim.h), and one that is a box as a group with its opacity
+    bool box = s->display != Display::Inline && s->display != Display::None && s->display != Display::Contents;
+    bool element = e->ns == 0 || (e->ns == 1 && e->name == "svg" && !(e->parent && e->parent->ns == 1));
+    s->opacityGroup = s->opacity < 1 && !s->opacity0 && box && element && !(e->parent && e->parent->type == Node::T::Document);
+    s->alpha = parent.alpha * (s->animOpacity || s->opacityGroup ? 1.f : s->opacity);
     // display: contents (CSS Display 3, Appendix B): replaced elements and form controls, which have no children to
     // show in their place, compute to none; the root element is blockified
     if (s->display == Display::Contents) {
