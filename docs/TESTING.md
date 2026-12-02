@@ -95,7 +95,7 @@ Some want scripted input with `--do`:
 The `type:text` op presses the key of each character (keydown, the character, keyup); `key:name` presses enter,
 backspace, delete, tab, escape, shift, left, right, up, down, home, end or a letter, and `key:shift+name` and
 `key:ctrl+name` the same with shift or Ctrl held (Ctrl with a letter types its control character, as Ctrl+C does).
-A headless run's clipboard is its own, so the clipboard pages leave the user's alone. In the reference browser the editing pages are run with the same keys pressed one by one. The `color:#rrggbb` op answers the next colour picker the same way. The `date:yyyy-mm-dd` op answers the next calendar. The `files:path|path` op gives the next file picker those files instead of opening the Windows dialog (`files:` with none
+A headless run's clipboard is its own, so the clipboard pages leave the user's alone. A headless run's `AudioContext` is rendered in real time to nothing, so no sound plays; `TB_AUDIO_DEVICE=1` sends it to the default output device instead (`webaudio-live.html` plays only silence, to try the device path). In the reference browser the editing pages are run with the same keys pressed one by one. The `color:#rrggbb` op answers the next colour picker the same way. The `date:yyyy-mm-dd` op answers the next calendar. The `files:path|path` op gives the next file picker those files instead of opening the Windows dialog (`files:` with none
 cancels it); `files.html` checks the rest against a reference browser through `DataTransfer`. The `size:w,h` op resizes the window, as a user would. The `cursor` op moves the pointer and logs the cursor shown there; `cursor.html` must log `CURSOR` move, crosshair,
 wait, none, default, text, pointer, text and default, in that order.
 

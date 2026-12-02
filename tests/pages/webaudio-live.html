@@ -1,0 +1,48 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Web Audio live test</title></head>
+<body>
+<script>
+// AudioContext (Web Audio API 1.1, 1.2): it starts at once here (nothing records a user's activation, and the spec
+// leaves "allowed to start" to the browser; Chrome waits for a gesture, so this fails there), its state goes to
+// running with a statechange, currentTime runs on in real time, a source stopped in the future ends with an ended
+// event, suspend() stops the clock and resume() starts it again, close() ends it, and resume() after that is an
+// InvalidStateError. (The test runner renders it to nothing, so no sound plays.)
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  console.log((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')'));
+}
+function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+var ctx = new AudioContext(), log = [ctx.state];
+ctx.onstatechange = function () { log.push(ctx.state); };
+t('a context', [ctx.sampleRate > 0, ctx.destination.maxChannelCount >= 1, ctx.destination.channelCount, String(ctx), ctx.baseLatency > 0].join(), 'true,true,2,[object AudioContext],true');
+var ended = false;
+wait(300).then(function () {
+  t('running, the clock on', [ctx.state, ctx.currentTime > 0.1].join(), 'running,true');
+  var s = ctx.createConstantSource(), g = ctx.createGain();
+  g.gain.value = 0;  // (silent even where it plays)
+  s.connect(g).connect(ctx.destination);
+  s.onended = function () { ended = true; };
+  s.start();
+  s.stop(ctx.currentTime + 0.05);
+  return wait(300);
+}).then(function () {
+  t('the source ended', ended, true);
+  return ctx.suspend();
+}).then(function () {
+  var at = ctx.currentTime;
+  return wait(200).then(function () { t('suspended: the clock stops', [ctx.state, ctx.currentTime === at].join(), 'suspended,true'); });
+}).then(function () {
+  var at = ctx.currentTime;
+  return ctx.resume().then(function () { return wait(200); }).then(function () { t('resumed: the clock goes on', [ctx.state, ctx.currentTime > at].join(), 'running,true'); });
+}).then(function () {
+  return ctx.close();
+}).then(function () {
+  return ctx.resume().then(function () { return 'resolved'; }, function (e) { return e.name; });
+}).then(function (r) {
+  t('closed', [ctx.state, r, log.join(' ')].join(), 'closed,InvalidStateError,suspended running suspended running closed');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Web Audio live test: ' + pass + ' passed, ' + fail + ' failed';
+});
+</script></body></html>

@@ -7281,7 +7281,7 @@ void ScriptHost::Impl::setup() {
     webgl_install(vm, G, canvases);
     canvas2d_install(vm, G, canvases);
     media_install(vm, G, canvases);
-    webaudio_install(vm, G);
+    webaudio_install(vm, G, canvases.threadWake(), client.audible());
     try {
         vm.eval(utf8to16(kScriptPrelude), "browser:prelude");
         cloneFn = vm.get(V(G), "structuredClone");
@@ -7833,6 +7833,7 @@ void ScriptHost::pump() {
     {
         Entry entry(im);
         media_pump(im.vm);  // what the media players reported, and new video frames
+        webaudio_pump(im.vm);  // the audio contexts' sources that ended
     }
     if (im.loadDue) fireLoadEvents();
     else if (im.windowLoadDue && !im.client.loadBlocked()) {

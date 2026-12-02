@@ -132,6 +132,7 @@ public:
         // Where a caret at (node, offset) goes a line up (how 0) or down (1), at its column, or to its line's start (2)
         // or end (3), as the browser lays the lines out; false when it cannot say
         virtual bool lineMove(Node* node, uint32_t offset, int how, Node*& outNode, uint32_t& outOffset) { return false; }
+        virtual bool audible() { return true; }  // whether sound goes to the speakers (not for a test run)
         // A text control's selection (HTML 4.10.20.8): the browser's while it has the focus, else the one it keeps;
         // direction 0 none, 1 forward, 2 backward
         virtual void textSelection(Node* control, uint32_t& start, uint32_t& end, uint8_t& direction) {

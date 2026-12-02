@@ -1,6 +1,14 @@
 #include "webaudio.h"
 
+#include <windows.h>
+#include <audioclient.h>
+#include <mmdeviceapi.h>
+#include <wrl/client.h>
+
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -13,6 +21,7 @@
 namespace tb {
 
 using namespace js;
+using Microsoft::WRL::ComPtr;
 
 namespace {
 
@@ -69,6 +78,14 @@ struct Context {
     int next = 1;
     std::vector<int> ended;  // sources that ended and have not been reported
     std::mutex mu;
+    // an AudioContext's: the thread that renders it to the output in real time, whether it renders now, the frames
+    // rendered and not yet sent (interleaved), and where in them the output stands (resampling to the device's rate)
+    std::thread output;
+    std::atomic<bool> quit{false};
+    bool running = false;
+    std::vector<float> fifo;
+    double fifoAt = 0;
+    std::function<void()> wake;
 };
 
 // (the contexts of each realm: same-origin frames share an engine)
@@ -381,6 +398,143 @@ void renderQuantum(Context& c, float* dst, int channels) {  // (the destination'
     c.frame += kQuantum;
 }
 
+// ---- real time (an AudioContext): frames for the output, at its rate, from the context's quanta, linearly resampled
+// when the rates differ; silence while the context is suspended
+bool gAudible = true;
+const GUID kFloatFormat = {0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};  // (KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)
+void outputFrames(Context& c, float* dst, int dstChannels, uint32_t frames, double dstRate) {
+    bool report = false;
+    {
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.running) {
+            std::fill(dst, dst + (size_t)frames * dstChannels, 0.f);
+            return;
+        }
+        double step = c.sampleRate / dstRate;
+        std::vector<float> q((size_t)c.channels * kQuantum);
+        for (uint32_t f = 0; f < frames; ++f) {
+            size_t a = (size_t)c.fifoAt;
+            while ((a + 2) * c.channels > c.fifo.size()) {  // (another quantum, interleaved)
+                renderQuantum(c, q.data(), c.channels);
+                for (int i = 0; i < kQuantum; ++i)
+                    for (int ch = 0; ch < c.channels; ++ch) c.fifo.push_back(q[ch * kQuantum + i]);
+            }
+            double frac = c.fifoAt - a;
+            for (int ch = 0; ch < dstChannels; ++ch) {
+                int from = c.channels == 1 ? 0 : ch;  // (mono to both speakers)
+                float v = 0;
+                if (from < c.channels && (c.channels > 1 || ch < 2)) {
+                    float s0 = c.fifo[a * c.channels + from], s1 = c.fifo[(a + 1) * c.channels + from];
+                    v = (float)(s0 + (s1 - s0) * frac);
+                }
+                dst[(size_t)f * dstChannels + ch] = v;
+            }
+            c.fifoAt += step;
+        }
+        size_t used = (size_t)c.fifoAt;  // (the frames behind the output go)
+        c.fifo.erase(c.fifo.begin(), c.fifo.begin() + std::min(c.fifo.size(), used * c.channels));
+        c.fifoAt -= used;
+        report = !c.ended.empty();
+    }
+    if (report && c.wake) c.wake();
+}
+// The default output device's mix format: its rate and channels (48000 and 2 when there is none, or for a test run)
+void deviceFormat(double& rate, int& channels) {
+    static double r = 0;
+    static int n = 2;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        r = 48000;
+        if (!gAudible) return;
+        std::thread([] {  // (on a thread of its own, in the multithreaded apartment)
+            if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return;
+            ComPtr<IMMDeviceEnumerator> en;
+            ComPtr<IMMDevice> dev;
+            ComPtr<IAudioClient> client;
+            WAVEFORMATEX* wf = nullptr;
+            if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))) &&
+                SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, &dev)) &&
+                SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)client.GetAddressOf())) && SUCCEEDED(client->GetMixFormat(&wf))) {
+                r = wf->nSamplesPerSec;
+                n = wf->nChannels;
+                CoTaskMemFree(wf);
+            }
+            CoUninitialize();
+        }).join();
+    });
+    rate = r, channels = n;
+}
+// Rendering in real time to nothing (a test run, or no output device): the frames the time passed asks for
+void silentOutput(Context* c) {
+    auto last = std::chrono::steady_clock::now();
+    double owed = 0;
+    std::vector<float> tmp;
+    while (!c->quit) {
+        Sleep(5);
+        auto now = std::chrono::steady_clock::now();
+        owed += std::chrono::duration<double>(now - last).count() * 48000;
+        last = now;
+        uint32_t n = (uint32_t)owed;
+        owed -= n;
+        tmp.resize((size_t)n * 2);
+        if (n) outputFrames(*c, tmp.data(), 2, n, 48000);
+    }
+}
+// The default output device in shared mode (WASAPI), fed as it asks
+void deviceOutput(Context* c) {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return silentOutput(c);
+    ComPtr<IMMDeviceEnumerator> en;
+    ComPtr<IMMDevice> dev;
+    ComPtr<IAudioClient> client;
+    ComPtr<IAudioRenderClient> render;
+    WAVEFORMATEX* wf = nullptr;
+    HANDLE ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    UINT32 size = 0;
+    bool ok = SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))) &&
+              SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, &dev)) &&
+              SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)client.GetAddressOf())) && SUCCEEDED(client->GetMixFormat(&wf)) &&
+              SUCCEEDED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 200000, 0, wf, nullptr)) &&
+              SUCCEEDED(client->SetEventHandle(ready)) && SUCCEEDED(client->GetBufferSize(&size)) && SUCCEEDED(client->GetService(IID_PPV_ARGS(&render)));
+    bool isFloat = wf && (wf->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+                          (wf->wFormatTag == WAVE_FORMAT_EXTENSIBLE && ((WAVEFORMATEXTENSIBLE*)wf)->SubFormat == kFloatFormat));
+    if (ok && (isFloat || wf->wBitsPerSample == 16) && SUCCEEDED(client->Start())) {
+        std::vector<float> tmp;
+        while (!c->quit) {
+            WaitForSingleObject(ready, 100);
+            UINT32 pad = 0;
+            BYTE* data = nullptr;
+            if (FAILED(client->GetCurrentPadding(&pad))) break;
+            UINT32 n = size - pad;
+            if (!n || FAILED(render->GetBuffer(n, &data))) continue;
+            tmp.resize((size_t)n * wf->nChannels);
+            outputFrames(*c, tmp.data(), wf->nChannels, n, wf->nSamplesPerSec);
+            if (isFloat) memcpy(data, tmp.data(), tmp.size() * sizeof(float));
+            else
+                for (size_t i = 0; i < tmp.size(); ++i) ((int16_t*)data)[i] = (int16_t)std::lround(std::clamp(tmp[i], -1.f, 1.f) * 32767);
+            render->ReleaseBuffer(n, 0);
+        }
+        client->Stop();
+    } else if (!c->quit) {
+        silentOutput(c);  // (no device that takes it: the time goes on all the same)
+    }
+    if (wf) CoTaskMemFree(wf);
+    CloseHandle(ready);
+    render.Reset(), client.Reset(), dev.Reset(), en.Reset();
+    CoUninitialize();
+}
+void stopOutput(Context& c) {
+    c.quit = true;
+    if (c.output.joinable()) c.output.join();
+}
+struct Hooks {  // (a realm's: its hook in the prelude, and how to wake its page's thread)
+    Value hook = Value::undef();
+    std::function<void()> wake;
+};
+std::map<std::pair<Vm*, uint16_t>, Hooks>& hooks() {
+    static std::map<std::pair<Vm*, uint16_t>, Hooks> h;
+    return h;
+}
+
 // ---- __audio
 Param param(float value, float lo = -3.4028235e38f, float hi = 3.4028235e38f, bool aRate = true) {
     Param p;
@@ -566,13 +720,51 @@ Value audioTime(CallInfo& ci) {  // time(context): currentTime
     return Value::num(c->frame / c->sampleRate);
 }
 Value audioClose(CallInfo& ci) {  // close(context)
-    contextsOf(ci.vm).erase(ci.vm.toInt32(ci.arg(0)));
+    auto& m = contextsOf(ci.vm);
+    auto it = m.find(ci.vm.toInt32(ci.arg(0)));
+    if (it == m.end()) return Value::undef();
+    stopOutput(*it->second);
+    m.erase(it);
+    return Value::undef();
+}
+Value audioDevice(CallInfo& ci) {  // device() -> [rate, channels] of the output
+    double rate;
+    int channels;
+    deviceFormat(rate, channels);
+    JSArray* a = ci.vm.newArray();
+    Value keep = Value::cell(a);
+    a->elems.push_back(Value::num(rate));
+    a->elems.push_back(Value::i32(channels));
+    return keep;
+}
+Value audioRealtime(CallInfo& ci) {  // realtime(context): it renders to the output from now on, while running
+    Context* c = contextOf(ci);
+    if (!c || c->output.joinable()) return Value::undef();
+    c->wake = hooks()[{&ci.vm, ci.vm.currentRealm}].wake;
+    c->output = std::thread(gAudible ? deviceOutput : silentOutput, c);
+    return Value::undef();
+}
+Value audioRun(CallInfo& ci) {  // run(context, running): resume or suspend its rendering
+    Context* c = contextOf(ci);
+    if (!c) return Value::undef();
+    std::lock_guard<std::mutex> lk(c->mu);
+    c->running = ci.vm.toBool(ci.arg(1));
+    return Value::undef();
+}
+Value audioHooks(CallInfo& ci) {  // hooks(fn): fn(context) when sources of that context ended
+    hooks()[{&ci.vm, ci.vm.currentRealm}].hook = ci.arg(0);
     return Value::undef();
 }
 
 }  // namespace
 
-void webaudio_install(Vm& vm, JSObject* G) {
+void webaudio_install(Vm& vm, JSObject* G, std::function<void()> wake, bool audible) {
+    hooks()[{&vm, vm.currentRealm}].wake = std::move(wake);
+    gAudible = audible;
+    vm.rootTracers.push_back([&vm, realm = vm.currentRealm](Gc& g) {
+        auto it = hooks().find({&vm, realm});
+        if (it != hooks().end()) g.mark(it->second.hook);
+    });
     JSObject* o = vm.newObject();
     struct F {
         const char* name;
@@ -580,11 +772,37 @@ void webaudio_install(Vm& vm, JSObject* G) {
     };
     static const F fns[] = {{"context", audioContext}, {"create", audioCreate}, {"connect", audioConnect}, {"disconnect", audioDisconnect},
                             {"param", audioParam}, {"set", audioSet}, {"start", audioStart}, {"stop", audioStop},
-                            {"render", audioRender}, {"ended", audioEnded}, {"time", audioTime}, {"close", audioClose}};
+                            {"render", audioRender}, {"ended", audioEnded}, {"time", audioTime}, {"close", audioClose},
+                            {"device", audioDevice}, {"realtime", audioRealtime}, {"run", audioRun}, {"hooks", audioHooks}};
     for (const F& f : fns) vm.defFn(o, f.name, f.fn, 2);
     vm.def(G, "__audio", Value::cell(o), PF_W | PF_C);
 }
 
-void webaudio_release(Vm& vm) { registry().erase({&vm, vm.currentRealm}); }
+void webaudio_pump(Vm& vm) {
+    auto h = hooks().find({&vm, vm.currentRealm});
+    auto r = registry().find({&vm, vm.currentRealm});
+    if (h == hooks().end() || r == registry().end() || !vm.isCallable(h->second.hook)) return;
+    std::vector<int> due;
+    for (auto& [id, c] : r->second) {
+        std::lock_guard<std::mutex> lk(c->mu);
+        if (!c->ended.empty()) due.push_back(id);
+    }
+    for (int id : due) {
+        Value args[] = {Value::i32(id)};
+        try {
+            vm.call(h->second.hook, Value::undef(), args, 1);
+        } catch (JSThrow&) {
+            vm.pending = Value::undef();  // (the prelude's hook reports its own errors)
+        }
+    }
+}
+
+void webaudio_release(Vm& vm) {
+    auto it = registry().find({&vm, vm.currentRealm});
+    if (it != registry().end())
+        for (auto& [id, c] : it->second) stopOutput(*c);
+    registry().erase({&vm, vm.currentRealm});
+    hooks().erase({&vm, vm.currentRealm});
+}
 
 }  // namespace tb

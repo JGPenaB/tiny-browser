@@ -1256,6 +1256,8 @@ public:
         void textRects(const Node* text, uint32_t from, uint32_t to, std::vector<float>& out) override {
             if (Page* p = page()) pageTextRects(*p, text, from, to, out);
         }
+        // (a test run renders to nothing, unless TB_AUDIO_DEVICE=1 asks for the device, to try it with silence)
+        bool audible() override { return !app.headless || GetEnvironmentVariableA("TB_AUDIO_DEVICE", nullptr, 0) > 0; }
         bool lineMove(Node* node, uint32_t offset, int how, Node*& outNode, uint32_t& outOffset) override {
             Page* p = page();
             if (!p || !p->doc) return false;

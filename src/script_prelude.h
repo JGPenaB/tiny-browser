@@ -2877,6 +2877,57 @@ class OfflineAudioContext extends BaseAudioContext {
   }
 }
 eventHandler(OfflineAudioContext.prototype, 'oncomplete');
+// AudioContext (1.2): rendered in real time to the output (at the device's rate unless it is given one, resampled);
+// it is allowed to start at once (nothing records a user's activation here), and so is running from its first task
+var audioContexts = new Map();
+audioNative.hooks(function (id) { var c = audioContexts.get(id); if (c) c._reportEnded(); });
+var latencyHints = ['interactive', 'balanced', 'playback'];
+class AudioContext extends BaseAudioContext {
+  constructor(options) {
+    super(audioKey);
+    options = options || {};
+    var device = audioNative.device(), rate = options.sampleRate === undefined ? device[0] : Number(options.sampleRate);
+    if (!(rate >= 3000 && rate <= 768000)) throw audioError('NotSupportedError', "Failed to construct 'AudioContext': The hardware sample rate provided (" + rate + ') is outside the range [3000, 768000].');
+    var hint = options.latencyHint === undefined ? 'interactive' : options.latencyHint;
+    if (typeof hint !== 'number' && latencyHints.indexOf(String(hint)) < 0) throw new TypeError("Failed to construct 'AudioContext': Failed to read the 'latencyHint' property from 'AudioContextOptions': The provided value '" + hint + "' is not a valid enum value of type AudioContextLatencyCategory.");
+    this._setup(rate, 2);
+    this._destination._maxChannels = device[1];
+    audioContexts.set(this._id, this);
+    audioNative.realtime(this._id);
+    this._resume(null);
+  }
+  _resume(done) {
+    var ctx = this;
+    audioNative.run(this._id, true);
+    setTimeout(function () { if (ctx._state !== 'closed') ctx._setState('running'); if (done) done(); }, 0);
+  }
+  get baseLatency() { return 128 / this._rate; }
+  get outputLatency() { return 0.02; }
+  getOutputTimestamp() { return { contextTime: this.currentTime, performanceTime: performance.now() }; }
+  resume() {
+    if (this._state === 'closed') return Promise.reject(audioError('InvalidStateError', "Failed to execute 'resume' on 'AudioContext': Cannot resume a closed AudioContext."));
+    var ctx = this;
+    return new Promise(function (resolve) { ctx._resume(resolve); });
+  }
+  suspend() {
+    if (this._state === 'closed') return Promise.reject(audioError('InvalidStateError', "Failed to execute 'suspend' on 'AudioContext': Cannot suspend a closed AudioContext."));
+    audioNative.run(this._id, false);
+    var ctx = this;
+    return new Promise(function (resolve) { setTimeout(function () { ctx._setState('suspended'); resolve(); }, 0); });
+  }
+  close() {
+    if (this._state === 'closed') return Promise.reject(audioError('InvalidStateError', "Failed to execute 'close' on 'AudioContext': Cannot close a closed AudioContext."));
+    var ctx = this, at = this.currentTime;
+    this._closedAt = at;
+    audioNative.close(this._id);
+    audioContexts.delete(this._id);
+    return new Promise(function (resolve) { setTimeout(function () { ctx._setState('closed'); resolve(); }, 0); });
+  }
+  get currentTime() { return this._closedAt !== undefined ? this._closedAt : super.currentTime; }
+}
+Object.defineProperty(AudioContext.prototype, Symbol.toStringTag, { value: 'AudioContext', configurable: true });
+Object.defineProperty(G, 'AudioContext', { value: AudioContext, writable: true, configurable: true });
+
 [AudioParam, AudioNode, AudioDestinationNode, AudioScheduledSourceNode, GainNode, OscillatorNode, PeriodicWave, AudioBufferSourceNode,
  ConstantSourceNode, AudioBuffer, BaseAudioContext, OfflineAudioContext, OfflineAudioCompletionEvent].forEach(function (c) {
   Object.defineProperty(c.prototype, Symbol.toStringTag, { value: c.name, configurable: true });
