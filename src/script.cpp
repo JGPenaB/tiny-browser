@@ -20,6 +20,7 @@
 #include "script_prelude.h"
 #include "deflate.h"
 #include "url.h"
+#include "curve25519.h"
 #include "media.h"
 #include "webaudio.h"
 #include "profiler.h"
@@ -4190,7 +4191,9 @@ JSFN(subtleOp) {  // data: 0 digest(hash, data), 1 hmac(hash, key, data), 2 aes(
                   // 5 ecSign(curve, hash, [x, y, d], data), 6 ecVerify(curve, hash, [x, y], data, signature) -> boolean,
                   // 7 ecdh(curve, [x, y, d], [peer x, peer y]) -> the shared secret, 8 rsaGenerate(bits) -> [n, e, d, p, q, dp,
                   // dq, qi], 9 rsaSign(padding, hash, saltBytes, parts, data), 10 rsaVerify(padding, hash, saltBytes, [n, e],
-                  // data, signature) -> boolean, 11 rsaOaep(encrypt, hash, label, parts, data); null when the operation fails
+                  // data, signature) -> boolean, 11 rsaOaep(encrypt, hash, label, parts, data); 12 ed25519Public(seed),
+                  // 13 ed25519Sign(seed, data), 14 ed25519Verify(public, data, signature) -> boolean, 15 x25519(k, u),
+                  // 16 x25519Public(k); null when the operation fails
     Vm& vm = ci.vm;
     std::vector<uint8_t> out;
     bool ok = false;
@@ -4319,6 +4322,32 @@ JSFN(subtleOp) {  // data: 0 digest(hash, data), 1 hmac(hash, key, data), 2 aes(
                  BCryptDeriveKeyPBKDF2(h, pw.empty() ? nullptr : pw.data(), (ULONG)pw.size(), salt.empty() ? nullptr : salt.data(), (ULONG)salt.size(),
                                        (ULONGLONG)vm.toNumber(ci.arg(3)), out.data(), (ULONG)out.size(), 0) >= 0;
             if (h) BCryptCloseAlgorithmProvider(h, 0);
+            break;
+        }
+        case 12: case 13: case 14: case 15: case 16: {  // (Curve25519: 32-byte keys, 64-byte signatures)
+            namespace c25519 = tb::curve25519;
+            auto sha = [](const std::vector<uint8_t>& d) {
+                std::vector<uint8_t> h;
+                cngHash("SHA-512", nullptr, d, h);
+                return h;
+            };
+            int op = ci.callee->data.asInt();
+            Bytes key = bytesArg(ci.arg(0));
+            if (key.size() != 32) return op == 14 ? Value::boolean(false) : Value::null();
+            if (op == 14) {
+                Bytes sig = bytesArg(ci.arg(2));
+                return Value::boolean(sig.size() == 64 && c25519::ed25519Verify(key.data(), bytesArg(ci.arg(1)), sig.data(), sha));
+            }
+            out.assign(op == 13 ? 64 : 32, 0);
+            ok = true;
+            if (op == 12) c25519::ed25519Public(key.data(), out.data(), sha);
+            else if (op == 13) c25519::ed25519Sign(key.data(), bytesArg(ci.arg(1)), out.data(), sha);
+            else if (op == 16) c25519::x25519Public(key.data(), out.data());
+            else {
+                Bytes u = bytesArg(ci.arg(1));
+                if (u.size() != 32) return Value::null();
+                c25519::x25519(key.data(), u.data(), out.data());
+            }
             break;
         }
     }
@@ -7138,8 +7167,9 @@ void ScriptHost::Impl::setup() {
     }
     {
         JSObject* s = vm.newObject();
-        const char* ops[] = {"digest", "hmac", "aes", "pbkdf2", "ecGenerate", "ecSign", "ecVerify", "ecdh", "rsaGenerate", "rsaSign", "rsaVerify", "rsaOaep"};
-        for (int i = 0; i < 12; ++i) {
+        const char* ops[] = {"digest", "hmac", "aes", "pbkdf2", "ecGenerate", "ecSign", "ecVerify", "ecdh", "rsaGenerate", "rsaSign", "rsaVerify", "rsaOaep",
+                             "ed25519Public", "ed25519Sign", "ed25519Verify", "x25519", "x25519Public"};
+        for (int i = 0; i < 17; ++i) {
             JSNative* fn = vm.newNative(subtleOp, ops[i], 2);
             fn->data = Value::i32(i);
             vm.def(s, ops[i], V(fn), PF_ALL);

@@ -1,0 +1,90 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Ed25519 and X25519 test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div>
+<script>
+// Ed25519 and X25519 in crypto.subtle (Web Cryptography API, 25 and 26): the test vectors of RFC 8032 (7.1, tests 1
+// to 3: the public key, the signature, which is deterministic, and its verification) and RFC 7748 (5.2 and 6.1),
+// the key formats (raw public keys, SubjectPublicKeyInfo and PKCS #8 with the RFC 8410 OIDs, OKP JSON Web Keys of
+// RFC 8037), the usages, and the errors. Verification is false, not an error, for a key or signature that cannot be
+// right, among them a public key of small order (the standard, 25.3.2: such keys and R values are rejected). Where
+// Chrome departs from it: it takes a signature by a public key of small order when the equation holds (the standard
+// notes, issue 423, that not all implementations check).
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var s = crypto.subtle;
+function hex(b) { return Array.from(new Uint8Array(b), function (x) { return (x < 16 ? '0' : '') + x.toString(16); }).join(''); }
+function bytes(h) { return new Uint8Array((h.match(/../g) || []).map(function (x) { return parseInt(x, 16); })); }
+function pkcs8(oid, key) { return bytes('302e020100300506032b65' + oid + '04220420' + key); }
+async function e(f) { try { var r = await f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } }
+var rfc8032 = [
+  ['9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60', 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a', '',
+   'e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b'],
+  ['4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb', '3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c', '72',
+   '92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00'],
+  ['c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7', 'fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025', 'af82',
+   '6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a']];
+(async function () {
+  for (var i = 0; i < rfc8032.length; i++) {
+    var v = rfc8032[i], priv = await s.importKey('pkcs8', pkcs8('70', v[0]), 'Ed25519', true, ['sign']);
+    var pub = await s.importKey('raw', bytes(v[1]), { name: 'Ed25519' }, true, ['verify']);
+    var jwk = await s.exportKey('jwk', priv), sig = await s.sign('Ed25519', priv, bytes(v[2]));
+    var other = bytes(v[2] + '00');
+    t('RFC 8032 test ' + (i + 1), [hex(bytes(atob(jwk.x.replace(/-/g, '+').replace(/_/g, '/') + '=').split('').map(function (c) { return c.charCodeAt(0).toString(16).padStart(2, '0'); }).join(''))) === v[1],
+      hex(sig) === v[3], await s.verify('Ed25519', pub, bytes(v[3]), bytes(v[2])), await s.verify('Ed25519', pub, bytes(v[3]), other), sig.byteLength].join(), 'true,true,true,false,64');
+  }
+  var x = await s.importKey('pkcs8', pkcs8('6e', 'a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4'), 'X25519', true, ['deriveBits']);
+  var u = await s.importKey('raw', bytes('e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c'), 'X25519', true, []);
+  t('RFC 7748 5.2', hex(await s.deriveBits({ name: 'X25519', public: u }, x, 256)), 'c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552');
+  var alice = await s.importKey('pkcs8', pkcs8('6e', '77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a'), 'X25519', true, ['deriveBits', 'deriveKey']);
+  var bob = await s.importKey('pkcs8', pkcs8('6e', '5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb'), 'X25519', true, ['deriveBits']);
+  var alicePub = await s.importKey('jwk', { kty: 'OKP', crv: 'X25519', x: (await s.exportKey('jwk', alice)).x }, 'X25519', true, []);
+  var bobPub = await s.importKey('jwk', { kty: 'OKP', crv: 'X25519', x: (await s.exportKey('jwk', bob)).x }, 'X25519', true, []);
+  var aes = await s.deriveKey({ name: 'X25519', public: bobPub }, alice, { name: 'AES-GCM', length: 128 }, true, ['encrypt']);
+  t('RFC 7748 6.1', [hex(await s.exportKey('raw', alicePub)), hex(await s.exportKey('raw', bobPub)), hex(await s.deriveBits({ name: 'X25519', public: bobPub }, alice, 256)),
+    hex(await s.deriveBits({ name: 'X25519', public: alicePub }, bob, null)), hex(await s.exportKey('raw', aes)), hex(await s.deriveBits({ name: 'X25519', public: alicePub }, bob, 12))].join(' '),
+    '8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f ' +
+    '4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742 4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742 4a5d9d5ba4ce2de1728e3bf480350f25 4a50');
+  var p1 = await s.importKey('pkcs8', pkcs8('70', rfc8032[0][0]), 'Ed25519', true, ['sign']), j1 = await s.exportKey('jwk', p1);
+  t('key formats', [JSON.stringify(p1.algorithm), p1.type, hex(await s.exportKey('pkcs8', p1)), JSON.stringify(Object.keys(j1).sort()), j1.alg, j1.crv, j1.kty, j1.d, j1.key_ops,
+    hex(await s.exportKey('spki', await s.importKey('raw', bytes(rfc8032[0][1]), 'Ed25519', true, ['verify']))), String(await s.exportKey('jwk', bob).then(function (j) { return j.alg; }))].join(' | '),
+    '{"name":"Ed25519"} | private | 302e020100300506032b6570042204209d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60 | ' +
+    '["alg","crv","d","ext","key_ops","kty","x"] | Ed25519 | Ed25519 | OKP | nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A | sign | ' +
+    '302a300506032b6570032100d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a | undefined');
+  var bad = Object.assign({}, j1, { x: j1.x.replace(/^./, function (c) { return c === 'A' ? 'B' : 'A'; }) });
+  t('the errors', [await e(function () { return s.importKey('jwk', bad, 'Ed25519', true, ['sign']).then(function (k) { return k.type; }); }),
+    await e(function () { return s.importKey('jwk', Object.assign({}, j1, { alg: 'EdDSA' }), 'Ed25519', true, ['sign']).then(function (k) { return k.type; }); }),
+    await e(function () { return s.importKey('jwk', Object.assign({}, j1, { alg: 'ES256' }), 'Ed25519', true, ['sign']); }),
+    await e(function () { return s.importKey('jwk', Object.assign({}, j1, { crv: 'X25519' }), 'Ed25519', true, ['sign']); }),
+    await e(function () { return s.importKey('raw', new Uint8Array(31), 'Ed25519', true, ['verify']); }),
+    await e(function () { return s.importKey('raw', new Uint8Array(32), 'Ed25519', true, ['sign']); }),
+    await e(function () { return s.importKey('raw', new Uint8Array(32).fill(9), 'X25519', true, ['deriveBits']); }),
+    await e(function () { return s.importKey('pkcs8', bytes('3030020100300706032b6570050004220420' + rfc8032[0][0]), 'Ed25519', true, ['sign']); }),
+    await e(function () { return s.exportKey('raw', p1); }), await e(function () { return s.sign('Ed25519', alice, new Uint8Array(1)); }),
+    await e(function () { return s.importKey('raw', new Uint8Array(32), 'X25519', true, []).then(function (z) { return s.deriveBits({ name: 'X25519', public: z }, alice, 256); }); }),
+    await e(function () { return s.deriveBits({ name: 'X25519', public: bobPub }, alice, 264); }),
+    await e(function () { return s.deriveBits({ name: 'X25519', public: p1 }, alice, 256); })].join(),
+    'DataError,private,DataError,DataError,DataError,SyntaxError,SyntaxError,DataError,InvalidAccessError,InvalidAccessError,OperationError,OperationError,InvalidAccessError');
+  var pub1 = await s.importKey('raw', bytes(rfc8032[0][1]), 'Ed25519', true, ['verify']), sig1 = bytes(rfc8032[0][3]);
+  var tooBig = sig1.slice(), l = bytes('edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010');
+  for (var k = 0, carry = 0; k < 32; k++) { var sum = tooBig[32 + k] + l[k] + carry; tooBig[32 + k] = sum & 255; carry = sum >> 8; }
+  var identity = bytes('01' + '00'.repeat(31)), weak = await s.importKey('raw', identity, 'Ed25519', true, ['verify']);
+  t('verification that is false', [await s.verify('Ed25519', pub1, tooBig, new Uint8Array(0)), await s.verify('Ed25519', pub1, sig1.slice(0, 63), new Uint8Array(0)),
+    await s.verify('Ed25519', weak, concatSig(identity, new Uint8Array(32)), new Uint8Array([1, 2]))].join(), 'false,false,false');
+  var pair = await s.generateKey('Ed25519', false, ['sign', 'verify']), xpair = await s.generateKey({ name: 'X25519' }, true, ['deriveBits']), data = new TextEncoder().encode('hello');
+  t('generateKey', [pair.publicKey.usages, pair.privateKey.usages, pair.publicKey.extractable, pair.privateKey.extractable, await s.verify('Ed25519', pair.publicKey, await s.sign('Ed25519', pair.privateKey, data), data),
+    JSON.stringify(xpair.publicKey.usages), xpair.privateKey.usages, xpair.publicKey.algorithm.name, await e(function () { return s.generateKey('Ed25519', true, ['verify']); }),
+    await e(function () { return s.generateKey('X25519', true, ['sign']); })].join(), 'verify,sign,true,false,true,[],deriveBits,X25519,SyntaxError,SyntaxError');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Ed25519 and X25519 test: ' + pass + ' passed, ' + fail + ' failed';
+})();
+function concatSig(r, s2) { var out = new Uint8Array(64); out.set(r); out.set(s2, 32); return out; }
+</script></body></html>

@@ -21,6 +21,7 @@ add_executable(tinybrowser WIN32
   src/profiler.cpp
   src/media.cpp
   src/webaudio.cpp
+  src/curve25519.cpp
   src/mse.cpp
   src/testmedia.cpp
   src/layout_engine.cpp

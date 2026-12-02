@@ -726,6 +726,13 @@ and the new pages pass in a reference browser too.
   and `lookupPrefix` is there. `attrnodes.html` passes in Chrome too but for one case where Chrome departs from the
   standard: it matches a prefixed name in any case (`getAttribute('p:Ab')` finds p:Ab on an HTML element; the
   standard looks for p:ab).
+- **Ed25519 and X25519 in crypto.subtle** (Web Cryptography API 25, 26), on this browser's own Curve25519 code
+  (Windows' CNG has neither): keys made, imported and exported raw, as SPKI and PKCS #8 (RFC 8410) and as OKP JWKs
+  (RFC 8037, the public key checked against the private one), deterministic signatures (RFC 8032) and their
+  verification with the cofactorless equation, rejecting a public key or R that is not canonical or is of small
+  order and an S of L or more, and X25519's deriveBits and deriveKey (an all-zero secret is an OperationError).
+  `cryptocurves.html` checks the RFC 8032 and RFC 7748 test vectors and passes in Chrome too but for one case where
+  Chrome departs from the standard: it takes a signature by a public key of small order.
 - **Elements by name** (DOM 4.4): `getElementsByTagNameNS` goes by namespace and local name, each may be `*` (it
   ignored the namespace), and `getElementsByTagName` by the whole qualified name, prefix included, in lower case only
   for HTML elements of an HTML document. `tagcollections.html` passes in Chrome too.
@@ -754,7 +761,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
   The shorthands not named under "Declaration blocks" above
   (a system `font`, the `-webkit-` ones) are kept as given, and not split into longhands.
-- **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, Web Audio's HRTF panning
+- **APIs not there yet.** Service and shared workers, Web Audio's HRTF panning
   (it pans as "equalpower"), `MediaElementAudioSourceNode`, `ScriptProcessorNode` and `AudioWorklet`, `OffscreenCanvas` in
   workers, the Reporting API.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child. In vertical writing: a vertical
