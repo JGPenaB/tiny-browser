@@ -120,7 +120,8 @@
   eq('style read', box.style.width, '120px');
   box.style.backgroundColor = 'rgb(200, 240, 200)';
   box.style.width = '200px';
-  eq('style write', box.getAttribute('style').indexOf('background-color: rgb(200, 240, 200)') >= 0, true);
+  // (the background shorthand the box was given and the colour set make one background again: CSSOM 6.7.2)
+  eq('style write', box.getAttribute('style') + ' ' + box.style.backgroundColor, 'width: 200px; height: 40px; background: rgb(200, 240, 200); rgb(200, 240, 200)');
   eq('offsetWidth after style change', box.offsetWidth, 200);
   eq('getBoundingClientRect', box.getBoundingClientRect().height, 40);
   eq('getComputedStyle', getComputedStyle(box).display, 'block');
