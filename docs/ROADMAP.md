@@ -443,7 +443,9 @@ and the new pages pass in a reference browser too.
   (`setValueAtTime`, linear and exponential ramps, `setTargetAtTime`, `setValueCurveAtTime`, cancelling) and
   parameters driven by nodes; `AudioBuffer`, start and stop to the frame, `ended`, `complete` and `statechange` in the
   spec's order (Chrome fires `complete` before the promise's callbacks). The graph is rendered in C++
-  (`webaudio.cpp`). `webaudio.html` passes 15/15.
+  (`webaudio.cpp`). `decodeAudioData()` decodes what Media Foundation's source reader can (WAV, MP3, AAC, FLAC
+  and the rest Windows has codecs for) to float samples, resampled to the context's rate by a windowed sinc, in a
+  task of its own, detaching the ArrayBuffer (`EncodingError` when there is no audio). `webaudio.html` passes 21/21.
 - **Web Audio, live** (1.2): `AudioContext` renders to the default output device in shared mode (WASAPI), on a
   thread of its own, at the device's rate unless it is given one (then resampled); it starts at once (no user
   activation is recorded here; Chrome waits for a gesture), with `statechange`, `suspend()`, `resume()`, `close()`,
@@ -696,8 +698,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   A declaration of an unknown property stays in `cssText`. The shorthands not named under "Declaration blocks" above
   (`font`, `animation`, `outline`, `list-style`, `text-decoration`, `columns`, `grid` and its parts)
   are kept as given, serialized part by part, and not split into longhands.
-- **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, `decodeAudioData` and
-  Web Audio's other nodes (and `MediaElementAudioSourceNode`, `AudioWorklet`), `OffscreenCanvas` in
+- **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, Web Audio's other nodes
+  (and `MediaElementAudioSourceNode`, `AudioWorklet`), `OffscreenCanvas` in
   workers, the Reporting API.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child. In vertical writing: a vertical
   root element (the whole page), horizontal content inside vertical content, `text-orientation`,

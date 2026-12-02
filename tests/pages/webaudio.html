@@ -6,7 +6,8 @@
 // parameter automation (setValueAtTime, linear and exponential ramps, setTargetAtTime, setValueCurveAtTime), a
 // parameter driven by a node, a sine oscillator, a buffer played at half speed (linear interpolation), with an offset
 // and a duration, mono up-mixed to stereo and stereo down-mixed to mono, start and stop times to the frame, the ended
-// and complete events, the context's state, and the errors the API throws. Chrome passes all but the order of events,
+// and complete events, the context's state, the errors the API throws, and decodeAudioData (WAV sample for sample,
+// stereo, resampled to the context's rate, an MP4's AAC, not audio). Chrome passes all but the order of events,
 // where it fires complete before the promise's callbacks run (the spec resolves the promise first).
 var pass = 0, fail = 0, rate = 8000;
 function t(name, got, want) {
@@ -83,18 +84,57 @@ var checks = [
   new Promise(function (resolve) {
     var c = new OfflineAudioContext(1, 512, rate), s = c.createConstantSource(), log = [c.state];
     s.onended = function () { log.push('ended'); };
-    c.onstatechange = function () { log.push(c.state); };
+    c.onstatechange = function () {
+      log.push(c.state);
+      if (c.state === 'closed')  // (the promise first, then the complete event and the close in tasks of their own: 1.3.3)
+        setTimeout(function () { t('events and state', log.join(','), 'suspended,running,ended,resolved 512,complete true 512,closed'); resolve(); }, 0);
+    };
     c.oncomplete = function (e) { log.push('complete ' + (e instanceof OfflineAudioCompletionEvent) + ' ' + e.renderedBuffer.length); };
     s.connect(c.destination); s.start(0); s.stop(100 / rate);
-    c.startRendering().then(function (b) {
-      log.push('resolved ' + b.length);
-      setTimeout(function () {  // (the promise first, then the complete event and the close in tasks of their own: 1.3.3)
-        t('events and state', log.join(','), 'suspended,running,ended,resolved 512,complete true 512,closed');
-        resolve();
-      }, 50);
-    });
+    c.startRendering().then(function (b) { log.push('resolved ' + b.length); });
   })
 ];
+function wav(sampleRate, channels, samples) {  // (a 16-bit PCM WAV file of these interleaved samples)
+  var v = new DataView(new ArrayBuffer(44 + samples.length * 2));
+  function str(at, s) { for (var i = 0; i < s.length; i++) v.setUint8(at + i, s.charCodeAt(i)); }
+  str(0, 'RIFF'); v.setUint32(4, 36 + samples.length * 2, true); str(8, 'WAVE'); str(12, 'fmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, channels, true); v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * channels * 2, true);
+  v.setUint16(32, channels * 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, samples.length * 2, true);
+  samples.forEach(function (s, i) { v.setInt16(44 + i * 2, s, true); });
+  return v.buffer;
+}
+var dc = new OfflineAudioContext(1, 128, rate);
+checks.push(
+  (function () {
+    var file = wav(rate, 1, [0, 16384, -16384, 32767, -32768]);
+    var p = dc.decodeAudioData(file);
+    var detached = file.byteLength;
+    return p.then(function (b) {
+      // (how 16-bit samples become floats is the decoder's: within 1e-4 of s / 32768, which Media Foundation gives;
+      // Chrome takes the positive ones over 32767)
+      var d = b.getChannelData(0), want = [0, 0.5, -0.5, 1, -1];
+      t('decodeAudioData: a WAV, sample for sample', [b.numberOfChannels, b.length, b.sampleRate, want.every(function (w, i) { return near(d[i], w, 1e-4); }), detached].join('|'), '1|5|8000|true|0');
+    });
+  })(),
+  dc.decodeAudioData(wav(rate, 2, [8192, -8192, 16384, -16384])).then(function (b) {
+    var l = b.getChannelData(0), r = b.getChannelData(1);
+    t('decodeAudioData: stereo', [b.numberOfChannels, near(l[0], 0.25, 1e-4), near(l[1], 0.5, 1e-4), near(r[0], -0.25, 1e-4), near(r[1], -0.5, 1e-4)].join(), '2,true,true,true,true');
+  }),
+  dc.decodeAudioData(wav(4000, 1, [0, 8192, 16384, 8192, 0, -8192, -16384, -8192])).then(function (b) {
+    t('decodeAudioData: resampled to the context', [b.sampleRate, b.length].join(), '8000,16');
+  }),
+  fetch('media/clip.mp4').then(function (r) { return r.arrayBuffer(); }).then(function (f) { return dc.decodeAudioData(f); }).then(function (b) {
+    var d = b.getChannelData(0), peak = 0;
+    for (var i = 0; i < d.length; i++) peak = Math.max(peak, Math.abs(d[i]));
+    t('decodeAudioData: an MP4 file\'s AAC', [b.numberOfChannels >= 1, b.duration > 0.5, peak > 0.01].join(), 'true,true,true');
+  }),
+  (function () {
+    var called = false;
+    return dc.decodeAudioData(new Uint8Array([1, 2, 3, 4]).buffer, null, function () { called = true; }).then(function () { return 'resolved'; }, function (e) { return e.name; })
+      .then(function (r) { t('decodeAudioData: not audio', r + ' ' + called, 'EncodingError true'); });
+  })(),
+  dc.decodeAudioData('nonsense').then(function () { return 'resolved'; }, function (e) { return e.name; }).then(function (r) { t('decodeAudioData: not an ArrayBuffer', r, 'TypeError'); })
+);
 function threw(fn) { try { fn(); return 'none'; } catch (e) { return e.name; } }
 var c1 = new OfflineAudioContext(1, 128, rate), c2 = new OfflineAudioContext(1, 128, rate), once = c1.createConstantSource();
 once.start();

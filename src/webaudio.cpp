@@ -2,7 +2,11 @@
 
 #include <windows.h>
 #include <audioclient.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
 #include <mmdeviceapi.h>
+#include <shlwapi.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -17,6 +21,11 @@
 #include <vector>
 
 #include "js/builtins.h"
+
+#pragma comment(lib, "mfplat.lib")
+#pragma comment(lib, "mfreadwrite.lib")
+#pragma comment(lib, "mfuuid.lib")
+#pragma comment(lib, "shlwapi.lib")
 
 namespace tb {
 
@@ -535,6 +544,67 @@ std::map<std::pair<Vm*, uint16_t>, Hooks>& hooks() {
     return h;
 }
 
+// ---- decodeAudioData (1.1.?): an encoded file's audio, as Media Foundation's source reader decodes it (WAV, MP3,
+// AAC, FLAC and the other codecs Windows has), as float samples, then resampled to the context's rate by a windowed
+// sinc (how is the browser's choice; this keeps what is below both Nyquist frequencies)
+std::vector<float> resampled(const std::vector<float>& in, double from, double to) {
+    if (from == to || in.empty()) return in;
+    double ratio = to / from, cutoff = std::min(1.0, ratio);
+    const int half = 16;  // (taps on each side, at the lower of the two rates)
+    double reach = half / cutoff;
+    std::vector<float> out((size_t)std::ceil(in.size() * ratio));
+    for (size_t i = 0; i < out.size(); ++i) {
+        double t = i / ratio, sum = 0, weights = 0;
+        long a = (long)std::floor(t - reach) + 1, b = (long)std::floor(t + reach);
+        for (long k = std::max(a, 0L); k <= b && k < (long)in.size(); ++k) {
+            double x = (t - k) * cutoff, sinc = x == 0 ? 1 : std::sin(kPi * x) / (kPi * x);
+            double w = 0.42 + 0.5 * std::cos(kPi * (t - k) / reach) + 0.08 * std::cos(2 * kPi * (t - k) / reach);  // (Blackman)
+            sum += in[k] * sinc * w;
+            weights += sinc * w;
+        }
+        out[i] = (float)(weights != 0 ? sum / weights : 0);
+    }
+    return out;
+}
+bool decodeAudio(const uint8_t* bytes, size_t size, double rate, std::vector<std::vector<float>>& channels) {
+    static std::once_flag started;
+    std::call_once(started, [] { MFStartup(MF_VERSION); });
+    ComPtr<IStream> stream;
+    stream.Attach(SHCreateMemStream(bytes, (UINT)size));
+    ComPtr<IMFByteStream> bs;
+    ComPtr<IMFSourceReader> reader;
+    ComPtr<IMFMediaType> want, got;
+    if (!stream || FAILED(MFCreateMFByteStreamOnStream(stream.Get(), &bs)) || FAILED(MFCreateSourceReaderFromByteStream(bs.Get(), nullptr, &reader)))
+        return false;
+    DWORD audio = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM;
+    reader->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
+    UINT32 count = 0, from = 0;
+    if (FAILED(reader->SetStreamSelection(audio, TRUE)) || FAILED(MFCreateMediaType(&want)) || FAILED(want->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio)) ||
+        FAILED(want->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float)) || FAILED(reader->SetCurrentMediaType(audio, nullptr, want.Get())) ||
+        FAILED(reader->GetCurrentMediaType(audio, &got)) || FAILED(got->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &count)) ||
+        FAILED(got->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &from)) || !count || !from)
+        return false;
+    std::vector<float> all;
+    for (;;) {
+        DWORD flags = 0;
+        ComPtr<IMFSample> sample;
+        if (FAILED(reader->ReadSample(audio, 0, nullptr, &flags, nullptr, &sample)) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
+        ComPtr<IMFMediaBuffer> buf;
+        BYTE* p = nullptr;
+        DWORD len = 0;
+        if (!sample || FAILED(sample->ConvertToContiguousBuffer(&buf)) || FAILED(buf->Lock(&p, nullptr, &len))) continue;
+        all.insert(all.end(), (const float*)p, (const float*)(p + len - len % sizeof(float)));
+        buf->Unlock();
+    }
+    size_t frames = all.size() / count;
+    if (!frames) return false;
+    channels.assign(count, std::vector<float>(frames));
+    for (size_t f = 0; f < frames; ++f)
+        for (UINT32 ch = 0; ch < count; ++ch) channels[ch][f] = all[f * count + ch];
+    for (auto& ch : channels) ch = resampled(ch, from, rate);
+    return true;
+}
+
 // ---- __audio
 Param param(float value, float lo = -3.4028235e38f, float hi = 3.4028235e38f, bool aRate = true) {
     Param p;
@@ -751,6 +821,23 @@ Value audioRun(CallInfo& ci) {  // run(context, running): resume or suspend its 
     c->running = ci.vm.toBool(ci.arg(1));
     return Value::undef();
 }
+Value audioDecode(CallInfo& ci) {  // decode(bytes (a Uint8Array), rate) -> [Float32Array per channel], or null
+    Vm& vm = ci.vm;
+    Value v = ci.arg(0);
+    if (!v.isObject() || v.asObject()->cls != Cls::TypedArray) return Value::null();
+    auto* t = (JSTypedArray*)v.asObject();
+    if (typedOutOfBounds(t)) return Value::null();
+    std::vector<std::vector<float>> chans;
+    if (!decodeAudio(t->buffer->data() + t->offset, typedLength(t), vm.toNumber(ci.arg(1)), chans)) return Value::null();
+    JSArray* out = vm.newArray();
+    Value keep = Value::cell(out);
+    for (auto& ch : chans) {
+        JSTypedArray* a = newTypedArray(vm, TA::F32, (uint32_t)ch.size());
+        std::copy(ch.begin(), ch.end(), (float*)(a->buffer->data() + a->offset));
+        out->elems.push_back(Value::cell(a));
+    }
+    return keep;
+}
 Value audioHooks(CallInfo& ci) {  // hooks(fn): fn(context) when sources of that context ended
     hooks()[{&ci.vm, ci.vm.currentRealm}].hook = ci.arg(0);
     return Value::undef();
@@ -773,7 +860,8 @@ void webaudio_install(Vm& vm, JSObject* G, std::function<void()> wake, bool audi
     static const F fns[] = {{"context", audioContext}, {"create", audioCreate}, {"connect", audioConnect}, {"disconnect", audioDisconnect},
                             {"param", audioParam}, {"set", audioSet}, {"start", audioStart}, {"stop", audioStop},
                             {"render", audioRender}, {"ended", audioEnded}, {"time", audioTime}, {"close", audioClose},
-                            {"device", audioDevice}, {"realtime", audioRealtime}, {"run", audioRun}, {"hooks", audioHooks}};
+                            {"device", audioDevice}, {"realtime", audioRealtime}, {"run", audioRun}, {"hooks", audioHooks},
+                            {"decode", audioDecode}};
     for (const F& f : fns) vm.defFn(o, f.name, f.fn, 2);
     vm.def(G, "__audio", Value::cell(o), PF_W | PF_C);
 }

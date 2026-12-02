@@ -2877,6 +2877,29 @@ class OfflineAudioContext extends BaseAudioContext {
   }
 }
 eventHandler(OfflineAudioContext.prototype, 'oncomplete');
+// decodeAudioData (1.1.?): the file's audio in a buffer at the context's rate, in a task of its own; the ArrayBuffer
+// is detached; EncodingError when there is none
+BaseAudioContext.prototype.decodeAudioData = function decodeAudioData(audioData, successCallback, errorCallback) {
+  if (!(audioData instanceof ArrayBuffer)) return Promise.reject(new TypeError("Failed to execute 'decodeAudioData' on 'BaseAudioContext': parameter 1 is not of type 'ArrayBuffer'."));
+  if (audioData.detached) return Promise.reject(audioError('DataCloneError', "Failed to execute 'decodeAudioData' on 'BaseAudioContext': Cannot decode detached ArrayBuffer"));
+  var bytes = new Uint8Array(audioData.slice(0)), ctx = this;
+  audioData.transfer();  // (detached)
+  return new Promise(function (resolve, reject) {
+    setTimeout(function () {
+      var data = audioNative.decode(bytes, ctx.sampleRate);
+      if (!data || !data.length || !data[0].length) {
+        var e = audioError('EncodingError', 'Unable to decode audio data');
+        if (typeof errorCallback === 'function') errorCallback(e);
+        reject(e);
+        return;
+      }
+      var buffer = new AudioBuffer({ numberOfChannels: data.length, length: data[0].length, sampleRate: ctx.sampleRate });
+      Array.prototype.forEach.call(data, function (d, i) { buffer._channels[i].set(d); });
+      if (typeof successCallback === 'function') successCallback(buffer);
+      resolve(buffer);
+    }, 0);
+  });
+};
 // AudioContext (1.2): rendered in real time to the output (at the device's rate unless it is given one, resampled);
 // it is allowed to start at once (nothing records a user's activation here), and so is running from its first task
 var audioContexts = new Map();
