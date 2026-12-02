@@ -42,10 +42,10 @@
      'CSSImportRule:3,CSSStyleRule:1,CSSMediaRule:4,CSSKeyframesRule:7,CSSFontFaceRule:5');
   var a = rules[1];
   eq('a style rule: selector, declarations, priority and text', [a.selectorText, a.style.color, a.style.getPropertyValue('margin'), a.style.getPropertyPriority('margin'), a.style.length, a.cssText].join('|'),
-     '.a|rgb(255, 0, 0)|1px|important|2|.a { color: rgb(255, 0, 0); margin: 1px !important; }');
+     '.a|rgb(255, 0, 0)|1px|important|5|.a { color: rgb(255, 0, 0); margin: 1px !important; }');  // (margin's four longhands)
   eq('a media rule holds rules', [rules[2].media.mediaText, rules[2].conditionText, rules[2].cssRules[0].selectorText, rules[2].cssRules[0].parentRule === rules[2]].join(), 'screen,screen,.b,true');
   eq('an import rule', [rules[0].href, rules[0].media.mediaText].join(), 'cascade-c.css,print');
-  eq('a keyframes rule', [rules[3].name, rules[3].cssRules.length, rules[3].findRule('to').keyText, rules[3].findRule('to').style.opacity].join(), 'spin,2,to,1');
+  eq('a keyframes rule', [rules[3].name, rules[3].cssRules.length, rules[3].findRule('to').keyText, rules[3].findRule('to').style.opacity].join(), 'spin,2,100%,1');
   eq('a font-face rule', rules[4].style.getPropertyValue('font-family'), 'Test');
 
   // CSS-in-JS libraries style pages this way: an empty <style>, then insertRule

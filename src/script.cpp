@@ -3035,30 +3035,19 @@ std::string cssName(const std::u16string& prop) {
     if (k.rfind("webkit-", 0) == 0 || k.rfind("moz-", 0) == 0 || k.rfind("ms-", 0) == 0) k = "-" + k;
     return k;
 }
-std::string styleValue(const Node* n, const std::string& name) {  // (serialized: CSSOM 6.7.2)
-    std::string val;
-    if (const std::string* st = n->attr("style"))
-        for (auto& d : parse_decls(*st))
-            if (d.prop == name) val = d.val;
-    return val.empty() ? val : css_specified_value(name, val);
+// An element's style attribute as the declaration block CSSOM keeps (6.7): longhands, serialized, invalid ones dropped
+std::vector<Decl> styleBlock(const Node* n) {
+    const std::string* st = n->attr("style");
+    return st ? css_block(parse_decls(*st)) : std::vector<Decl>{};
 }
-// A declaration block as CSSOM serializes one (6.7.2): each valid declaration, its value serialized, "; " between
-std::string styleText(const std::vector<Decl>& decls) {
-    std::string out;
-    for (auto& d : decls) {
-        if (d.prop.rfind("--", 0) != 0 && !css_value_valid(d.prop, d.val)) continue;
-        out += d.prop + ": " + css_specified_value(d.prop, d.val) + (d.important ? " !important" : "") + "; ";
-    }
-    if (!out.empty()) out.pop_back();
-    return out;
-}
+std::string styleValue(const Node* n, const std::string& name) { return css_block_value(styleBlock(n), name); }
+// CSSOM 6.7.3 setProperty() and removeProperty(): the block changed (a value that does not parse is dropped), then
+// written back to the attribute serialized
 void setStyleProp(Impl& im, Node* n, const std::string& name, const std::string& value, bool important = false) {
-    if (!value.empty() && !css_value_valid(name, value)) return;  // (CSSOM 6.7.3 setProperty(): a value that does not parse is dropped)
-    std::vector<Decl> decls;
-    if (const std::string* st = n->attr("style")) decls = parse_decls(*st);
-    decls.erase(std::remove_if(decls.begin(), decls.end(), [&](const Decl& d) { return d.prop == name; }), decls.end());
-    if (!value.empty()) decls.push_back({name, value, important});
-    std::string out = styleText(decls);
+    std::vector<Decl> block = styleBlock(n);
+    if (value.empty()) css_block_remove(block, name);
+    else if (!css_block_set(block, name, value, important)) return;
+    std::string out = css_block_text(block);
     im.changeAttribute(n, "style", &out);
 }
 // Whether a name is the prototype chain's (toString, valueOf, the interface's own members) rather than one that lives in
@@ -3070,6 +3059,12 @@ bool ownsKey(JSObject* o, PropKey k) {
     return false;
 }
 bool styleHookGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
+    if (k.isIndex()) {  // (style[i]: its i-th longhand, as item())
+        auto block = styleBlock((Node*)((JSHost*)o)->ptr);
+        if (k.asIndex() >= block.size()) return false;
+        out = val8(vm, block[k.asIndex()].prop);
+        return true;
+    }
     if (ownsKey(o, k)) return false;
     out = val8(vm, styleValue((Node*)((JSHost*)o)->ptr, cssName(k.str()->s)));
     return true;
@@ -3109,12 +3104,33 @@ JSFN(styleRemoveProperty) {
     setStyleProp(I(ci.vm), n, name, "");
     return val8(ci.vm, old);
 }
-JSFN(styleCssTextGet) {
-    const std::string* st = ((Node*)thisHost(ci, HK_Style)->ptr)->attr("style");
-    return st ? val8(ci.vm, styleText(parse_decls(*st))) : V(ci.vm.a.empty);
+JSFN(styleCssTextGet) { return val8(ci.vm, css_block_text(styleBlock((Node*)thisHost(ci, HK_Style)->ptr))); }
+JSFN(styleLength) { return Value::i32((int)styleBlock((Node*)thisHost(ci, HK_Style)->ptr).size()); }
+JSFN(styleItem) {
+    auto block = styleBlock((Node*)thisHost(ci, HK_Style)->ptr);
+    double i = ci.vm.toNumber(ci.arg(0));
+    return i >= 0 && i < block.size() ? val8(ci.vm, block[(size_t)i].prop) : V(ci.vm.a.empty);
 }
-JSFN(cssValueFn) {  // __cssValue(property, value): a rule's declaration serialized, as element.style's are
-    return val8(ci.vm, css_specified_value(str8(ci.vm, ci.arg(0)), str8(ci.vm, ci.arg(1))));
+JSFN(styleGetPropertyPriority) {
+    bool important = false;
+    css_block_value(styleBlock((Node*)thisHost(ci, HK_Style)->ptr), cssName(ci.vm.toStr16(ci.arg(0))), &important);
+    return val8(ci.vm, important ? "important" : "");
+}
+JSFN(cssBlockFn) {  // __cssBlock(op, declarations, property): of a rule's block, as element.style's: 0 a value, 1 its
+                    // priority, 2 cssText, 3 the longhands' names
+    Vm& vm = ci.vm;
+    auto block = css_block(parse_decls(str8(vm, ci.arg(1))));
+    int op = vm.toInt32(ci.arg(0));
+    if (op == 2) return val8(vm, css_block_text(block));
+    if (op == 3) {
+        JSArray* a = vm.newArray();
+        Value keep = V(a);
+        for (auto& d : block) a->elems.push_back(val8(vm, d.prop));
+        return keep;
+    }
+    bool important = false;
+    std::string v = css_block_value(block, str8(vm, ci.arg(2)), &important);
+    return op == 1 ? Value::boolean(important) : val8(vm, v);
 }
 JSFN(styleCssTextSet) {
     std::string value = str8(ci.vm, ci.arg(0));
@@ -6592,6 +6608,9 @@ void ScriptHost::Impl::setup() {
     method(styleProto, "getPropertyValue", styleGetPropertyValue, 1);
     method(styleProto, "removeProperty", ce<styleRemoveProperty>, 1);
     getter(styleProto, "cssText", styleCssTextGet, ce<styleCssTextSet>);
+    getter(styleProto, "length", styleLength);
+    method(styleProto, "item", styleItem, 1);
+    method(styleProto, "getPropertyPriority", styleGetPropertyPriority, 1);
     computedProto = vm.newObject();
     method(computedProto, "getPropertyValue", computedGetPropertyValue, 1);
 
@@ -7226,7 +7245,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__netAbort", netAbortFn, 1);
     vm.defFn(G, "__netStream", netStreamFn, 6);
     vm.defFn(G, "__treeVersion", treeVersionFn, 0);
-    vm.defFn(G, "__cssValue", cssValueFn, 2);
+    vm.defFn(G, "__cssBlock", cssBlockFn, 3);
     vm.defFn(G, "__cssAnims", cssAnimsFn, 2);
     vm.defFn(G, "__cssAnimOp", cssAnimOpFn, 4);
     vm.defFn(G, "__rangeHook", rangeHookFn, 2);

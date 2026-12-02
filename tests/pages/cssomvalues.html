@@ -52,6 +52,47 @@ t('a change writes it all serialized', d.getAttribute('style'), 'color: rgb(255,
 var rule = Array.from(document.styleSheets[0].cssRules).filter(function (r) { return r.selectorText === '#probe'; })[0];
 t('a rule\'s style', rule.style.color + ' | ' + rule.style.margin + ' | ' + rule.style.transition + ' | ' + rule.cssText,
   'rgb(255, 255, 255) | 1px 2px | 1s | #probe { color: rgb(255, 255, 255); margin: 1px 2px; transition: 1s; }');
+t('rule longhands', rule.style.marginRight + ' ' + rule.style.length + ' ' + rule.style.item(1) + ' ' + rule.style.transitionDuration, '2px 10 margin-top 1s');
+// The declaration block (CSSOM 6.7): a shorthand sets its longhands (style.length and item() list them), a longhand
+// set later changes one in place, and cssText writes each shorthand whose longhands are all there (the one with the
+// most first) where the first of them is, else the longhands
+function S(css, ops) {
+  d.setAttribute('style', css);
+  (ops || []).forEach(function (o) { d.style.setProperty(o[0], o[1], o[2] || ''); });
+  return d.style.cssText + ' | ' + d.style.length + ' | ' + Array.from({ length: d.style.length }, function (x, i) { return d.style[i]; }).join(',');
+}
+function G(css, props) { d.setAttribute('style', css); return props.map(function (p) { return p + '=' + d.style.getPropertyValue(p); }).join(' '); }
+var border17 = 'border-top-width,border-right-width,border-bottom-width,border-left-width,border-top-style,border-right-style,border-bottom-style,border-left-style,border-top-color,border-right-color,border-bottom-color,border-left-color,border-image-source,border-image-slice,border-image-width,border-image-outset,border-image-repeat';
+var margins = 'margin-top,margin-right,margin-bottom,margin-left';
+t('block: margin', S('margin: 10px'), 'margin: 10px; | 4 | ' + margins);
+t('block: a longhand set in place', S('margin: 10px', [['margin-top', '5px']]), 'margin: 5px 10px 10px; | 4 | ' + margins);
+t('block: longhands make a shorthand', S('margin-top: 1px; margin-right: 2px; margin-bottom: 1px; margin-left: 2px'), 'margin: 1px 2px; | 4 | ' + margins);
+t('block: one longhand', S('margin-top: 1px'), 'margin-top: 1px; | 1 | margin-top');
+t('block: importance apart', S('margin: 1px', [['margin-left', '2px', 'important']]), 'margin-top: 1px; margin-right: 1px; margin-bottom: 1px; margin-left: 2px !important; | 4 | ' + margins);
+t('block: border', S('border: 1px solid red'), 'border: 1px solid red; | 17 | ' + border17);
+t('block: border, one colour changed', S('border: 1px solid red', [['border-top-color', 'blue']]), 'border-width: 1px; border-style: solid; border-color: blue red red; border-image: none; | 17 | ' + border17);
+t('block: border: solid', S('border: solid'), 'border: solid; | 17 | ' + border17);
+t('block: border-top', S('border-top: 1px solid red'), 'border-top: 1px solid red; | 3 | border-top-width,border-top-style,border-top-color');
+t('block: border parts', S('border-width: 1px; border-style: solid; border-color: red'), 'border-width: 1px; border-style: solid; border-color: red; | 12 | ' + border17.split(',').slice(0, 12).join(','));
+t('block: a later longhand goes last', S('padding: 1px; color: red; padding-top: 3px'), 'padding: 3px 1px 1px; color: red; | 5 | padding-right,padding-bottom,padding-left,color,padding-top');
+t('block: flex', S('flex: 1'), 'flex: 1 1 0%; | 3 | flex-grow,flex-shrink,flex-basis');
+t('block: overflow', S('overflow: hidden'), 'overflow: hidden; | 2 | overflow-x,overflow-y');
+t('block: gap', S('gap: 1px 2px'), 'gap: 1px 2px; | 2 | row-gap,column-gap');
+t('block: border-radius', S('border-radius: 5px / 10px'), 'border-radius: 5px / 10px; | 4 | border-top-left-radius,border-top-right-radius,border-bottom-right-radius,border-bottom-left-radius');
+t('block: place-items', S('place-items: center'), 'place-items: center; | 2 | align-items,justify-items');
+t('block: inset', S('inset: 0'), 'inset: 0px; | 4 | top,right,bottom,left');
+t('read: margin', G('margin: 1px 2px', ['margin-top', 'margin-right', 'margin-left', 'margin']), 'margin-top=1px margin-right=2px margin-left=2px margin=1px 2px');
+t('read: border', G('border: 1px solid red', ['border-top-width', 'border-left-style', 'border-bottom-color', 'border', 'border-top', 'border-width', 'border-color']),
+  'border-top-width=1px border-left-style=solid border-bottom-color=red border=1px solid red border-top=1px solid red border-width=1px border-color=red');
+t('read: border-top', G('border-top: 2px dashed blue', ['border', 'border-top', 'border-width', 'border-style', 'border-top-width']), 'border= border-top=2px dashed blue border-width= border-style= border-top-width=2px');
+t('read: flex', G('flex: 2 3 10px', ['flex-grow', 'flex-shrink', 'flex-basis', 'flex']), 'flex-grow=2 flex-shrink=3 flex-basis=10px flex=2 3 10px');
+t('read: overflow', G('overflow: auto hidden', ['overflow-x', 'overflow-y', 'overflow']), 'overflow-x=auto overflow-y=hidden overflow=auto hidden');
+t('read: border-radius', G('border-radius: 1px 2px 3px 4px / 5px', ['border-top-left-radius', 'border-top-right-radius', 'border-radius']),
+  'border-top-left-radius=1px 5px border-top-right-radius=2px 5px border-radius=1px 2px 3px 4px / 5px');
+t('read: not all longhands', G('margin-top: 1px; margin-right: 1px; margin-bottom: 1px', ['margin']), 'margin=');
+t('read: place-content', G('place-content: center start', ['align-content', 'justify-content', 'place-content']), 'align-content=center justify-content=start place-content=center start');
+d.setAttribute('style', 'margin: 1px; color: red');
+t('camel case and priority', d.style.marginTop + ' ' + d.style.getPropertyPriority('color') + '|' + d.style.item(4) + '|' + d.style.item(9), '1px |color|');
 console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
 document.title = 'CSSOM values test: ' + pass + ' passed, ' + fail + ' failed';
 </script></body></html>

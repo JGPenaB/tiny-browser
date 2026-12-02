@@ -7538,6 +7538,303 @@ std::string joinItems(const std::vector<std::string>& items, const char* sep) {
 bool lengthPart(const std::string& s) { return !s.empty() && (std::isdigit((unsigned char)s[0]) || s[0] == '-' || s[0] == '.' || s.rfind("calc(", 0) == 0); }
 }  // namespace
 
+// ---- a declaration block as CSSOM keeps it (6.7): the shorthands it knows set their longhands, which a shorthand is
+// read back from when they all are there (6.7.2, serialize a CSS declaration block: the shorthand with the most
+// longhands first), in order of declaration
+namespace {
+struct Shorthand {
+    const char* name;
+    std::vector<std::string> longhands;
+    enum Kind { Box, BorderSide, Border, Image, Radius, Flex, Pair, Transition } kind;
+};
+std::vector<std::string> sidesOf(const std::string& prefix, const std::string& suffix) {
+    std::vector<std::string> out;
+    for (const char* s : {"top", "right", "bottom", "left"}) out.push_back(prefix + s + suffix);
+    return out;
+}
+const std::vector<Shorthand>& shorthands() {  // (the most longhands first: the order a block is read back in)
+    static const std::vector<Shorthand> list = [] {
+        std::vector<Shorthand> l;
+        std::vector<std::string> border;
+        for (const char* part : {"-width", "-style", "-color"})
+            for (auto& s : sidesOf("border-", part)) border.push_back(s);
+        for (const char* part : {"source", "slice", "width", "outset", "repeat"}) border.push_back(std::string("border-image-") + part);
+        l.push_back({"border", border, Shorthand::Border});
+        l.push_back({"border-image", {border.end() - 5, border.end()}, Shorthand::Image});
+        l.push_back({"margin", sidesOf("margin-", ""), Shorthand::Box});
+        l.push_back({"padding", sidesOf("padding-", ""), Shorthand::Box});
+        l.push_back({"inset", sidesOf("", ""), Shorthand::Box});
+        l.push_back({"border-width", sidesOf("border-", "-width"), Shorthand::Box});
+        l.push_back({"border-style", sidesOf("border-", "-style"), Shorthand::Box});
+        l.push_back({"border-color", sidesOf("border-", "-color"), Shorthand::Box});
+        l.push_back({"border-radius", {"border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"}, Shorthand::Radius});
+        for (const char* side : {"top", "right", "bottom", "left"}) {
+            std::string n = std::string("border-") + side;
+            l.push_back({nullptr, {n + "-width", n + "-style", n + "-color"}, Shorthand::BorderSide});
+        }
+        l.push_back({"transition", {"transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior"},
+                     Shorthand::Transition});
+        l.push_back({"flex", {"flex-grow", "flex-shrink", "flex-basis"}, Shorthand::Flex});
+        l.push_back({"overflow", {"overflow-x", "overflow-y"}, Shorthand::Pair});
+        l.push_back({"gap", {"row-gap", "column-gap"}, Shorthand::Pair});
+        l.push_back({"place-items", {"align-items", "justify-items"}, Shorthand::Pair});
+        l.push_back({"place-content", {"align-content", "justify-content"}, Shorthand::Pair});
+        l.push_back({"place-self", {"align-self", "justify-self"}, Shorthand::Pair});
+        return l;
+    }();
+    return list;
+}
+std::string shorthandName(const Shorthand& s) {  // (a side's border is named from its longhands)
+    return s.name ? s.name : s.longhands[0].substr(0, s.longhands[0].size() - 6);
+}
+const Shorthand* shorthandOf(std::string_view name) {
+    for (auto& s : shorthands())
+        if (shorthandName(s) == name) return &s;
+    return nullptr;
+}
+bool wideKeyword(const std::string& v) { return in(v, {"inherit", "initial", "unset", "revert", "revert-layer"}); }
+const char* borderInitial(size_t part) { return part == 0 ? "medium" : part == 1 ? "none" : "currentcolor"; }
+const char* imageInitial(size_t part) { static const char* v[] = {"none", "100%", "1", "0", "stretch"}; return v[part]; }
+// width, style and colour of a border's value, in any order (the ones not given initial)
+void borderParts(const std::string& value, std::string out[3]) {
+    for (int i = 0; i < 3; ++i) out[i] = borderInitial(i);
+    for (auto& part : topLevelParts(value)) {
+        if (in(part, {"none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset"})) out[1] = part;
+        else if (lengthPart(part) || in(part, {"thin", "medium", "thick"})) out[0] = part;
+        else out[2] = part;
+    }
+}
+// The longhands a shorthand's (serialized) value sets, in its order; none when it cannot say (a var())
+std::vector<std::string> expandShorthand(const Shorthand& s, const std::string& value) {
+    std::vector<std::string> v(s.longhands.size());
+    if (wideKeyword(value)) {
+        for (auto& x : v) x = value;
+        return v;
+    }
+    auto box = [](const std::vector<std::string>& p, std::string out[4]) {
+        out[0] = p[0], out[1] = p.size() > 1 ? p[1] : p[0], out[2] = p.size() > 2 ? p[2] : p[0], out[3] = p.size() > 3 ? p[3] : out[1];
+    };
+    auto parts = topLevelParts(value);
+    if (parts.empty()) return {};
+    switch (s.kind) {
+    case Shorthand::Box: {
+        if (parts.size() > 4) return {};
+        std::string o[4];
+        box(parts, o);
+        for (int i = 0; i < 4; ++i) v[i] = o[i];
+        break;
+    }
+    case Shorthand::BorderSide:
+    case Shorthand::Border: {
+        std::string p[3];
+        borderParts(value, p);
+        if (s.kind == Shorthand::BorderSide) {
+            for (int i = 0; i < 3; ++i) v[i] = p[i];
+        } else {
+            for (int i = 0; i < 12; ++i) v[i] = p[i / 4];
+            for (int i = 0; i < 5; ++i) v[12 + i] = imageInitial(i);
+        }
+        break;
+    }
+    case Shorthand::Radius: {
+        size_t slash = value.find(" / ");
+        auto h = topLevelParts(value.substr(0, slash)), w = slash == npos ? h : topLevelParts(value.substr(slash + 3));
+        if (h.empty() || h.size() > 4 || w.empty() || w.size() > 4) return {};
+        std::string a[4], b[4];
+        box(h, a);
+        box(w, b);
+        for (int i = 0; i < 4; ++i) v[i] = a[i] == b[i] ? a[i] : a[i] + " " + b[i];
+        break;
+    }
+    case Shorthand::Transition: {  // (each of its comma's items: property, duration, timing function, delay, behaviour)
+        for (auto& item : commaItems(value)) {
+            std::string part[5] = {"all", "0s", "ease", "0s", "normal"};
+            int times = 0;
+            for (auto& p : topLevelParts(item)) {
+                if (lengthPart(p) && p.back() == 's') part[times++ == 0 ? 1 : 3] = p;
+                else if (in(p, {"normal", "allow-discrete"})) part[4] = p;
+                else if (in(p, {"ease", "linear", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end"}) || p.find('(') != npos) part[2] = p;
+                else part[0] = p;
+            }
+            for (int i = 0; i < 5; ++i) v[i] += (v[i].empty() ? "" : ", ") + part[i];
+        }
+        break;
+    }
+    case Shorthand::Image:  // (only none: what the border shorthand resets it to)
+        if (value != "none") return {};
+        for (int i = 0; i < 5; ++i) v[i] = imageInitial(i);
+        break;
+    case Shorthand::Flex:
+        if (parts.size() != 3) return {};
+        for (int i = 0; i < 3; ++i) v[i] = parts[i];
+        break;
+    case Shorthand::Pair:
+        if (parts.size() > 2) return {};
+        v[0] = parts[0], v[1] = parts.size() > 1 ? parts[1] : parts[0];
+        break;
+    }
+    return v;
+}
+std::string shortestBox(const std::string& t, const std::string& r, const std::string& b, const std::string& l) {
+    return l != r ? t + " " + r + " " + b + " " + l : b != t ? t + " " + r + " " + b : r != t ? t + " " + r : t;
+}
+// A shorthand's value from its longhands' (in its order), or "" when it cannot say them all
+std::string composeShorthand(const Shorthand& s, const std::vector<std::string>& v) {
+    bool anyWide = false, allSame = true;
+    for (auto& x : v) anyWide |= wideKeyword(x), allSame &= x == v[0];
+    if (anyWide) return allSame ? v[0] : "";
+    switch (s.kind) {
+    case Shorthand::Box: return shortestBox(v[0], v[1], v[2], v[3]);
+    case Shorthand::BorderSide:
+    case Shorthand::Border: {
+        if (s.kind == Shorthand::Border) {
+            for (int i = 0; i < 5; ++i)
+                if (v[12 + i] != imageInitial(i)) return "";
+            for (int i = 0; i < 12; ++i)
+                if (v[i] != v[i / 4 * 4]) return "";
+        }
+        int step = s.kind == Shorthand::Border ? 4 : 1;
+        std::string out;
+        for (int i = 0; i < 3; ++i)
+            if (v[i * step] != borderInitial(i)) out += (out.empty() ? "" : " ") + v[i * step];
+        return out.empty() ? "none" : out;
+    }
+    case Shorthand::Radius: {
+        std::string a[4], b[4];
+        for (int i = 0; i < 4; ++i) {
+            auto p = topLevelParts(v[i]);
+            if (p.empty() || p.size() > 2) return "";
+            a[i] = p[0], b[i] = p.size() > 1 ? p[1] : p[0];
+        }
+        std::string h = shortestBox(a[0], a[1], a[2], a[3]), w = shortestBox(b[0], b[1], b[2], b[3]);
+        return h == w ? h : h + " / " + w;
+    }
+    case Shorthand::Image:
+        for (int i = 0; i < 5; ++i)
+            if (v[i] != imageInitial(i)) return "";
+        return "none";
+    case Shorthand::Transition: {  // (as many items in each; then written without what is initial)
+        std::vector<std::vector<std::string>> lists;
+        for (auto& x : v) lists.push_back(commaItems(x));
+        std::string out;
+        for (size_t i = 0; i < lists[0].size(); ++i) {
+            std::string item;
+            for (auto& l : lists) {
+                if (l.size() != lists[0].size()) return "";
+                item += (item.empty() ? "" : " ") + l[i];
+            }
+            out += (out.empty() ? "" : ", ") + item;
+        }
+        return css_specified_value("transition", out);
+    }
+    case Shorthand::Flex: return v[0] + " " + v[1] + " " + v[2];
+    case Shorthand::Pair: return v[0] == v[1] ? v[0] : v[0] + " " + v[1];
+    }
+    return "";
+}
+Decl* blockFind(std::vector<Decl>& block, const std::string& prop) {
+    for (auto& d : block)
+        if (d.prop == prop) return &d;
+    return nullptr;
+}
+}  // namespace
+
+std::vector<Decl> css_block(const std::vector<Decl>& written) {
+    std::vector<Decl> block;
+    auto put = [&](const std::string& prop, const std::string& val, bool important) {  // (parsing: a later one replaces)
+        block.erase(std::remove_if(block.begin(), block.end(), [&](const Decl& d) { return d.prop == prop; }), block.end());
+        block.push_back({prop, val, important});
+    };
+    for (const Decl& d : written) {
+        bool custom = d.prop.rfind("--", 0) == 0;
+        if (!custom && !css_value_valid(d.prop, d.val)) continue;
+        std::string val = css_specified_value(d.prop, d.val);
+        const Shorthand* s = custom ? nullptr : shorthandOf(d.prop);
+        std::vector<std::string> longhands = s ? expandShorthand(*s, val) : std::vector<std::string>{};
+        if (longhands.empty()) put(d.prop, val, d.important);
+        else
+            for (size_t i = 0; i < longhands.size(); ++i) put(s->longhands[i], longhands[i], d.important);
+    }
+    return block;
+}
+bool css_block_set(std::vector<Decl>& block, const std::string& prop, const std::string& value, bool important) {
+    bool custom = prop.rfind("--", 0) == 0;
+    if (!custom && !css_value_valid(prop, value)) return false;
+    std::string val = css_specified_value(prop, value);
+    auto set = [&](const std::string& p, const std::string& v) {  // (CSSOM 6.7.4, set a CSS declaration: in place, else at the end)
+        if (Decl* d = blockFind(block, p)) d->val = v, d->important = important;
+        else block.push_back({p, v, important});
+    };
+    const Shorthand* s = custom ? nullptr : shorthandOf(prop);
+    std::vector<std::string> longhands = s ? expandShorthand(*s, val) : std::vector<std::string>{};
+    if (longhands.empty()) set(prop, val);
+    else
+        for (size_t i = 0; i < longhands.size(); ++i) set(s->longhands[i], longhands[i]);
+    return true;
+}
+void css_block_remove(std::vector<Decl>& block, const std::string& prop) {
+    const Shorthand* s = shorthandOf(prop);
+    block.erase(std::remove_if(block.begin(), block.end(), [&](const Decl& d) {
+        return d.prop == prop || (s && std::find(s->longhands.begin(), s->longhands.end(), d.prop) != s->longhands.end());
+    }), block.end());
+}
+std::string css_block_value(const std::vector<Decl>& block, const std::string& prop, bool* important) {
+    std::vector<Decl>& b = const_cast<std::vector<Decl>&>(block);
+    if (Decl* d = blockFind(b, prop)) {
+        if (important) *important = d->important;
+        return d->val;
+    }
+    const Shorthand* s = shorthandOf(prop);
+    if (!s) return {};
+    std::vector<std::string> v;
+    int imp = -1;
+    for (auto& l : s->longhands) {
+        Decl* d = blockFind(b, l);
+        if (!d || (imp >= 0 && imp != (int)d->important)) return {};
+        imp = d->important;
+        v.push_back(d->val);
+    }
+    if (important) *important = imp == 1;
+    return composeShorthand(*s, v);
+}
+std::string css_block_text(const std::vector<Decl>& block) {
+    std::vector<bool> done(block.size());
+    std::string out;
+    auto index = [&](const std::string& p) -> int {
+        for (size_t i = 0; i < block.size(); ++i)
+            if (block[i].prop == p) return (int)i;
+        return -1;
+    };
+    for (size_t i = 0; i < block.size(); ++i) {
+        if (done[i]) continue;
+        const Decl& d = block[i];
+        bool written = false;
+        for (auto& s : shorthands()) {
+            if (std::find(s.longhands.begin(), s.longhands.end(), d.prop) == s.longhands.end()) continue;
+            std::vector<std::string> v;
+            std::vector<int> at;
+            for (auto& l : s.longhands) {
+                int k = index(l);
+                if (k < 0 || done[k] || block[k].important != d.important) break;
+                at.push_back(k);
+                v.push_back(block[k].val);
+            }
+            if (at.size() != s.longhands.size()) continue;
+            std::string value = composeShorthand(s, v);
+            if (value.empty()) continue;
+            out += shorthandName(s) + ": " + value + (d.important ? " !important" : "") + "; ";
+            for (int k : at) done[k] = true;
+            written = true;
+            break;
+        }
+        if (written) continue;
+        out += d.prop + ": " + d.val + (d.important ? " !important" : "") + "; ";
+        done[i] = true;
+    }
+    if (!out.empty()) out.pop_back();
+    return out;
+}
+
 std::string css_specified_value(std::string_view prop, std::string_view value) {
     std::string raw(trim(value)), l = lower(raw);
     if (prop.substr(0, 2) == "--" || l.find("var(") != npos || l.find("env(") != npos) return raw;

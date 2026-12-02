@@ -419,7 +419,14 @@ and the new pages pass in a reference browser too.
   strings double-quoted, commas and slashes spaced, `calc()` simplified, a 0 length `0px`, the box-side shorthands
   shortest, `flex` in three parts, shadows colour first and `inset` last, `transition` without its initial values;
   custom properties and values with `var()` as written. `cssText` drops invalid values, and a change through the
-  CSSOM rewrites the attribute serialized. `cssomvalues.html` passes 55/55 here and in Chrome.
+  CSSOM rewrites the attribute serialized.
+- **Declaration blocks** (CSSOM 6.7): a style holds longhands. `margin`, `padding`, `inset`, `border` (with its
+  `border-image` reset) and its width, style, colour and side shorthands, `border-radius`, `flex`, `overflow`, `gap`,
+  `place-*` and `transition` set theirs, a later declaration of a property goes last, `setProperty()` changes one in
+  place, and a shorthand reads back from its longhands when they are all there with one priority. `cssText` writes
+  the shorthand with the most longhands whose value can be said, where the first of them is, else the longhands.
+  `length`, `item()`, `style[i]` and `getPropertyPriority()` list and answer for the longhands, on elements and on
+  rules. A keyframe's `keyText` is in percentages. `cssomvalues.html` passes 82/82 here and in Chrome.
 - **Text fragments** (URL Fragment Text Directives; CSS Pseudo 4, 3.5): a link ending in
   `#:~:text=[prefix-,]start[,end][,-suffix]` (several joined by `&`) finds that text in the page, case aside, at word
   boundaries, white space collapsed, a start and end spanning blocks; the first match is scrolled to the middle of
@@ -664,9 +671,9 @@ What the audit found still missing or approximate, roughly by how often pages me
   not in the user's locale.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
-  A declaration of an unknown property stays in `cssText`. Shorthands are not split into longhands (reading
-  `marginTop` after setting `margin` gives ""), and of the shorthands only those named above are written in
-  canonical order (`animation`, `outline`, `font` and the like as given, serialized part by part).
+  A declaration of an unknown property stays in `cssText`. The shorthands not named under "Declaration blocks" above
+  (`background`, `font`, `animation`, `outline`, `list-style`, `text-decoration`, `columns`, `grid` and its parts)
+  are kept as given, serialized part by part, and not split into longhands.
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, `AudioContext`, `OffscreenCanvas` in
   workers, the Reporting API.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child. In vertical writing: a vertical

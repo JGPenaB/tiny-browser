@@ -8397,14 +8397,16 @@ function cssSplitBlock(t) {
 function cssCamelToProperty(k) { return k === 'cssFloat' ? 'float' : k.replace(/^webkit/, '-webkit').replace(/[A-Z]/g, function (m) { return '-' + m.toLowerCase(); }); }
 
 // The declarations of a rule (CSSOM 6.6): its style, read back serialized (6.7.2); a change marks the sheet changed
-var cssValue = G.__cssValue;
-delete G.__cssValue;
+// (read as the block CSSOM keeps, 6.7: a shorthand's longhands, a shorthand from them, as element.style is)
+var cssBlock = G.__cssBlock;
+delete G.__cssBlock;
 class RuleStyleDeclaration {
   constructor(decls, owner) { Object.defineProperty(this, '_d', { value: decls, writable: true }); Object.defineProperty(this, '_owner', { value: owner }); }
-  get length() { return this._d.length; }
-  item(i) { var d = this._d[i]; return d ? d[0] : ''; }
-  getPropertyValue(name) { var d = this._find(name); return d ? cssValue(d[0], d[1]) : ''; }
-  getPropertyPriority(name) { var d = this._find(name); return d && d[2] ? 'important' : ''; }
+  _text() { return this._d.map(function (d) { return d[0] + ': ' + d[1] + (d[2] ? ' !important' : '') + ';'; }).join(' '); }
+  get length() { return cssBlock(3, this._text()).length; }
+  item(i) { var names = cssBlock(3, this._text()); return names[i] === undefined ? '' : names[i]; }
+  getPropertyValue(name) { name = String(name); return cssBlock(0, this._text(), name.startsWith('--') ? name : name.toLowerCase()); }
+  getPropertyPriority(name) { name = String(name); return cssBlock(1, this._text(), name.startsWith('--') ? name : name.toLowerCase()) ? 'important' : ''; }
   setProperty(name, value, priority) {
     name = String(name);
     if (!name.startsWith('--')) name = name.toLowerCase();
@@ -8421,7 +8423,7 @@ class RuleStyleDeclaration {
     this._owner._changed();
     return d[1];
   }
-  get cssText() { return this._d.map(function (d) { return d[0] + ': ' + cssValue(d[0], d[1]) + (d[2] ? ' !important' : '') + ';'; }).join(' '); }
+  get cssText() { return cssBlock(2, this._text()); }
   set cssText(v) { this._d = cssSplitBlock(String(v)).decls; this._owner._changed(); }
   get parentRule() { return this._owner instanceof CSSRule ? this._owner : null; }
   _find(name) { name = String(name); if (!name.startsWith('--')) name = name.toLowerCase(); for (var d of this._d) if (d[0] === name) return d; return null; }
@@ -8496,12 +8498,19 @@ class CSSImportRule extends CSSRule { get type() { return 3; } get href() { retu
 class CSSNamespaceRule extends CSSRule { get type() { return 10; } get namespaceURI() { return this._uri; } get prefix() { return this._prefix; } }
 class CSSFontFaceRule extends CSSRule { get type() { return 5; } get style() { return this._style; } }
 class CSSPageRule extends CSSRule { get type() { return 6; } get style() { return this._style; } get selectorText() { return this._selector; } }
+// a keyframe selector as CSSOM gives it (CSS Animations 1, 6.1): percentages, from 0% and to 100%, joined by ", "
+function keyframeKey(text) {
+  return String(text).split(',').map(function (k) {
+    k = k.trim().toLowerCase();
+    return k === 'from' ? '0%' : k === 'to' ? '100%' : /%$/.test(k) && !isNaN(parseFloat(k)) ? parseFloat(k) + '%' : k;
+  }).join(', ');
+}
 class CSSKeyframeRule extends CSSRule {
   get type() { return 8; }
-  get keyText() { return this._key; }
+  get keyText() { return keyframeKey(this._key); }
   set keyText(v) { this._key = String(v).trim(); this._changed(); }
   get style() { return this._style; }
-  get cssText() { if (this._text === undefined) { var b = this._style.cssText; this._text = this._key + ' { ' + b + (b ? ' ' : '') + '}'; } return this._text; }
+  get cssText() { if (this._text === undefined) { var b = this._style.cssText; this._text = this.keyText + ' { ' + b + (b ? ' ' : '') + '}'; } return this._text; }
 }
 class CSSKeyframesRule extends CSSRule {
   get type() { return 7; }
@@ -8511,7 +8520,7 @@ class CSSKeyframesRule extends CSSRule {
   get length() { return this._rules.length; }
   appendRule(text) { var r = cssKeyframe(String(text), this); if (r) { this._rules.push(r); this._changed(); } }
   deleteRule(key) { var r = this.findRule(key); if (r) { this._rules.splice(this._rules.indexOf(r), 1); this._changed(); } }
-  findRule(key) { key = String(key).trim(); for (var i = this._rules.length - 1; i >= 0; i--) if (this._rules[i]._key === key) return this._rules[i]; return null; }
+  findRule(key) { key = keyframeKey(key); for (var i = this._rules.length - 1; i >= 0; i--) if (this._rules[i].keyText === key) return this._rules[i]; return null; }
   get cssText() {
     if (this._text === undefined) this._text = '@keyframes ' + this._name + ' {' + this._rules.map(function (r) { return '\n  ' + r.cssText; }).join('') + '\n}';
     return this._text;
