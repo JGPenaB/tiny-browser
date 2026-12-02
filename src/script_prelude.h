@@ -648,6 +648,13 @@ function rebalance(node, offset, host) {
   }
   if (out !== d.slice(a, b)) node.replaceData(a, b - a, out);
 }
+// After a split into two lines (a new paragraph, a line break) at `at`: the white space either side of it, now at the
+// end of a line and the start of one, made to show
+function splitSpaces(at, host) {
+  var after = at[0].nodeType === 3 ? at[0] : leafAfter(at[0], at[1], host), before = leafBefore(at[0], at[1], host);
+  if (after && after.nodeType === 3) rebalance(after, 0, host);
+  if (before && before.nodeType === 3) rebalance(before, before.length, host);
+}
 // a block left empty keeps a line: a <br> in it (and no empty text)
 function keepLine(block) {
   Array.from(block.childNodes).forEach(function (k) { if (k.nodeType === 3 && !k.length) k.remove(); });
@@ -788,7 +795,84 @@ function clipboardEvent(type, host, text) {  // false when script cancelled it (
   Object.setPrototypeOf(e, ClipboardEvent.prototype);
   return [host.dispatchEvent(e), data];
 }
-G.__editHook(function (kind, data) {
+// Formatting (as the Editing APIs draft's simple commands, the way other engines do it without styleWithCSS): bold,
+// italic, underline and strikethrough of what is selected. Where some selected text lacks the style, each such piece
+// is wrapped in <b>, <i>, <u> or <strike> (joining one next to it); where all has it, each piece is taken out of the
+// elements that give it, which are split round it. A collapsed selection is left as it is.
+var formatStyles = {
+  bold: { tag: 'B', tags: /^(B|STRONG)$/, on: function (n) { return parseInt(getComputedStyle(n.parentNode).fontWeight, 10) >= 600; } },
+  italic: { tag: 'I', tags: /^(I|EM)$/, on: function (n) { return /italic|oblique/.test(getComputedStyle(n.parentNode).fontStyle); } },
+  underline: { tag: 'U', tags: /^U$/, on: function (n) { return decorated(n, 'underline'); } },
+  strikethrough: { tag: 'STRIKE', tags: /^(S|STRIKE|DEL)$/, on: function (n) { return decorated(n, 'line-through'); } }
+};
+function decorated(n, line) {  // (text-decoration is not inherited: an element round it draws the line)
+  for (var e = n.parentNode; e && e.nodeType === 1; e = e.parentNode) if (getComputedStyle(e).textDecorationLine.indexOf(line) >= 0) return true;
+  return false;
+}
+function selectedTexts(range) {  // the text nodes the range has some of, each cut to the part it has
+  var out = [], root = range.commonAncestorContainer, w = document.createTreeWalker(root.nodeType === 3 ? root.parentNode : root, NodeFilter.SHOW_TEXT);
+  for (var n = w.nextNode(); n; n = w.nextNode()) {
+    if (!range.intersectsNode(n)) continue;
+    var s = n === range.startContainer ? range.startOffset : 0, e = n === range.endContainer ? range.endOffset : n.length;
+    if (s < e && !unseen(n)) out.push([n, s, e]);
+  }
+  return out.map(function (p) {
+    var n = p[0];
+    if (p[2] < n.length) n.splitText(p[2]);
+    return p[1] > 0 ? n.splitText(p[1]) : n;
+  });
+}
+function formatState(sel, style) {
+  if (!sel.rangeCount) return false;
+  var r = sel.getRangeAt(0), texts = [], w;
+  if (r.collapsed) return r.startContainer.nodeType === 3 ? formatStyles[style].on(r.startContainer) : false;
+  w = document.createTreeWalker(r.commonAncestorContainer.nodeType === 3 ? r.commonAncestorContainer.parentNode : r.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+  for (var n = w.nextNode(); n; n = w.nextNode()) if (r.intersectsNode(n) && !unseen(n)) texts.push(n);
+  return texts.length > 0 && texts.every(formatStyles[style].on);
+}
+function format(sel, host, style) {
+  var f = formatStyles[style], range = sel.getRangeAt(0);
+  if (range.collapsed) return;
+  var on = formatState(sel, style), pieces = selectedTexts(range);
+  pieces.forEach(function (t) {
+    if (!on) {
+      if (f.on(t)) return;
+      var prev = t.previousSibling, next = t.nextSibling, wrap;
+      if (prev && prev.nodeName === f.tag) { prev.appendChild(t); wrap = prev; }
+      else { wrap = document.createElement(f.tag); t.before(wrap); wrap.appendChild(t); }
+      if (next && next.nodeName === f.tag && next !== wrap) { while (next.firstChild) wrap.appendChild(next.firstChild); next.remove(); }
+      return;
+    }
+    // (out of each element round it, inside the host, that gives the style: the element split round it)
+    for (var a = t.parentNode; a && a !== host; a = a.parentNode) {
+      if (a.nodeType !== 1 || !f.tags.test(a.nodeName)) continue;
+      var r = document.createRange();
+      r.setStart(a, 0); r.setEndBefore(t);
+      var before = r.extractContents();
+      r.setStartAfter(t); r.setEnd(a, a.childNodes.length);
+      var after = r.extractContents();
+      [[before, 'before'], [after, 'after']].forEach(function (part) {
+        if (!part[0].textContent) return;
+        var copy = a.cloneNode(false);
+        copy.appendChild(part[0]);
+        a[part[1]](copy);
+      });
+      var parent = a.parentNode, kept = Array.from(a.childNodes);
+      kept.forEach(function (k) { parent.insertBefore(k, a); });
+      a.remove();
+      a = t;  // (and on from it again, for an element further out)
+    }
+  });
+  if (pieces.length) sel.setBaseAndExtent(pieces[0], 0, pieces[pieces.length - 1], pieces[pieces.length - 1].length);
+}
+function editEvent(type, kind, data, pasted) {
+  var e = trustedEvent(type, true, type === 'beforeinput');
+  Object.defineProperties(e, { inputType: { value: kind, enumerable: true }, data: { value: kind === 'insertText' ? data : null, enumerable: true },
+                               isComposing: { value: false, enumerable: true }, dataTransfer: { value: pasted, enumerable: true } });
+  return e;
+}
+// What the editing keys and commands do (scripted: by execCommand, which fires no beforeinput)
+function editHook(kind, data, scripted) {
   var sel = document.getSelection();
   if (!sel.rangeCount && document.activeElement && document.activeElement.isContentEditable) {  // (a focused host: the caret at its start)
     var a = document.activeElement, first = leafAfter(a, 0, a);
@@ -821,6 +905,13 @@ G.__editHook(function (kind, data) {
     if (!clipboardEvent('paste', host, data)[0]) return true;
     kind = 'insertFromPaste';
   }
+  var formats = { formatBold: 'bold', formatItalic: 'italic', formatUnderline: 'underline', formatStrikeThrough: 'strikethrough' };
+  if (kind in formats) {  // (nothing selected: nothing done, and no events)
+    if (sel.isCollapsed || (!scripted && !host.dispatchEvent(editEvent('beforeinput', kind, null, null)))) return true;
+    format(sel, host, formats[kind]);
+    host.dispatchEvent(editEvent('input', kind, null, null));
+    return true;
+  }
   // (an editing host's paste has its text in dataTransfer, not data: Input Events 2, 4.2)
   var deleting = /^delete/.test(kind), pasted = null;
   if (kind === 'insertFromPaste') { pasted = new DataTransfer(); pasted.setData('text/plain', data); }
@@ -828,10 +919,7 @@ G.__editHook(function (kind, data) {
   var range = sel.isCollapsed && (kind === 'deleteWordBackward' || kind === 'deleteWordForward')
               ? rangeTo(sel, wordMove([sel.focusNode, sel.focusOffset], host, kind === 'deleteWordBackward')) : sel.getRangeAt(0), at;
   if (deleting && range.collapsed && kind !== 'deleteContentBackward' && kind !== 'deleteContentForward') return true;  // (nothing to delete)
-  var before = trustedEvent('beforeinput', true, true);
-  Object.defineProperties(before, { inputType: { value: kind, enumerable: true }, data: { value: kind === 'insertText' ? data : null, enumerable: true },
-                                    isComposing: { value: false, enumerable: true }, dataTransfer: { value: pasted, enumerable: true } });
-  if (!host.dispatchEvent(before)) return true;
+  if (!scripted && !host.dispatchEvent(editEvent('beforeinput', kind, data, pasted))) return true;
   if (!range.collapsed) {  // (what is selected goes first, and is all a delete does)
     range.deleteContents();
     sel.collapse(range.startContainer, range.startOffset);
@@ -864,18 +952,40 @@ G.__editHook(function (kind, data) {
       rebalance(at[0], at[1], host);
     } else if (kind === 'insertParagraph') {
       at = editParagraph(sel, host);
+      splitSpaces(at, host);
     } else if (kind === 'insertLineBreak') {
       at = editLineBreak(sel, host);
+      splitSpaces(at, host);
     }
   }
   if (at) sel.collapse.apply(sel, inText(at));
-  var input = trustedEvent('input', true, false);
-  Object.defineProperties(input, { inputType: { value: kind, enumerable: true }, data: { value: kind === 'insertText' ? data : null, enumerable: true },
-                                   isComposing: { value: false, enumerable: true }, dataTransfer: { value: pasted, enumerable: true } });
-  host.dispatchEvent(input);
+  host.dispatchEvent(editEvent('input', kind, data, pasted));
   return true;
-});
+}
+G.__editHook(function (kind, data) { return editHook(kind, data, false); });
 delete G.__editHook;
+// execCommand (Editing APIs draft, 7): the commands above where the selection is in an editing host, true when done
+var commands = { bold: 'formatBold', italic: 'formatItalic', underline: 'formatUnderline', strikethrough: 'formatStrikeThrough',
+                 inserttext: 'insertText', delete: 'deleteContentBackward', forwarddelete: 'deleteContentForward',
+                 insertparagraph: 'insertParagraph', insertlinebreak: 'insertLineBreak', selectall: 'selectAll' };
+function commandHost(doc) { var s = doc.getSelection(); return doc === document && s && s.rangeCount ? editingHost(s.focusNode) : null; }
+Document.prototype.execCommand = function execCommand(command, showUI, value) {
+  var kind = commands[String(command).toLowerCase()];
+  if (!kind || !commandHost(this)) return false;
+  editHook(kind, kind === 'insertText' ? String(value === undefined ? '' : value) : '', true);
+  return true;
+};
+Document.prototype.queryCommandSupported = function queryCommandSupported(command) { return String(command).toLowerCase() in commands; };
+Document.prototype.queryCommandEnabled = function queryCommandEnabled(command) { return String(command).toLowerCase() in commands && !!commandHost(this); };
+Document.prototype.queryCommandState = function queryCommandState(command) {
+  var c = String(command).toLowerCase();
+  return c in formatStyles && !!commandHost(this) && formatState(this.getSelection(), c);
+};
+Document.prototype.queryCommandIndeterm = function queryCommandIndeterm() { return false; };
+Document.prototype.queryCommandValue = function queryCommandValue(command) {
+  var c = String(command).toLowerCase();
+  return c in formatStyles ? String(this.queryCommandState(c)) : '';
+};
 )JS"
 R"JS(
 // ---- fetch, Headers, Request, Response, XMLHttpRequest
@@ -1193,8 +1303,6 @@ Document.prototype.elementFromPoint = function elementFromPoint(x, y) { return e
 Document.prototype.elementsFromPoint = function elementsFromPoint(x, y) { return elementsFromPointIn(this, x, y, 'elementsFromPoint'); };
 ShadowRoot.prototype.elementFromPoint = Document.prototype.elementFromPoint;
 ShadowRoot.prototype.elementsFromPoint = Document.prototype.elementsFromPoint;
-Document.prototype.execCommand = function () { return false; };
-Document.prototype.queryCommandSupported = function () { return false; };
 // adoptNode and importNode (DOM 4.5): the node, or its copy, out of its parent and this document's
 var newDocument = G.__newDocument, adoptInto = G.__adoptNode; delete G.__newDocument; delete G.__adoptNode;
 Document.prototype.adoptNode = function (n) {

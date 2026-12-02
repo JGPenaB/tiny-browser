@@ -4135,7 +4135,9 @@ public:
         if (!t.page || !t.page->script) return 0;
         ScriptHost& s = *t.page->script;
         if (ctrl) {  // by words: Ctrl with the arrows, Backspace and Delete
-            const char* kind = vk == VK_LEFT ? "wordleft" : vk == VK_RIGHT ? "wordright" : vk == VK_BACK ? "deleteWordBackward" : vk == VK_DELETE ? "deleteWordForward" : nullptr;
+            // (and formatting: Ctrl+B, Ctrl+I, Ctrl+U)
+            const char* kind = vk == VK_LEFT ? "wordleft" : vk == VK_RIGHT ? "wordright" : vk == VK_BACK ? "deleteWordBackward" : vk == VK_DELETE ? "deleteWordForward"
+                             : vk == 'B' ? "formatBold" : vk == 'I' ? "formatItalic" : vk == 'U' ? "formatUnderline" : nullptr;
             if (!kind) return 0;
             bool done = s.editAction(kind, shift && (vk == VK_LEFT || vk == VK_RIGHT) ? "extend" : "");
             afterScript(t);

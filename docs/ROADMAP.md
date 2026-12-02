@@ -374,6 +374,13 @@ and the new pages pass in a reference browser too.
   paragraph. `editwords.html` matches Chrome step by step. A text control now gets an `input` event only when a key
   changed its value (Ctrl+A no longer fires one), and an editing host gets none from the browser beyond its own.
   Headless runs keep a clipboard of their own.
+- **Editing commands** (Editing APIs draft, Input Events 2): `document.execCommand` does bold, italic, underline,
+  strikeThrough, insertText, delete, forwardDelete, insertParagraph, insertLineBreak and selectAll where the selection
+  is in an editing host (else it returns false), with `input` events and no `beforeinput`; Ctrl+B, Ctrl+I and Ctrl+U
+  format with both. Formatting wraps the selected text in `<b>`, `<i>`, `<u>` or `<strike>`, joining a neighbour, or,
+  when all of it has the style, splits the elements that give it round the text. `queryCommandSupported`, `Enabled`,
+  `State` and `Value` answer for them. A new paragraph or line break makes the spaces either side of it show, as
+  typing does. `editformat.html` matches Chrome in every case.
 - **Subgrid** (CSS Grid 2, 9): `grid-template-columns` and `-rows` take `subgrid` with a line-name list
   (`repeat()` and `repeat(auto-fill)` of names). A grid item that is a grid takes the tracks it spans in its parent:
   its items size the parent's tracks in its place, its margin, border and padding are extra margin for the items at
@@ -498,7 +505,8 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Pseudo-elements.** `::file-selector-button` is not styled, other highlight pseudo-elements (`::target-text`, `::spelling-error`, `::highlight()`) are not there.
 - **DOM.** `Selection.modify()` is not there, and the Range `getRangeAt()` gives is a new one after the tree changes;
   `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML).
-- **Editing.** No formatting commands (`execCommand`, Ctrl+B and the like), pasting keeps only the text (no HTML), no
+- **Editing.** Of `execCommand` only the commands above (no links, lists, colours, fonts, `insertHTML`, undo; with a
+  collapsed selection formatting does nothing rather than styling what is typed next), pasting keeps only the text (no HTML), no
   IME composition, copy events outside editable content are not fired, and `plaintext-only` edits as
   `true` does. The caret does not blink, Up and Down do not keep the column they started from, and typing does not
   scroll the caret into view.

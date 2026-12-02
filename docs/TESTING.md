@@ -84,6 +84,7 @@ Some want scripted input with `--do`:
 | `editing.html` | `wait:200;type:x;key:right;key:backspace;key:enter;key:end;key:up;key:delete;key:delete;type: ;type: ;type:z;key:home;key:shift+enter;key:left;type:q;type:c;key:escape;wait:300` |
 | `editlines.html` | `wait:200;key:backspace;key:enter;key:enter;key:up;type:e;key:down;key:end;key:shift+left;key:shift+left;type:f;key:down;key:tab;key:end;key:enter;type:g;key:backspace;key:backspace;key:escape;wait:300` |
 | `editwords.html` | `wait:200;key:ctrl+right;key:ctrl+right;key:ctrl+right;key:ctrl+shift+right;key:ctrl+shift+left;key:right;key:ctrl+backspace;key:ctrl+delete;key:end;key:ctrl+right;key:ctrl+left;key:ctrl+left;key:ctrl+a;key:escape;wait:300` |
+| `editformat.html` | `wait:200;key:ctrl+b;wait:300` |
 | `editclipboard.html` | `wait:200;key:ctrl+c;key:end;key:ctrl+v;key:ctrl+a;key:ctrl+c;key:end;key:ctrl+v;key:shift+home;key:ctrl+x;key:ctrl+v;key:escape;wait:300` |
 | `editclick.html` | `wait:200;click:20,132;type:a;key:backspace;key:backspace;click:250,192;key:right;key:right;key:left;type:b;key:escape;wait:300` |
 | `designmode.html` | `wait:200;type:k;key:enter;type:x;key:backspace;key:backspace;key:escape;wait:300` |

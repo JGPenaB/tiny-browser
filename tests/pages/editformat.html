@@ -1,0 +1,102 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Editing commands test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#ed{position:absolute;left:10px;top:10px;width:400px;font:16px serif;border:1px solid #999}#ed p{margin:0}#results{margin-top:80px}</style></head>
+<body><div id="ed" contenteditable><p>one two three</p></div>
+<div id="results"></div>
+<script>
+// execCommand and the formatting keys (Editing APIs draft, Input Events 2), as a reference browser has them: bold,
+// italic, underline and strikethrough wrap what is selected in <b>, <i>, <u> and <strike> (joining one next to it), or,
+// when all of it has the style, take it out of the elements giving it, splitting them; queryCommandState reports it;
+// insertText, delete, forwardDelete, insertParagraph and insertLineBreak edit as the keys do; a command outside an
+// editing host does nothing and returns false. execCommand fires input events (inputType formatBold and so on) and
+// no beforeinput; Ctrl+B, pressed at the end with "two" selected, fires both.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var ed = document.getElementById('ed'), events = [];
+ed.addEventListener('beforeinput', function (e) { events.push('before ' + e.inputType); });
+ed.addEventListener('input', function (e) { events.push(e.inputType + (e.data ? ' ' + e.data : '')); });
+function where(node, offset) {
+  var path = [];
+  for (var n = node; n && n !== ed; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+  return path.join('.') + '@' + offset;
+}
+function state() {
+  var s = getSelection();
+  return ed.innerHTML.replace(/ /g, '&nbsp;') + ' ' + where(s.anchorNode, s.anchorOffset) + (s.isCollapsed ? '' : '-' + where(s.focusNode, s.focusOffset));
+}
+// select: [path of the text node from ed, start, end] (end: in the same node, or [path, offset])
+function textAt(path) { var n = ed; path.forEach(function (i) { n = n.childNodes[i]; }); return n; }
+function run(name, html, from, to, commands) {
+  ed.innerHTML = html;
+  events = [];
+  ed.focus();
+  getSelection().setBaseAndExtent(textAt(from[0]), from[1], textAt(to[0]), to[1]);
+  var results = commands.map(function (c) { return document.execCommand(c[0], false, c[1]); });
+  return name + ': ' + results.join() + ' ' + state() + ' [' + events.join(', ') + ']';
+}
+var got = [
+  run('bold', '<p>one two three</p>', [[0, 0], 4], [[0, 0], 7], [['bold']]),
+  run('bold state', '<p>one two three</p>', [[0, 0], 4], [[0, 0], 7], [['bold']]) + ' ' + document.queryCommandState('bold'),
+  run('unbold', '<p>one <b>two</b> three</p>', [[0, 1, 0], 0], [[0, 1, 0], 3], [['bold']]),
+  run('unbold part', '<p><b>one two three</b></p>', [[0, 0, 0], 4], [[0, 0, 0], 7], [['bold']]),
+  run('bold joins', '<p><b>one</b> two</p>', [[0, 1], 0], [[0, 1], 4], [['bold']]),
+  run('bold mixed', '<p>one <b>two</b> three</p>', [[0, 0], 0], [[0, 2], 6], [['bold']]),
+  run('italic', '<p>one two three</p>', [[0, 0], 4], [[0, 0], 7], [['italic']]),
+  run('underline', '<p>one two three</p>', [[0, 0], 0], [[0, 0], 3], [['underline']]),
+  run('strike', '<p>one two three</p>', [[0, 0], 8], [[0, 0], 13], [['strikeThrough']]),
+  run('across', '<p>one</p><p>two</p>', [[0, 0], 1], [[1, 0], 2], [['bold']]),
+  run('insertText', '<p>one two</p>', [[0, 0], 3], [[0, 0], 3], [['insertText', '!']]),
+  run('delete', '<p>one two</p>', [[0, 0], 3], [[0, 0], 3], [['delete'], ['forwardDelete']]),
+  run('paragraph', '<p>one two</p>', [[0, 0], 3], [[0, 0], 3], [['insertParagraph']]),
+  run('line break', '<p>one two</p>', [[0, 0], 3], [[0, 0], 3], [['insertLineBreak']]),
+  'supported ' + ['bold', 'italic', 'insertText', 'nonsense'].map(function (c) { return document.queryCommandSupported(c); }).join(),
+  'outside ' + (function () { getSelection().selectAllChildren(document.getElementById('results')); return document.execCommand('bold'); })()
+];
+var want = [
+  'bold: true <p>one <b>two</b> three</p> 0.1.0@0-0.1.0@3 [formatBold]',
+  'bold state: true <p>one <b>two</b> three</p> 0.1.0@0-0.1.0@3 [formatBold] true',
+  'unbold: true <p>one two three</p> 0.1@0-0.1@3 [formatBold]',
+  'unbold part: true <p><b>one </b>two<b> three</b></p> 0.1@0-0.1@3 [formatBold]',
+  'bold joins: true <p><b>one two</b></p> 0.0.1@0-0.0.1@4 [formatBold]',
+  'bold mixed: true <p><b>one two three</b></p> 0.0.0@0-0.0.2@6 [formatBold]',
+  'italic: true <p>one <i>two</i> three</p> 0.1.0@0-0.1.0@3 [formatItalic]',
+  'underline: true <p><u>one</u> two three</p> 0.0.0@0-0.0.0@3 [formatUnderline]',
+  'strike: true <p>one two <strike>three</strike></p> 0.1.0@0-0.1.0@5 [formatStrikeThrough]',
+  'across: true <p>o<b>ne</b></p><p><b>tw</b>o</p> 0.1.0@0-1.0.0@2 [formatBold]',
+  'insertText: true <p>one! two</p> 0.0@4 [insertText !]',
+  'delete: true,true <p>ontwo</p> 0.0@2 [deleteContentBackward, deleteContentForward]',
+  'paragraph: true <p>one</p><p>&nbsp;two</p> 1.0@0 [insertParagraph]',
+  'line break: true <p>one<br>&nbsp;two</p> 0.2@0 [insertLineBreak]',
+  'supported true,true,true,false',
+  'outside false',
+  'Ctrl+B <p>one <b>two</b> three</p> 0.1.0@0-0.1.0@3 [before formatBold, formatBold]'
+];
+ed.innerHTML = '<p>one two three</p>';
+ed.focus();
+getSelection().setBaseAndExtent(ed.firstChild.firstChild, 4, ed.firstChild.firstChild, 7);
+events = [];
+document.addEventListener('keyup', function (e) {
+  if (e.key === 'Control') return;
+  got.push('Ctrl+B ' + state() + ' [' + events.join(', ') + ']');
+  setTimeout(summary, 0);
+});
+var summarized = false;
+setTimeout(summary, 30000);
+function summary() {
+  if (summarized) return;
+  summarized = true;
+  t('cases', got.length, want.length);
+  got.forEach(function (g, i) { t('case ' + (i + 1), g, want[i]); });
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Editing commands test: ' + pass + ' passed, ' + fail + ' failed';
+}
+</script></body></html>
