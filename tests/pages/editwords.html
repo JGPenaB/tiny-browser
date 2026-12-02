@@ -1,0 +1,69 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Editing by words test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#ed{position:absolute;left:10px;top:10px;width:400px;font:16px monospace;border:1px solid #999}#ed p{margin:0}#results{margin-top:120px}</style></head>
+<body><div id="ed" contenteditable><p>Hello brave, new world</p><p>second line</p></div>
+<div id="results"></div>
+<script>
+// Moving and deleting by words in an editing host (Input Events 2, as other engines do it on Windows): Ctrl+Right goes
+// to the start of the next word, over the rest of this one and the spaces after it; Ctrl+Left back to the start of a
+// word; with Shift the selection's focus moves; Ctrl+Backspace and Ctrl+Delete delete as far as those moves would go,
+// with deleteWordBackward and deleteWordForward input events. Ctrl+A selects all of the host. The run presses:
+// Ctrl+Right, Ctrl+Right, Ctrl+Right, Ctrl+Shift+Right, Ctrl+Shift+Left, Right, Ctrl+Backspace, Ctrl+Delete, End,
+// Ctrl+Right, Ctrl+Left, Ctrl+Left, Ctrl+A, Escape; after each, the host's content and where the selection is are
+// noted, as a reference browser has them, and the input events' types.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var ed = document.getElementById('ed'), states = [], inputs = [];
+function where(host, node, offset) {
+  var path = [];
+  for (var n = node; n && n !== host; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+  return path.join('.') + '@' + offset;
+}
+ed.addEventListener('beforeinput', function (e) { inputs.push('before ' + e.inputType); });
+ed.addEventListener('input', function (e) { inputs.push(e.inputType); });
+document.addEventListener('keyup', function (e) {
+  if (e.key === 'Shift' || e.key === 'Control') return;
+  var s = getSelection();
+  states.push((e.ctrlKey ? 'Ctrl+' : '') + (e.shiftKey ? 'Shift+' : '') + e.key + ' ' + ed.innerHTML.replace(/ /g, '&nbsp;') + ' ' +
+              where(ed, s.anchorNode, s.anchorOffset) + (s.isCollapsed ? '' : '-' + where(ed, s.focusNode, s.focusOffset)));
+  if (e.key === 'Escape') setTimeout(summary, 0);
+});
+ed.focus();
+getSelection().collapse(ed.firstChild.firstChild, 0);
+var summarized = false;
+setTimeout(summary, 30000);
+function summary() {
+  if (summarized) return;
+  summarized = true;
+  var want = [
+    'Ctrl+ArrowRight <p>Hello brave, new world</p><p>second line</p> 0.0@6',
+    'Ctrl+ArrowRight <p>Hello brave, new world</p><p>second line</p> 0.0@11',
+    'Ctrl+ArrowRight <p>Hello brave, new world</p><p>second line</p> 0.0@13',
+    'Ctrl+Shift+ArrowRight <p>Hello brave, new world</p><p>second line</p> 0.0@13-0.0@17',
+    'Ctrl+Shift+ArrowLeft <p>Hello brave, new world</p><p>second line</p> 0.0@13',
+    'ArrowRight <p>Hello brave, new world</p><p>second line</p> 0.0@14',
+    'Ctrl+Backspace <p>Hello brave, ew world</p><p>second line</p> 0.0@13',
+    'Ctrl+Delete <p>Hello brave, world</p><p>second line</p> 0.0@13',
+    'End <p>Hello brave, world</p><p>second line</p> 0.0@18',
+    'Ctrl+ArrowRight <p>Hello brave, world</p><p>second line</p> 1.0@0',
+    'Ctrl+ArrowLeft <p>Hello brave, world</p><p>second line</p> 0.0@18',
+    'Ctrl+ArrowLeft <p>Hello brave, world</p><p>second line</p> 0.0@13',
+    'Ctrl+a <p>Hello brave, world</p><p>second line</p> 0.0@0-1.0@11',
+    'Escape <p>Hello brave, world</p><p>second line</p> 0.0@0-1.0@11'
+  ];
+  t('input events', inputs.join(), 'before deleteWordBackward,deleteWordBackward,before deleteWordForward,deleteWordForward');
+  t('steps', states.length, want.length);
+  states.forEach(function (s, i) { t('step ' + (i + 1), s, want[i]); });
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Editing by words test: ' + pass + ' passed, ' + fail + ' failed';
+}
+</script></body></html>

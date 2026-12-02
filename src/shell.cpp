@@ -4131,9 +4131,16 @@ public:
     // What a key does where the selection is in an editable region (Input Events 2): Backspace and Enter type (their
     // WM_CHAR does the work), Delete deletes forward, the arrows and Home and End move the caret. 0: not editing
     // there; 1: done.
-    int editKey(Tab& t, WPARAM vk, bool shift) {
+    int editKey(Tab& t, WPARAM vk, bool shift, bool ctrl = false) {
         if (!t.page || !t.page->script) return 0;
         ScriptHost& s = *t.page->script;
+        if (ctrl) {  // by words: Ctrl with the arrows, Backspace and Delete
+            const char* kind = vk == VK_LEFT ? "wordleft" : vk == VK_RIGHT ? "wordright" : vk == VK_BACK ? "deleteWordBackward" : vk == VK_DELETE ? "deleteWordForward" : nullptr;
+            if (!kind) return 0;
+            bool done = s.editAction(kind, shift && (vk == VK_LEFT || vk == VK_RIGHT) ? "extend" : "");
+            afterScript(t);
+            return done ? 1 : 0;
+        }
         switch (vk) {
             case VK_BACK:
             case VK_RETURN:
@@ -4157,12 +4164,33 @@ public:
         return 0;
     }
     // Typing where the selection is in an editable region: a character (the two halves of one outside the BMP
-    // together), Backspace, Enter (with shift, a line break). False when it is not in one.
+    // together), Backspace, Enter (with shift, a line break); Ctrl+A selects all of the editing host, Ctrl+C, Ctrl+X and
+    // Ctrl+V copy, cut and paste (as text). False when it is not in one.
     wchar_t typedHigh = 0;
     bool editChar(wchar_t ch) {
         Tab* t = cur();
-        if (!t || !t->page || !t->page->script || (ch < 32 && ch != 8 && ch != 13) || ch == 127) return false;
+        if (!t || !t->page || !t->page->script) return false;
         ScriptHost& s = *t->page->script;
+        if (ch == 1 || ch == 22) {
+            bool done = ch == 1 ? s.editAction("selectAll") : s.editAction("paste", narrow(clipboard()));
+            if (done) afterScript(*t);
+            if (done && ch == 1) selectionChanged(*t);
+            return done;
+        }
+        if (ch == 3 || ch == 24) {
+            std::optional<std::string> given;  // (what a cancelled copy or cut event put on its clipboardData)
+            Page& p = *t->page;
+            if (!s.editAction(ch == 3 ? "copy" : "cut", "", &given)) return false;
+            if (given) {
+                if (!given->empty()) setClipboard(widen(*given));
+            } else if (std::wstring text = selectionText(p); !text.empty()) {
+                setClipboard(text);
+                if (ch == 24 && t->page.get() == &p && p.script) p.script->editAction("deleteByCut");
+            }
+            afterScript(*t);
+            return true;
+        }
+        if ((ch < 32 && ch != 8 && ch != 13) || ch == 127) return false;
         if (IS_HIGH_SURROGATE(ch)) {
             typedHigh = ch;
             return s.editAction("query");
@@ -5585,7 +5613,10 @@ public:
         return false;
     }
 
+    // The clipboard: the system's; a headless run (a test) keeps its own, which leaves the user's alone
+    std::wstring headlessClipboard;
     std::wstring clipboard() {
+        if (headless) return headlessClipboard;
         std::wstring r;
         if (OpenClipboard(hwnd)) {
             if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
@@ -5599,6 +5630,10 @@ public:
         return r;
     }
     void setClipboard(const std::wstring& s) {
+        if (headless) {
+            headlessClipboard = s;
+            return;
+        }
         if (!OpenClipboard(hwnd)) return;
         EmptyClipboard();
         HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (s.size() + 1) * sizeof(wchar_t));
@@ -5901,8 +5936,12 @@ public:
             if (!focusText() && editChar(ch)) return;
             Node* typedInto = focus;
             Tab* typedTab = cur();
+            // (an input event when a text control's value changed: not for a key that only moves, selects or copies)
+            std::optional<std::wstring> before;
+            if (const std::wstring* v = focusText()) before = *v;
             onFormChar(ch);
-            if (typedInto && typedTab && typedTab == cur() && focus == typedInto && ch != 13 && ch != 27 && ch != 9 && ch != 3)
+            const std::wstring* after = focusText();
+            if (before && after && typedInto && typedTab && typedTab == cur() && focus == typedInto && *after != *before)
                 fireEvent(*typedTab, typedInto, "input", true, false);
             return;
         }
@@ -6032,6 +6071,7 @@ public:
                         return true;
                     }
             }
+            if (!addrFocus && t && !focusText() && editKey(*t, vk, shift, true)) return true;
             if (!addrFocus && focus && (vk == VK_LEFT || vk == VK_RIGHT)) return onFormKey(vk, shift, true);
             if (!addrFocus && !focus) {
                 if (vk == VK_HOME && t) { t->scroll = 0; invalidate(); return true; }
@@ -6340,15 +6380,22 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
                 {L"escape", {VK_ESCAPE, 27}}, {L"shift", {VK_SHIFT, 0}}, {L"tab", {VK_TAB, 9}}};
             bool done = false;
             App::KeyMods m;
-            if (arg.rfind(L"shift+", 0) == 0) {  // key:shift+name, with shift held
-                m.shift = true;
-                arg = arg.substr(6);
+            for (bool more = true; more;) {  // key:shift+name, key:ctrl+name: with those held
+                more = false;
+                if (arg.rfind(L"shift+", 0) == 0) m.shift = more = true, arg = arg.substr(6);
+                if (arg.rfind(L"ctrl+", 0) == 0) m.ctrl = more = true, arg = arg.substr(5);
             }
             for (auto& [name, key] : named)
                 if (arg == name) {
-                    app.pressKey(key.first, key.second, m);
+                    // (Ctrl+Backspace types DEL)
+                    app.pressKey(key.first, m.ctrl && key.first == VK_BACK ? 127 : key.second, m);
                     done = true;
                 }
+            if (!done && arg.size() == 1 && iswalpha(arg[0])) {  // a letter: with Ctrl, its control character
+                wchar_t letter = (wchar_t)towlower(arg[0]);
+                app.pressKey((WPARAM)towupper(letter), m.ctrl ? (wchar_t)(letter - L'a' + 1) : letter, m);
+                done = true;
+            }
             if (done) {
             } else if (arg == L"save") app.answerSave(true);
             else if (arg == L"dismiss") app.answerSave(false);

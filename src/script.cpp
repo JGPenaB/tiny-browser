@@ -7224,14 +7224,19 @@ bool ScriptHost::dispatch(Node* target, const std::string& type, bool bubbles, b
     }
 }
 
-bool ScriptHost::editAction(const std::string& kind, const std::string& data) {
+bool ScriptHost::editAction(const std::string& kind, const std::string& data, std::optional<std::string>* result) {
     Impl& im = *impl_;
     RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead || !im.vm.isCallable(im.editHook)) return false;
     Entry entry(im);
     try {
         Value args[2] = {val8(im.vm, kind), val8(im.vm, data)};
-        return im.vm.toBool(im.vm.call(im.editHook, Value::undef(), args, 2));
+        Value r = im.vm.call(im.editHook, Value::undef(), args, 2);
+        if (r.isString() && result) {
+            *result = str8(im.vm, r);
+            return true;
+        }
+        return im.vm.toBool(r);
     } catch (JSThrow&) {
         im.reportError();
         return true;

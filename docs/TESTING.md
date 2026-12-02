@@ -83,12 +83,15 @@ Some want scripted input with `--do`:
 | `keyboard.html` | `wait:200;type:aB1;key:enter;key:backspace;type:xx;wait:300` |
 | `editing.html` | `wait:200;type:x;key:right;key:backspace;key:enter;key:end;key:up;key:delete;key:delete;type: ;type: ;type:z;key:home;key:shift+enter;key:left;type:q;type:c;key:escape;wait:300` |
 | `editlines.html` | `wait:200;key:backspace;key:enter;key:enter;key:up;type:e;key:down;key:end;key:shift+left;key:shift+left;type:f;key:down;key:tab;key:end;key:enter;type:g;key:backspace;key:backspace;key:escape;wait:300` |
+| `editwords.html` | `wait:200;key:ctrl+right;key:ctrl+right;key:ctrl+right;key:ctrl+shift+right;key:ctrl+shift+left;key:right;key:ctrl+backspace;key:ctrl+delete;key:end;key:ctrl+right;key:ctrl+left;key:ctrl+left;key:ctrl+a;key:escape;wait:300` |
+| `editclipboard.html` | `wait:200;key:ctrl+c;key:end;key:ctrl+v;key:ctrl+a;key:ctrl+c;key:end;key:ctrl+v;key:shift+home;key:ctrl+x;key:ctrl+v;key:escape;wait:300` |
 | `editclick.html` | `wait:200;click:20,132;type:a;key:backspace;key:backspace;click:250,192;key:right;key:right;key:left;type:b;key:escape;wait:300` |
 | `designmode.html` | `wait:200;type:k;key:enter;type:x;key:backspace;key:backspace;key:escape;wait:300` |
 
 The `type:text` op presses the key of each character (keydown, the character, keyup); `key:name` presses enter,
-backspace, delete, tab, escape, shift, left, right, up, down, home or end, and `key:shift+name` the same with shift
-held. In the reference browser the editing pages are run with the same keys pressed one by one. The `color:#rrggbb` op answers the next colour picker the same way. The `date:yyyy-mm-dd` op answers the next calendar. The `files:path|path` op gives the next file picker those files instead of opening the Windows dialog (`files:` with none
+backspace, delete, tab, escape, shift, left, right, up, down, home, end or a letter, and `key:shift+name` and
+`key:ctrl+name` the same with shift or Ctrl held (Ctrl with a letter types its control character, as Ctrl+C does).
+A headless run's clipboard is its own, so the clipboard pages leave the user's alone. In the reference browser the editing pages are run with the same keys pressed one by one. The `color:#rrggbb` op answers the next colour picker the same way. The `date:yyyy-mm-dd` op answers the next calendar. The `files:path|path` op gives the next file picker those files instead of opening the Windows dialog (`files:` with none
 cancels it); `files.html` checks the rest against a reference browser through `DataTransfer`. The `size:w,h` op resizes the window, as a user would. The `cursor` op moves the pointer and logs the cursor shown there; `cursor.html` must log `CURSOR` move, crosshair,
 wait, none, default, text, pointer, text and default, in that order.
 

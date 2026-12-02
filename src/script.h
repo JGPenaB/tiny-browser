@@ -1,6 +1,7 @@
 // Connects the JavaScript engine to a page: the DOM as script sees it, events, timers and window objects.
 #pragma once
 #include <functional>
+#include <optional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -191,7 +192,8 @@ public:
     // inputType (insertText with `data`, deleteContentBackward, deleteContentForward, insertParagraph, insertLineBreak)
     // or a caret move a character left or right (`data` "extend": the selection's focus moves, its anchor stays);
     // "query" asks only whether the selection is in one. False when it is not.
-    bool editAction(const std::string& kind, const std::string& data = {});
+    // (result: where the editing code answered with a string, that string)
+    bool editAction(const std::string& kind, const std::string& data = {}, std::optional<std::string>* result = nullptr);
     // The browser is about to navigate the document away or to a fragment of it (a link, a location change): the
     // navigate event of the Navigation API (HTML 7.4.2.3). 0 go on, 1 a listener cancelled it, 2 a listener
     // intercepted it and the URL has already changed without a load. type is "push" or "replace".

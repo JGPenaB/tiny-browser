@@ -364,6 +364,16 @@ and the new pages pass in a reference browser too.
   character (Shift extends the selection), Up, Down, Home and End by the lines laid out; a press in a host puts the
   caret at the nearest place in it, and focusing a host puts it at its start. The caret is drawn in the text's colour,
   also on an empty line. A `<br>` now has a box (where it ends its line), as in Chrome.
+- **Editing by words and the clipboard** (Input Events 2, Clipboard API 5): in an editing host, Ctrl+Right and
+  Ctrl+Left move by words as Chrome does on Windows (to the start of the next word, over the space after it; back to a
+  word's start, stopping at the end of the line before), with Shift extending the selection; Ctrl+Backspace and
+  Ctrl+Delete delete as far (`deleteWordBackward`, `deleteWordForward`). Ctrl+A selects all of the host, from its
+  first text to its last. Copy, cut and paste fire cancelable `ClipboardEvent`s at the host with a `clipboardData`: a
+  cancelled copy or cut puts what script set there on the clipboard; a cut deletes the selection (`deleteByCut`); a
+  paste inserts the clipboard's text (`insertFromPaste`, the text in `dataTransfer`), each line after the first a new
+  paragraph. `editwords.html` matches Chrome step by step. A text control now gets an `input` event only when a key
+  changed its value (Ctrl+A no longer fires one), and an editing host gets none from the browser beyond its own.
+  Headless runs keep a clipboard of their own.
 - **Subgrid** (CSS Grid 2, 9): `grid-template-columns` and `-rows` take `subgrid` with a line-name list
   (`repeat()` and `repeat(auto-fill)` of names). A grid item that is a grid takes the tracks it spans in its parent:
   its items size the parent's tracks in its place, its margin, border and padding are extra margin for the items at
@@ -488,8 +498,8 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Pseudo-elements.** `::file-selector-button` is not styled, other highlight pseudo-elements (`::target-text`, `::spelling-error`, `::highlight()`) are not there.
 - **DOM.** `Selection.modify()` is not there, and the Range `getRangeAt()` gives is a new one after the tree changes;
   `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML).
-- **Editing.** No formatting commands (`execCommand`, Ctrl+B and the like), no cut and paste into editable content,
-  no word-wise moves or deletes (Ctrl+arrows, Ctrl+Backspace), no IME composition, and `plaintext-only` edits as
+- **Editing.** No formatting commands (`execCommand`, Ctrl+B and the like), pasting keeps only the text (no HTML), no
+  IME composition, copy events outside editable content are not fired, and `plaintext-only` edits as
   `true` does. The caret does not blink, Up and Down do not keep the column they started from, and typing does not
   scroll the caret into view.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,

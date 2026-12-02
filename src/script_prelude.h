@@ -748,6 +748,46 @@ function inText(at) {
   var before = at[0].childNodes[at[1] - 1], after = at[0].childNodes[at[1]];
   return before && before.nodeType === 3 && before.length ? [before, before.length] : after && after.nodeType === 3 && after.length ? [after, 0] : at;
 }
+)JS"
+R"JS(
+// Moving by words (as other engines do on Windows): to the start of the next word, over the rest of this one and the
+// space after it (a line's or a block's edge is space then); or back to the start of this word or the one before,
+// stopping at the end of the line before. A word is a run of letters, digits and marks, or of other visible characters.
+function stepOver(at, host, back) {  // [where one step goes, the character it passes ('\n' for an edge)], or null
+  var to = editMove({ focusNode: at[0], focusOffset: at[1] }, host, back ? 'left' : 'right');
+  if (!to) return null;
+  var n = to[0], ch = '\n';
+  if (n.nodeType === 3 && (back ? to[1] < n.length : to[1] > 0) && (n !== at[0] || Math.abs(to[1] - at[1]) <= 2)) ch = back ? n.data[to[1]] : n.data[to[1] - 1];
+  return [to, ch];
+}
+function charClass(c) { return /\s/.test(c) ? 0 : /[\p{L}\p{N}\p{M}_\uD800-\uDFFF]/u.test(c) ? 1 : 2; }
+function wordMove(at, host, back) {
+  var run = function (pos, k) { var s; while ((s = stepOver(pos, host, back)) && charClass(s[1]) === k) pos = s[0]; return pos; };
+  var s = stepOver(at, host, back);
+  if (!s) return null;
+  if (!back) return run(charClass(s[1]) ? run(at, charClass(s[1])) : at, 0);
+  var pos = at;
+  while ((s = stepOver(pos, host, true)) && s[1] !== '\n' && charClass(s[1]) === 0) pos = s[0];
+  if (s && s[1] === '\n') return s[0];
+  return s ? run(pos, charClass(s[1])) : pos === at ? null : pos;
+}
+function rangeTo(sel, to) {  // the range from the caret to a point, in tree order
+  var r = document.createRange(), node = sel.focusNode, offset = sel.focusOffset;
+  r.setStart(node, offset);
+  if (to) {
+    if (r.comparePoint(to[0], to[1]) < 0) r.setStart(to[0], to[1]);
+    else r.setEnd(to[0], to[1]);
+  }
+  return r;
+}
+function clipboardEvent(type, host, text) {  // false when script cancelled it (Clipboard API 5.1); its clipboardData
+  var data = new DataTransfer();
+  if (text !== undefined) data.setData('text/plain', text);
+  var e = trustedEvent(type, true, true);
+  Object.defineProperty(e, 'clipboardData', { value: data, enumerable: true });
+  Object.setPrototypeOf(e, ClipboardEvent.prototype);
+  return [host.dispatchEvent(e), data];
+}
 G.__editHook(function (kind, data) {
   var sel = document.getSelection();
   if (!sel.rangeCount && document.activeElement && document.activeElement.isContentEditable) {  // (a focused host: the caret at its start)
@@ -758,28 +798,66 @@ G.__editHook(function (kind, data) {
   var host = editingHost(sel.focusNode);
   if (!host || !editingHost(sel.anchorNode)) return false;
   if (kind === 'query') return true;
-  if (kind === 'left' || kind === 'right') {  // (data "extend": with shift, the focus moves and the anchor stays)
-    var to, r0 = sel.getRangeAt(0);
-    if (data === 'extend' || sel.isCollapsed) to = editMove(sel, host, kind);
-    else to = kind === 'left' ? [r0.startContainer, r0.startOffset] : [r0.endContainer, r0.endOffset];
+  if (kind === 'left' || kind === 'right' || kind === 'wordleft' || kind === 'wordright') {  // (data "extend": with shift, the focus moves and the anchor stays)
+    var to, r0 = sel.getRangeAt(0), back = kind === 'left' || kind === 'wordleft';
+    if (kind === 'wordleft' || kind === 'wordright') to = wordMove([sel.focusNode, sel.focusOffset], host, back);
+    else if (data === 'extend' || sel.isCollapsed) to = editMove(sel, host, kind);
+    else to = back ? [r0.startContainer, r0.startOffset] : [r0.endContainer, r0.endOffset];
     if (to && editingHost(to[0]) === host) sel[data === 'extend' ? 'extend' : 'collapse'].apply(sel, inText(to));
     return true;
   }
+  if (kind === 'selectAll') {  // (from its first text to its last, where it has text)
+    var first = leafAfter(host, 0, host), last = leafBefore(host, host.childNodes.length, host);
+    sel.setBaseAndExtent.apply(sel, (first && first.nodeType === 3 ? [first, 0] : [host, 0]).concat(last && last.nodeType === 3 ? [last, last.length] : [host, host.childNodes.length]));
+    return true;
+  }
+  // copy and cut (Clipboard API 5.2): a cancelled event's data is what goes on the clipboard (the browser copies what
+  // is selected otherwise, and then a cut deletes it); paste: what is on it, as text, unless the event is cancelled
+  if (kind === 'copy' || kind === 'cut') {
+    var c = clipboardEvent(kind, host);
+    return c[0] ? true : c[1].getData('text/plain');
+  }
+  if (kind === 'paste') {
+    if (!clipboardEvent('paste', host, data)[0]) return true;
+    kind = 'insertFromPaste';
+  }
+  // (an editing host's paste has its text in dataTransfer, not data: Input Events 2, 4.2)
+  var deleting = /^delete/.test(kind), pasted = null;
+  if (kind === 'insertFromPaste') { pasted = new DataTransfer(); pasted.setData('text/plain', data); }
+  // (a word's delete with nothing selected: to where a move by a word would go)
+  var range = sel.isCollapsed && (kind === 'deleteWordBackward' || kind === 'deleteWordForward')
+              ? rangeTo(sel, wordMove([sel.focusNode, sel.focusOffset], host, kind === 'deleteWordBackward')) : sel.getRangeAt(0), at;
+  if (deleting && range.collapsed && kind !== 'deleteContentBackward' && kind !== 'deleteContentForward') return true;  // (nothing to delete)
   var before = trustedEvent('beforeinput', true, true);
   Object.defineProperties(before, { inputType: { value: kind, enumerable: true }, data: { value: kind === 'insertText' ? data : null, enumerable: true },
-                                    isComposing: { value: false, enumerable: true }, dataTransfer: { value: null, enumerable: true } });
+                                    isComposing: { value: false, enumerable: true }, dataTransfer: { value: pasted, enumerable: true } });
   if (!host.dispatchEvent(before)) return true;
-  var range = sel.getRangeAt(0), at;
   if (!range.collapsed) {  // (what is selected goes first, and is all a delete does)
     range.deleteContents();
     sel.collapse(range.startContainer, range.startOffset);
-    if (kind === 'deleteContentBackward' || kind === 'deleteContentForward') at = [range.startContainer, range.startOffset];
+    if (deleting) {
+      at = [range.startContainer, range.startOffset];
+      rebalance(at[0], at[1], host);
+      var blk = blockOf(at[0], host);
+      keepLine(blk || host);
+      if (!host.contains(at[0])) at = [blk || host, 0];  // (text left empty went: the caret at the start of its line)
+    }
   }
   if (!at) {
     if (kind === 'insertText') {
       at = insertTextAt(sel.focusNode, sel.focusOffset, data);
       rebalance(at[0], at[1], host);
       rebalance(at[0], at[1] - data.length, host);
+    } else if (kind === 'insertFromPaste') {  // (text; each line after the first a new paragraph)
+      data.split(/\r\n|\r|\n/).forEach(function (line, i) {
+        if (i) { sel.collapse.apply(sel, at); at = editParagraph(sel, host); }
+        var p = i ? at : [sel.focusNode, sel.focusOffset];
+        if (line) {
+          at = insertTextAt(p[0], p[1], line);
+          rebalance(at[0], at[1], host);
+          rebalance(at[0], at[1] - line.length, host);
+        } else at = p;
+      });
     } else if (kind === 'deleteContentBackward' || kind === 'deleteContentForward') {
       at = editDelete(sel, host, kind === 'deleteContentBackward');
       if (!at) return true;
@@ -793,7 +871,7 @@ G.__editHook(function (kind, data) {
   if (at) sel.collapse.apply(sel, inText(at));
   var input = trustedEvent('input', true, false);
   Object.defineProperties(input, { inputType: { value: kind, enumerable: true }, data: { value: kind === 'insertText' ? data : null, enumerable: true },
-                                   isComposing: { value: false, enumerable: true }, dataTransfer: { value: null, enumerable: true } });
+                                   isComposing: { value: false, enumerable: true }, dataTransfer: { value: pasted, enumerable: true } });
   host.dispatchEvent(input);
   return true;
 });
