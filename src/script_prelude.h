@@ -905,9 +905,13 @@ function editHook(kind, data, scripted) {
     if (!clipboardEvent('paste', host, data)[0]) return true;
     kind = 'insertFromPaste';
   }
+  // (a host of plain text only, contenteditable=plaintext-only: no formatting, and a new paragraph is a line break,
+  // a newline in its text, as other engines make it)
+  var plain = /^plaintext-only$/i.test(host.getAttribute('contenteditable') || '');
+  if (plain && kind === 'insertParagraph') kind = 'insertLineBreak';
   var formats = { formatBold: 'bold', formatItalic: 'italic', formatUnderline: 'underline', formatStrikeThrough: 'strikethrough' };
   if (kind in formats) {  // (nothing selected: nothing done, and no events)
-    if (sel.isCollapsed || (!scripted && !host.dispatchEvent(editEvent('beforeinput', kind, null, null)))) return true;
+    if (plain || sel.isCollapsed || (!scripted && !host.dispatchEvent(editEvent('beforeinput', kind, null, null)))) return true;
     format(sel, host, formats[kind]);
     host.dispatchEvent(editEvent('input', kind, null, null));
     return true;
@@ -953,6 +957,8 @@ function editHook(kind, data, scripted) {
     } else if (kind === 'insertParagraph') {
       at = editParagraph(sel, host);
       splitSpaces(at, host);
+    } else if (kind === 'insertLineBreak' && plain) {
+      at = insertTextAt(sel.focusNode, sel.focusOffset, '\n');
     } else if (kind === 'insertLineBreak') {
       at = editLineBreak(sel, host);
       splitSpaces(at, host);
@@ -969,14 +975,18 @@ var commands = { bold: 'formatBold', italic: 'formatItalic', underline: 'formatU
                  inserttext: 'insertText', delete: 'deleteContentBackward', forwarddelete: 'deleteContentForward',
                  insertparagraph: 'insertParagraph', insertlinebreak: 'insertLineBreak', selectall: 'selectAll' };
 function commandHost(doc) { var s = doc.getSelection(); return doc === document && s && s.rangeCount ? editingHost(s.focusNode) : null; }
+function commandEnabled(doc, command) {  // (formatting: not in a host of plain text only)
+  var c = String(command).toLowerCase(), host = commandHost(doc);
+  return c in commands && !!host && !(c in formatStyles && /^plaintext-only$/i.test(host.getAttribute('contenteditable') || ''));
+}
 Document.prototype.execCommand = function execCommand(command, showUI, value) {
   var kind = commands[String(command).toLowerCase()];
-  if (!kind || !commandHost(this)) return false;
+  if (!kind || !commandEnabled(this, command)) return false;
   editHook(kind, kind === 'insertText' ? String(value === undefined ? '' : value) : '', true);
   return true;
 };
 Document.prototype.queryCommandSupported = function queryCommandSupported(command) { return String(command).toLowerCase() in commands; };
-Document.prototype.queryCommandEnabled = function queryCommandEnabled(command) { return String(command).toLowerCase() in commands && !!commandHost(this); };
+Document.prototype.queryCommandEnabled = function queryCommandEnabled(command) { return commandEnabled(this, command); };
 Document.prototype.queryCommandState = function queryCommandState(command) {
   var c = String(command).toLowerCase();
   return c in formatStyles && !!commandHost(this) && formatState(this.getSelection(), c);
