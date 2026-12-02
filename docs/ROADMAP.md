@@ -381,6 +381,10 @@ and the new pages pass in a reference browser too.
   when all of it has the style, splits the elements that give it round the text. `queryCommandSupported`, `Enabled`,
   `State` and `Value` answer for them. A new paragraph or line break makes the spaces either side of it show, as
   typing does. `editformat.html` matches Chrome in every case.
+- **The caret in view and its column**: after typing, deleting or moving the caret in editable content, each scroll
+  container round it (innermost first) and then the page scroll as little as shows it, to whole pixels, the caret
+  measured from its line's top as tall as its font, as Chrome measures it. Up and Down keep the column a run of them
+  began in, across shorter lines. `editscroll.html` matches Chrome's scroll offsets and caret places step by step.
 - **Subgrid** (CSS Grid 2, 9): `grid-template-columns` and `-rows` take `subgrid` with a line-name list
   (`repeat()` and `repeat(auto-fill)` of names). A grid item that is a grid takes the tracks it spans in its parent:
   its items size the parent's tracks in its place, its margin, border and padding are extra margin for the items at
@@ -511,8 +515,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Editing.** Of `execCommand` only the commands above (no links, lists, colours, fonts, `insertHTML`, undo; with a
   collapsed selection formatting does nothing rather than styling what is typed next), pasting keeps only the text (no HTML), no
   IME composition, copy events outside editable content are not fired, and `plaintext-only` edits as
-  `true` does. The caret does not blink, Up and Down do not keep the column they started from, and typing does not
-  scroll the caret into view.
+  `true` does. The caret does not blink.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,
   not in the user's locale.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"

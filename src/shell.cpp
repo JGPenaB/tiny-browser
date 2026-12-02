@@ -4066,8 +4066,9 @@ public:
         brush->SetColor(colf(caretPaint.c));
         rt->FillRectangle(D2D1::RectF(caretPaint.x, caretPaint.y, caretPaint.x + 1, caretPaint.y + caretPaint.h), brush.Get());
     }
-    // The caret's x and the top and height of its line
-    static bool caretLine(const Caret& k, float& x, float& top, float& h) {
+    // The caret's x and the top and height of its line (glyphs: the height of its font's characters instead, which is
+    // what is brought into view)
+    static bool caretLine(const Caret& k, float& x, float& top, float& h, bool glyphs = false) {
         if (k.box) {
             x = k.x, top = k.y, h = k.h;
             return true;
@@ -4077,8 +4078,9 @@ public:
         DWRITE_HIT_TEST_METRICS m{};
         if (FAILED(k.item->tl->HitTestTextPosition(k.at, FALSE, &px, &py, &m))) return false;
         x = k.item->x + px;
+        // (glyphs: from the line's top, as tall as the text's font, as other browsers measure a caret)
         top = k.item->lineHeight > 0 ? k.item->y + k.item->lineTop : k.item->y + m.top;
-        h = k.item->lineHeight > 0 ? k.item->lineHeight : m.height;
+        h = glyphs ? k.item->h : k.item->lineHeight > 0 ? k.item->lineHeight : m.height;
         return true;
     }
     // The caret position nearest a point in an editing host: in its text, or before one of its <br>s (which stands for
@@ -4105,6 +4107,42 @@ public:
         }
         if (!found) node = host, off = 0;
     }
+    // The caret brought into view after an edit or a move (as other browsers do): each scroll container round it, from
+    // the innermost, and then the page, scrolled as little as shows its line
+    void revealCaret(Tab& t) {
+        Page* p = t.page.get();
+        for (int pass = 0; pass < 8 && p && p->doc && p->hasSelection && t.page.get() == p; ++pass) {
+            ensureLayout(t);
+            Node* fn = nodeAtPos(*p->doc, p->selFocus);
+            float x, top, h;
+            if (!fn || !caretLine(caretAt(*p, fn, p->selFocus.off), x, top, h, true)) return;
+            Node* moved = nullptr;
+            for (Node* n = fn; n && !moved; n = flat_parent(n)) {
+                if (n->type != Node::T::Element || !n->hasBox || !n->style || n->style->overflow != 2 || n->scrollRange <= 0) continue;
+                const Style& s = *n->style;
+                float viewTop = n->by + s.border[0], viewBottom = n->by + n->bh - s.border[2];
+                float d = top < viewTop ? top - viewTop : top + h > viewBottom ? top + h - viewBottom : 0;
+                // (to whole pixels, as other browsers scroll)
+                float to = std::clamp(d > 0 ? std::ceil(n->scrollTop + d) : std::floor(n->scrollTop + d), 0.f, n->scrollRange);
+                if (to == n->scrollTop) continue;
+                n->scrollTop = to;
+                p->scrollDirty = true;
+                moved = n;
+            }
+            if (moved) {  // (laid out again, and on outwards)
+                fireEvent(t, moved, "scroll", false, false);
+                continue;
+            }
+            float vh = viewH(t), d = top < t.scroll ? top - t.scroll : top + h > t.scroll + vh ? top + h - t.scroll - vh : 0;
+            if (d != 0 && &t == cur()) scrollBy(d > 0 ? std::ceil(t.scroll + d) - t.scroll : std::floor(t.scroll + d) - t.scroll);
+            return;
+        }
+    }
+    // Up and Down keep the column they started from (as other browsers do): where the caret was when a run of them
+    // began, as long as the caret is where the last of them left it
+    SelPos goalAt;
+    float goalX = 0;
+    bool goalSet = false;
     // Moving the caret a line up or down, or to the start or end of its line (Home, End), in its editing host; with
     // shift the selection's focus moves and its anchor stays
     void caretLineMove(Tab& t, WPARAM vk, bool extend) {
@@ -4113,6 +4151,8 @@ public:
         Node* host = fn ? editingHostOf(*p->doc, fn) : nullptr;
         float x, top, h;
         if (!host || !caretLine(caretAt(*p, fn, p->selFocus.off), x, top, h)) return;
+        bool vertical = vk == VK_UP || vk == VK_DOWN;
+        if (vertical && goalSet && goalAt.path == p->selFocus.path && goalAt.off == p->selFocus.off) x = goalX;
         float tx = x, ty = top + h / 2;
         if (vk == VK_UP) ty = top - 1;
         else if (vk == VK_DOWN) ty = top + h + 1;
@@ -4126,6 +4166,8 @@ public:
             p->selFocus = *f;
             invalidate();
         }
+        goalSet = vertical;
+        goalAt = p->selFocus, goalX = x;
         selectionChanged(t);
     }
     // What a key does where the selection is in an editable region (Input Events 2): Backspace and Enter type (their
@@ -4141,6 +4183,7 @@ public:
             if (!kind) return 0;
             bool done = s.editAction(kind, shift && (vk == VK_LEFT || vk == VK_RIGHT) ? "extend" : "");
             afterScript(t);
+            if (done) revealCaret(t);
             return done ? 1 : 0;
         }
         switch (vk) {
@@ -4152,6 +4195,7 @@ public:
             case VK_RIGHT: {
                 bool done = s.editAction(vk == VK_DELETE ? "deleteContentForward" : vk == VK_LEFT ? "left" : "right", shift ? "extend" : "");
                 afterScript(t);
+                if (done) revealCaret(t);
                 return done ? 1 : 0;
             }
             case VK_UP:
@@ -4161,6 +4205,7 @@ public:
                 if (!s.editAction("query")) return 0;
                 ensureLayout(t);
                 caretLineMove(t, vk, shift);
+                revealCaret(t);
                 return 1;
         }
         return 0;
@@ -4206,7 +4251,10 @@ public:
         bool done = ch == 8 ? s.editAction("deleteContentBackward")
                   : ch == 13 ? s.editAction(charMods.shift ? "insertLineBreak" : "insertParagraph")
                              : s.editAction("insertText", narrow(typed));
-        if (done) afterScript(*t);
+        if (done) {
+            afterScript(*t);
+            if (t == cur()) revealCaret(*t);
+        }
         return done;
     }
     // The activation behaviour of a focused element from the keyboard (HTML 6.6.?: a synthetic click): a link follows

@@ -1,0 +1,71 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Editing scroll test</title>
+<style>body{font:14px sans-serif;margin:20px;height:3000px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.ed{position:absolute;left:10px;width:300px;font:16px/20px monospace;border:1px solid #999}
+#box{top:10px;height:60px;overflow:auto}#cols{top:100px}#results{margin-top:200px}</style></head>
+<body><div id="box" class="ed" contenteditable><div>one</div><div>two</div></div>
+<div id="cols" class="ed" contenteditable><div>abcdef</div><div>ab</div><div>abcdef</div></div>
+<div id="results"></div>
+<script>
+// Editing keeps the caret in view and its column (as other browsers do): typing in a scroll container scrolls it as
+// far as shows the caret's line; Up and Down keep the column a run of them started from, across a shorter line. The
+// run presses End, Enter five times and x in #box, then Tab to #cols, End, Left, Down, Down and Escape; after each,
+// whether the caret's line shows in #box, #box's scrollTop, and where the selection is are noted.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var box = document.getElementById('box'), cols = document.getElementById('cols'), states = [];
+function where(host, node, offset) {
+  var path = [];
+  for (var n = node; n && n !== host; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+  return path.join('.') + '@' + offset;
+}
+function lineShows() {  // the block holding the caret, inside the box's view
+  var s = getSelection(), n = s.focusNode;
+  while (n && n.parentNode !== box) n = n.parentNode;
+  if (!n) return 'not in box';
+  var r = n.getBoundingClientRect(), b = box.getBoundingClientRect();
+  return r.top >= b.top + 1 - 0.5 && r.bottom <= b.bottom - 1 + 0.5;
+}
+document.addEventListener('keyup', function (e) {
+  if (e.key === 'Shift') return;
+  var s = getSelection(), h = document.activeElement;
+  states.push(e.key + ' ' + h.id + ' ' + (h === box ? lineShows() + ' ' + box.scrollTop + ' ' : '') + where(h, s.focusNode, s.focusOffset));
+  if (e.key === 'Escape') setTimeout(summary, 0);
+});
+box.focus();
+getSelection().collapse(box.lastChild.firstChild, 0);
+var summarized = false;
+setTimeout(summary, 30000);
+function summary() {
+  if (summarized) return;
+  summarized = true;
+  // (the caret is as tall as its font, so a line's last pixel can stay out of view, as in the reference browser)
+  var want = [
+    'End box true 0 1.0@3',
+    'Enter box true 0 2@0',
+    'Enter box false 19 3@0',
+    'Enter box false 39 4@0',
+    'Enter box false 59 5@0',
+    'Enter box false 79 6@0',
+    'x box false 79 6.0@1',
+    'Tab cols 0.0@0',
+    'End cols 0.0@6',
+    'ArrowLeft cols 0.0@5',
+    'ArrowDown cols 1.0@2',
+    'ArrowDown cols 2.0@5',
+    'Escape cols 2.0@5'
+  ];
+  t('steps', states.length, want.length);
+  states.forEach(function (s, i) { t('step ' + (i + 1), s, want[i]); });
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Editing scroll test: ' + pass + ' passed, ' + fail + ' failed';
+}
+</script></body></html>
