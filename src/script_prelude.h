@@ -7385,7 +7385,30 @@ function xmlSerialize(root) {
   start.set(XML_NS, ['xml']);
   return node(root, null, start);
 }
-// innerHTML and outerHTML of what is in an XML document read as XML (HTML 8.5.2: its fragment serializing algorithm)
+// innerHTML and outerHTML of what is in an XML document read as XML (HTML 8.5.2: its fragment serializing algorithm);
+// innerHTML set there parses XML (the XML fragment parsing algorithm: the markup inside a start tag that declares the
+// namespaces in scope; not well-formed, a SyntaxError)
+function xmlFragment(el, markup) {
+  var decls = Object.create(null), def;
+  for (var e = el; e && e.nodeType === 1; e = e.parentNode) {
+    for (var a of Array.from(e.attributes)) {
+      if (a.namespaceURI !== XMLNS_NS) continue;
+      if (a.prefix === null) { if (def === undefined) def = a.value; }
+      else if (!(a.localName in decls)) decls[a.localName] = a.value;
+    }
+    if (e.prefix === null) { if (def === undefined) def = e.namespaceURI || ''; }
+    else if (!(e.prefix in decls)) decls[e.prefix] = e.namespaceURI;
+  }
+  var start = '<w' + (def ? ' xmlns="' + def.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;') + '"' : '');
+  for (var p in decls) if (p !== 'xml') start += ' xmlns:' + p + '="' + String(decls[p]).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;') + '"';
+  var holder = newDocument(2);
+  try { parseXML(start + '>' + markup + '</w>', holder); } catch (x) {
+    throw new DOMException("Failed to set the 'innerHTML' property on 'Element': The provided markup is invalid XML, and therefore cannot be inserted into an XML document.", 'SyntaxError');
+  }
+  while (el.firstChild) el.removeChild(el.firstChild);
+  var from = holder.documentElement;
+  while (from.firstChild) el.appendChild(el.ownerDocument.adoptNode(from.firstChild));
+}
 ['innerHTML', 'outerHTML'].forEach(function (name) {
   var was = Object.getOwnPropertyDescriptor(Element.prototype, name);
   if (!was || !was.get) return;
@@ -7397,7 +7420,11 @@ function xmlSerialize(root) {
       for (var k = this.firstChild; k; k = k.nextSibling) out += xmlSerialize(k);
       return out;
     },
-    set: was.set, enumerable: was.enumerable, configurable: true
+    set: name === 'innerHTML' ? function (v) {
+      if (!xmlDocumentTypes.has(this.ownerDocument)) return was.set.call(this, v);
+      xmlFragment(this, v === null ? '' : String(v));
+    } : was.set,
+    enumerable: was.enumerable, configurable: true
   });
 });
 

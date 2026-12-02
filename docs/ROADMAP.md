@@ -405,7 +405,8 @@ and the new pages pass in a reference browser too.
 - **XML serialization** (DOM Parsing 3.2): XMLSerializer, and innerHTML and outerHTML in XML documents, write XML:
   namespace declarations where a namespace needs one (an attribute's prefix kept where free, as browsers keep it,
   else ns1, ns2...; the standard makes one every time), childless elements closed in their start tag (" />" for an
-  HTML void element), text and attribute values escaped. `xmlserialize.html` passes in Chrome too.
+  HTML void element), text and attribute values escaped. Setting innerHTML in an XML document parses XML in the
+  namespaces in scope (a SyntaxError when not well-formed). `xmlserialize.html` passes in Chrome too.
 - **Computed styles of pseudo-elements** (CSSOM 9): `getComputedStyle(element, pseudo)` gives the pseudo-element's
   style (it gave the element's): ::before, ::after, ::marker, ::first-letter, ::first-line, ::selection,
   ::placeholder, ::backdrop and ::file-selector-button, named with their colons (one for the four of CSS 2) in any
@@ -570,7 +571,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Pseudo-elements.** `::target-text`, `::spelling-error` and `::grammar-error` are not there, and of custom highlights `highlightsFromPoint()` is not there and only their colour and background are painted.
 - **DOM.** `Selection.modify()` does not move by lines or sentences, and the Range `getRangeAt()` gives is a new one after the tree changes;
   `Attr` nodes are approximations; there are no CDATASection or ProcessingInstruction nodes (XML's CDATA sections
-  become text, its processing instructions are passed over), and setting innerHTML in an XML document parses HTML.
+  become text, its processing instructions are passed over), and setting outerHTML in an XML document parses HTML.
 - **Editing.** Of `execCommand` only the commands above (no links, lists, colours, fonts, `insertHTML`, undo; with a
   collapsed selection formatting does nothing rather than styling what is typed next), pasting keeps only the text (no HTML), no
   IME composition.

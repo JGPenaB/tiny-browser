@@ -6,7 +6,7 @@
 // XMLSerializer and the innerHTML and outerHTML of what is in an XML document (DOM Parsing 3.2, HTML 8.5.2), as a
 // reference browser writes them: namespace declarations where a namespace needs one (a prefix kept, or ns1 made for
 // an attribute with none), elements with no children closed in their start tag, an HTML element in its namespace
-// with " />" for a void one, text and attribute values escaped.
+// with " />" for a void one, text and attribute values escaped; innerHTML set there parses XML.
 var pass = 0, fail = 0;
 function t(name, got, want) {
   var ok = String(got) === String(want);
@@ -31,6 +31,11 @@ div.innerHTML = '<br><span title="a&quot;b">x</span>';
 t('HTML elements', s.serializeToString(div), '<div xmlns="http://www.w3.org/1999/xhtml"><br /><span title="a&quot;b">x</span></div>');
 t('text and comment', [s.serializeToString(document.createTextNode('a<b>&')), s.serializeToString(document.createComment('c'))].join(' '), 'a&lt;b&gt;&amp; <!--c-->');
 t('HTML document still HTML', div.innerHTML, '<br><span title="a&quot;b">x</span>');
+// innerHTML set in an XML document: XML, in the namespaces in scope; not well-formed, a SyntaxError
+var r = d.documentElement, err = '';
+r.innerHTML = '<n p:y="2">1</n><p:m/>';
+try { r.innerHTML = '<bad>'; } catch (x) { err = x.name; }
+t('innerHTML set', [r.firstChild.namespaceURI, r.firstChild.getAttributeNS('urn:p', 'y'), r.lastChild.namespaceURI, r.childNodes.length, err].join(), 'urn:a,2,urn:p,2,SyntaxError');
 console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
 document.title = 'XML serialization test: ' + pass + ' passed, ' + fail + ' failed';
 </script></body></html>
