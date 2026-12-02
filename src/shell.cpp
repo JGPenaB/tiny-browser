@@ -4356,19 +4356,21 @@ public:
             return done;
         }
         if (ch == 1 || ch == 22) {
-            bool done = ch == 1 ? s.editAction("selectAll") : s.editAction("paste", narrow(clipboard()));
+            std::string markup = ch == 22 ? clipboardHtml() : std::string();
+            bool done = ch == 1 ? s.editAction("selectAll") : s.editAction("paste", narrow(clipboard()), nullptr, &markup);
             if (done) afterScript(*t);
             if (done && ch == 1) selectionChanged(*t);
             return done;
         }
         if (ch == 3 || ch == 24) {
             std::optional<std::string> given;  // (what a cancelled copy or cut event put on its clipboardData)
+            std::string givenHtml;
             Page& p = *t->page;
-            if (!s.editAction(ch == 3 ? "copy" : "cut", "", &given)) return false;
+            if (!s.editAction(ch == 3 ? "copy" : "cut", "", &given, nullptr, &givenHtml)) return false;
             if (given) {
-                if (!given->empty()) setClipboard(widen(*given));
+                if (!given->empty() || !givenHtml.empty()) setClipboard(widen(*given), givenHtml);
             } else if (std::wstring text = selectionText(p); !text.empty()) {
-                setClipboard(text);
+                setClipboard(text, selectionMarkup(p));
                 if (ch == 24 && t->page.get() == &p && p.script) p.script->editAction("deleteByCut");
             }
             afterScript(*t);
@@ -4462,6 +4464,11 @@ public:
         p.selFocus = *f;
         invalidate();
         selectionChanged(t);
+    }
+    std::string selectionMarkup(Page& p) {  // the selection as markup, for the clipboard (from the page's script)
+        std::optional<std::string> markup;
+        if (p.script) p.script->editAction("selectionHTML", "", &markup);
+        return markup ? *markup : std::string();
     }
     void selectionChanged(Tab& t) {  // selectionchange at the document (Selection API 2, 3)
         if (!t.page || !t.page->script) return;
@@ -5802,8 +5809,39 @@ public:
         return false;
     }
 
-    // The clipboard: the system's; a headless run (a test) keeps its own, which leaves the user's alone
+    // The clipboard: the system's; a headless run (a test) keeps its own, which leaves the user's alone. Text, and
+    // markup in the format Windows has for it ("HTML Format": a header of byte offsets, then a document round the fragment)
     std::wstring headlessClipboard;
+    std::string headlessClipboardHtml;
+    std::string clipboardHtml() {
+        if (headless) return headlessClipboardHtml;
+        std::string r;
+        UINT format = RegisterClipboardFormatW(L"HTML Format");
+        if (format && OpenClipboard(hwnd)) {
+            if (HANDLE h = GetClipboardData(format)) {
+                if (auto p = (const char*)GlobalLock(h)) {
+                    std::string all(p, strnlen(p, GlobalSize(h)));
+                    GlobalUnlock(h);
+                    auto offset = [&](const char* key) -> long long {
+                        size_t i = all.find(key);
+                        return i == std::string::npos ? -1 : atoll(all.c_str() + i + strlen(key));
+                    };
+                    long long a = offset("StartFragment:"), b = offset("EndFragment:");
+                    if (a >= 0 && b >= a && b <= (long long)all.size()) r = all.substr((size_t)a, (size_t)(b - a));
+                }
+            }
+            CloseClipboard();
+        }
+        return r;
+    }
+    static std::string clipboardHtmlFormat(const std::string& fragment) {
+        static const char* head = "Version:0.9\r\nStartHTML:%010d\r\nEndHTML:%010d\r\nStartFragment:%010d\r\nEndFragment:%010d\r\n";
+        const std::string pre = "<html><body>\r\n<!--StartFragment-->", post = "<!--EndFragment-->\r\n</body></html>";
+        int start = snprintf(nullptr, 0, head, 0, 0, 0, 0), from = start + (int)pre.size(), to = from + (int)fragment.size();
+        char buf[160];
+        snprintf(buf, sizeof buf, head, start, to + (int)post.size(), from, to);
+        return buf + pre + fragment + post;
+    }
     std::wstring clipboard() {
         if (headless) return headlessClipboard;
         std::wstring r;
@@ -5818,19 +5856,27 @@ public:
         }
         return r;
     }
-    void setClipboard(const std::wstring& s) {
+    void setClipboard(const std::wstring& s, const std::string& html = {}) {  // (text, and markup when there is some)
         if (headless) {
             headlessClipboard = s;
+            headlessClipboardHtml = html;
             return;
         }
         if (!OpenClipboard(hwnd)) return;
         EmptyClipboard();
-        HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (s.size() + 1) * sizeof(wchar_t));
-        if (g) {
-            memcpy(GlobalLock(g), s.c_str(), (s.size() + 1) * sizeof(wchar_t));
-            GlobalUnlock(g);
-            SetClipboardData(CF_UNICODETEXT, g);
-        }
+        auto put = [](UINT format, const void* data, size_t size) {
+            if (HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, size)) {
+                memcpy(GlobalLock(g), data, size);
+                GlobalUnlock(g);
+                if (!SetClipboardData(format, g)) GlobalFree(g);
+            }
+        };
+        if (!s.empty() || html.empty()) put(CF_UNICODETEXT, s.c_str(), (s.size() + 1) * sizeof(wchar_t));
+        if (!html.empty())
+            if (UINT format = RegisterClipboardFormatW(L"HTML Format")) {
+                std::string cf = clipboardHtmlFormat(html);
+                put(format, cf.c_str(), cf.size() + 1);
+            }
         CloseClipboard();
     }
     static std::wstring oneLine(std::wstring s) {
@@ -5895,16 +5941,17 @@ public:
                 if (Tab* t = cur()) selectionChanged(*t);
             } else if (ch == 3) {  // (a copy event first, whose cancelling puts what script set on the clipboard)
                 std::optional<std::string> given;
+                std::string givenHtml;
                 Tab* t = cur();
                 if (p->script && t) {
-                    p->script->editAction("copyPage", "", &given);
+                    p->script->editAction("copyPage", "", &given, nullptr, &givenHtml);
                     afterScript(*t);
                 }
                 if (curPage() != p) return;
                 if (given) {
-                    if (!given->empty()) setClipboard(widen(*given));
+                    if (!given->empty() || !givenHtml.empty()) setClipboard(widen(*given), givenHtml);
                 } else if (std::wstring s = selectionText(*p); !s.empty()) {
-                    setClipboard(s);
+                    setClipboard(s, selectionMarkup(*p));
                 }
             }
             return;

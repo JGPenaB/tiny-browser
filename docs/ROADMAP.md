@@ -405,8 +405,19 @@ and the new pages pass in a reference browser too.
   alignment set on what is all selected. Each takes the outermost element that holds only selected paragraphs, as
   the draft's block-extended range does, and a `<br>` left ending a line before a block goes. `editblocks.html` has
   the results of the draft's own tests (web-platform-tests editing/data) for the same markup; Chrome differs from
-  them in 20 of its 34 cases (it puts a list inside the paragraph, an item inside an item when outdenting, and
-  `text-align` on the paragraph itself).
+  them in 25 of its 42 cases (it puts a list inside the paragraph, an item inside an item when outdenting,
+  `text-align` on the paragraph itself, and merges or nests what insertHTML puts in).
+- **insertHTML's disallowed ancestors** (Editing APIs draft 7.20): what `insertHTML` (and a paste) puts in is taken
+  out of an element that may not hold it, which is split round it: a block out of a paragraph, heading, `pre` or
+  inline element, an item, term or heading out of one of its kind, a link out of a link; then an item outside a list
+  becomes a `div`, a term or description outside a `dl` goes into one, table parts outside a table give their content,
+  and a `pre` inside a `pre` its text.
+- **Copying and pasting markup** (Clipboard API 5 and 7, Input Events 2): copying a selection puts its markup on the
+  clipboard next to its text (Windows' "HTML Format"), in the inline elements round it up to its block, and a copy
+  handler's `text/html` goes there too; pasting into editable content gives the paste event's `clipboardData` and
+  beforeinput's `dataTransfer` both kinds and puts the markup in, as insertHTML does, without scripts, styles, frames,
+  plugins, event handler attributes, `javascript:` URLs or comments. `editpaste.html` checks it on the test runner's
+  own clipboard (headless only, so it never touches the user's).
 - **Undo and redo** (Editing APIs 8, Input Events 2): Ctrl+Z undoes the last edit in an editing host, Ctrl+Y and
   Ctrl+Shift+Z redo it, and `execCommand('undo'/'redo')` too, with historyUndo and historyRedo events; the selection goes
   back where it was. Each edit keeps the mutations it made and undoing makes their inverse, so nodes keep their
@@ -630,7 +641,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   become text, its processing instructions are passed over), and setting outerHTML in an XML document parses HTML.
 - **Editing.** Of `execCommand` only the commands above (no `styleWithCSS` or `defaultParagraphSeparator`, so new
   paragraphs are always divs; making a list does not turn an indentation into a nested list; pasting does not take
-  the typing style), pasting keeps only the text (no HTML), no IME composition.
+  the typing style), copied markup carries no computed styles (Chrome writes them inline) and pasted style sheets
+  are dropped, no IME composition.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,
   not in the user's locale.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"

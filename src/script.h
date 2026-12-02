@@ -199,7 +199,10 @@ public:
     // or a caret move a character left or right (`data` "extend": the selection's focus moves, its anchor stays);
     // "query" asks only whether the selection is in one. False when it is not.
     // (result: where the editing code answered with a string, that string)
-    bool editAction(const std::string& kind, const std::string& data = {}, std::optional<std::string>* result = nullptr);
+    // An editing action in the page's script (typing, a command, the clipboard's events). extra: a second piece of data
+    // (a paste's markup); result: what the action gave back, and resultExtra its second piece (a copy's markup).
+    bool editAction(const std::string& kind, const std::string& data = {}, std::optional<std::string>* result = nullptr,
+                    const std::string* extra = nullptr, std::string* resultExtra = nullptr);
     // The ranges of the highlights CSS.highlights names (CSS Custom Highlight API 1), each with its name and priority,
     // in the order they were registered; none when there are none (no script runs then)
     struct HighlightRange {

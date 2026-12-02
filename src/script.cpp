@@ -7452,16 +7452,22 @@ std::vector<ScriptHost::HighlightRange> ScriptHost::highlightRanges() {
     return out;
 }
 
-bool ScriptHost::editAction(const std::string& kind, const std::string& data, std::optional<std::string>* result) {
+bool ScriptHost::editAction(const std::string& kind, const std::string& data, std::optional<std::string>* result, const std::string* extra,
+                            std::string* resultExtra) {
     Impl& im = *impl_;
     RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead || !im.vm.isCallable(im.editHook)) return false;
     Entry entry(im);
     try {
-        Value args[2] = {val8(im.vm, kind), val8(im.vm, data)};
-        Value r = im.vm.call(im.editHook, Value::undef(), args, 2);
+        Value args[3] = {val8(im.vm, kind), val8(im.vm, data), extra ? val8(im.vm, *extra) : Value::undef()};
+        Value r = im.vm.call(im.editHook, Value::undef(), args, 3);
         if (r.isString() && result) {
             *result = str8(im.vm, r);
+            return true;
+        }
+        if (r.isObject() && result) {  // ([text, markup])
+            *result = str8(im.vm, im.vm.get(r, PropKey::index(0)));
+            if (resultExtra) *resultExtra = str8(im.vm, im.vm.get(r, PropKey::index(1)));
             return true;
         }
         return im.vm.toBool(r);

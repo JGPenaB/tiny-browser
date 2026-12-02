@@ -792,9 +792,10 @@ function rangeTo(sel, to) {  // the range from the caret to a point, in tree ord
   }
   return r;
 }
-function clipboardEvent(type, host, text) {  // false when script cancelled it (Clipboard API 5.1); its clipboardData
+function clipboardEvent(type, host, text, html) {  // false when script cancelled it (Clipboard API 5.1); its clipboardData
   var data = new DataTransfer();
   if (text !== undefined) data.setData('text/plain', text);
+  if (html) data.setData('text/html', html);
   var e = trustedEvent(type, true, true);
   Object.defineProperty(e, 'clipboardData', { value: data, enumerable: true });
   Object.setPrototypeOf(e, ClipboardEvent.prototype);
@@ -882,12 +883,16 @@ R"JS(
 // insertHTML (Editing APIs, 7.20): the selection deleted, the markup's nodes put where it was, a space next to them
 // kept from collapsing (unless `asIs`: a link made where the caret is, as other engines insert it), text either side
 // joined with theirs; the caret after them, in their last text
-function insertHTMLAt(sel, host, html, asIs) {
+function insertHTMLAt(sel, host, html, asIs) {  // (html: markup, or a fragment)
   var range = sel.getRangeAt(0);
   if (!range.collapsed) range.deleteContents();
-  var tpl = document.createElement('template');
-  tpl.innerHTML = html;
-  var frag = tpl.content, first = frag.firstChild, last = frag.lastChild;
+  var frag = html;
+  if (typeof html === 'string') {
+    var tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    frag = tpl.content;
+  }
+  var first = frag.firstChild, last = frag.lastChild, made = Array.from(frag.childNodes);
   var node = range.startContainer, offset = range.startOffset, parent, before;
   if (!first) return [node, offset];
   if (node.nodeType === 3) { before = node.splitText(offset); parent = node.parentNode; }
@@ -918,7 +923,55 @@ function insertHTMLAt(sel, host, html, asIs) {
     if (at[0] === first) at = [prev, pl + at[1]];
     first.remove();
   } else if (prev && prev.nodeType === 3 && !prev.length) prev.remove();
+  made.forEach(function (n) { if (n.parentNode && n.nodeType === 1) fixAncestors(n, host); });
+  if (at[0].nodeType !== 3 && last.parentNode) at = [last.parentNode, indexOf(last) + 1];
   return at;
+}
+// What insertHTML and pasting put in, where the draft's "fix disallowed ancestors" moves it (Editing APIs 7.20 and
+// 2.x): a block out of a paragraph, heading, pre or inline element, an item, term or heading out of one of its kind,
+// a link out of a link (each split round it); then an item outside a list a div, a term or description outside a dl
+// put in one, table parts outside a table their content, a pre inside a pre its content.
+function allowedIn(n, p) {
+  var a = n.nodeName, b = p.nodeName;
+  if (a === b && /^(A|NOBR|LI|P)$/.test(a)) return false;
+  if ((/^(DT|DD)$/.test(a) && /^(DT|DD)$/.test(b)) || (/^H[1-6]$/.test(a) && /^H[1-6]$/.test(b))) return false;
+  return !(blockNode(n) && (/^(P|H[1-6]|ADDRESS|PRE|DT)$/.test(b) || !blockNode(p)));
+}
+function fixAncestors(n, host) {
+  if (n.nodeName === 'PRE' && n.parentNode.closest('pre')) { unwrap(n); return; }
+  while (n.parentNode !== host && !allowedIn(n, n.parentNode)) splitAround(n.parentNode, [n]);
+  var p = n.parentNode;
+  if (n.nodeName === 'LI' && !/^(OL|UL|DIR|MENU)$/.test(p.nodeName)) rename(n, 'div');
+  else if (/^(DT|DD)$/.test(n.nodeName) && p.nodeName !== 'DL') { var dl = document.createElement('dl'); n.before(dl); dl.appendChild(n); }
+  else if (/^(TD|TH|TR|THEAD|TBODY|TFOOT|CAPTION|COL|COLGROUP)$/.test(n.nodeName) && !p.closest('table')) unwrap(n);
+}
+// Pasted markup without what would run or does not belong in a body (Clipboard API 7.2: scripts, event handlers and
+// javascript: URLs; documents' head content, frames and plugins; comments)
+function pasteFragment(html) {
+  var tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  var frag = tpl.content;
+  Array.from(frag.querySelectorAll('script, style, meta, link, title, base, iframe, frame, frameset, object, embed, noscript, template')).forEach(function (e) { e.remove(); });
+  Array.from(frag.querySelectorAll('*')).forEach(function (e) {
+    Array.from(e.attributes).forEach(function (a) {
+      if (/^on/i.test(a.name) || (/^(href|src|action|formaction|xlink:href|data)$/i.test(a.name) && /^[\s\u0000-\u001f]*javascript:/i.test(a.value))) e.removeAttribute(a.name);
+    });
+  });
+  for (var w = document.createTreeWalker(frag, NodeFilter.SHOW_COMMENT), c = w.nextNode(), gone = []; c; c = w.nextNode()) gone.push(c);
+  gone.forEach(function (c) { c.remove(); });
+  return frag;
+}
+// What is selected, as markup for the clipboard: its contents, in the inline elements round it up to its block
+function selectionMarkup(sel) {
+  if (!sel.rangeCount || sel.isCollapsed) return '';
+  var r = sel.getRangeAt(0), frag = r.cloneContents(), box = document.createElement('div'), a = r.commonAncestorContainer;
+  for (a = a.nodeType === 1 ? a : a.parentNode; a && a.nodeType === 1 && a !== document.body && !blockNode(a) && !a.hasAttribute('contenteditable'); a = a.parentNode) {
+    var copy = a.cloneNode(false);
+    copy.appendChild(frag);
+    frag = copy;
+  }
+  box.appendChild(frag);
+  return box.innerHTML;
 }
 var linkStyle = { tag: 'A', tags: /^A$/, on: function () { return false; } };
 // The value commands (Editing APIs 7: foreColor, backColor and hiliteColor, fontName, fontSize) as other engines do
@@ -1296,13 +1349,14 @@ function editEvent(type, kind, data, pasted) {
   return e;
 }
 // What the editing keys and commands do (scripted: by execCommand, which fires no beforeinput)
-function editStep(kind, data, scripted) {
+function editStep(kind, data, scripted, extra) {
   var sel = document.getSelection();
   if (kind === 'copyPage') {  // (a copy outside editable content: at the element the selection ends in, else the body)
     var at = sel.rangeCount ? sel.focusNode : null, target = at && (at.nodeType === 1 ? at : at.parentElement);
     var c = clipboardEvent('copy', target || document.body || document.documentElement);
-    return c[0] ? true : c[1].getData('text/plain');
+    return c[0] ? true : [c[1].getData('text/plain'), c[1].getData('text/html')];
   }
+  if (kind === 'selectionHTML') return selectionMarkup(sel);
   if (!sel.rangeCount && document.activeElement && document.activeElement.isContentEditable) {  // (a focused host: the caret at its start)
     var a = document.activeElement, first = leafAfter(a, 0, a);
     first && first.nodeType === 3 ? sel.collapse(first, 0) : sel.collapse(a, 0);
@@ -1328,10 +1382,10 @@ function editStep(kind, data, scripted) {
   // is selected otherwise, and then a cut deletes it); paste: what is on it, as text, unless the event is cancelled
   if (kind === 'copy' || kind === 'cut') {
     var c = clipboardEvent(kind, host);
-    return c[0] ? true : c[1].getData('text/plain');
+    return c[0] ? true : [c[1].getData('text/plain'), c[1].getData('text/html')];
   }
   if (kind === 'paste') {
-    if (!clipboardEvent('paste', host, data)[0]) return true;
+    if (!clipboardEvent('paste', host, data, extra)[0]) return true;
     kind = 'insertFromPaste';
   }
   // (a host of plain text only, contenteditable=plaintext-only: no formatting, and a new paragraph is a line break,
@@ -1394,7 +1448,11 @@ function editStep(kind, data, scripted) {
   }
   // (an editing host's paste has its text in dataTransfer, not data: Input Events 2, 4.2)
   var deleting = /^delete/.test(kind), pasted = null;
-  if (kind === 'insertFromPaste') { pasted = new DataTransfer(); pasted.setData('text/plain', data); }
+  if (kind === 'insertFromPaste') {
+    pasted = new DataTransfer();
+    pasted.setData('text/plain', data);
+    if (extra) pasted.setData('text/html', extra);
+  }
   // (a word's delete with nothing selected: to where a move by a word would go)
   var range = sel.isCollapsed && (kind === 'deleteWordBackward' || kind === 'deleteWordForward')
               ? rangeTo(sel, wordMove([sel.focusNode, sel.focusOffset], host, kind === 'deleteWordBackward')) : sel.getRangeAt(0), at;
@@ -1422,6 +1480,8 @@ function editStep(kind, data, scripted) {
         at = [sel.focusNode, sel.focusOffset];
         overrides = null;
       }
+    } else if (kind === 'insertFromPaste' && extra && !plain) {  // (markup, without what would run)
+      at = insertHTMLAt(sel, host, pasteFragment(extra));
     } else if (kind === 'insertFromPaste') {  // (text; each line after the first a new paragraph)
       data.split(/\r\n|\r|\n/).forEach(function (line, i) {
         if (i) { sel.collapse.apply(sel, at); at = editParagraph(sel, host); }
@@ -1496,17 +1556,17 @@ function history(kind, host, scripted) {  // historyUndo or historyRedo, of host
   host.dispatchEvent(editEvent('input', kind, null, null));
   return true;
 }
-function editHook(kind, data, scripted) {
+function editHook(kind, data, scripted, extra) {
   if (kind === 'historyUndo' || kind === 'historyRedo') {
     var s0 = document.getSelection(), h = s0.rangeCount ? editingHost(s0.focusNode) : null;
     if (!h && document.activeElement && document.activeElement.isContentEditable) h = editingHost(document.activeElement);
     return h ? history(kind, h, scripted) : false;
   }
-  if (!mutating.test(kind)) return editStep(kind, data, scripted);
+  if (!mutating.test(kind)) return editStep(kind, data, scripted, extra);
   var sel = document.getSelection(), host = sel.rangeCount ? editingHost(sel.focusNode) : null, before = selectionNow(), result;
-  if (!host) return editStep(kind, data, scripted);
+  if (!host) return editStep(kind, data, scripted, extra);
   overridesNow(sel);  // (dropped if the caret has moved since)
-  var records = recording(host, function () { result = editStep(kind, data, scripted); });
+  var records = recording(host, function () { result = editStep(kind, data, scripted, extra); });
   if (overrides && sel.rangeCount && sel.isCollapsed) overrides.at = [sel.focusNode, sel.focusOffset];
   else overrides = null;
   if (records.length) {
@@ -1521,7 +1581,7 @@ function editHook(kind, data, scripted) {
   }
   return result;
 }
-G.__editHook(function (kind, data) { return editHook(kind, data, false); });
+G.__editHook(function (kind, data, extra) { return editHook(kind, data, false, extra); });
 delete G.__editHook;
 // execCommand (Editing APIs draft, 7): the commands above where the selection is in an editing host, true when done
 var commands = { bold: 'formatBold', italic: 'formatItalic', underline: 'formatUnderline', strikethrough: 'formatStrikeThrough',
