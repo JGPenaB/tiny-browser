@@ -457,7 +457,7 @@ struct Compound {
     std::vector<Pseudo> pseudos;
     bool never = false;
     // ::before 1, ::after 2, ::backdrop 3, ::placeholder 4, ::marker 5, ::first-letter 6, ::first-line 7, ::selection 8,
-    // ::highlight() 9 (CSS Pseudo-Elements 4): only on the last compound of a selector
+    // ::highlight() 9, ::file-selector-button 10 (CSS Pseudo-Elements 4): only on the last compound of a selector
     uint8_t pseudoElement = 0;
     std::string highlight;  // ::highlight(name): the name
 };

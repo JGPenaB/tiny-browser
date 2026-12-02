@@ -57,6 +57,23 @@ static std::string collapse_ws(const std::string& s, size_t maxLen = 200) {
     return out;
 }
 
+std::wstring file_status(const Node* n) {
+    size_t count = n->control ? n->control->fileNames.size() : 0;
+    return count == 0 ? L"No file chosen" : count == 1 ? n->control->fileNames[0] : std::to_wstring(count) + L" files";
+}
+
+FileButtonBox file_button_box(const Node* n, TextSystem& ts) {
+    FileButtonBox out;  // (none when its display is none)
+    out.st = n->fileButton && n->fileButton->style ? n->fileButton->style.get() : nullptr;
+    if (!out.st) return out;
+    const Style& b = *out.st;
+    out.textW = ts.width(b, widget_label(n));
+    out.w = out.textW + std::max(0.f, b.padding[1].resolve(0)) + std::max(0.f, b.padding[3].resolve(0)) + b.border[1] + b.border[3];
+    out.h = b.lh() + std::max(0.f, b.padding[0].resolve(0)) + std::max(0.f, b.padding[2].resolve(0)) + b.border[0] + b.border[2];
+    out.gap = std::max(0.f, (n->style && n->style->rtl ? b.margin[3] : b.margin[1]).resolve(0));
+    return out;
+}
+
 std::wstring widget_label(const Node* n) {
     std::string label;
     if (n->name == "input") {
@@ -64,10 +81,8 @@ std::wstring widget_label(const Node* n) {
         std::string type = t ? lower(*t) : "text";
         if (auto v = n->attr("value")) label = *v;
         else if (type == "reset") label = "Reset";
-        else if (type == "file") {  // (once files are chosen, their name or how many)
-            size_t count = n->control ? n->control->fileNames.size() : 0;
-            label = count == 0 ? "Choose file" : count == 1 ? narrow(n->control->fileNames[0]) : std::to_string(count) + " files";
-        }
+        else if (type == "file")
+            label = "Choose File";
         else if (type == "image") label = n->attr("alt") ? *n->attr("alt") : "Submit";
         else if (type == "submit") label = "Submit";
     } else {
@@ -919,6 +934,14 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
                 b.items.push_back(std::move(it));
                 return;
             case WidgetKind::Button:  // (a color input: a swatch of its colour)
+                if (n->is("input") && input_type(n) == "file") {
+                    // a file input (HTML 15.5.9): its button, then what was chosen; as wide as other browsers make it,
+                    // 34 digits or both, whichever is wider, and as tall as its line or its button
+                    FileButtonBox fb = file_button_box(n, *c.in.ts);
+                    cw = std::ceil(std::max(34 * c.in.ts->width(*s, L"0"), fb.w + fb.gap + c.in.ts->width(*s, file_status(n))));
+                    ch = std::max(lh, fb.h);
+                    break;
+                }
                 cw = n->is("input") && input_type(n) == "color" ? 40.f : std::max(8.f, c.in.ts->width(*s, widget_label(n)));
                 break;
             case WidgetKind::Select: {

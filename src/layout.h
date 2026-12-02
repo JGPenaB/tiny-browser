@@ -158,6 +158,16 @@ struct LayoutInput {
 
 LayoutOut layout_document(const LayoutInput& in);
 
+// A file input's button (HTML 15.5.9, CSS Pseudo 4 4.4): the ::file-selector-button style it is drawn with (null: none,
+// its display is none), its border box's size, its label's width, and the space after it (its margin-inline-end)
+struct FileButtonBox {
+    const Style* st = nullptr;
+    float w = 0, h = 0, textW = 0, gap = 0;
+};
+FileButtonBox file_button_box(const Node* fileInput, TextSystem& ts);
+// What a file input shows after its button: "No file chosen", the file's name, or how many files
+std::wstring file_status(const Node* fileInput);
+
 struct WidgetPainter {
     virtual void paintWidget(ID2D1RenderTarget* rt, const DItem& it) = 0;
     virtual void paintFrame(ID2D1RenderTarget*, const DItem&) {}  // the nested document of an iframe

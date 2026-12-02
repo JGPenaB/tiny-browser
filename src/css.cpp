@@ -1427,7 +1427,13 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 spec += 1;
                 continue;
             }
-            if (elem && (in(name, {"file-selector-button"}) || istarts(name, "-webkit-"))) {
+            if (name == "file-selector-button" && elem && !functional) {  // CSS Pseudo 4, 4.4
+                if (c.pseudoElement) c.never = true;
+                c.pseudoElement = 10;
+                spec += 1;
+                continue;
+            }
+            if (elem && istarts(name, "-webkit-")) {
                 c.never = true;
                 continue;
             }
@@ -6326,6 +6332,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     e->after.reset();
     e->backdrop.reset();
     e->placeholder.reset();
+    e->fileButton.reset();
     bool keepLetter = false;  // (an ancestor's, when that ancestor is not restyled in this pass)
     if (e->firstLetterOrigin)
         for (const Node* a = e->parent; a; a = a->parent)
@@ -6345,7 +6352,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     bool topLayer = (e->overlay & TL_InTopLayer) && e->style->display != Display::None;  // it has a ::backdrop
     bool listItem = rendered && e->style->display == Display::ListItem && !replaced_like(e);
     bool placeholder = rendered && e->ns == 0 && (e->name == "input" || e->name == "textarea") && e->attr("placeholder");
-    Cascade P[9];
+    Cascade P[11];
     std::vector<std::pair<std::string, Cascade>> highlightRules;  // (::highlight(name), by name)
     if (!rendered && !topLayer) return;
     cand_.clear();
@@ -6376,7 +6383,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         g_scopeRole = 0;
         if (!hit) continue;
         const Compound& last = ir.r->sel.parts.back();
-        Cascade* into = last.pseudoElement < 9 ? &P[last.pseudoElement] : nullptr;
+        Cascade* into = last.pseudoElement != 9 ? &P[last.pseudoElement] : nullptr;
         if (!into) {
             for (auto& [name, L] : highlightRules)
                 if (name == last.highlight) into = &L;
@@ -6393,6 +6400,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         if (generated && !P[kind].empty()) computePseudo(e, kind, P[kind]);
     if (topLayer && !P[3].empty()) computePseudo(e, 3, P[3]);
     if (placeholder) computePseudo(e, 4, P[4]);
+    if (rendered && e->ns == 0 && e->name == "input" && input_type(e) == "file") computePseudo(e, 10, P[10]);
     if (generated && !P[6].empty() && !e->before) {
         // ::first-letter of a block container whose first content is its own text: the punctuation before the first
         // letter, and the letter (CSS Pseudo 4, 2.2.1)
@@ -6693,16 +6701,16 @@ void StyleEngine::computePseudo(Node* e, uint8_t kind, Cascade& L, Node* in) {
         else if (s->display == Display::InlineFlex) s->display = Display::Flex;
         else if (s->display == Display::InlineGrid) s->display = Display::Grid;
     }
-    if (kind == 3 || kind == 4 || kind == 6) {  // ::backdrop, ::placeholder, ::first-letter: content does not apply
+    if (kind == 3 || kind == 4 || kind == 6 || kind == 10) {  // ::backdrop, ::placeholder, ::first-letter, ::file-selector-button: content does not apply
         if (s->display == Display::None) return;
         if (kind == 6) s->display = s->floatSide ? Display::Block : Display::Inline;  // inline, or a float's block
         auto box = std::make_unique<Node>();
         box->type = Node::T::Element;
-        box->name = kind == 3 ? "::backdrop" : kind == 4 ? "::placeholder" : "::first-letter";
+        box->name = kind == 3 ? "::backdrop" : kind == 4 ? "::placeholder" : kind == 10 ? "::file-selector-button" : "::first-letter";
         Node* holder = in ? in : e;
         box->parent = holder;
         box->style = std::move(s);
-        (kind == 3 ? holder->backdrop : kind == 4 ? holder->placeholder : holder->firstLetter) = std::move(box);
+        (kind == 3 ? holder->backdrop : kind == 4 ? holder->placeholder : kind == 10 ? holder->fileButton : holder->firstLetter) = std::move(box);
         return;
     }
     std::string content = lower(trim(s->content));

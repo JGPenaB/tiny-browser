@@ -121,7 +121,9 @@ input,select,textarea{text-align:initial}
 input,select,textarea{border:1px solid #767676;padding:1px 4px;background-color:#fff}
 textarea{white-space:pre-wrap;padding:2px}
 select{padding:1px 2px}
-button,input[type=submit],input[type=button],input[type=reset],input[type=file],input[type=image]{border:1px solid #767676;padding:1px 6px;background-color:#efefef;text-align:center}
+button,input[type=submit],input[type=button],input[type=reset],input[type=image]{border:1px solid #767676;padding:1px 6px;background-color:#efefef;text-align:center}
+input[type=file]{border:0;padding:0;background-color:transparent;text-align:start;white-space:pre}
+input[type=file]::file-selector-button{border:1px solid #767676;padding:1px 6px;background-color:#efefef;color:#000;margin-inline-end:4px}
 input[type=checkbox],input[type=radio]{border-style:none;padding:0;background-color:transparent;box-sizing:border-box}
 button,input[type=submit],input[type=button],input[type=reset]{box-sizing:border-box}
 fieldset{margin:0 2px;padding:.35em .75em .625em;border:2px groove #c0c0c0}
@@ -3612,6 +3614,40 @@ public:
                     rt->FillRectangle(D2D1::RectF(il, it.y + std::max(2.f, padT), ir, it.y + it.h - std::max(2.f, padT)), brush.Get());
                     brush->SetColor(D2D1::ColorF(0.47f, 0.47f, 0.47f, 1));
                     rt->DrawRectangle(D2D1::RectF(il, it.y + std::max(2.f, padT), ir, it.y + it.h - std::max(2.f, padT)), brush.Get(), 1);
+                    break;
+                }
+                if (n->is("input") && input_type(n) == "file") {
+                    // its button at the start, in the ::file-selector-button style, then what was chosen
+                    FileButtonBox fb = file_button_box(n, ts);
+                    const Style& bs = fb.st ? *fb.st : st;
+                    float bx = st.rtl ? ir - fb.w : il, by = it.y + (it.h - fb.h) / 2;
+                    D2D1_RECT_F br = D2D1::RectF(bx, by, bx + fb.w, by + fb.h);
+                    float brad = std::min(bs.radius, std::min(fb.w, fb.h) / 2);
+                    if (fb.st && !bs.bg.transparent()) {
+                        brush->SetColor(colf(bs.bg));
+                        if (brad > 0.5f) rt->FillRoundedRectangle(D2D1::RoundedRect(br, brad, brad), brush.Get());
+                        else rt->FillRectangle(br, brush.Get());
+                    }
+                    if (float bb = bs.border[0]; fb.st && bb > 0 && !bs.borderColor[0].transparent()) {
+                        D2D1_RECT_F e = D2D1::RectF(br.left + bb / 2, br.top + bb / 2, br.right - bb / 2, br.bottom - bb / 2);
+                        brush->SetColor(colf(bs.borderColor[0]));
+                        if (brad > 0.5f) rt->DrawRoundedRectangle(D2D1::RoundedRect(e, std::max(0.f, brad - bb / 2), std::max(0.f, brad - bb / 2)), brush.Get(), bb);
+                        else rt->DrawRectangle(e, brush.Get(), bb);
+                    }
+                    float ba, bd;
+                    ts.metrics(bs, ba, bd);
+                    if (auto L = fb.st ? ts.layout(bs, widget_label(n), false, false) : nullptr) {
+                        float inner = fb.w - bs.border[1] - bs.border[3] - std::max(0.f, bs.padding[1].resolve(0)) - std::max(0.f, bs.padding[3].resolve(0));
+                        float lx = bx + bs.border[3] + std::max(0.f, bs.padding[3].resolve(0)) + (inner - fb.textW) / 2;
+                        brush->SetColor(colf(bs.color));
+                        rt->DrawTextLayout(D2D1::Point2F(lx, by + (fb.h - (ba + bd)) / 2), L.Get(), brush.Get(), opt);
+                    }
+                    std::wstring status = file_status(n);
+                    if (auto L = ts.layout(st, status, false, false)) {
+                        float sx = st.rtl ? bx - fb.gap - ts.width(st, status) : bx + fb.w + fb.gap;
+                        brush->SetColor(colf(st.color));
+                        rt->DrawTextLayout(D2D1::Point2F(sx, ty), L.Get(), brush.Get(), opt);
+                    }
                     break;
                 }
                 std::wstring label = widget_label(n);

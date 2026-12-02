@@ -90,6 +90,8 @@ struct Node {
     std::unique_ptr<Node> backdrop;  // its ::backdrop box while it is in the top layer, made with its style
     // An input's or textarea's ::placeholder (CSS Pseudo 4, 4.3): the style its placeholder text is drawn with
     std::unique_ptr<Node> placeholder;
+    // A file input's ::file-selector-button (CSS Pseudo 4, 4.4): the style its button is drawn with
+    std::unique_ptr<Node> fileButton;
     // A list item's outside ::marker (CSS Lists 3, 3.1): its style and text, which layout draws beside the first line
     // (an inside one is `marker`, among its children)
     std::unique_ptr<Node> outsideMarker;

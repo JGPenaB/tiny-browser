@@ -394,6 +394,12 @@ and the new pages pass in a reference browser too.
   `left` and `right` auto in a right-to-left block, flex or grid container goes at the right of its static position.
   `rtlscroll.html` passes in Chrome too. Multi-column columns run from the right in right-to-left content (CSS
   Multicol 1, 4.1), the column rules between them; `multicolrtl.html` passes in Chrome too.
+- **File inputs and ::file-selector-button** (HTML 15.5.9, CSS Pseudo 4 4.4): a file input shows its button ("Choose
+  File") and then what was chosen ("No file chosen", the file's name, or how many), the button drawn in its
+  `::file-selector-button` style (background, border, radius, padding, colour and font; display none hides it), with
+  its margin-inline-end before the text. It is as wide as 34 digits or as its button and text, whichever is wider (the
+  standard says nothing; Chrome makes it wider by its button's width less about 2.5em, 307px by default against 253).
+  `filebutton.html` passes in Chrome too.
 - **Custom highlights** (CSS Custom Highlight API 1, CSS Pseudo 4 3.1): `Highlight` (a set of ranges, live or
   static, with a priority and a type) and `CSS.highlights` (a `HighlightRegistry` naming them), with their setlike and
   maplike methods and errors; `::highlight(name)` rules give each name a colour and background, by highlight
@@ -539,7 +545,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   `defaultView` of its `contentDocument` (they are the same window in other browsers). A removed
   same-origin frame's document can no longer be reached from its old window (browsers keep it). A window opened by
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
-- **Pseudo-elements.** `::file-selector-button` is not styled; `::target-text`, `::spelling-error` and `::grammar-error` are not there, and of custom highlights `highlightsFromPoint()` is not there and only their colour and background are painted.
+- **Pseudo-elements.** `::target-text`, `::spelling-error` and `::grammar-error` are not there, and of custom highlights `highlightsFromPoint()` is not there and only their colour and background are painted.
 - **DOM.** `Selection.modify()` does not move by lines or sentences, and the Range `getRangeAt()` gives is a new one after the tree changes;
   `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML).
 - **Editing.** Of `execCommand` only the commands above (no links, lists, colours, fonts, `insertHTML`, undo; with a
