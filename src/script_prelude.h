@@ -714,7 +714,7 @@ function editParagraph(sel, host) {  // the content after the caret in its block
   var r = document.createRange();
   r.setStart(node, offset);
   r.setEnd(block || host, (block || host).childNodes.length);
-  var rest = r.extractContents(), made = block ? block.cloneNode(false) : document.createElement('div');
+  var rest = r.extractContents(), made = block ? block.cloneNode(false) : document.createElement(paragraphSeparator);
   made.appendChild(rest);
   keepLine(made);
   if (block) { keepLine(block); block.after(made); } else host.appendChild(made);
@@ -811,6 +811,35 @@ var formatStyles = {
   underline: { tag: 'U', tags: /^U$/, on: function (n) { return decorated(n, 'underline'); } },
   strikethrough: { tag: 'STRIKE', tags: /^(S|STRIKE|DEL)$/, on: function (n) { return decorated(n, 'line-through'); } }
 };
+// The CSS styling flag and the default single-line container name (Editing APIs draft, 7.27 styleWithCSS and useCSS,
+// 7.? defaultParagraphSeparator): with the flag, the format and value commands make spans with a style instead of
+// <b>, <i>, <u>, <strike> and <font>; new paragraphs out of no block, and loose lines aligned, are divs or ps.
+var cssStyling = false, paragraphSeparator = 'div';
+// The style property each format command sets, and whether an element's own style gives it
+var formatCss = {
+  bold: { prop: 'font-weight', value: 'bold', gives: function (v) { return v === 'bold' || v === 'bolder' || parseInt(v, 10) >= 600; } },
+  italic: { prop: 'font-style', value: 'italic', gives: function (v) { return v === 'italic' || /^oblique/.test(v); } },
+  underline: { prop: 'text-decoration-line', value: 'underline', gives: function (v) { return v.split(' ').indexOf('underline') >= 0; } },
+  strikethrough: { prop: 'text-decoration-line', value: 'line-through', gives: function (v) { return v.split(' ').indexOf('line-through') >= 0; } }
+};
+function onlyStyle(el, prop) { return el.nodeName === 'SPAN' && el.attributes.length === 1 && el.style.length > 0 && el.style.getPropertyValue(prop) !== '' && Array.from(el.style).every(function (p) { return p === prop; }); }
+function formatFor(style) {  // (what restyle() wraps with: the element of the command, or with the flag a span)
+  var f = Object.assign({ css: formatCss[style] }, formatStyles[style]);
+  if (!cssStyling) return f;
+  var css = f.css;
+  return Object.assign(f, {
+    tag: 'SPAN',
+    make: function () { var s = document.createElement('span'); s.style.setProperty(css.prop, css.value); return s; },
+    same: function (n) { return onlyStyle(n, css.prop) && n.style.getPropertyValue(css.prop) === css.value; },
+    // a span round just this text takes the property itself (another line added to the ones it has)
+    onto: function (n) {
+      if (n.nodeName !== 'SPAN' || n.attributes.length !== 1 || !n.hasAttribute('style')) return false;
+      var had = n.style.getPropertyValue(css.prop);
+      n.style.setProperty(css.prop, css.prop === 'text-decoration-line' && had && had !== 'none' ? had + ' ' + css.value : css.value);
+      return true;
+    }
+  });
+}
 function decorated(n, line) {  // (text-decoration is not inherited: an element round it draws the line)
   for (var e = n.parentNode; e && e.nodeType === 1; e = e.parentNode) if (getComputedStyle(e).textDecorationLine.indexOf(line) >= 0) return true;
   return false;
@@ -838,11 +867,13 @@ function formatState(sel, style) {
 }
 function format(sel, host, style) {
   if (sel.getRangeAt(0).collapsed) return;
-  restyle(sel, host, formatStyles[style], formatState(sel, style));
+  restyle(sel, host, formatFor(style), formatState(sel, style));
 }
 // Each piece of selected text wrapped in an element f makes (f.make, else one of tag f.tag; joined with a neighbour
-// of its kind, f.same saying which), unless f.on says it has the style already; or, to take it off, out of the
-// elements round it that f.tags names. The pieces stay selected.
+// of its kind, f.same saying which; or f.onto gives the element round just this text the style), unless f.on says it
+// has the style already; or, to take it off, out of the elements round it that f.tags names, and those whose own
+// style gives it (f.css): that property taken out of them, and they out of the way when nothing is left of them.
+// The pieces stay selected.
 function restyle(sel, host, f, off) {
   var pieces = selectedTexts(sel.getRangeAt(0));
   var kin = function (n) { return n && n.nodeName === f.tag && (!f.same || f.same(n)); };
@@ -850,6 +881,7 @@ function restyle(sel, host, f, off) {
     var on = off;
     if (!on) {
       if (f.on(t)) return;
+      if (f.onto && t.parentNode !== host && t.parentNode.childNodes.length === 1 && f.onto(t.parentNode)) return;
       var prev = t.previousSibling, next = t.nextSibling, wrap;
       if (kin(prev)) { prev.appendChild(t); wrap = prev; }
       else { wrap = f.make ? f.make() : document.createElement(f.tag); t.before(wrap); wrap.appendChild(t); }
@@ -858,7 +890,9 @@ function restyle(sel, host, f, off) {
     }
     // (out of each element round it, inside the host, that gives the style: the element split round it)
     for (var a = t.parentNode; a && a !== host; a = a.parentNode) {
-      if (a.nodeType !== 1 || !f.tags.test(a.nodeName)) continue;
+      if (a.nodeType !== 1) continue;
+      var byTag = f.tags.test(a.nodeName), byStyle = f.css && a.style && !blockNode(a) && f.css.gives(a.style.getPropertyValue(f.css.prop));
+      if (!byTag && !byStyle) continue;
       var r = document.createRange();
       r.setStart(a, 0); r.setEndBefore(t);
       var before = r.extractContents();
@@ -870,6 +904,13 @@ function restyle(sel, host, f, off) {
         copy.appendChild(part[0]);
         a[part[1]](copy);
       });
+      if (!byTag) {  // (the property out of it: another line kept)
+        var lines = f.css.prop === 'text-decoration-line' ? a.style.textDecorationLine.split(' ').filter(function (l) { return l !== f.css.value && l !== 'none'; }) : [];
+        if (lines.length) a.style.textDecorationLine = lines.join(' ');
+        else a.style.removeProperty(f.css.prop === 'text-decoration-line' ? 'text-decoration' : f.css.prop);
+        if (!a.style.length) a.removeAttribute('style');
+        if (a.nodeName !== 'SPAN' || a.attributes.length) { a = t; continue; }
+      }
       var parent = a.parentNode, kept = Array.from(a.childNodes);
       kept.forEach(function (k) { parent.insertBefore(k, a); });
       a.remove();
@@ -995,13 +1036,25 @@ function legacyFontSize(v) {  // (HTML's rules for parsing a legacy font size: a
   n = m[1] === '+' ? 3 + n : m[1] === '-' ? 3 - n : n;
   return String(Math.min(7, Math.max(1, n)));
 }
+function cssColour(value) {  // (a colour as the style takes it: a name as it is, else rgb())
+  var c = commandColour(value);
+  if (c === null) return null;
+  return /^[a-z]+$/i.test(String(value).trim()) ? String(value).trim().toLowerCase()
+       : c[0] === '#' ? 'rgb(' + parseInt(c.slice(1, 3), 16) + ', ' + parseInt(c.slice(3, 5), 16) + ', ' + parseInt(c.slice(5, 7), 16) + ')' : c;
+}
+var legacySizes = ['x-small', 'small', 'medium', 'large', 'x-large', 'xx-large', 'xxx-large'];
+function spanStyle(prop, v) {
+  return { tag: 'SPAN', set: function (el) { el.style.setProperty(prop, v); }, own: function (el) { return el.nodeName === 'SPAN' && el.attributes.length === 1 && el.hasAttribute('style'); } };
+}
 function valueStyle(kind, value) {
   if (kind === 'backColor' || kind === 'hiliteColor') {
-    var c = commandColour(value);
-    if (c === null) return null;
-    var css = /^[a-z]+$/i.test(String(value).trim()) ? String(value).trim().toLowerCase()
-            : c[0] === '#' ? 'rgb(' + parseInt(c.slice(1, 3), 16) + ', ' + parseInt(c.slice(3, 5), 16) + ', ' + parseInt(c.slice(5, 7), 16) + ')' : c;
-    return { tag: 'SPAN', set: function (el) { el.style.backgroundColor = css; }, own: function (el) { return el.nodeName === 'SPAN' && el.attributes.length === 1 && el.hasAttribute('style'); } };
+    var css = cssColour(value);
+    return css === null ? null : spanStyle('background-color', css);
+  }
+  if (cssStyling) {  // (the CSS styling flag: color, font-family, font-size)
+    var cv = kind === 'foreColor' ? cssColour(value) : kind === 'fontSize' ? legacyFontSize(value) : String(value);
+    if (cv === null || (kind === 'fontName' && !cv)) return null;
+    return spanStyle(kind === 'foreColor' ? 'color' : kind === 'fontName' ? 'font-family' : 'font-size', kind === 'fontSize' ? legacySizes[cv - 1] : cv);
   }
   var attr = kind === 'foreColor' ? 'color' : kind === 'fontName' ? 'face' : 'size';
   var v = kind === 'foreColor' ? commandColour(value) : kind === 'fontSize' ? legacyFontSize(value) : String(value);
@@ -1290,7 +1343,7 @@ function justify(units, host, align) {
   });
   groups.forEach(function (g) {
     if (alignmentOf(g) === align) return;
-    var div = document.createElement('div');
+    var div = document.createElement(Array.isArray(g) ? paragraphSeparator : 'div');  // (a loose line: in the separator)
     div.setAttribute('style', 'text-align: ' + align + ';');
     var nodes = Array.isArray(g) ? g : g.nodeName === 'LI' ? Array.from(g.childNodes) : [g];
     if (!nodes.length) return;
@@ -1336,7 +1389,7 @@ function applyOverrides(sel, host, o, at, length) {  // to the text just typed: 
     if (s) setValue(sel, host, s);
   });
   ['bold', 'italic', 'underline', 'strikethrough'].forEach(function (k) {
-    if (k in o.states && o.states[k] !== formatState(sel, k)) restyle(sel, host, formatStyles[k], !o.states[k]);
+    if (k in o.states && o.states[k] !== formatState(sel, k)) restyle(sel, host, formatFor(k), !o.states[k]);
   });
   var r = sel.getRangeAt(0);
   sel.collapse(r.endContainer, r.endOffset);
@@ -1600,21 +1653,36 @@ function commandEnabled(doc, command) {  // (formatting: not in a host of plain 
   if (c === 'undo' || c === 'redo') return !!host;
   return c in commands && !!host && !((c in formatStyles || blockCommands.test(c)) && /^plaintext-only$/i.test(host.getAttribute('contenteditable') || ''));
 }
+// The miscellaneous commands that set a flag (always enabled; true when the value is one they take)
+var flagCommands = {
+  stylewithcss: function (v) { cssStyling = String(v).toLowerCase() !== 'false'; return true; },
+  usecss: function (v) { cssStyling = String(v).toLowerCase() === 'false'; return true; },
+  defaultparagraphseparator: function (v) {
+    v = String(v).toLowerCase();
+    if (v !== 'p' && v !== 'div') return false;
+    paragraphSeparator = v;
+    return true;
+  }
+};
 Document.prototype.execCommand = function execCommand(command, showUI, value) {
+  var flag = flagCommands[String(command).toLowerCase()];
+  if (flag) return this === document && flag(value);
   var kind = commands[String(command).toLowerCase()];
   if (!kind || !commandEnabled(this, command)) return false;
   var valued = /^(insertText|insertHTML|createLink|foreColor|backColor|hiliteColor|fontName|fontSize)$/.test(kind);
   editHook(kind, valued ? String(value === undefined || value === null ? '' : value) : '', true);
   return true;
 };
-Document.prototype.queryCommandSupported = function queryCommandSupported(command) { return String(command).toLowerCase() in commands; };
+Document.prototype.queryCommandSupported = function queryCommandSupported(command) { var c = String(command).toLowerCase(); return c in commands || c in flagCommands; };
 Document.prototype.queryCommandEnabled = function queryCommandEnabled(command) {
   var c = String(command).toLowerCase(), host = commandHost(this);  // (undo and redo: when there is a step to take)
+  if (c in flagCommands) return true;
   if (c === 'undo' || c === 'redo') return !!host && (c === 'undo' ? undoSteps : redoSteps).some(function (s) { return s.host === host; });
   return commandEnabled(this, command);
 };
 Document.prototype.queryCommandState = function queryCommandState(command) {
   var c = String(command).toLowerCase();
+  if (c === 'stylewithcss') return cssStyling;
   if (blockCommands.test(c) && c !== 'indent' && c !== 'outdent') return !!commandHost(this) && blockQuery(this, c)[0];
   return c in formatStyles && !!commandHost(this) && styledNow(this.getSelection(), c);
 };
@@ -1623,6 +1691,7 @@ Document.prototype.queryCommandIndeterm = function queryCommandIndeterm() { retu
 // Chrome gives a state's "true" or "false" for bold and the lists)
 Document.prototype.queryCommandValue = function queryCommandValue(command) {
   var c = String(command).toLowerCase();
+  if (c === 'defaultparagraphseparator') return paragraphSeparator;
   return /^justify/.test(c) && blockCommands.test(c) && commandHost(this) ? blockQuery(this, c)[1] : '';
 };
 )JS"

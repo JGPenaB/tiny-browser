@@ -1,0 +1,72 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Editing with CSS test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div>
+<script>
+// The CSS styling flag and the default paragraph separator (Editing APIs draft 7: styleWithCSS, useCSS,
+// defaultParagraphSeparator), as other engines have them: with the flag, bold, italic, underline, strikethrough,
+// foreColor, fontName and fontSize make spans with a style (a span round just the text takes another line), and
+// taking a style off takes the property out of a span's style (the span goes when nothing is left of it), with or
+// without the flag; a new paragraph out of no block and a loose line aligned are in the separator, div or p. These
+// are flags of the document, always enabled. Where Chrome departs from the draft: it gives true for a separator it
+// does not take (the draft: false; the separator stays as it was in both).
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function run(html, setup, cmds, sel) {
+  var h = document.createElement('div');
+  h.contentEditable = 'true';
+  h.innerHTML = html;
+  document.body.appendChild(h);
+  h.focus();
+  var r = document.createRange();
+  if (sel) sel(h, r); else { r.setStart(h.firstChild, 3); r.collapse(true); }
+  var s = getSelection();
+  s.removeAllRanges();
+  s.addRange(r);
+  setup.forEach(function (c) { document.execCommand(c[0], false, c[1]); });
+  cmds.forEach(function (c) { document.execCommand(c[0], false, c[1]); });
+  var out = h.innerHTML;
+  h.remove();
+  document.execCommand('styleWithCSS', false, 'false');
+  document.execCommand('defaultParagraphSeparator', false, 'div');
+  return out;
+}
+function all(h, r) { r.selectNodeContents(h); }
+var css = [['styleWithCSS', 'true']];
+t('format commands with the flag', [run('abcdef', css, [['bold']], all), run('abcdef', css, [['italic']], all), run('abcdef', css, [['underline']], all), run('abcdef', css, [['strikethrough']], all),
+  run('abcdef', css, [['bold']], function (h, r) { r.setStart(h.firstChild, 1); r.setEnd(h.firstChild, 4); })].join(' | '),
+  '<span style="font-weight: bold;">abcdef</span> | <span style="font-style: italic;">abcdef</span> | <span style="text-decoration-line: underline;">abcdef</span> | ' +
+  '<span style="text-decoration-line: line-through;">abcdef</span> | a<span style="font-weight: bold;">bcd</span>ef');
+t('value commands with the flag', [run('abcdef', css, [['foreColor', 'red']], all), run('abc', css, [['foreColor', '#00ff00']], all), run('abcdef', css, [['fontName', 'serif']], all),
+  run('abcdef', css, [['fontSize', '5']], all), run('abc', css, [['backColor', 'yellow']], all)].join(' | '),
+  '<span style="color: red;">abcdef</span> | <span style="color: rgb(0, 255, 0);">abc</span> | <span style="font-family: serif;">abcdef</span> | ' +
+  '<span style="font-size: x-large;">abcdef</span> | <span style="background-color: yellow;">abc</span>');
+t('taking a style off', [run('<b>abcdef</b>', css, [['bold']], all), run('abcdef', css, [['bold'], ['bold']], all), run('<span style="font-weight: bold; color: red;">abcdef</span>', css, [['bold']], all),
+  run('<span style="font-weight: bold;">abcdef</span>', [], [['bold']], all), run('abc', css, [['underline'], ['strikethrough']], all),
+  run('<span style="text-decoration-line: underline line-through;">abc</span>', css, [['underline']], all)].join(' | '),
+  'abcdef | abcdef | <span style="color: red;">abcdef</span> | abcdef | <span style="text-decoration-line: underline line-through;">abc</span> | <span style="text-decoration-line: line-through;">abc</span>');
+t('the default paragraph separator', [run('abcdef', [], [['insertParagraph']]), run('abcdef', [['defaultParagraphSeparator', 'p']], [['insertParagraph']]),
+  run('<div>abcdef</div>', [['defaultParagraphSeparator', 'p']], [['insertParagraph']], function (h, r) { r.setStart(h.firstChild.firstChild, 3); r.collapse(true); }),
+  run('abc<br>def', [['defaultParagraphSeparator', 'p']], [['justifyCenter']], function (h, r) { r.setStart(h.firstChild, 1); r.collapse(true); }),
+  run('abc<br>def', [], [['justifyCenter']], function (h, r) { r.setStart(h.firstChild, 1); r.collapse(true); })].join(' | '),
+  'abc<div>def</div> | abc<p>def</p> | <div>abc</div><div>def</div> | <p style="text-align: center;">abc</p>def | <div style="text-align: center;">abc</div>def');
+var q = [document.queryCommandValue('defaultParagraphSeparator'), document.execCommand('defaultParagraphSeparator', false, 'P'), document.queryCommandValue('defaultParagraphSeparator'),
+  document.execCommand('defaultParagraphSeparator', false, 'span') === false || 'true (Chrome)', document.queryCommandValue('defaultParagraphSeparator'),
+  document.queryCommandSupported('defaultParagraphSeparator'), document.queryCommandEnabled('defaultParagraphSeparator'), document.queryCommandState('styleWithCSS'),
+  document.execCommand('styleWithCSS', false, true), document.queryCommandState('styleWithCSS'), document.execCommand('useCSS', false, 'true'), document.queryCommandState('styleWithCSS'),
+  document.execCommand('useCSS', false, 'false'), document.queryCommandState('styleWithCSS'), document.queryCommandState('useCSS'), JSON.stringify(document.queryCommandValue('styleWithCSS')),
+  document.queryCommandSupported('useCSS'), document.queryCommandEnabled('styleWithCSS')];
+document.execCommand('styleWithCSS', false, 'false');
+document.execCommand('defaultParagraphSeparator', false, 'div');
+t('the flags as commands', q.join(), 'div,true,p,true,p,true,true,false,true,true,true,false,true,true,false,"",true,true');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Editing with CSS test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>
