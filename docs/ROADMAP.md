@@ -436,6 +436,10 @@ and the new pages pass in a reference browser too.
   paints it light purple) until the user clicks. The directive is no part of the document's URL (`location.hash` and
   `href` leave it out), and there is a `document.fragmentDirective`. Not in frames. `textfragment.html` passes here
   and in Chrome, which finds the same matches.
+- **The selection's range** (Selection API 2): `getRangeAt()` gives one live Range while it spans the selection, after
+  changes to the tree too; a change to that Range (`setStart()`, `selectNodeContents()`, `collapse()`...) moves the
+  selection, forward; a Range given to `addRange()` becomes the selection's; the Selection's own methods give it a new
+  one. `selrange.html` passes here and in Chrome.
 - **Copying and pasting markup** (Clipboard API 5 and 7, Input Events 2): copying a selection puts its markup on the
   clipboard next to its text (Windows' "HTML Format"), in the inline elements round it up to its block, and a copy
   handler's `text/html` goes there too; pasting into editable content gives the paste event's `clipboardData` and
@@ -662,7 +666,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Pseudo-elements.** `::spelling-error` and `::grammar-error` are not there (no spell checking), and of custom
   highlights and `::target-text` only their colour and background are painted. Text directives do not yet skip text
   that is hidden other than by `display: none`, nor follow the spec's word segmentation beyond letters and digits.
-- **DOM.** `Selection.modify()` does not move by lines or sentences, and the Range `getRangeAt()` gives is a new one after the tree changes;
+- **DOM.** `Selection.modify()` does not move by lines or sentences;
   `Attr` nodes are approximations; there are no CDATASection or ProcessingInstruction nodes (XML's CDATA sections
   become text, its processing instructions are passed over), and setting outerHTML in an XML document parses HTML.
 - **Editing.** Of `execCommand` only the commands above (no `styleWithCSS` or `defaultParagraphSeparator`, so new

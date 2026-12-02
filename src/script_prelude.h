@@ -3359,26 +3359,30 @@ class Range extends AbstractRange {
     offset = offset >>> 0; checkPoint(node, offset);
     this._sc = node; this._so = offset;
     if (rootOf(node) !== rootOf(this._ec) || comparePoints(node, offset, this._ec, this._eo) > 0) { this._ec = node; this._eo = offset; }
+    selectionFollows(this);
   }
   setEnd(node, offset) {
     offset = offset >>> 0; checkPoint(node, offset);
     this._ec = node; this._eo = offset;
     if (rootOf(node) !== rootOf(this._sc) || comparePoints(node, offset, this._sc, this._so) < 0) { this._sc = node; this._so = offset; }
+    selectionFollows(this);
   }
   setStartBefore(n) { var p = n.parentNode; if (!p) throw domError('InvalidNodeTypeError', 'The node has no parent.'); this.setStart(p, indexOf(n)); }
   setStartAfter(n) { var p = n.parentNode; if (!p) throw domError('InvalidNodeTypeError', 'The node has no parent.'); this.setStart(p, indexOf(n) + 1); }
   setEndBefore(n) { var p = n.parentNode; if (!p) throw domError('InvalidNodeTypeError', 'The node has no parent.'); this.setEnd(p, indexOf(n)); }
   setEndAfter(n) { var p = n.parentNode; if (!p) throw domError('InvalidNodeTypeError', 'The node has no parent.'); this.setEnd(p, indexOf(n) + 1); }
-  collapse(toStart) { if (toStart) { this._ec = this._sc; this._eo = this._so; } else { this._sc = this._ec; this._so = this._eo; } }
+  collapse(toStart) { if (toStart) { this._ec = this._sc; this._eo = this._so; } else { this._sc = this._ec; this._so = this._eo; } selectionFollows(this); }
   selectNode(n) {
     var p = n.parentNode;
     if (!p) throw domError('InvalidNodeTypeError', 'The node has no parent.');
     var i = indexOf(n);
     this._sc = this._ec = p; this._so = i; this._eo = i + 1;
+    selectionFollows(this);
   }
   selectNodeContents(n) {
     if (n.nodeType === 10) throw domError('InvalidNodeTypeError', 'The node provided is a doctype.');
     this._sc = this._ec = n; this._so = 0; this._eo = nodeLength(n);
+    selectionFollows(this);
   }
   compareBoundaryPoints(how, source) {
     if (how < 0 || how > 3) throw domError('NotSupportedError', 'The comparison method provided is not supported.');
@@ -3530,13 +3534,17 @@ R"JS(
 // paints; it holds one range, from its anchor to its focus. A change queues a selectionchange at the document.
 var selectionNative = G.__selection;
 delete G.__selection;
-var selectionKey = {}, documentSelection = null, selectionRange = null, selectionRangeKey = '';
+// Its range (2.?: the selection's range) is one live Range, kept while it spans the selection's points (a change to the
+// tree moves both alike): the one given to addRange(), or one made for it; a change to that range moves the selection,
+// forward. The Selection's own methods give it a new range.
+var selectionKey = {}, documentSelection = null, selectionRange = null;
 function selectionChange() {
   if (selectionChange.queued) return;
   selectionChange.queued = true;
   setTimeout(function () { selectionChange.queued = false; document.dispatchEvent(new Event('selectionchange')); }, 0);
 }
-function setSelection(an, ao, fn, fo) { selectionNative.set(an, ao, fn, fo); selectionChange(); }
+function setSelection(an, ao, fn, fo) { selectionRange = null; selectionNative.set(an, ao, fn, fo); selectionChange(); }
+function selectionFollows(r) { if (r === selectionRange) { selectionNative.set(r._sc, r._so, r._ec, r._eo); selectionChange(); } }
 class Selection {
   constructor(key) { if (key !== selectionKey) throw new TypeError('Illegal constructor'); }
   get anchorNode() { var s = selectionNative.get(); return s ? s[0] : null; }
@@ -3553,20 +3561,21 @@ class Selection {
   getRangeAt(index) {
     var s = selectionNative.get();
     if (!s || index >>> 0 !== 0) throw new DOMException("Failed to execute 'getRangeAt' on 'Selection': " + (index >>> 0) + " is not a valid index.", 'IndexSizeError');
-    var key = s.join('|');
-    if (!selectionRange || key !== selectionRangeKey || selectionRange._sc !== (comparePoints(s[0], s[1], s[2], s[3]) <= 0 ? s[0] : s[2])) {
-      var r = new Range(), forward = comparePoints(s[0], s[1], s[2], s[3]) <= 0;
-      r.setStart(forward ? s[0] : s[2], forward ? s[1] : s[3]);
-      r.setEnd(forward ? s[2] : s[0], forward ? s[3] : s[1]);
+    var forward = comparePoints(s[0], s[1], s[2], s[3]) <= 0, sc = forward ? s[0] : s[2], so = forward ? s[1] : s[3], ec = forward ? s[2] : s[0], eo = forward ? s[3] : s[1];
+    var r = selectionRange;
+    if (!r || r._sc !== sc || r._so !== so || r._ec !== ec || r._eo !== eo) {
+      r = new Range();
+      r.setStart(sc, so);
+      r.setEnd(ec, eo);
       selectionRange = r;
-      selectionRangeKey = key;
     }
-    return selectionRange;
+    return r;
   }
   addRange(range) {
     if (!(range instanceof Range)) throw new TypeError("Failed to execute 'addRange' on 'Selection': parameter 1 is not of type 'Range'.");
     if (this.rangeCount) return;  // (one range only, as in other browsers)
     setSelection(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
+    selectionRange = range;
   }
   removeRange(range) {
     if (this.rangeCount && range === this.getRangeAt(0)) this.removeAllRanges();
