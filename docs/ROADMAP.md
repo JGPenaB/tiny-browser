@@ -407,8 +407,9 @@ and the new pages pass in a reference browser too.
 - **Mutation records** (DOM 4.3): records now carry the old value of an attribute or of character data when the
   observer asked for it, and a childList record the added or removed node's siblings; a node moved elsewhere is first
   removed from where it was, in a record of its own (it was not reported). `mutationrecords.html` passes in Chrome
-  too. innerHTML and textContent replace all in one record, as the standard has it (innerText and replaceChildren still
-  give one for each node).
+  too. innerHTML, textContent, innerText and replaceChildren replace all in one record, and a fragment's children
+  (as `append` and the like make of the nodes they are given) come in one record and leave the fragment in another,
+  as the standard has it.
 - **The caret in view and its column**: after typing, deleting or moving the caret in editable content, each scroll
   container round it (innermost first) and then the page scroll as little as shows it, to whole pixels, the caret
   measured from its line's top as tall as its font, as Chrome measures it. Up and Down keep the column a run of them

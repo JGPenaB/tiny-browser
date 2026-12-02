@@ -470,13 +470,22 @@ struct ScriptHost::Impl {
         return u;
     }
     static bool isFragment(const Node* n) { return n->type == Node::T::Element && n->name == "#document-fragment"; }
-    void insert(Node* parent, Node* child, Node* before) {
+    // DOM 4.2.3 insert. quiet: 1, no record of the insertion (the suppress observers flag: the caller makes one), 2,
+    // nor of leaving a fragment (its children). A fragment's children leave it in one record and come in another.
+    void insert(Node* parent, Node* child, Node* before, int quiet = 0) {
         for (Node* a = parent; a; a = a->parent)
             if (a == child) vm.throwError(Err::Error, "HierarchyRequestError: the new child contains the parent");
         if (isFragment(child)) {
             std::vector<Node*> kids;
             for (auto& k : child->kids) kids.push_back(k.get());
-            for (Node* k : kids) insert(parent, k, before);
+            if (kids.empty()) return;
+            Node* prev = parent->kids.empty() ? nullptr : parent->kids.back().get();  // (the one before where they go)
+            for (size_t i = 0; before && i < parent->kids.size(); ++i)
+                if (parent->kids[i].get() == before) prev = i > 0 ? parent->kids[i - 1].get() : nullptr;
+            std::vector<Node*> none;
+            record("childList", child, none, kids, nullptr, nullptr, nullptr, nullptr);
+            for (Node* k : kids) insert(parent, k, before, 2);
+            if (!quiet) record("childList", parent, kids, none, nullptr, prev, before, nullptr);
             return;
         }
         if (child == before) {  // inserting a node before itself leaves it where it is
@@ -495,7 +504,7 @@ struct ScriptHost::Impl {
                 }
         std::unique_ptr<Node> u = take(child);
         if (!u) return;
-        if (from) record("childList", from, nullptr, child, nullptr, fromPrev, fromNext);
+        if (from && quiet < 2) record("childList", from, nullptr, child, nullptr, fromPrev, fromNext);
         if (wasConnected) noteTree(child, false);
         u->parent = parent;
         size_t pos = parent->kids.size();
@@ -509,8 +518,9 @@ struct ScriptHost::Impl {
         reindex(parent);
         rangeChange(0, parent, nullptr, (int)pos);
         changed(holdsSheet(child) ? nullptr : parent);
-        record("childList", parent, child, nullptr, nullptr, pos > 0 ? parent->kids[pos - 1].get() : nullptr,
-               pos + 1 < parent->kids.size() ? parent->kids[pos + 1].get() : nullptr);
+        if (!quiet)
+            record("childList", parent, child, nullptr, nullptr, pos > 0 ? parent->kids[pos - 1].get() : nullptr,
+                   pos + 1 < parent->kids.size() ? parent->kids[pos + 1].get() : nullptr);
         if (connected(parent)) {
             std::vector<Node*> scripts;
             collectScripts(child, scripts);
@@ -535,6 +545,16 @@ struct ScriptHost::Impl {
         changed(holdsSheet(n) ? nullptr : parent);
         record("childList", parent, nullptr, n, nullptr, prev, next);
         if (wasConnected) noteTree(n, false);
+    }
+    // DOM 4.2.3 replace all: parent's children go and node (or a fragment's children) comes, in one record
+    void replaceAll(Node* parent, Node* node) {
+        std::vector<Node*> came, gone;
+        if (node && isFragment(node))
+            for (auto& k : node->kids) came.push_back(k.get());
+        else if (node) came.push_back(node);
+        clearChildren(parent, &gone);
+        if (node) insert(parent, node, nullptr, 1);
+        if (!came.empty() || !gone.empty()) record("childList", parent, came, gone, nullptr, nullptr, nullptr, nullptr);
     }
     // (silent: the caller makes one record of all that goes and comes, as replace all does: DOM 4.2.3)
     void clearChildren(Node* el, std::vector<Node*>* silent = nullptr) {
@@ -1838,16 +1858,17 @@ JSFN(innerTextSet) {  // the set the inner text steps: the text, with a br for e
     Impl& im = I(ci.vm);
     Node* n = thisElem(ci);
     std::string text = ci.arg(0).isNullish() ? "" : str8(ci.vm, ci.arg(0));
-    im.clearChildren(n);
+    Node* made = im.newElement("#document-fragment");  // (replace all with it: one record)
     size_t i = 0;
     while (i <= text.size()) {
         size_t e = text.find_first_of("\r\n", i);
         if (e == std::string::npos) e = text.size();
-        if (e > i) im.insert(n, im.newText(text.substr(i, e - i)), nullptr);
+        if (e > i) im.insert(made, im.newText(text.substr(i, e - i)), nullptr);
         if (e == text.size()) break;
-        im.insert(n, im.newElement("br"), nullptr);
+        im.insert(made, im.newElement("br"), nullptr);
         i = e + (text[e] == '\r' && e + 1 < text.size() && text[e + 1] == '\n' ? 2 : 1);
     }
+    im.replaceAll(n, made);
     im.changed(n);
     return Value::undef();
 }
@@ -2145,10 +2166,9 @@ JSFN(insertMany) {
             im.insert(parent, node, n);
             im.remove(n);
         }
-    } else if (w == 5) {  // replace all
+    } else if (w == 5) {
         ensureInsertable(im, node, n, nullptr, false);
-        im.clearChildren(n);
-        im.insert(n, node, nullptr);
+        im.replaceAll(n, node);
     } else {
         ensureInsertable(im, node, parent, viable, false);
         im.insert(parent, node, viable);

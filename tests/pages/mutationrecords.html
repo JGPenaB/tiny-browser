@@ -5,8 +5,9 @@
 <script>
 // Mutation records (DOM 4.3) as a reference browser has them: attributes and character data with the value before
 // when asked for it (attributeOldValue, characterDataOldValue) and null when not; childList with the node added or
-// removed and its siblings there; a node moved elsewhere is removed from where it was first; innerHTML and
-// textContent replace all in one record.
+// removed and its siblings there; a node moved elsewhere is removed from where it was first; innerHTML,
+// textContent, innerText and replaceChildren replace all in one record; a fragment's children (and the nodes append
+// and the like are given) come in one record, and leave the fragment in another.
 var pass = 0, fail = 0;
 function t(name, got, want) {
   var ok = String(got) === String(want);
@@ -44,6 +45,18 @@ t('a move', show(mo.takeRecords()), 'childList root  null  b a hr | childList ot
 other.innerHTML = '<i>1</i><i>2</i>';
 other.textContent = 'plain';
 t('replace all: one record each', show(mo.takeRecords()), 'childList other  null i+i b - - | childList other  null #plain i+i - -');
+other.replaceChildren(document.createElement('em'), 'x');
+other.innerText = 'l1\nl2';
+t('replaceChildren and innerText: one record each', show(mo.takeRecords()), 'childList other  null em+#x #plain - - | childList other  null #l1+br+#l2 em+#x - -');
+var frag = document.createDocumentFragment();
+frag.append(document.createElement('s'), document.createElement('u'));
+var fo = new MutationObserver(function () {});
+fo.observe(frag, { childList: true });
+other.insertBefore(frag, other.firstChild);
+other.append('y', 'z');
+t('a fragment: one record', show(mo.takeRecords()), 'childList other  null s+u  - #l1 | childList other  null #y+#z  #l2 -');
+t('leaving the fragment', show(fo.takeRecords()), 'childList #document-fragment  null  s+u - -');
+fo.disconnect();
 var quiet = new MutationObserver(function () {});
 quiet.observe(a, { attributes: true, characterData: true, subtree: true });
 a.setAttribute('lang', 'en'); a.firstChild.data = 'one';
