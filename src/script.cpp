@@ -3197,25 +3197,34 @@ bool styleHookGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
         return true;
     }
     if (ownsKey(o, k)) return false;
-    out = val8(vm, styleValue((Node*)((JSHost*)o)->ptr, cssName(k.str()->s)));
+    std::string name = cssName(k.str()->s);
+    if (name.rfind("--", 0) == 0 || !css_property_known(name)) return false;  // (a style's properties are the CSS ones: CSSOM 6.7.1)
+    out = val8(vm, styleValue((Node*)((JSHost*)o)->ptr, name));
     return true;
 }
 bool styleHookSet(Vm& vm, JSObject* o, PropKey k, Value v) {
     if (ownsKey(o, k)) return false;
+    if (std::string name = cssName(k.str()->s); name.rfind("--", 0) == 0 || !css_property_known(name)) return false;
     // [CEReactions] like the operations: an assignment is no call of a native function, so it gets its own queue here
     I(vm).withReactions([&] { setStyleProp(I(vm), (Node*)((JSHost*)o)->ptr, cssName(k.str()->s), v.isNullish() ? "" : str8(vm, v)); });
     return true;
 }
 const HostHooks kStyleHooks{styleHookGet, styleHookSet, nullptr, nullptr};
-JSFN(styleGet) {
+Value& keptOnWrapper(Impl& im, Node* n, size_t at);  // (below)
+constexpr size_t kStyleSlot = 70, kDatasetSlot = 71;  // (where the wrapper keeps them: after the token lists)
+JSFN(styleGet) {  // ([SameObject])
     Vm& vm = ci.vm;
     Node* n = thisElem(ci);
-    JSHost* h = vm.alloc<JSHost>();
-    h->hostKind = HK_Style;
-    h->ptr = n;
-    h->proto = I(vm).styleProto;
-    h->hooks = &kStyleHooks;
-    return V(h);
+    Value& kept = keptOnWrapper(I(vm), n, kStyleSlot);
+    if (kept.isUndef()) {
+        JSHost* h = vm.alloc<JSHost>();
+        h->hostKind = HK_Style;
+        h->ptr = n;
+        h->proto = I(vm).styleProto;
+        h->hooks = &kStyleHooks;
+        kept = V(h);
+    }
+    return kept;
 }
 JSFN(styleSet) {  // el.style = "color: red"
     std::string value = str8(ci.vm, ci.arg(0));
@@ -3248,8 +3257,17 @@ JSFN(styleGetPropertyPriority) {
     return val8(ci.vm, important ? "important" : "");
 }
 JSFN(cssBlockFn) {  // __cssBlock(op, declarations, property): of a rule's block, as element.style's: 0 a value, 1 its
-                    // priority, 2 cssText, 3 the longhands' names
+                    // priority, 2 cssText, 3 the longhands' names; 4 whether the property takes the value in place of
+                    // the declarations; 5 whether it is a CSS property a style has (not a custom one)
     Vm& vm = ci.vm;
+    if (ci.vm.toInt32(ci.arg(0)) == 4) {
+        std::vector<Decl> block;
+        return Value::boolean(css_block_set(block, str8(vm, ci.arg(2)), str8(vm, ci.arg(1)), false));
+    }
+    if (ci.vm.toInt32(ci.arg(0)) == 5) {
+        std::string name = str8(vm, ci.arg(2));
+        return Value::boolean(name.rfind("--", 0) != 0 && css_property_known(name));
+    }
     auto block = css_block(parse_decls(str8(vm, ci.arg(1))));
     int op = vm.toInt32(ci.arg(0));
     if (op == 2) return val8(vm, css_block_text(block));
@@ -3302,13 +3320,18 @@ void dataHookKeys(Vm& vm, JSObject* o, std::vector<PropKey>& out) {
     }
 }
 const HostHooks kDataHooks{dataHookGet, dataHookSet, dataHookDel, dataHookKeys};
-JSFN(datasetGet) {
-    JSHost* h = ci.vm.alloc<JSHost>();
-    h->hostKind = HK_Dataset;
-    h->ptr = thisElem(ci);
-    h->proto = ci.vm.objectProto;
-    h->hooks = &kDataHooks;
-    return V(h);
+JSFN(datasetGet) {  // ([SameObject])
+    Node* n = thisElem(ci);
+    Value& kept = keptOnWrapper(I(ci.vm), n, kDatasetSlot);
+    if (kept.isUndef()) {
+        JSHost* h = ci.vm.alloc<JSHost>();
+        h->hostKind = HK_Dataset;
+        h->ptr = n;
+        h->proto = ci.vm.objectProto;
+        h->hooks = &kDataHooks;
+        kept = V(h);
+    }
+    return kept;
 }
 
 // ---- getComputedStyle

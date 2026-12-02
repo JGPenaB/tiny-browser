@@ -440,6 +440,11 @@ and the new pages pass in a reference browser too.
   rules. A keyframe's `keyText` is in percentages. `cssomvalues.html` passes 119/119 (Chrome all but the two cases
   of left-out longhands); `cssomshorthands.html` passes 17/17 (Chrome all but three: left-out parts of a logical
   border side and of `text-emphasis` given as `initial`, and `border-block: none`, which it reads back as "").
+  A block and a style take only CSS properties (those of the specifications and the Compatibility Standard's
+  `-webkit-` aliases) and custom ones: a declaration of another name is dropped and `setProperty()` ignores it,
+  and it is no property of the style (`'foo' in el.style` is false; assigning it makes an ordinary property). A
+  rule's `setProperty()` with a value the property does not take keeps the one it had (it dropped it), and
+  `element.style` and `dataset` are the same object each time. `cssomproperties.html` passes in Chrome too.
 - **Text fragments** (URL Fragment Text Directives; CSS Pseudo 4, 3.5): a link ending in
   `#:~:text=[prefix-,]start[,end][,-suffix]` (several joined by `&`) finds that text in the page, case aside, at word
   boundaries, white space collapsed, a start and end spanning blocks; the first match is scrolled to the middle of
@@ -747,7 +752,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   not in the user's locale.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
-  A declaration of an unknown property stays in `cssText`. The shorthands not named under "Declaration blocks" above
+  The shorthands not named under "Declaration blocks" above
   (a system `font`, the `-webkit-` ones) are kept as given, and not split into longhands.
 - **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, Web Audio's HRTF panning
   (it pans as "equalpower"), `MediaElementAudioSourceNode`, `ScriptProcessorNode` and `AudioWorklet`, `OffscreenCanvas` in

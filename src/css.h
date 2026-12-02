@@ -588,6 +588,7 @@ std::string css_specified_value(std::string_view prop, std::string_view value);
 // A declaration block as CSSOM keeps one (6.7): longhands for the shorthands it knows (margin, padding, inset, border
 // and its parts, border-radius, flex, overflow, gap, place-*), each value serialized, in order, invalid ones dropped
 std::vector<Decl> css_block(const std::vector<Decl>& written);
+bool css_property_known(std::string_view name);  // a CSS property a declaration may name (custom ones too)
 bool css_block_set(std::vector<Decl>& block, const std::string& prop, const std::string& value, bool important);  // false: invalid
 void css_block_remove(std::vector<Decl>& block, const std::string& prop);
 std::string css_block_value(const std::vector<Decl>& block, const std::string& prop, bool* important = nullptr);  // "" when not there

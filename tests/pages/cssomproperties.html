@@ -1,0 +1,45 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>CSSOM properties test</title>
+<style id="sheet">.x { foo: bar; color: red; zoo: 1; --my: 2 }</style>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div><div id="styled" style="widht: 3px; color: blue; -moz-foo: 1"></div>
+<script>
+// The properties a declaration block and a style have (CSSOM 6.7): only supported CSS properties (and custom ones). A
+// declaration of another name is dropped when a block is parsed, setProperty() ignores it, and it is no property of
+// the style object (reading it gives undefined; assigning it makes an ordinary property, not a declaration). A value
+// the property does not take is ignored, on an element's style and on a rule's alike.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var d = document.createElement('div');
+d.style.cssText = 'foo: bar; color: red; widht: 3px; -webkit-foo: 1; --x: 5';
+d.style.setProperty('zoo', '1');
+d.style.setProperty('--y', 'q');
+t('an element style: only CSS properties and custom ones', [d.style.cssText, d.style.length, d.style.getPropertyValue('foo'), JSON.stringify(d.style.getPropertyValue('zoo'))].join(' | '),
+  'color: red; --x: 5; --y: q; | 3 |  | ""');
+t('its properties are the CSS ones', ['color' in d.style, 'accentColor' in d.style, 'webkitTransform' in d.style, 'WebkitTransform' in d.style, 'foo' in d.style, 'MozTransform' in d.style,
+  'backgroundcolor' in d.style, typeof d.style.foo, typeof d.style.color, typeof d.style['background-color'], typeof d.style.cssFloat].join(), 'true,true,true,true,false,false,false,undefined,string,string,string');
+d.style.foo = 'bar';
+d.style.width = '10px';
+d.style.width = 'abc';
+t('assigning another name makes an ordinary property; a value the property does not take is ignored; the same style each time',
+  [d.style.foo, d.style.cssText.indexOf('foo') < 0, d.style.width, d.style === d.style, d.dataset === d.dataset].join(), 'bar,true,10px,true,true');
+var styled = document.getElementById('styled');
+styled.style.marginTop = '1px';
+t('a style attribute read and written back', styled.getAttribute('style'), 'color: blue; margin-top: 1px;');
+var rule = document.getElementById('sheet').sheet.cssRules[0], rs = rule.style;
+t('a rule: only CSS properties and custom ones', [rs.cssText, rs.length, rs.foo, 'color' in rs, 'foo' in rs, rs.color].join(' | '), 'color: red; --my: 2; | 2 |  | true | false | red');
+rs.setProperty('foo', 'x');
+rs.setProperty('color', 'notacolor');
+rs.zoo = '3';
+t('setProperty on a rule ignores another name and a value the property does not take', [rs.cssText, rs.zoo, rule.cssText].join(' | '), 'color: red; --my: 2; | 3 | .x { color: red; --my: 2; }');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'CSSOM properties test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

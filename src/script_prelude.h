@@ -9569,6 +9569,7 @@ class RuleStyleDeclaration {
     if (!name.startsWith('--')) name = name.toLowerCase();
     value = value == null ? '' : String(value).trim();
     if (value === '') return this.removeProperty(name);
+    if (!cssBlock(4, value, name)) return;  // (an unknown property, or a value it does not take: CSSOM 6.7.3)
     var d = this._find(name), important = String(priority || '').toLowerCase() === 'important';
     if (d) { d[1] = value; d[2] = important; } else this._d.push([name, value, important]);
     this._owner._changed();
@@ -9590,13 +9591,15 @@ function cssStyleFor(decls, owner) {  // with camelCase properties as well, as e
     get: function (t, k) {
       if (typeof k !== 'string' || k in t) { var v = t[k]; return typeof v === 'function' ? v.bind(t) : v; }
       if (/^\d+$/.test(k)) return t.item(+k);
-      return t.getPropertyValue(cssCamelToProperty(k));
+      var name = cssCamelToProperty(k);
+      return cssBlock(5, '', name) ? t.getPropertyValue(name) : undefined;  // (only the CSS properties are a style's)
     },
     set: function (t, k, v) {
-      if (typeof k !== 'string' || k in t) { t[k] = v; return true; }
+      if (typeof k !== 'string' || k in t || !cssBlock(5, '', cssCamelToProperty(k))) { t[k] = v; return true; }
       t.setProperty(cssCamelToProperty(k), v);
       return true;
-    }
+    },
+    has: function (t, k) { return k in t || (typeof k === 'string' && cssBlock(5, '', cssCamelToProperty(k))); }
   });
 }
 
