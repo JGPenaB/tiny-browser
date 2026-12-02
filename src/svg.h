@@ -39,6 +39,7 @@ struct SvgShape {
     // Text (no outline): drawn with this layout, the start of its baseline at tx ty
     Microsoft::WRL::ComPtr<IDWriteTextLayout> text;
     float tx = 0, ty = 0, baseline = 0;  // (baseline: how far below the layout's top its baseline is)
+    uint32_t chars = 0;  // its addressable characters (UTF-16 units of its laid-out text, a dropped end space not counted)
     // An image (no outline): picture `img` of the page's pictures, fitted into the box (preserveAspectRatio)
     int img = -1;
     uint8_t alignX = 1, alignY = 1;
@@ -98,6 +99,10 @@ void svg_element_boxes(const SvgImage& img, const std::vector<SvgShape>& shapes,
 // getBBox() (SVG 2, 8.10): the bounding box of what element e draws, in its own user space; false when e is not in
 // this svg or draws nothing
 bool svg_bbox(const SvgImage& img, const std::vector<SvgShape>& shapes, const Node* e, float out[4]);
+// SVG text content's DOM methods (SVG 2, 11.13): of the runs element e draws (its own and its tspans'), the advance of
+// characters [from, from + count) (count UINT32_MAX: to the end) and how many there are; false when it draws none here
+bool svg_text_extent(const SvgImage& img, const std::vector<SvgShape>& shapes, const Node* e, uint32_t from, uint32_t count, float& advance,
+                     uint32_t& chars);
 // The outlines of the shapes in a clipPath element (CSS Masking 1, 6.1), each with its matrix (the clipPath's
 // transform with its own), into a ClipShape; its clipPathUnits too
 void svg_clip_outlines(const Node* clipPath, const Document* doc, ClipShape& out);

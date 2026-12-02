@@ -490,6 +490,10 @@ and the new pages pass in a reference browser too.
   feTurbulence, feTile, feDisplacementMap and feConvolveMatrix, each drawn as Direct2D effects. Colours match
   Chrome's within one level in every case of `svgfilters.html`. A url() to no `<filter>` element still drops the
   whole filter, as the standard says, where Chrome applies the rest of it.
+- **SVG text content methods** (SVG 2, 11.13): `text` and `tspan` are `SVGTextContentElement`s with
+  `getComputedTextLength()` (the advance of what they draw, dx not counted), `getNumberOfChars()` (white space
+  collapsed) and `getSubStringLength()` (IndexSizeError past the end). Checked in `svgtext.html`, which passes in Chrome
+  too.
 - **SVG images of their own size** (SVG 2, 12.3): an `<image>` without a width or a height (auto) takes its picture's
   size, or one side from the other by the picture's ratio, for drawing and for getBBox() (it was not drawn); a zero
   width or height still draws nothing. Checked in `svgtext.html` against Chrome.
@@ -570,8 +574,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   filter on an element inside another filtered element of an `<svg>` is not drawn (the outer one is). In right-to-left
   content an absolutely positioned box standing in a line keeps its static position on the left. Opacity and masks are
   not backdrop roots yet (what lies behind them shows in a backdrop filter).
-- **Rendering.** SVG text has no `textPath`, per-character positions, stroke or text DOM methods
-  (`getComputedTextLength()`). A `<clipPath>` clips with
+- **Rendering.** SVG text has no `textPath`, per-character positions or stroke, and of its DOM methods only
+  `getComputedTextLength()`, `getNumberOfChars()` and `getSubStringLength()`. A `<clipPath>` clips with
   its shapes but not its text, and each shape's `clip-rule` is that of the whole group.
 
 ## Milestone 5 - performance, security, graphics

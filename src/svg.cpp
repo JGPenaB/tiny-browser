@@ -531,6 +531,7 @@ struct Builder {
                 std::copy(m.begin(), m.end(), sh.m);
                 sh.node = useNode ? useNode : e;
                 sh.stroke = false;
+                sh.chars = (uint32_t)s.size();
                 cx += w;
                 shapes.push_back(std::move(sh));
             }
@@ -541,6 +542,7 @@ struct Builder {
             DWRITE_TEXT_METRICS tm{};
             last.text->GetMetrics(&tm);
             if (tm.widthIncludingTrailingWhitespace > tm.width) last.box[2] -= tm.widthIncludingTrailingWhitespace - tm.width;
+            if (last.chars) --last.chars;
         }
         anchorChunk();
     }
@@ -762,6 +764,33 @@ Microsoft::WRL::ComPtr<ID2D1PathGeometry> svg_outline_geometry(ID2D1Factory* fac
     }
     if (open) sink->EndFigure(D2D1_FIGURE_END_OPEN);
     return SUCCEEDED(sink->Close()) ? g : nullptr;
+}
+
+bool svg_text_extent(const SvgImage& img, const std::vector<SvgShape>& shapes, const Node* e, uint32_t from, uint32_t count, float& advance,
+                     uint32_t& chars) {
+    bool any = false;
+    advance = 0, chars = 0;
+    uint64_t end = count == UINT32_MAX ? UINT64_MAX : (uint64_t)from + count;
+    for (size_t i = img.first; i < img.first + img.count && i < shapes.size(); ++i) {
+        const SvgShape& s = shapes[i];
+        bool inside = false;
+        for (const Node* n = s.node; n && !inside; n = n->parent) inside = n == e;
+        if (!inside || !s.text) continue;
+        any = true;
+        uint64_t a = std::max<uint64_t>(from, chars), b = std::min<uint64_t>(end, (uint64_t)chars + s.chars);
+        if (a < b) {  // (the part of this run asked for: from where its first character starts to where its last ends)
+            auto at = [&](uint64_t k) {
+                if (k - chars >= s.chars) return s.box[2] - s.box[0];
+                float x = 0, y = 0;
+                DWRITE_HIT_TEST_METRICS m{};
+                s.text->HitTestTextPosition((UINT32)(k - chars), FALSE, &x, &y, &m);
+                return x;
+            };
+            advance += at(b) - at(a);
+        }
+        chars += s.chars;
+    }
+    return any;
 }
 
 void svg_clip_outlines(const Node* clipPath, const Document* doc, ClipShape& out) {

@@ -1276,6 +1276,13 @@ public:
             h = app.viewH(tab);
             sy = tab.scroll;
         }
+        bool svgTextExtent(const Node* n, uint32_t from, uint32_t count, float& advance, uint32_t& chars) override {
+            Page* p = page();
+            if (!p) return false;
+            for (const SvgImage& img : p->lo.svgs)
+                if (svg_text_extent(img, p->lo.svgShapes, n, from, count, advance, chars)) return true;
+            return false;
+        }
         bool svgBBox(const Node* n, float out[4]) override {
             Page* p = page();
             if (!p) return false;

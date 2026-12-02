@@ -39,6 +39,8 @@ public:
         virtual float pageHeight() { return 0; }  // how tall the laid-out page is: what the viewport scrolls over
         // getBBox() of an element inside an svg (SVG 2, 8.10): x y width height in its user space; false if not drawn
         virtual bool svgBBox(const Node* n, float out[4]) { return false; }
+        // of SVG text content (SVG 2, 11.13): the advance of characters [from, from + count) and how many there are
+        virtual bool svgTextExtent(const Node* n, uint32_t from, uint32_t count, float& advance, uint32_t& chars) { return false; }
         virtual void scrollTo(float y) = 0;
         virtual void elementScrolled() = 0;     // an element's scroll offset changed: lay out again
         // A script changed a control's value, checkedness or selectedness (which live on the node): draw it again

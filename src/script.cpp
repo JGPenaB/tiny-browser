@@ -335,7 +335,9 @@ struct ScriptHost::Impl {
         h->ptr = n;
         h->hooks = nodeHooks(n);
         if (n->type == Node::T::Element) {
-            auto tp = tagProtos.find(n->ns == 1 ? std::string("svg") : n->name);  // SVG elements are SVGElements, MathML ones Elements
+            // SVG elements are SVGElements (some an interface of their own, as "svg:" and their name), MathML ones Elements
+            auto tp = n->ns == 1 ? tagProtos.find("svg:" + n->name) : tagProtos.find(n->name);
+            if (n->ns == 1 && tp == tagProtos.end()) tp = tagProtos.find("svg");
             h->proto = n->ns >= 2                ? elementProto  // (MathML, and other namespaces: Element)
                        : tp != tagProtos.end()      ? tp->second
                        : n->isShadowRoot()          ? shadowProto
@@ -2594,6 +2596,29 @@ JSFN(getBBoxFn) {  // SVGGraphicsElement.getBBox() (SVG 2, 8.10)
     const char* names[] = {"x", "y", "width", "height"};
     for (int i = 0; i < 4; ++i) vm.def(r, names[i], Value::num(box[i]), PF_ALL);
     return V(r);
+}
+// SVGTextContentElement (SVG 2, 11.13): getComputedTextLength(), getNumberOfChars() and getSubStringLength(charnum,
+// nchars) (data 0, 1, 2), of what the element draws (0 when it draws nothing)
+JSFN(svgTextContentFn) {
+    Vm& vm = ci.vm;
+    Impl& im = I(vm);
+    Node* n = thisElem(ci);
+    int which = ci.callee->data.asInt();
+    layoutForScript(im);
+    float advance = 0;
+    uint32_t chars = 0;
+    uint32_t from = 0, count = UINT32_MAX;
+    if (which == 2) {
+        if (ci.argc < 2) vm.throwError(Err::TypeError, "Failed to execute 'getSubStringLength' on 'SVGTextContentElement': 2 arguments required.");
+        from = (uint32_t)vm.toUint32(ci.arg(0)), count = (uint32_t)vm.toUint32(ci.arg(1));
+    }
+    im.client.svgTextExtent(n, from, count, advance, chars);
+    if (which == 2 && from >= chars) {
+        std::string message = "Failed to execute 'getSubStringLength' on 'SVGTextContentElement': The charnum provided (" + std::to_string(from) +
+                              ") is greater than or equal to the maximum bound (" + std::to_string(chars) + ").";
+        throwDom(im, "IndexSizeError", message.c_str());
+    }
+    return which == 1 ? Value::num(chars) : Value::num(advance);
 }
 JSFN(getClientRects) {  // one rectangle per box; none for an element that is not rendered (CSSOM View 6)
     Node* n = thisElem(ci);
@@ -6718,6 +6743,13 @@ void ScriptHost::Impl::setup() {
     htmlOrSvg(svg);
     htmlOrSvgReflected(svg);
     method(svg, "getBBox", getBBoxFn, 0);
+    // (text and tspan: SVGTextContentElement, over SVGElement)
+    JSObject* textContent = vm.newObject(svg);
+    method(textContent, "getComputedTextLength", svgTextContentFn, 0, 0);
+    method(textContent, "getNumberOfChars", svgTextContentFn, 0, 1);
+    method(textContent, "getSubStringLength", svgTextContentFn, 2, 2);
+    tagProtos["svg:text"] = tagProtos["svg:tspan"] = textContent;
+    domInterface(vm, "SVGTextContentElement", illegalCtor, 0, textContent);
     for (const char* n : {"SVGSVGElement", "SVGGraphicsElement", "SVGPathElement"}) {
         JSNative* c = vm.newNative(illegalCtor, n, 0);
         c->oflags |= OF_CTOR;

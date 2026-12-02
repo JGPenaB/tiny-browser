@@ -50,6 +50,15 @@ window.addEventListener('load', function () {
   // (no width or height: auto, the picture's size, or the other side by its ratio)
   t('image of its own size', [bbox('im3'), bbox('im4')].join(' '), '300,150,40,20 350,150,20,10');
   t('text content', document.getElementById('t4').textContent, 'ab  c   d');
+  // text content DOM methods (11.13): the advance of what it draws (dx not counted) and its characters, white space
+  // collapsed; a substring's advance; a character number past the end an IndexSizeError
+  var t2 = document.getElementById('t2'), t4 = document.getElementById('t4'), ts = document.getElementById('ts'), err = '';
+  try { t4.getSubStringLength(99, 1); } catch (e) { err = e.name; }
+  near('getComputedTextLength', [t2.getComputedTextLength(), t4.getComputedTextLength(), ts.getComputedTextLength()].join(' '), '55.6 54.5 11.1');
+  t('getNumberOfChars', [t2.getNumberOfChars(), t4.getNumberOfChars(), ts.getNumberOfChars()].join(), '6,6,1');
+  near('getSubStringLength', [t4.getSubStringLength(0, 1), t4.getSubStringLength(2, 3)].join(' '), '11.1 21.1');
+  t('IndexSizeError, and only on text content', [err, typeof document.createElementNS('http://www.w3.org/2000/svg', 'circle').getComputedTextLength, t2 instanceof SVGTextContentElement].join(),
+    'IndexSizeError,undefined,true');
   console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
   document.title = 'SVG text test: ' + pass + ' passed, ' + fail + ' failed';
 });
