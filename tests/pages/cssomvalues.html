@@ -131,6 +131,12 @@ t('block: text-decoration', S('text-decoration: underline red'), 'text-decoratio
 t('block: text-decoration style', S('text-decoration: underline dotted'), 'text-decoration: underline dotted; | 4 | text-decoration-line,text-decoration-thickness,text-decoration-style,text-decoration-color');
 t('block: columns', S('columns: 3 100px'), 'columns: 100px 3; | 4 | column-width,column-count,column-height,column-wrap');
 t('block: flex-flow', S('flex-flow: row wrap'), 'flex-flow: wrap; | 2 | flex-direction,flex-wrap');
+t('block: margin-block', S('margin-block: 1px 2px'), 'margin-block: 1px 2px; | 2 | margin-block-start,margin-block-end');
+t('block: padding-inline', S('padding-inline: 0'), 'padding-inline: 0px; | 2 | padding-inline-start,padding-inline-end');
+t('block: inset-block', S('inset-block: 5px'), 'inset-block: 5px; | 2 | inset-block-start,inset-block-end');
+t('block: border-inline-width', S('border-inline-width: 1px 2px'), 'border-inline-width: 1px 2px; | 2 | border-inline-start-width,border-inline-end-width');
+t('block: logical longhands make one', S('margin-block-start: 1px; margin-block-end: 1px'), 'margin-block: 1px; | 2 | margin-block-start,margin-block-end');
+t('block: scroll-padding-inline', S('scroll-padding-inline: 1px 2px'), 'scroll-padding-inline: 1px 2px; | 2 | scroll-padding-inline-start,scroll-padding-inline-end');
 // (what outline leaves out has its initial value, as for background; Chrome gives "initial")
 t('read: what outline leaves out', G('outline: solid', ['outline-color', 'outline-width']), 'outline-color=auto outline-width=medium');
 d.setAttribute('style', 'margin: 1px; color: red');

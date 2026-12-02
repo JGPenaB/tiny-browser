@@ -7594,12 +7594,26 @@ const std::vector<Shorthand>& shorthands() {  // (the most longhands first: the 
         l.push_back({"place-items", {"align-items", "justify-items"}, Shorthand::Pair});
         l.push_back({"place-content", {"align-content", "justify-content"}, Shorthand::Pair});
         l.push_back({"place-self", {"align-self", "justify-self"}, Shorthand::Pair});
+        for (const char* box : {"margin", "padding", "inset", "scroll-margin", "scroll-padding"})  // (the logical pairs: CSS Logical 1)
+            for (const char* axis : {"-block", "-inline"}) {
+                std::string n = std::string(box) + axis;
+                l.push_back({nullptr, {n + "-start", n + "-end"}, Shorthand::Pair});
+            }
+        for (const char* axis : {"-block", "-inline"})
+            for (const char* part : {"-width", "-style", "-color"})
+                l.push_back({nullptr, {std::string("border") + axis + "-start" + part, std::string("border") + axis + "-end" + part}, Shorthand::Pair});
         return l;
     }();
     return list;
 }
-std::string shorthandName(const Shorthand& s) {  // (a side's border is named from its longhands)
-    return s.name ? s.name : s.longhands[0].substr(0, s.longhands[0].size() - 6);
+std::string shorthandName(const Shorthand& s) {  // (a side's border, and a logical pair, are named from their longhands)
+    if (s.name) return s.name;
+    const std::string& l = s.longhands[0];
+    if (s.kind == Shorthand::Pair) {  // (margin-block-start: margin-block; border-block-start-width: border-block-width)
+        size_t at = l.find("-start");
+        return l.substr(0, at) + l.substr(at + 6);
+    }
+    return l.substr(0, l.size() - 6);
 }
 const Shorthand* shorthandOf(std::string_view name) {
     for (auto& s : shorthands())
