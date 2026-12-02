@@ -391,7 +391,12 @@ and the new pages pass in a reference browser too.
   size 1 to 7) or a `<span>` with a background colour, setting one round just it again; `removeFormat` takes it out of
   the inline formatting elements (formatRemove); `insertHorizontalRule` splits its block round a rule.
   `editformat.html` matches Chrome in all 35 cases. `queryCommandValue` is "" for all but the justify commands, as the
-  draft has it (Chrome gives bold's and the lists' state as "true" or "false").
+  draft has it (Chrome gives bold's and the lists' state as "true" or "false"). `styleWithCSS` (and `useCSS`) makes
+  the format and value commands put the text in a `<span>` with a style instead (font-weight, font-style,
+  text-decoration-line, color, font-family, a font-size keyword), a span round just the text taking another line,
+  and taking a style off takes the property out of a span's style, with or without it; `defaultParagraphSeparator`
+  (div or p) is what a new paragraph out of no block and an aligned loose line are made of. `editcss.html` matches
+  Chrome but for a separator it does not take, for which Chrome gives true (the draft: false).
 - **Typing style** (Editing APIs draft 2.2, state and value overrides): bold, italic, underline, strikethrough and the
   value commands with nothing selected (`execCommand`, or Ctrl+B, Ctrl+I and Ctrl+U, which fire `beforeinput` and no
   `input`) change nothing yet, but `queryCommandState` answers as they will be and the text typed next gets them,
@@ -751,16 +756,17 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **DOM.** On an SVG or MathML element, an attribute named in lower case where the SVG name has capitals (`viewbox`) is the same attribute as
   `viewBox` (the standard keeps them apart). A script navigating another window sends that window's Referer and
   Origin, not its own document's. Documents of an XML type opened in a window or frame are parsed as HTML.
-- **Editing.** Of `execCommand` only the commands above (no `styleWithCSS` or `defaultParagraphSeparator`, so new
-  paragraphs are always divs; making a list does not turn an indentation into a nested list; pasting does not take
-  the typing style), copied markup carries no computed styles (Chrome writes them inline) and pasted style sheets
+- **Editing.** Of `execCommand` only the commands above (making a list does not turn an indentation into a nested
+  list; pasting does not take the typing style), copied markup carries no computed styles (Chrome writes them inline) and pasted style sheets
   are dropped, no IME composition.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,
   not in the user's locale.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
   The shorthands not named under "Declaration blocks" above
-  (a system `font`, the `-webkit-` ones) are kept as given, and not split into longhands.
+  (a system `font`, the `-webkit-` ones) are kept as given, and not split into longhands. A font family named by
+  identifiers is serialized as written (CSSOM 6.7.2 makes every family name a string; Chrome quotes those with
+  spaces).
 - **APIs not there yet.** Service and shared workers, Web Audio's HRTF panning
   (it pans as "equalpower"), `MediaElementAudioSourceNode`, `ScriptProcessorNode` and `AudioWorklet`, `OffscreenCanvas` in
   workers, the Reporting API.
