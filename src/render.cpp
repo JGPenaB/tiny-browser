@@ -304,11 +304,18 @@ Microsoft::WRL::ComPtr<ID2D1Geometry> clipGeometry(ID2D1RenderTarget* rt, const 
                 out = none;
                 break;
             }
-            std::vector<ID2D1Geometry*> raw;
-            for (auto& p : parts) raw.push_back(p.Get());
-            Microsoft::WRL::ComPtr<ID2D1GeometryGroup> group;
-            f->CreateGeometryGroup(D2D1_FILL_MODE_WINDING, raw.data(), (UINT32)raw.size(), &group);
-            out = group;
+            // the union of what each shape covers, each by its own clip-rule (CSS Masking 1, 6.1: a group would fill
+            // them all by one rule)
+            Microsoft::WRL::ComPtr<ID2D1Geometry> all = parts[0];
+            for (size_t k = 1; k < parts.size(); ++k) {
+                Microsoft::WRL::ComPtr<ID2D1PathGeometry> joined;
+                Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+                if (FAILED(f->CreatePathGeometry(&joined)) || FAILED(joined->Open(&sink))) break;
+                all->CombineWithGeometry(parts[k].Get(), D2D1_COMBINE_MODE_UNION, nullptr, sink.Get());
+                if (FAILED(sink->Close())) break;
+                all = joined;
+            }
+            out = all;
             break;
         }
         case ClipShape::Polygon: {

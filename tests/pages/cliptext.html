@@ -1,0 +1,16 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>clip-path text and clip-rule</title>
+<style>body{margin:0;font:12px sans-serif}.b{position:absolute;background:red}p{position:absolute;left:20px;top:200px;width:600px}</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <clipPath id="ring"><path clip-rule="evenodd" d="M0 0H100V100H0Z M25 25H75V75H25Z"/></clipPath>
+  <clipPath id="two"><path clip-rule="evenodd" d="M0 0H100V100H0Z M25 25H75V75H25Z"/><rect x="40" y="40" width="20" height="20"/></clipPath>
+  <clipPath id="words"><text x="0" y="60" font-family="Arial" font-size="64" font-weight="bold">CLIP</text></clipPath>
+</svg>
+<div class="b" style="left:20px;top:20px;width:100px;height:100px;clip-path:url(#ring)"></div>
+<div class="b" style="left:140px;top:20px;width:100px;height:100px;clip-path:url(#two)"></div>
+<div class="b" style="left:260px;top:20px;width:200px;height:100px;clip-path:url(#words)"></div>
+<p>clip-path url() with clip-rule and text (CSS Masking 1, 6.1), checked by eye and by pixel against a reference browser:
+a red square ring (the inner square cut out by its clip-rule evenodd); the same ring with a small red square in its
+middle (a second shape: the union of each shape by its own rule); the word CLIP in red (the clipPath's text).</p>
+</body></html>

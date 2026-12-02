@@ -793,6 +793,61 @@ bool svg_text_extent(const SvgImage& img, const std::vector<SvgShape>& shapes, c
     return any;
 }
 
+namespace {
+// The outlines of the glyphs a text layout draws, as path ops (Move, Line, Cubic, Close) from its top left corner:
+// DirectWrite hands each glyph run to the renderer, whose font face draws its outline into the sink
+struct GlyphOutlines : IDWriteTextRenderer, ID2D1SimplifiedGeometrySink {
+    std::vector<SvgShape::Op>& ops;
+    std::vector<float>& args;
+    float ox = 0, oy = 0;  // (the glyph run's baseline origin)
+    GlyphOutlines(std::vector<SvgShape::Op>& o, std::vector<float>& a) : ops(o), args(a) {}
+    // IUnknown: held on the stack, never released
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+        if (id == __uuidof(IUnknown) || id == __uuidof(IDWriteTextRenderer) || id == __uuidof(IDWritePixelSnapping)) *out = static_cast<IDWriteTextRenderer*>(this);
+        else if (id == __uuidof(ID2D1SimplifiedGeometrySink)) *out = static_cast<ID2D1SimplifiedGeometrySink*>(this);
+        else return *out = nullptr, E_NOINTERFACE;
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    // IDWritePixelSnapping
+    HRESULT STDMETHODCALLTYPE IsPixelSnappingDisabled(void*, BOOL* no) override { return *no = TRUE, S_OK; }
+    HRESULT STDMETHODCALLTYPE GetCurrentTransform(void*, DWRITE_MATRIX* m) override { return *m = DWRITE_MATRIX{1, 0, 0, 1, 0, 0}, S_OK; }
+    HRESULT STDMETHODCALLTYPE GetPixelsPerDip(void*, FLOAT* p) override { return *p = 1, S_OK; }
+    // IDWriteTextRenderer: glyph runs become outlines; underlines and the rest are not part of a clip
+    HRESULT STDMETHODCALLTYPE DrawGlyphRun(void*, FLOAT x, FLOAT y, DWRITE_MEASURING_MODE, const DWRITE_GLYPH_RUN* run, const DWRITE_GLYPH_RUN_DESCRIPTION*,
+                                           IUnknown*) override {
+        ox = x, oy = y;
+        return run->fontFace->GetGlyphRunOutline(run->fontEmSize, run->glyphIndices, run->glyphAdvances, run->glyphOffsets, run->glyphCount, run->isSideways,
+                                                 run->bidiLevel % 2, this);
+    }
+    HRESULT STDMETHODCALLTYPE DrawUnderline(void*, FLOAT, FLOAT, const DWRITE_UNDERLINE*, IUnknown*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawStrikethrough(void*, FLOAT, FLOAT, const DWRITE_STRIKETHROUGH*, IUnknown*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawInlineObject(void*, FLOAT, FLOAT, IDWriteInlineObject*, BOOL, BOOL, IUnknown*) override { return S_OK; }
+    // ID2D1SimplifiedGeometrySink
+    void STDMETHODCALLTYPE SetFillMode(D2D1_FILL_MODE) override {}
+    void STDMETHODCALLTYPE SetSegmentFlags(D2D1_PATH_SEGMENT) override {}
+    void STDMETHODCALLTYPE BeginFigure(D2D1_POINT_2F p, D2D1_FIGURE_BEGIN) override {
+        ops.push_back(SvgShape::Move);
+        args.insert(args.end(), {ox + p.x, oy + p.y});
+    }
+    void STDMETHODCALLTYPE AddLines(const D2D1_POINT_2F* p, UINT32 n) override {
+        for (UINT32 k = 0; k < n; ++k) {
+            ops.push_back(SvgShape::Line);
+            args.insert(args.end(), {ox + p[k].x, oy + p[k].y});
+        }
+    }
+    void STDMETHODCALLTYPE AddBeziers(const D2D1_BEZIER_SEGMENT* b, UINT32 n) override {
+        for (UINT32 k = 0; k < n; ++k) {
+            ops.push_back(SvgShape::Cubic);
+            args.insert(args.end(), {ox + b[k].point1.x, oy + b[k].point1.y, ox + b[k].point2.x, oy + b[k].point2.y, ox + b[k].point3.x, oy + b[k].point3.y});
+        }
+    }
+    void STDMETHODCALLTYPE EndFigure(D2D1_FIGURE_END) override { ops.push_back(SvgShape::Close); }
+    HRESULT STDMETHODCALLTYPE Close() override { return S_OK; }
+};
+}  // namespace
+
 void svg_clip_outlines(const Node* clipPath, const Document* doc, ClipShape& out) {
     std::vector<SvgShape> shapes;
     Builder b{doc, shapes};
@@ -801,7 +856,20 @@ void svg_clip_outlines(const Node* clipPath, const Document* doc, ClipShape& out
     Viewport vp{100, 100};  // (percentages: of a box 100 units square, which in the box's units is the box)
     b.children(clipPath, transformAttr(clipPath), vp, 0);
     for (SvgShape& s : shapes) {
-        if (s.text || s.img >= 0 || s.ops.empty()) continue;  // (text in a clip is not drawn yet)
+        if (s.text) {  // text: its glyphs' outlines, from where it is drawn (nonzero, as glyphs are filled)
+            std::vector<SvgShape::Op> ops;
+            std::vector<float> args;
+            GlyphOutlines g(ops, args);
+            s.text->Draw(nullptr, &g, s.tx, s.ty - s.baseline);
+            if (ops.empty()) continue;
+            ClipShape::Outline o;
+            o.ops.assign(ops.begin(), ops.end());
+            o.args = std::move(args);
+            std::copy(s.m, s.m + 6, o.m);
+            out.outlines.push_back(std::move(o));
+            continue;
+        }
+        if (s.img >= 0 || s.ops.empty()) continue;
         ClipShape::Outline o;
         o.ops.assign(s.ops.begin(), s.ops.end());
         o.args = s.args;
