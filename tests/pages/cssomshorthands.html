@@ -7,7 +7,8 @@
 // leave out to its initial value), and read back from the longhands in the shortest form that gives the same, or ""
 // when the longhands cannot be said by them. border-block and border-inline and their sides (CSS Logical 1, 4.4),
 // column-rule (Multicol 1), grid-row, grid-column and grid-area (Grid 1, 8.4: a line left out repeats a line name,
-// else is auto), grid-template (7.4) and grid (7.8), container (Conditional 5), overscroll-behavior and text-emphasis.
+// else is auto), grid-template (7.4) and grid (7.8), container (Conditional 5), overscroll-behavior, text-emphasis and
+// mask (Masking 1, 7.8: per layer; a box alone is the origin and the clip).
 // Where Chrome departs from the standard: it gives what a logical border side or text-emphasis leaves out as
 // "initial" (the standard: the initial value, as Chrome does for border-block and column-rule), and reads
 // border-block: none back as "" (the standard: the shortest form that gives the same, here as for border).
@@ -82,6 +83,21 @@ t('text-emphasis', [run('text-emphasis: circle red', ['text-emphasis', 'text-emp
   run('text-emphasis: none', ['text-emphasis']), run('text-emphasis: red', ['text-emphasis', 'text-emphasis-style'])].join(' ## '),
   'text-emphasis=circle red text-emphasis-style=circle text-emphasis-color=red || text-emphasis: circle red; ## text-emphasis=filled sesame text-emphasis-color=currentcolor || text-emphasis: filled sesame; ## ' +
   'text-emphasis=none || text-emphasis: none; ## text-emphasis=red text-emphasis-style=none || text-emphasis: red;');
+var m = ['mask', 'mask-image', 'mask-position', 'mask-size', 'mask-repeat', 'mask-origin', 'mask-clip', 'mask-composite', 'mask-mode'];
+t('mask', [run('mask: url(a.svg)', m), run('mask: url(a.svg) center / contain no-repeat', ['mask', 'mask-position', 'mask-size', 'mask-repeat']), run('mask: none', ['mask', 'mask-image']),
+  run('mask: url(a.svg) luminance, url(b.png) 10px 20px repeat-x exclude', m), run('mask: url(a.svg) border-box', ['mask', 'mask-origin', 'mask-clip']),
+  run('mask: url(a.svg) content-box padding-box', ['mask', 'mask-origin', 'mask-clip']), run('mask: url(a.svg) no-clip', ['mask', 'mask-origin', 'mask-clip']),
+  run('mask: linear-gradient(red, blue) subtract', ['mask', 'mask-composite']), run('mask: url(a.svg) top', ['mask', 'mask-position']),
+  run('mask: url(a.svg) left 10px top 5px', ['mask', 'mask-position']), run('mask: url(a.svg) 0 0 / 10px 20px space round', ['mask', 'mask-size', 'mask-repeat', 'mask-position'])].join(' ## '),
+  'mask=url("a.svg") mask-image=url("a.svg") mask-position=0% 0% mask-size=auto mask-repeat=repeat mask-origin=border-box mask-clip=border-box mask-composite=add mask-mode=match-source || mask: url("a.svg"); ## ' +
+  'mask=url("a.svg") center center / contain no-repeat mask-position=center center mask-size=contain mask-repeat=no-repeat || mask: url("a.svg") center center / contain no-repeat; ## ' +
+  'mask=none mask-image=none || mask: none; ## ' +
+  'mask=url("a.svg") luminance, url("b.png") 10px 20px repeat-x exclude mask-image=url("a.svg"), url("b.png") mask-position=0% 0%, 10px 20px mask-size=auto, auto mask-repeat=repeat, repeat-x ' +
+  'mask-origin=border-box, border-box mask-clip=border-box, border-box mask-composite=add, exclude mask-mode=luminance, match-source || mask: url("a.svg") luminance, url("b.png") 10px 20px repeat-x exclude; ## ' +
+  'mask=url("a.svg") mask-origin=border-box mask-clip=border-box || mask: url("a.svg"); ## mask=url("a.svg") content-box padding-box mask-origin=content-box mask-clip=padding-box || mask: url("a.svg") content-box padding-box; ## ' +
+  'mask=url("a.svg") no-clip mask-origin=border-box mask-clip=no-clip || mask: url("a.svg") no-clip; ## mask=linear-gradient(red, blue) subtract mask-composite=subtract || mask: linear-gradient(red, blue) subtract; ## ' +
+  'mask=url("a.svg") center top mask-position=center top || mask: url("a.svg") center top; ## mask=url("a.svg") left 10px top 5px mask-position=left 10px top 5px || mask: url("a.svg") left 10px top 5px; ## ' +
+  'mask=url("a.svg") 0px 0px / 10px 20px space round mask-size=10px 20px mask-repeat=space round mask-position=0px 0px || mask: url("a.svg") 0px 0px / 10px 20px space round;');
 var el = document.createElement('div');
 el.style.gridArea = '2 / 3';
 el.style.gridRowEnd = 'span 2';

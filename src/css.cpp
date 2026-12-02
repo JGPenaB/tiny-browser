@@ -7546,7 +7546,7 @@ struct Shorthand {
     const char* name;
     std::vector<std::string> longhands;
     enum Kind { Box, BorderSide, Border, Image, Radius, Flex, Pair, Transition, Background, Keyed, Font, Animation, BorderAxis,
-                GridLine, GridArea, GridTemplate, Grid, Container } kind;
+                GridLine, GridArea, GridTemplate, Grid, Container, Mask } kind;
 };
 std::vector<std::string> sidesOf(const std::string& prefix, const std::string& suffix) {
     std::vector<std::string> out;
@@ -7602,6 +7602,7 @@ const std::vector<Shorthand>& shorthands() {  // (the most longhands first: the 
         l.push_back({"flex-flow", {"flex-direction", "flex-wrap"}, Shorthand::Keyed});
         l.push_back({"background", {"background-image", "background-position-x", "background-position-y", "background-size", "background-repeat",
                                     "background-attachment", "background-origin", "background-clip", "background-color"}, Shorthand::Background});
+        l.push_back({"mask", {"mask-image", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip", "mask-composite", "mask-mode"}, Shorthand::Mask});
         l.push_back({"transition", {"transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior"},
                      Shorthand::Transition});
         l.push_back({"flex", {"flex-grow", "flex-shrink", "flex-basis"}, Shorthand::Flex});
@@ -7954,6 +7955,56 @@ std::vector<std::string> expandShorthand(const Shorthand& s, const std::string& 
         v[0] = g[0], v[1] = g.size() > 1 ? g[1] : "normal";
         break;
     }
+    case Shorthand::Mask: {  // (each layer: image, position [/ size], repeat, origin, clip, composite, mode: CSS Masking 1, 7.8)
+        auto layers = commaItems(value);
+        for (size_t li = 0; li < layers.size(); ++li) {
+            std::string part[8] = {"none", "0% 0%", "auto", "repeat", "border-box", "border-box", "add", "match-source"};
+            std::vector<std::string> position, boxes;
+            bool size = false;
+            int repeats = 0;
+            std::string sizeText;
+            for (auto& p : topLevelParts(layers[li])) {
+                if (p == "/") { size = true; continue; }
+                if (size) {  // (one or two values after the slash)
+                    sizeText += (sizeText.empty() ? "" : " ") + p;
+                    if (sizeText.find(' ') != npos || in(p, {"cover", "contain"})) size = false;
+                    continue;
+                }
+                if (p == "none" || p.find('(') != npos) part[0] = p;
+                else if (in(p, {"left", "right", "top", "bottom", "center"}) || lengthPart(p)) position.push_back(p == "0" ? "0px" : p);
+                else if (in(p, {"repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round"})) part[3] = repeats++ ? part[3] + " " + p : p;
+                else if (in(p, {"border-box", "padding-box", "content-box", "fill-box", "stroke-box", "view-box", "no-clip"})) boxes.push_back(p);
+                else if (in(p, {"add", "subtract", "intersect", "exclude"})) part[6] = p;
+                else if (in(p, {"alpha", "luminance", "match-source"})) part[7] = p;
+                else return {};
+            }
+            if (!sizeText.empty()) part[2] = sizeText;
+            if (!position.empty()) {  // (as a background's: x then y)
+                std::vector<std::string> groups;
+                for (auto& p : position) {
+                    if (!groups.empty() && lengthPart(p) && in(groups.back(), {"left", "right", "top", "bottom"})) groups.back() += " " + p;
+                    else groups.push_back(p);
+                }
+                if (groups.size() > 2) return {};
+                auto vertical = [](const std::string& g) { return g.rfind("top", 0) == 0 || g.rfind("bottom", 0) == 0; };
+                auto horizontal = [](const std::string& g) { return g.rfind("left", 0) == 0 || g.rfind("right", 0) == 0; };
+                if (groups.size() == 1) part[1] = vertical(groups[0]) ? "center " + groups[0] : groups[0] + " center";
+                else if (vertical(groups[0]) || horizontal(groups[1])) part[1] = groups[1] + " " + groups[0];
+                else part[1] = groups[0] + " " + groups[1];
+            }
+            // a box alone is the origin and the clip; two, the origin then the clip; no-clip, the clip
+            if (boxes.size() > 2 || (boxes.size() == 2 && boxes[0] == "no-clip" && boxes[1] == "no-clip")) return {};
+            if (boxes.size() == 1) {
+                if (boxes[0] == "no-clip") part[5] = "no-clip";
+                else part[4] = part[5] = boxes[0];
+            } else if (boxes.size() == 2) {
+                bool clipFirst = boxes[0] == "no-clip";
+                part[4] = boxes[clipFirst ? 1 : 0], part[5] = boxes[clipFirst ? 0 : 1];
+            }
+            for (int i = 0; i < 8; ++i) v[i] += (li ? ", " : "") + part[i];
+        }
+        break;
+    }
     case Shorthand::Background: {  // (each layer: image, position, size, repeat, attachment, boxes; the last a colour too)
         auto layers = commaItems(value);
         for (size_t li = 0; li < layers.size(); ++li) {
@@ -8138,6 +8189,32 @@ std::string composeShorthand(const Shorthand& s, const std::vector<std::string>&
         return "";
     }
     case Shorthand::Container: return v[1] == "normal" ? v[0] : v[0] + " / " + v[1];
+    case Shorthand::Mask: {  // (each layer what is not initial, in the grammar's order; none when nothing is)
+        std::vector<std::vector<std::string>> lists;
+        for (int i = 0; i < 8; ++i) lists.push_back(commaItems(v[i]));
+        std::string out;
+        for (size_t li = 0; li < lists[0].size(); ++li) {
+            std::string part[8];
+            for (int i = 0; i < 8; ++i) {
+                if (lists[i].size() != lists[0].size()) return "";
+                part[i] = lists[i][li];
+            }
+            std::string layer;
+            auto add = [&](const std::string& s) { layer += (layer.empty() ? "" : " ") + s; };
+            if (part[0] != "none") add(part[0]);
+            if (part[1] != "0% 0%" || part[2] != "auto") add(part[1]);
+            if (part[2] != "auto") add("/ " + part[2]);
+            if (part[3] != "repeat") add(part[3]);
+            if (part[4] == part[5]) {
+                if (part[4] != "border-box") add(part[4]);
+            } else if (part[5] == "no-clip" && part[4] == "border-box") add("no-clip");
+            else add(part[4] + " " + part[5]);
+            if (part[6] != "add") add(part[6]);
+            if (part[7] != "match-source") add(part[7]);
+            out += (out.empty() ? "" : ", ") + (layer.empty() ? "none" : layer);
+        }
+        return out;
+    }
     case Shorthand::Background: {  // (each layer what is not initial; none when nothing is)
         std::vector<std::vector<std::string>> lists;
         for (int i = 0; i < 8; ++i) lists.push_back(commaItems(v[i]));
