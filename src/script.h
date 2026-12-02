@@ -118,6 +118,7 @@ public:
         // false when there is none. Setting a null anchor takes it away.
         virtual bool selection(Node*& anchor, uint32_t& anchorOffset, Node*& focus, uint32_t& focusOffset) { return false; }
         virtual void setSelection(Node* anchor, uint32_t anchorOffset, Node* focus, uint32_t focusOffset) {}
+        virtual void highlightsChanged() {}  // CSS.highlights or a highlight in it changed: paint again
         // The tree changed where the selection may be, which moves with it as a live range does (DOM 5.5): 0 a child
         // inserted into a at index; 1 node a about to leave its parent b, where it is at index; 2 a Text's data
         // replaced from offset index, x code units of it by y; 3 Text a split at index, the rest the new node b after
@@ -194,6 +195,15 @@ public:
     // "query" asks only whether the selection is in one. False when it is not.
     // (result: where the editing code answered with a string, that string)
     bool editAction(const std::string& kind, const std::string& data = {}, std::optional<std::string>* result = nullptr);
+    // The ranges of the highlights CSS.highlights names (CSS Custom Highlight API 1), each with its name and priority,
+    // in the order they were registered; none when there are none (no script runs then)
+    struct HighlightRange {
+        std::string name;
+        int priority = 0;
+        Node *start = nullptr, *end = nullptr;
+        uint32_t startOffset = 0, endOffset = 0;
+    };
+    std::vector<HighlightRange> highlightRanges();
     // The browser is about to navigate the document away or to a fragment of it (a link, a location change): the
     // navigate event of the Navigation API (HTML 7.4.2.3). 0 go on, 1 a listener cancelled it, 2 a listener
     // intercepted it and the URL has already changed without a load. type is "push" or "replace".

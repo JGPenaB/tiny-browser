@@ -394,6 +394,12 @@ and the new pages pass in a reference browser too.
   `left` and `right` auto in a right-to-left block, flex or grid container goes at the right of its static position.
   `rtlscroll.html` passes in Chrome too. Multi-column columns run from the right in right-to-left content (CSS
   Multicol 1, 4.1), the column rules between them; `multicolrtl.html` passes in Chrome too.
+- **Custom highlights** (CSS Custom Highlight API 1, CSS Pseudo 4 3.1): `Highlight` (a set of ranges, live or
+  static, with a priority and a type) and `CSS.highlights` (a `HighlightRegistry` naming them), with their setlike and
+  maplike methods and errors; `::highlight(name)` rules give each name a colour and background, by highlight
+  inheritance, and what the ranges cover is painted with them (by priority, then as registered; under the
+  selection). The ranges are read each time the page is painted. `highlights.html` passes in Chrome too, and its
+  painted boxes match Chrome's to a pixel.
 - **An object's document** (HTML 4.8.7): an `<object>` showing a document has its `contentDocument` (same origin) and
   `contentWindow`, and `getSVGDocument()` on iframe, object and embed gives an SVG document. Objects and embeds that
   show a document are among the window's frames (`window[i]`, by name too), in the order of their elements, as the
@@ -533,7 +539,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   `defaultView` of its `contentDocument` (they are the same window in other browsers). A removed
   same-origin frame's document can no longer be reached from its old window (browsers keep it). A window opened by
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
-- **Pseudo-elements.** `::file-selector-button` is not styled, other highlight pseudo-elements (`::target-text`, `::spelling-error`, `::highlight()`) are not there.
+- **Pseudo-elements.** `::file-selector-button` is not styled; `::target-text`, `::spelling-error` and `::grammar-error` are not there, and of custom highlights `highlightsFromPoint()` is not there and only their colour and background are painted.
 - **DOM.** `Selection.modify()` does not move by lines or sentences, and the Range `getRangeAt()` gives is a new one after the tree changes;
   `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML).
 - **Editing.** Of `execCommand` only the commands above (no links, lists, colours, fonts, `insertHTML`, undo; with a

@@ -1,0 +1,47 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Custom highlights test</title>
+<style>body{font:20px sans-serif;margin:20px}.ok{color:#080;font-size:14px}.bad{color:#c00;font-weight:bold;font-size:14px}
+#p{margin:0}::highlight(found){background-color:yellow;color:red}::highlight(other){background-color:rgb(0,255,0)}
+#q::highlight(found){background-color:rgb(0,0,255)}</style></head>
+<body><p id="p">Hello world, hello again</p><p id="q">nested <b>words here</b></p>
+<div id="results"></div>
+<script>
+// The CSS Custom Highlight API (1) as a reference browser has it: a Highlight is a set of ranges with a priority and a
+// type; CSS.highlights (a HighlightRegistry) names them; ::highlight(name) paints what they cover, its background
+// under the text and its colour on it. Painted (checked by eye and by pixel against the reference browser): "world"
+// red on yellow; "hello" on green; in the second line "nested" red on blue (#q's rule over the one for every element).
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var text = document.getElementById('p').firstChild, q = document.getElementById('q');
+var r1 = new Range(); r1.setStart(text, 6); r1.setEnd(text, 11);
+var r2 = new StaticRange({ startContainer: text, startOffset: 13, endContainer: text, endOffset: 18 });
+var r3 = new Range(); r3.setStart(q.firstChild, 0); r3.setEnd(q.firstChild, 6);
+var found = new Highlight(r1, r3), other = new Highlight();
+other.add(r2);
+CSS.highlights.set('found', found).set('other', other);
+t('Highlight', [found.size, found.has(r1), found.has(r2), found.priority, found.type, String(found), [...found].length === 2].join(), '2,true,false,0,highlight,[object Highlight],true');
+found.priority = '3.7';
+other.type = 'nonsense';
+t('priority and type', [found.priority, other.type].join(), '3,highlight');
+t('registry', [CSS.highlights.size, CSS.highlights.get('found') === found, [...CSS.highlights.keys()].join(' '), CSS.highlights instanceof HighlightRegistry, String(CSS.highlights)].join(),
+  '2,true,found other,true,[object HighlightRegistry]');
+var errors = [];
+try { new HighlightRegistry(); } catch (e) { errors.push(e.name); }
+try { found.add({}); } catch (e) { errors.push(e.name); }
+try { CSS.highlights.set('x', {}); } catch (e) { errors.push(e.name); }
+t('errors', errors.join(), 'TypeError,TypeError,TypeError');
+var seen = [];
+found.forEach(function (v, k, set) { seen.push(v === k && set === found); });
+t('forEach', seen.join(), 'true,true');
+found.priority = 0;
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Custom highlights test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

@@ -1492,6 +1492,20 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
                     ox = oy = 0;
                 }
                 if (it.shadows) paintTextShadows(rt, br, it, ox, oy);
+                // what custom highlights cover: their backgrounds under the text, their colours over it (CSS Custom
+                // Highlight API 1, 4; under the selection)
+                std::vector<WidgetPainter::TextHighlight> marks;
+                std::vector<std::vector<DWRITE_HIT_TEST_METRICS>> markRects;
+                if (wp && it.pieceCount) wp->highlightsIn(it, marks);
+                for (auto& h : marks) {
+                    UINT32 n = 0;
+                    it.tl->HitTestTextRange(h.a, h.b - h.a, 0, 0, nullptr, 0, &n);
+                    auto& rects = markRects.emplace_back(n);
+                    if (n && FAILED(it.tl->HitTestTextRange(h.a, h.b - h.a, 0, 0, rects.data(), n, &n))) rects.clear();
+                    if (h.bg.a <= 0) continue;
+                    br->SetColor(cf(h.bg));
+                    for (auto& m : rects) rt->FillRectangle(D2D1::RectF(ox + m.left, oy + m.top, ox + m.left + m.width, oy + m.top + m.height), br);
+                }
                 // what of it is selected: on the Highlight system colour, in HighlightText (CSS Pseudo 4, 3.2)
                 uint32_t a = 0, b = 0;
                 std::vector<DWRITE_HIT_TEST_METRICS> sel;
@@ -1506,6 +1520,15 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
                 }
                 br->SetColor(cf(it.c));
                 rt->DrawTextLayout(D2D1::Point2F(ox, oy), it.tl.Get(), br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                for (size_t k = 0; k < marks.size(); ++k) {
+                    if (marks[k].color.a < 0) continue;
+                    br->SetColor(cf(marks[k].color));
+                    for (auto& m : markRects[k]) {
+                        rt->PushAxisAlignedClip(D2D1::RectF(ox + m.left, oy + m.top, ox + m.left + m.width, oy + m.top + m.height), D2D1_ANTIALIAS_MODE_ALIASED);
+                        rt->DrawTextLayout(D2D1::Point2F(ox, oy), it.tl.Get(), br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                        rt->PopAxisAlignedClip();
+                    }
+                }
                 if (uint32_t at = 0; wp && it.pieceCount && wp->caretIn(it, at)) {  // (in the text's colour: caret-color auto)
                     float px = 0, py = 0;
                     DWRITE_HIT_TEST_METRICS m{};

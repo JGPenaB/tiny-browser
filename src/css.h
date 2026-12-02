@@ -267,6 +267,13 @@ struct Style {
     // gave either, here or on an ancestor (highlight inheritance, 3.5): then what is not given is the text's own
     // colour and no background; else the selection is drawn in the system's Highlight colours
     Color selColor{0, 0, 0, -1}, selBg{0, 0, 0, -1};
+    // ::highlight(name) (CSS Pseudo 4, 3.1; CSS Custom Highlight API 1): by name, the colour and background its rules
+    // gave (alpha < 0: not given), here or on an ancestor (highlight inheritance, 3.5)
+    struct HighlightStyle {
+        std::string name;
+        Color color{0, 0, 0, -1}, bg{0, 0, 0, -1};
+    };
+    std::shared_ptr<const std::vector<HighlightStyle>> highlights;
     bool selStyled = false;
     Color color{0, 0, 0, 1};
     Color bg{};
@@ -449,9 +456,10 @@ struct Compound {
     std::vector<AttrSel> attrs;
     std::vector<Pseudo> pseudos;
     bool never = false;
-    // ::before 1, ::after 2, ::backdrop 3, ::placeholder 4, ::marker 5, ::first-letter 6, ::first-line 7, ::selection 8
-    // (CSS Pseudo-Elements 4): only on the last compound of a selector
+    // ::before 1, ::after 2, ::backdrop 3, ::placeholder 4, ::marker 5, ::first-letter 6, ::first-line 7, ::selection 8,
+    // ::highlight() 9 (CSS Pseudo-Elements 4): only on the last compound of a selector
     uint8_t pseudoElement = 0;
+    std::string highlight;  // ::highlight(name): the name
 };
 struct Selector {
     std::vector<Compound> parts;

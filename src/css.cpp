@@ -1372,7 +1372,7 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 ++i;
             }
             bool takesArgument = in(name, {"slotted", "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type",
-                                          "not", "is", "where", "matches", "-webkit-any", "has", "lang", "dir", "state"});
+                                          "not", "is", "where", "matches", "-webkit-any", "has", "lang", "dir", "state", "highlight"});
             if (name != "host" && functional != takesArgument) return false;
             any = true;
             if (name == "host" || name == "slotted") {  // CSS Scoping 3.2 and 3.3: the host from inside, and what its slots hold
@@ -1409,6 +1409,15 @@ bool parse_compound(std::string_view s, size_t& i, Compound& c, uint32_t& spec) 
                 // CSS Pseudo 4, 4.2, 4.3, 2.2 and 2.1 (::first-letter and ::first-line also with CSS 2's one colon)
                 if (c.pseudoElement) c.never = true;
                 c.pseudoElement = name == "placeholder" ? 4 : name == "marker" ? 5 : name == "first-letter" ? 6 : 7;
+                spec += 1;
+                continue;
+            }
+            if (name == "highlight" && elem && functional) {  // CSS Pseudo 4, 3.1: ::highlight(<custom-ident>)
+                std::string id(trim(arg));
+                if (id.empty() || id.find_first_of(" \t\n,()") != std::string::npos) return false;
+                if (c.pseudoElement) c.never = true;
+                c.pseudoElement = 9;
+                c.highlight = id;
                 spec += 1;
                 continue;
             }
@@ -3657,6 +3666,7 @@ void inherit(Style& s, const Style& p) {
     s.selColor = p.selColor;
     s.selBg = p.selBg;
     s.selStyled = p.selStyled;
+    s.highlights = p.highlights;
 }
 
 namespace {
@@ -6336,6 +6346,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     bool listItem = rendered && e->style->display == Display::ListItem && !replaced_like(e);
     bool placeholder = rendered && e->ns == 0 && (e->name == "input" || e->name == "textarea") && e->attr("placeholder");
     Cascade P[9];
+    std::vector<std::pair<std::string, Cascade>> highlightRules;  // (::highlight(name), by name)
     if (!rendered && !topLayer) return;
     cand_.clear();
     if (++stamp_ == 0) {
@@ -6364,10 +6375,16 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         g_selectorScope = nullptr;
         g_scopeRole = 0;
         if (!hit) continue;
+        const Compound& last = ir.r->sel.parts.back();
+        Cascade* into = last.pseudoElement < 9 ? &P[last.pseudoElement] : nullptr;
+        if (!into) {
+            for (auto& [name, L] : highlightRules)
+                if (name == last.highlight) into = &L;
+            if (!into) into = &highlightRules.emplace_back(last.highlight, Cascade{}).second;
+        }
         for (const Decl& d : *ir.r->decls) {
             int lvl = d.important ? (ir.ua ? 5 : 3) : (ir.ua ? 0 : 1);
-            P[ir.r->sel.parts.back().pseudoElement].push_back(
-                {key(lvl, role ? 0 : ir.r->sel.spec, role ? 0 : ir.order, role ? 0 : ir.layerRank, role ? -1 : hops), &d});
+            into->push_back({key(lvl, role ? 0 : ir.r->sel.spec, role ? 0 : ir.order, role ? 0 : ir.layerRank, role ? -1 : hops), &d});
         }
     }
     if (listItem) makeMarker(e, P[5]);
@@ -6411,6 +6428,25 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         if (color) e->style->selColor = hl.color;
         if (bg) e->style->selBg = hl.bg;
         e->style->selStyled = e->style->selStyled || color || bg;
+    }
+    if (!highlightRules.empty()) {  // ::highlight(name): its colour and background, over what the parent's passes down
+        auto list = std::make_shared<std::vector<Style::HighlightStyle>>(e->style->highlights ? *e->style->highlights : std::vector<Style::HighlightStyle>{});
+        for (auto& [name, L] : highlightRules) {
+            std::stable_sort(L.begin(), L.end(), [](auto& a, auto& b) { return a.first < b.first; });
+            Style::HighlightStyle* h = nullptr;
+            for (auto& k : *list)
+                if (k.name == name) h = &k;
+            if (!h) h = &list->emplace_back(Style::HighlightStyle{name});
+            Style hl = *e->style;
+            hl.bg = Color{};
+            for (auto& p : L) {
+                const std::string& pr = p.second->prop;
+                if (pr != "color" && pr != "background-color" && pr != "background") continue;
+                apply(hl, *e->style, pr, p.second->val);
+                (pr == "color" ? h->color : h->bg) = pr == "color" ? hl.color : hl.bg;
+            }
+        }
+        e->style->highlights = std::move(list);
     }
 }
 

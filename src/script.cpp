@@ -238,6 +238,8 @@ struct ScriptHost::Impl {
     // Files the user chose in a picker, by the handle their File objects read them through: a page reads only these
     Value fileHook;  // the prelude's (input, [[handle, name, size, last modified, type], ...], cancelled)
     Value editHook;  // the prelude's editing: (kind, data) -> whether the selection was in an editable region
+    Value highlightHook;  // the prelude's highlights: () -> [name, priority, start, startOffset, end, endOffset, ...]
+    bool anyHighlights = false;
     std::unordered_map<int, std::wstring> fileHandles;
     int nextFileHandle = 0;
     Value framesHook;    // the prelude's windows of other tabs: {proxy(id), message(data, origin, source)}
@@ -5619,6 +5621,16 @@ JSFN(multipartFn) {  // __multipart(entries): [the multipart/form-data body as a
 JSFN(featureAllowedFn) {  // __featureAllowed(name)
     return Value::boolean(I(ci.vm).client.featureAllowed(str8(ci.vm, ci.arg(0))));
 }
+JSFN(highlightHookSet) {  // __highlightHook(fn)
+    I(ci.vm).highlightHook = ci.arg(0);
+    return Value::undef();
+}
+JSFN(highlightsChangedFn) {  // __highlightsChanged(any)
+    Impl& im = I(ci.vm);
+    im.anyHighlights = ci.vm.toBool(ci.arg(0));
+    im.client.highlightsChanged();
+    return Value::undef();
+}
 JSFN(editHookSet) {  // __editHook(fn)
     I(ci.vm).editHook = ci.arg(0);
     return Value::undef();
@@ -6173,6 +6185,7 @@ void ScriptHost::Impl::setup() {
         g.mark(entryListHook);
         g.mark(fileHook);
         g.mark(editHook);
+        g.mark(highlightHook);
         g.mark(framesHook);
         g.mark(engineShared);
         g.mark(portsHook);
@@ -6698,6 +6711,8 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__fileHook", fileHookSet, 1);
     vm.defFn(G, "__showPicker", showPickerFn, 1);
     vm.defFn(G, "__editHook", editHookSet, 1);
+    vm.defFn(G, "__highlightHook", highlightHookSet, 1);
+    vm.defFn(G, "__highlightsChanged", highlightsChangedFn, 1);
     vm.defFn(G, "__featureAllowed", featureAllowedFn, 1);
     vm.defFn(G, "__trustedEvent", trustedEventFn, 3);
     vm.defFn(G, "__designMode", designModeSet, 1);
@@ -7224,6 +7239,31 @@ bool ScriptHost::dispatch(Node* target, const std::string& type, bool bubbles, b
         im.reportError();
         return true;
     }
+}
+
+std::vector<ScriptHost::HighlightRange> ScriptHost::highlightRanges() {
+    std::vector<HighlightRange> out;
+    Impl& im = *impl_;
+    if (im.dead || !im.anyHighlights || !im.vm.isCallable(im.highlightHook)) return out;
+    // (read while painting: not a task, so no microtasks run after it; its own short deadline)
+    RealmScope realmScope(im.vm, im.realm, true);
+    if (im.depth == 0) im.vm.deadlineTick = GetTickCount64() + 1000;
+    try {
+        Value list = im.vm.call(im.highlightHook, Value::undef(), nullptr, 0);
+        uint32_t n = (uint32_t)im.vm.toNumber(im.vm.get(list, "length"));
+        for (uint32_t i = 0; i + 5 < n; i += 6) {
+            auto at = [&](uint32_t k) { return im.vm.get(list, js::PropKey::index(i + k)); };
+            HighlightRange r;
+            r.name = str8(im.vm, at(0));
+            r.priority = im.vm.toInt32(at(1));
+            r.start = toNode(at(2)), r.startOffset = (uint32_t)im.vm.toNumber(at(3));
+            r.end = toNode(at(4)), r.endOffset = (uint32_t)im.vm.toNumber(at(5));
+            if (r.start && r.end) out.push_back(std::move(r));
+        }
+    } catch (JSThrow&) {
+        im.reportError();
+    }
+    return out;
 }
 
 bool ScriptHost::editAction(const std::string& kind, const std::string& data, std::optional<std::string>* result) {

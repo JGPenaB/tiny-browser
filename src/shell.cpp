@@ -1203,6 +1203,7 @@ public:
             return t && t->page ? t->page->script.get() : nullptr;
         }
         Node* frameElementNode() override { return tab.frameElement; }
+        void highlightsChanged() override { app.invalidate(); }
         bool featureAllowed(const std::string& feature) override { return app.featureAllowed(tab, feature); }
         std::string windowName() override { return tab.windowName; }
         void setWindowName(const std::string& name) override { tab.windowName = name; }
@@ -3794,6 +3795,13 @@ public:
         std::unordered_map<const Node*, std::pair<uint32_t, uint32_t>> order;  // preorder index, last one in the subtree
         std::pair<int64_t, int64_t> start, end;
         bool on = false;
+        // the ranges of custom highlights, by priority and then as registered (later ones painted over earlier ones)
+        struct Mark {
+            std::string name;
+            int priority = 0;
+            std::pair<int64_t, int64_t> start, end;
+        };
+        std::vector<Mark> marks;
     } selPaint;
     std::pair<int64_t, int64_t> keyOf(const Node* n, uint32_t off) {
         auto it = selPaint.order.find(n);
@@ -3808,13 +3816,13 @@ public:
     void prepareSelection(Page& p) {
         selPaint.on = false;
         selPaint.order.clear();
-        if (!p.hasSelection || !p.doc) return;
-        Node* a = nodeAtPos(*p.doc, p.selAnchor);
-        Node* f = nodeAtPos(*p.doc, p.selFocus);
-        if (!a || !f) {
-            p.hasSelection = false;
-            return;
-        }
+        selPaint.marks.clear();
+        if (!p.doc) return;
+        std::vector<ScriptHost::HighlightRange> ranges = p.script ? p.script->highlightRanges() : std::vector<ScriptHost::HighlightRange>{};
+        Node* a = p.hasSelection ? nodeAtPos(*p.doc, p.selAnchor) : nullptr;
+        Node* f = p.hasSelection ? nodeAtPos(*p.doc, p.selFocus) : nullptr;
+        if (p.hasSelection && (!a || !f)) p.hasSelection = false;
+        if (!p.hasSelection && ranges.empty()) return;
         uint32_t next = 0;
         std::vector<std::pair<const Node*, bool>> st{{p.doc->root.get(), false}};
         while (!st.empty()) {
@@ -3829,10 +3837,36 @@ public:
             for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) st.push_back({it->get(), false});
             if (n->shadow) st.push_back({n->shadow.get(), false});
         }
+        for (auto& r : ranges) {  // (one whose start is after its end covers nothing)
+            auto s = keyOf(r.start, r.startOffset), e = keyOf(r.end, r.endOffset);
+            if (s.first >= 0 && e.first >= 0 && s < e) selPaint.marks.push_back({r.name, r.priority, s, e});
+        }
+        std::stable_sort(selPaint.marks.begin(), selPaint.marks.end(), [](auto& x, auto& y) { return x.priority < y.priority; });
+        if (!p.hasSelection) return;
         auto ka = keyOf(a, p.selAnchor.off), kf = keyOf(f, p.selFocus.off);
         selPaint.start = std::min(ka, kf);
         selPaint.end = std::max(ka, kf);
         selPaint.on = ka.first >= 0 && kf.first >= 0 && ka != kf;
+    }
+    void highlightsIn(const DItem& d, std::vector<TextHighlight>& out) override {
+        if (selPaint.marks.empty() || !paintPage || d.pieceFirst + d.pieceCount > paintPage->lo.textPieces.size()) return;
+        const TextPiece* pc = paintPage->lo.textPieces.data() + d.pieceFirst;
+        for (const SelPaint::Mark& mk : selPaint.marks)
+            for (uint32_t k = 0; k + 1 < d.pieceCount; ++k) {
+                auto it = selPaint.order.find(pc[k].node);
+                const Node* el = pc[k].node ? pc[k].node->parent : nullptr;
+                if (it == selPaint.order.end() || !el || !el->style || !el->style->highlights) continue;
+                const Style::HighlightStyle* hs = nullptr;  // (no ::highlight() rule for its name: nothing to paint)
+                for (auto& h : *el->style->highlights)
+                    if (h.name == mk.name) hs = &h;
+                if (!hs) continue;
+                int64_t pre = it->second.first, off = pc[k].off, len = (int64_t)pc[k + 1].at - pc[k].at;
+                if (std::pair<int64_t, int64_t>{pre, off + len} <= mk.start || std::pair<int64_t, int64_t>{pre, off} >= mk.end) continue;
+                int64_t lo = mk.start.first == pre ? std::max(off, mk.start.second) : off;
+                int64_t hi = mk.end.first == pre ? std::min(off + len, mk.end.second) : off + len;
+                if (hi <= lo) continue;
+                out.push_back({(uint32_t)(pc[k].at + (lo - off)), (uint32_t)(pc[k].at + (hi - off)), hs->color, hs->bg});
+            }
     }
     // Whether a node's text cannot be selected (CSS UI 4, 6.2): user-select's used value is none, which auto takes
     // from the nearest ancestor that says otherwise

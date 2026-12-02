@@ -165,6 +165,13 @@ struct WidgetPainter {
     virtual bool selectedText(const DItem&, uint32_t& a, uint32_t& b) { return false; }
     // Whether the caret is in a text item, and before which of its characters (`at`, its text's length at the end)
     virtual bool caretIn(const DItem&, uint32_t& at) { return false; }
+    // The parts [a, b) of a text item that custom highlights cover, with their ::highlight() colour and background
+    // (alpha < 0: none), in the order they are painted (CSS Custom Highlight API 1, 4)
+    struct TextHighlight {
+        uint32_t a = 0, b = 0;
+        Color color{0, 0, 0, -1}, bg{0, 0, 0, -1};
+    };
+    virtual void highlightsIn(const DItem&, std::vector<TextHighlight>& out) {}
 };
 
 // A picture's bitmap on this render target, holding the frame it shows now (render.cpp)

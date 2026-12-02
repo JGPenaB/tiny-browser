@@ -6583,6 +6583,69 @@ class BroadcastChannel extends EventTarget {
 // ---- CSS (CSSOM 9.1, Conditional Rules 3, 8.1): supports() asks the style engine; escape() serialises an identifier
 var cssSupports = G.__cssSupports; delete G.__cssSupports;
 var registerNative = G.__registerProperty; delete G.__registerProperty;
+)JS"
+R"JS(
+// ---- the CSS Custom Highlight API (1): a Highlight is a set of ranges with a priority and a type; CSS.highlights,
+// a map from names to them, is what ::highlight(name) styles. The browser reads the ranges each time it paints.
+var highlightHook = G.__highlightHook, highlightsNative = G.__highlightsChanged, highlightKey = {}, highlightRegistry;
+delete G.__highlightHook; delete G.__highlightsChanged;
+function highlightsChanged() {
+  var any = false;
+  if (highlightRegistry) highlightRegistry._map.forEach(function (h) { any = any || h._set.size > 0; });
+  highlightsNative(any);
+}
+class Highlight {
+  constructor() {
+    Object.defineProperty(this, '_set', { value: new Set() });
+    this._priority = 0; this._type = 'highlight';
+    for (var i = 0; i < arguments.length; i++) this.add(arguments[i]);
+  }
+  get priority() { return this._priority; }
+  set priority(v) { this._priority = Number(v) | 0; highlightsChanged(); }
+  get type() { return this._type; }
+  set type(v) { v = String(v); if (v === 'highlight' || v === 'spelling-error' || v === 'grammar-error') this._type = v; }
+  get size() { return this._set.size; }
+  add(range) {
+    if (!(range instanceof AbstractRange)) throw new TypeError("Failed to execute 'add' on 'Highlight': parameter 1 is not of type 'AbstractRange'.");
+    this._set.add(range); highlightsChanged(); return this;
+  }
+  delete(range) { var gone = this._set.delete(range); if (gone) highlightsChanged(); return gone; }
+  has(range) { return this._set.has(range); }
+  clear() { this._set.clear(); highlightsChanged(); }
+  forEach(callback, thisArg) { var self = this; this._set.forEach(function (r) { callback.call(thisArg, r, r, self); }); }
+  values() { return this._set.values(); }
+  keys() { return this._set.values(); }
+  entries() { return this._set.entries(); }
+}
+Highlight.prototype[Symbol.iterator] = Highlight.prototype.values;
+Object.defineProperty(Highlight.prototype, Symbol.toStringTag, { value: 'Highlight', configurable: true });
+class HighlightRegistry {
+  constructor(key) { if (key !== highlightKey) throw new TypeError('Illegal constructor'); Object.defineProperty(this, '_map', { value: new Map() }); }
+  get size() { return this._map.size; }
+  set(name, highlight) {
+    if (!(highlight instanceof Highlight)) throw new TypeError("Failed to execute 'set' on 'HighlightRegistry': parameter 2 is not of type 'Highlight'.");
+    this._map.set(String(name), highlight); highlightsChanged(); return this;
+  }
+  get(name) { return this._map.get(String(name)); }
+  has(name) { return this._map.has(String(name)); }
+  delete(name) { var gone = this._map.delete(String(name)); if (gone) highlightsChanged(); return gone; }
+  clear() { this._map.clear(); highlightsChanged(); }
+  forEach(callback, thisArg) { var self = this; this._map.forEach(function (h, name) { callback.call(thisArg, h, name, self); }); }
+  keys() { return this._map.keys(); }
+  values() { return this._map.values(); }
+  entries() { return this._map.entries(); }
+}
+HighlightRegistry.prototype[Symbol.iterator] = HighlightRegistry.prototype.entries;
+Object.defineProperty(HighlightRegistry.prototype, Symbol.toStringTag, { value: 'HighlightRegistry', configurable: true });
+highlightRegistry = new HighlightRegistry(highlightKey);
+G.Highlight = Highlight; G.HighlightRegistry = HighlightRegistry;
+highlightHook(function () {  // (each range: its name, its highlight's priority and its boundary points)
+  var out = [];
+  highlightRegistry._map.forEach(function (h, name) {
+    h._set.forEach(function (r) { out.push(name, h._priority, r.startContainer, r.startOffset, r.endContainer, r.endOffset); });
+  });
+  return out;
+});
 G.CSS = {
   // CSS Properties and Values API 1, 3.1. The PropertyDefinition dictionary's members are read in order (inherits,
   // initialValue, name, syntax), name and inherits being required
@@ -6621,6 +6684,7 @@ G.CSS = {
     return out;
   }
 };
+G.CSS.highlights = highlightRegistry;
 )JS"
 R"JS(
 )JS"
