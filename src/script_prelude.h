@@ -836,16 +836,23 @@ function formatState(sel, style) {
   return texts.length > 0 && texts.every(formatStyles[style].on);
 }
 function format(sel, host, style) {
-  var f = formatStyles[style], range = sel.getRangeAt(0);
-  if (range.collapsed) return;
-  var on = formatState(sel, style), pieces = selectedTexts(range);
+  if (sel.getRangeAt(0).collapsed) return;
+  restyle(sel, host, formatStyles[style], formatState(sel, style));
+}
+// Each piece of selected text wrapped in an element f makes (f.make, else one of tag f.tag; joined with a neighbour
+// of its kind, f.same saying which), unless f.on says it has the style already; or, to take it off, out of the
+// elements round it that f.tags names. The pieces stay selected.
+function restyle(sel, host, f, off) {
+  var pieces = selectedTexts(sel.getRangeAt(0));
+  var kin = function (n) { return n && n.nodeName === f.tag && (!f.same || f.same(n)); };
   pieces.forEach(function (t) {
+    var on = off;
     if (!on) {
       if (f.on(t)) return;
       var prev = t.previousSibling, next = t.nextSibling, wrap;
-      if (prev && prev.nodeName === f.tag) { prev.appendChild(t); wrap = prev; }
-      else { wrap = document.createElement(f.tag); t.before(wrap); wrap.appendChild(t); }
-      if (next && next.nodeName === f.tag && next !== wrap) { while (next.firstChild) wrap.appendChild(next.firstChild); next.remove(); }
+      if (kin(prev)) { prev.appendChild(t); wrap = prev; }
+      else { wrap = f.make ? f.make() : document.createElement(f.tag); t.before(wrap); wrap.appendChild(t); }
+      if (kin(next) && next !== wrap) { while (next.firstChild) wrap.appendChild(next.firstChild); next.remove(); }
       return;
     }
     // (out of each element round it, inside the host, that gives the style: the element split round it)
@@ -870,9 +877,53 @@ function format(sel, host, style) {
   });
   if (pieces.length) sel.setBaseAndExtent(pieces[0], 0, pieces[pieces.length - 1], pieces[pieces.length - 1].length);
 }
+)JS"
+R"JS(
+// insertHTML (Editing APIs, 7.20): the selection deleted, the markup's nodes put where it was, a space next to them
+// kept from collapsing (unless `asIs`: a link made where the caret is, as other engines insert it), text either side
+// joined with theirs; the caret after them, in their last text
+function insertHTMLAt(sel, host, html, asIs) {
+  var range = sel.getRangeAt(0);
+  if (!range.collapsed) range.deleteContents();
+  var tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  var frag = tpl.content, first = frag.firstChild, last = frag.lastChild;
+  var node = range.startContainer, offset = range.startOffset, parent, before;
+  if (!first) return [node, offset];
+  if (node.nodeType === 3) { before = node.splitText(offset); parent = node.parentNode; }
+  else { parent = node; before = node.childNodes[offset] || null; }
+  var keep = function (t, atStart) {  // (a space at the edge of the text next to them, made no-break)
+    if (!t || t.nodeType !== 3 || !t.length || /^pre/.test(getComputedStyle(t.parentNode).whiteSpace)) return;
+    var i = atStart ? 0 : t.length - 1;
+    if (t.data[i] === ' ') t.replaceData(i, 1, '\u00a0');
+  };
+  if (!asIs) {
+    keep(first.previousSibling || (before ? before.previousSibling : parent.lastChild), false);
+    keep(before, true);
+  }
+  parent.insertBefore(frag, before);
+  if (before && before.nodeType === 3 && !before.length) { var gone = before; before = before.nextSibling; gone.remove(); }
+  var at;
+  if (last.nodeType === 3 && last.nextSibling && last.nextSibling.nodeType === 3) {
+    var l = last.length;
+    last.appendData(last.nextSibling.data);
+    last.nextSibling.remove();
+    at = [last, l];
+  } else if (last.nodeType === 3) at = [last, last.length];
+  else { var leaf = lastLeaf(last); at = leaf.nodeType === 3 ? [leaf, leaf.length] : [last.parentNode, indexOf(last) + 1]; }
+  var prev = first.previousSibling;
+  if (first.nodeType === 3 && prev && prev.nodeType === 3) {
+    var pl = prev.length;
+    prev.appendData(first.data);
+    if (at[0] === first) at = [prev, pl + at[1]];
+    first.remove();
+  } else if (prev && prev.nodeType === 3 && !prev.length) prev.remove();
+  return at;
+}
+var linkStyle = { tag: 'A', tags: /^A$/, on: function () { return false; } };
 function editEvent(type, kind, data, pasted) {
   var e = trustedEvent(type, true, type === 'beforeinput');
-  Object.defineProperties(e, { inputType: { value: kind, enumerable: true }, data: { value: kind === 'insertText' ? data : null, enumerable: true },
+  Object.defineProperties(e, { inputType: { value: kind, enumerable: true }, data: { value: kind === 'insertText' || kind === 'insertLink' ? data : null, enumerable: true },
                                isComposing: { value: false, enumerable: true }, dataTransfer: { value: pasted, enumerable: true } });
   return e;
 }
@@ -919,6 +970,27 @@ function editHook(kind, data, scripted) {
   // a newline in its text, as other engines make it)
   var plain = /^plaintext-only$/i.test(host.getAttribute('contenteditable') || '');
   if (plain && kind === 'insertParagraph') kind = 'insertLineBreak';
+  if (kind === 'insertHTML' || kind === 'createLink' || kind === 'unlink') {  // (execCommand's; links not in plain text)
+    if (plain && kind !== 'insertHTML') return true;
+    var type = kind === 'createLink' ? 'insertLink' : '';  // (Input Events 2 has no input type for the other two)
+    if (kind === 'insertHTML') {
+      var to = insertHTMLAt(sel, host, plain ? String(data).replace(/[&<>]/g, function (c) { return c === '&' ? '&amp;' : c === '<' ? '&lt;' : '&gt;'; }) : data);
+      sel.collapse(to[0], to[1]);
+    } else if (kind === 'createLink') {
+      if (!data) return true;
+      if (sel.isCollapsed) {  // (a link of the URL itself, selected)
+        var a = document.createElement('a');
+        a.href = data;
+        a.textContent = data;
+        var spot = insertHTMLAt(sel, host, a.outerHTML, true), made = spot[0].nodeType === 3 ? spot[0] : null;
+        if (made) sel.setBaseAndExtent(made, 0, made, made.length);
+      } else restyle(sel, host, Object.assign({ make: function () { var a = document.createElement('a'); a.href = data; return a; },
+                                                same: function (n) { return n.getAttribute('href') === data; } }, linkStyle), false);
+    } else if (!sel.isCollapsed) restyle(sel, host, linkStyle, true);
+    else return true;
+    host.dispatchEvent(editEvent('input', type, data, null));
+    return true;
+  }
   var formats = { formatBold: 'bold', formatItalic: 'italic', formatUnderline: 'underline', formatStrikeThrough: 'strikethrough' };
   if (kind in formats) {  // (nothing selected: nothing done, and no events)
     if (plain || sel.isCollapsed || (!scripted && !host.dispatchEvent(editEvent('beforeinput', kind, null, null)))) return true;
@@ -982,6 +1054,7 @@ G.__editHook(function (kind, data) { return editHook(kind, data, false); });
 delete G.__editHook;
 // execCommand (Editing APIs draft, 7): the commands above where the selection is in an editing host, true when done
 var commands = { bold: 'formatBold', italic: 'formatItalic', underline: 'formatUnderline', strikethrough: 'formatStrikeThrough',
+                 inserthtml: 'insertHTML', createlink: 'createLink', unlink: 'unlink',
                  inserttext: 'insertText', delete: 'deleteContentBackward', forwarddelete: 'deleteContentForward',
                  insertparagraph: 'insertParagraph', insertlinebreak: 'insertLineBreak', selectall: 'selectAll' };
 function commandHost(doc) { var s = doc.getSelection(); return doc === document && s && s.rangeCount ? editingHost(s.focusNode) : null; }
@@ -992,7 +1065,7 @@ function commandEnabled(doc, command) {  // (formatting: not in a host of plain 
 Document.prototype.execCommand = function execCommand(command, showUI, value) {
   var kind = commands[String(command).toLowerCase()];
   if (!kind || !commandEnabled(this, command)) return false;
-  editHook(kind, kind === 'insertText' ? String(value === undefined ? '' : value) : '', true);
+  editHook(kind, kind === 'insertText' || kind === 'insertHTML' || kind === 'createLink' ? String(value === undefined || value === null ? '' : value) : '', true);
   return true;
 };
 Document.prototype.queryCommandSupported = function queryCommandSupported(command) { return String(command).toLowerCase() in commands; };

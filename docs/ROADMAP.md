@@ -380,7 +380,10 @@ and the new pages pass in a reference browser too.
   format with both. Formatting wraps the selected text in `<b>`, `<i>`, `<u>` or `<strike>`, joining a neighbour, or,
   when all of it has the style, splits the elements that give it round the text. `queryCommandSupported`, `Enabled`,
   `State` and `Value` answer for them. A new paragraph or line break makes the spaces either side of it show, as
-  typing does. `editformat.html` matches Chrome in every case.
+  typing does. `insertHTML` puts its markup where the selection was (spaces next to it kept from collapsing, text
+  either side joined), `createLink` wraps the selection in a link or puts one of the URL at the caret, and `unlink`
+  takes the selection out of links, splitting them, with Chrome's input types ("", insertLink, ""). `editformat.html`
+  matches Chrome in every case.
 - **The caret in view and its column**: after typing, deleting or moving the caret in editable content, each scroll
   container round it (innermost first) and then the page scroll as little as shows it, to whole pixels, the caret
   measured from its line's top as tall as its font, as Chrome measures it. Up and Down keep the column a run of them
@@ -592,7 +595,7 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **DOM.** `Selection.modify()` does not move by lines or sentences, and the Range `getRangeAt()` gives is a new one after the tree changes;
   `Attr` nodes are approximations; there are no CDATASection or ProcessingInstruction nodes (XML's CDATA sections
   become text, its processing instructions are passed over), and setting outerHTML in an XML document parses HTML.
-- **Editing.** Of `execCommand` only the commands above (no links, lists, colours, fonts, `insertHTML`, undo; with a
+- **Editing.** Of `execCommand` only the commands above (no lists, colours, fonts, undo; with a
   collapsed selection formatting does nothing rather than styling what is typed next), pasting keeps only the text (no HTML), no
   IME composition.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,

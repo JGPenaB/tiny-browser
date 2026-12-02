@@ -8,7 +8,9 @@
 // execCommand and the formatting keys (Editing APIs draft, Input Events 2), as a reference browser has them: bold,
 // italic, underline and strikethrough wrap what is selected in <b>, <i>, <u> and <strike> (joining one next to it), or,
 // when all of it has the style, take it out of the elements giving it, splitting them; queryCommandState reports it;
-// insertText, delete, forwardDelete, insertParagraph and insertLineBreak edit as the keys do; a command outside an
+// insertText, delete, forwardDelete, insertParagraph and insertLineBreak edit as the keys do; insertHTML puts its
+// markup where the selection was, createLink wraps the selection in a link (or puts one of the URL at the caret),
+// unlink takes the selection out of links, splitting them (input types "", insertLink and ""); a command outside an
 // editing host does nothing and returns false. execCommand fires input events (inputType formatBold and so on) and
 // no beforeinput; Ctrl+B, pressed at the end with "two" selected, fires both.
 var pass = 0, fail = 0;
@@ -58,6 +60,12 @@ var got = [
   run('delete', '<p>one two</p>', [[0, 0], 3], [[0, 0], 3], [['delete'], ['forwardDelete']]),
   run('paragraph', '<p>one two</p>', [[0, 0], 3], [[0, 0], 3], [['insertParagraph']]),
   run('line break', '<p>one two</p>', [[0, 0], 3], [[0, 0], 3], [['insertLineBreak']]),
+  run('insertHTML', '<p>one two three</p>', [[0, 0], 3], [[0, 0], 3], [['insertHTML', '<b>x</b>y']]),
+  run('insertHTML over', '<p>one two three</p>', [[0, 0], 4], [[0, 0], 7], [['insertHTML', '<i>new</i>']]),
+  run('createLink', '<p>one two three</p>', [[0, 0], 4], [[0, 0], 7], [['createLink', 'http://a.test/']]),
+  run('createLink at the caret', '<p>one two three</p>', [[0, 0], 3], [[0, 0], 3], [['createLink', 'http://a.test/']]),
+  run('unlink part', '<p>one <a href="http://a.test/">two</a> three</p>', [[0, 1, 0], 1], [[0, 1, 0], 2], [['unlink']]),
+  run('unlink all', '<p>one <a href="http://a.test/">two</a> three</p>', [[0, 0], 0], [[0, 2], 6], [['unlink']]),
   'supported ' + ['bold', 'italic', 'insertText', 'nonsense'].map(function (c) { return document.queryCommandSupported(c); }).join(),
   'outside ' + (function () { getSelection().selectAllChildren(document.getElementById('results')); return document.execCommand('bold'); })()
 ];
@@ -76,6 +84,12 @@ var want = [
   'delete: true,true <p>ontwo</p> 0.0@2 [deleteContentBackward, deleteContentForward]',
   'paragraph: true <p>one</p><p>&nbsp;two</p> 1.0@0 [insertParagraph]',
   'line break: true <p>one<br>&nbsp;two</p> 0.2@0 [insertLineBreak]',
+  'insertHTML: true <p>one<b>x</b>y&nbsp;two three</p> 0.2@1 []',
+  'insertHTML over: true <p>one&nbsp;<i>new</i>&nbsp;three</p> 0.1.0@3 []',
+  'createLink: true <p>one <a href="http://a.test/">two</a> three</p> 0.1.0@0-0.1.0@3 [insertLink http://a.test/]',
+  'createLink at the caret: true <p>one<a href="http://a.test/">http://a.test/</a> two three</p> 0.1.0@0-0.1.0@14 [insertLink http://a.test/]',
+  'unlink part: true <p>one <a href="http://a.test/">t</a>w<a href="http://a.test/">o</a> three</p> 0.2@0-0.2@1 []',
+  'unlink all: true <p>one two three</p> 0.0@0-0.2@6 []',
   'supported true,true,true,false',
   'outside false',
   'Ctrl+B <p>one <b>two</b> three</p> 0.1.0@0-0.1.0@3 [before formatBold, formatBold]'
