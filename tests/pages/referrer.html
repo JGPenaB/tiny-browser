@@ -1,0 +1,58 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Referrer test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:60px;height:30px}</style></head>
+<body><div id="results"></div>
+<script>
+// document.referrer (HTML 3.1.2): the referrer of the request the document was loaded by, as the default referrer
+// policy has it (strict-origin-when-cross-origin: the whole URL within an origin). The navigation's source document
+// makes the request (HTML 7.4.2.2): a frame's src its parent; a script navigating another window, or a link it
+// targets there, the document of that script or link; a frame navigating itself, the frame's own document.
+if (/frame=/.test(location.search)) {
+  // (a frame of the page below: nothing of its own)
+} else {
+  var pass = 0, fail = 0;
+  var t = function (name, got, want) {
+    var ok = String(got) === String(want);
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+    document.getElementById('results').appendChild(row);
+    console.log(row.textContent);
+  };
+  var base = location.href.split('#')[0], dir = base.replace(/[^\/]*$/, '');
+  var f = document.createElement('iframe');
+  f.name = 'f';
+  var loaded = function () { return new Promise(function (r) { f.onload = function () { r(); }; }); };
+  var seen = function () { return [f.contentWindow.location.search, f.contentDocument.referrer].join(' '); };
+  (async function () {
+    t('a page opened by itself has none', JSON.stringify(document.referrer), '""');
+    var l = loaded();
+    f.src = 'referrer.html?frame=1';
+    document.body.appendChild(f);
+    await l;
+    t('a frame: its parent', seen(), '?frame=1 ' + base);
+    l = loaded();
+    f.contentWindow.location.href = 'referrer.html?frame=2';
+    await l;
+    t('a script navigating another window: its own document', seen(), '?frame=2 ' + base);
+    l = loaded();
+    var s = f.contentDocument.createElement('script');
+    s.textContent = 'location.href = "referrer.html?frame=3";';
+    f.contentDocument.body.appendChild(s);
+    await l;
+    t('a frame navigating itself: its own document', seen(), '?frame=3 ' + dir + 'referrer.html?frame=2');
+    l = loaded();
+    var a = document.createElement('a');
+    a.href = 'referrer.html?frame=4';
+    a.target = 'f';
+    document.body.appendChild(a);
+    a.click();
+    await l;
+    t('a link of this document targeting the frame: this document', seen(), '?frame=4 ' + base);
+    t('a document of its own has none', JSON.stringify(new DOMParser().parseFromString('<p>', 'text/html').referrer), '""');
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+    document.title = 'Referrer test: ' + pass + ' passed, ' + fail + ' failed';
+  })();
+}
+</script></body></html>

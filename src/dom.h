@@ -169,6 +169,7 @@ struct Document {
     size_t nodeCount = 0;
     bool quirks = false;  // no doctype: legacy rendering quirks apply
     std::string contentType = "text/html";  // its type (DOM 4.5): a text, picture or media file's is the response's (HTML 7.6)
+    std::string referrer;  // the referrer of the request it was loaded by, as sent (HTML 3.1.2 document.referrer)
     bool designMode = false;  // the whole document is editable (HTML 6.8.2)
     // The custom properties scripts registered (CSS.registerProperty()), in order; and all the registered ones as the
     // last styling had them, @property rules included (a script's registration wins)

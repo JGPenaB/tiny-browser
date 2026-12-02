@@ -307,7 +307,10 @@ and the new pages pass in a reference browser too.
   that targets another window sends that window the request of its own document (its Referer and Origin; it sent
   the target's, `Origin: null` from a frame showing about:blank), and a frame's navigation takes the place of the
   load of its src still to come (that load could follow and replace a form's response). `formnavigate.html`
-  passes in Chrome too.
+  passes in Chrome too. So does a script that navigates another window or sets its location, and a new window's
+  first page; `document.referrer` is the referrer the document's request carried (it was always ""), and a script
+  element's code runs in its own document's realm as the entry and incumbent one, whoever inserted it.
+  `referrer.html` passes in Chrome too.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,
@@ -758,8 +761,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   highlights and `::target-text` only their colour and background are painted. Text directives do not yet skip text
   that is hidden other than by `display: none`, nor follow the spec's word segmentation beyond letters and digits.
 - **DOM.** On an SVG or MathML element, an attribute named in lower case where the SVG name has capitals (`viewbox`) is the same attribute as
-  `viewBox` (the standard keeps them apart). A script navigating another window sends that window's Referer and
-  Origin, not its own document's. Documents of an XML type opened in a window or frame are parsed as HTML.
+  `viewBox` (the standard keeps them apart). Documents of an XML type opened in a window or frame are parsed as HTML.
 - **Editing.** Of `execCommand` only the commands above (pasting does not take the typing style), copied markup carries no computed styles (Chrome writes them inline) and pasted style sheets
   are dropped, no IME composition.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,

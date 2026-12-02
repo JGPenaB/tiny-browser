@@ -1307,6 +1307,7 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
     bool wantScripts = scripting && (!script_policy || script_policy(R->url));
     R->doc = parse_html(html, R->url, wantScripts);
     if (!fileType.empty()) R->doc->contentType = fileType;
+    if (!preset && nav) R->doc->referrer = referer_for(nav->referrer, Url::parse(R->url));  // (the Referer the request carried)
     R->tParse = now_ms() - t1;
 
     // Collect subresources in document order.

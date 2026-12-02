@@ -887,6 +887,9 @@ struct ScriptHost::Impl {
 
     // ---- scripts added after the page loaded, and network requests made by script
     void runCode(Node* script, const std::string& code, const std::string& file) {
+        // (a script runs in its document's realm, as the entry and incumbent one, whoever inserted it: HTML 8.1.4.4,
+        // prepare to run script)
+        RealmScope entry(vm, realm, true);
         Value prev = currentScript;
         currentScript = wrap(script);
         try {
@@ -4729,7 +4732,7 @@ JSFN(locationSet) {  // href, hash, search, pathname assignments and assign()/re
     Impl* source = (Impl*)vm.fieldsOf(vm.incumbentRealm()).hostData;
     if (source && source != &im && !source->client.allowedToNavigate(im.client.windowId()))
         throwDom(im, "SecurityError", ("Failed to set the 'href' property on 'Location': The current window does not have permission to navigate the target frame to '" + target + "'.").c_str());
-    im.client.navigate(target, ci.callee->data2.asInt() == 1);
+    im.client.navigate(target, ci.callee->data2.asInt() == 1, source && source != &im ? source->url : std::string());
     return Value::undef();
 }
 JSFN(locationReload) {
@@ -5227,6 +5230,10 @@ JSFN(docContentType) {  // (DOM 4.5; XML documents' answered by the prelude)
     return val8(ci.vm, thisNode(ci) == im.doc.root.get() ? im.doc.contentType : "text/html");
 }
 JSFN(docUrlGet) { return val8(ci.vm, I(ci.vm).url); }
+JSFN(docReferrer) {  // (a document of its own, DOMParser's and the like, has none)
+    Impl& im = I(ci.vm);
+    return val8(ci.vm, thisNode(ci) == im.doc.root.get() ? im.doc.referrer : std::string());
+}
 JSFN(docReadyState) { return val8(ci.vm, I(ci.vm).readyState); }
 JSFN(docCurrentScript) { return I(ci.vm).currentScript; }
 JSFN(docActiveElement) {
@@ -5799,7 +5806,7 @@ struct WorkerClient : ScriptHost::Client {
     ScriptHost::Impl* parent = nullptr;
     void domChanged() override {}
     void consoleMessage(int level, const std::wstring& text) override { parent->client.consoleMessage(level, text); }
-    void navigate(const std::string&, bool) override {}
+    void navigate(const std::string&, bool, const std::string&) override {}
     void submitForm(Node*, Node*) override {}
     void wake(double ms) override { parent->client.wake(ms); }
     std::function<void()> threadWake() override { return parent->client.threadWake(); }
@@ -6844,7 +6851,7 @@ void ScriptHost::Impl::setup() {
     getter(documentProto, "currentScript", docCurrentScript);
     getter(documentProto, "activeElement", docActiveElement);
     getter(documentProto, "domain", docDomain);
-    getter(documentProto, "referrer", emptyStringFn);
+    getter(documentProto, "referrer", docReferrer);
     getter(documentProto, "cookie", docCookieGet, docCookieSet);
     struct {
         const char* name;
