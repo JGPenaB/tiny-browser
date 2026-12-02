@@ -6017,7 +6017,7 @@ function named(name, instance) {
 }
 named('Navigator', navigator); named('Location', location); named('Screen', screen); named('Performance', performance);
 named('Window').prototype = windowProto;
-['NamedNodeMap', 'Attr', 'ProcessingInstruction', 'CDATASection', 'XMLDocument', 'MediaQueryList',
+['NamedNodeMap', 'Attr', 'XMLDocument', 'MediaQueryList',
  'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'DOMRectList', 'Touch',
  'DOMImplementation', 'DOMStringMap', 'NodeIterator', 'Plugin', 'MimeType', 'PluginArray', 'MimeTypeArray'].forEach(function (n) { named(n); });
 // ImageData (HTML 4.12.5.1.15): width by height RGBA pixels in a Uint8ClampedArray
@@ -8487,6 +8487,21 @@ Object.defineProperty(G, 'trustedTypes', { get: function () { return trustedType
 var docProto = Object.getPrototypeOf(document);
 function docGetter(name, get) { Object.defineProperty(docProto, name, { get: get, enumerable: true, configurable: true }); }
 docGetter('contentType', function () { return xmlDocumentTypes.get(this) || 'text/html'; });  // (DOM 4.5: an XML document's its type's)
+// createCDATASection() and createProcessingInstruction() (DOM 4.5)
+var specialNode = G.__specialNode;
+delete G.__specialNode;
+Document.prototype.createCDATASection = function createCDATASection(data) {
+  data = String(data);
+  if (!xmlDocumentTypes.has(this)) throw new DOMException("Failed to execute 'createCDATASection' on 'Document': This operation is not supported for HTML documents.", 'NotSupportedError');
+  if (data.indexOf(']]>') >= 0) throw new DOMException("Failed to execute 'createCDATASection' on 'Document': String cannot contain ']]>' since that is the end delimiter of a CData section.", 'InvalidCharacterError');
+  return this.adoptNode(specialNode(0, data, ''));
+};
+Document.prototype.createProcessingInstruction = function createProcessingInstruction(target, data) {
+  target = String(target); data = String(data);
+  if (!/^[A-Za-z_:\u00C0-\uFFFF][A-Za-z0-9_:.\-\u00B7\u00C0-\uFFFF]*$/.test(target)) throw new DOMException("Failed to execute 'createProcessingInstruction' on 'Document': The target provided ('" + target + "') is not a valid name.", 'InvalidCharacterError');
+  if (data.indexOf('?>') >= 0) throw new DOMException("Failed to execute 'createProcessingInstruction' on 'Document': The data provided ('" + data + "') contains '?>'.", 'InvalidCharacterError');
+  return this.adoptNode(specialNode(1, data, target));
+};
 Object.setPrototypeOf(XMLDocument.prototype, Document.prototype);
 docGetter('prerendering', function () { return false; });          // Prerendering Revamped: never prerendered here
 docProto.onprerenderingchange = null;
@@ -8626,14 +8641,16 @@ function parseXML(source, doc) {
     i = end + 3;
     if (parent) parent.appendChild(doc.createComment(data));
   }
-  function pi(parent) {  // (its target checked; this DOM has no processing instruction nodes)
+  function pi(parent) {  // (a processing instruction node; those in the document type declaration are passed over)
     i += 2;
     var target = name();
     if (/^xml$/i.test(target)) fail('XML declaration allowed only at the start of the document');
     var end = s.indexOf('?>', i);
     if (end < 0) fail('PI ' + target + ' never end ...');
     if (end > i && !/[ \t\n]/.test(s[i])) fail('ParsePI: PI ' + target + ' space expected');
+    var data = s.slice(i, end).replace(/^[ \t\r\n]+/, '');
     i = end + 2;
+    if (parent) parent.appendChild(doc.createProcessingInstruction(target, data));
   }
   function element(parent, scope) {  // at '<' followed by a name
     var start = i++;
@@ -8693,10 +8710,11 @@ function parseXML(source, doc) {
       if (c === '<') {
         if (at('</')) break;
         if (at('<!--')) { flush(); comment(parent); continue; }
-        if (at('<![CDATA[')) {
+        if (at('<![CDATA[')) {  // (a CDATA section node of its own)
           var end = s.indexOf(']]>', i + 9);
           if (end < 0) fail('CData section not finished');
-          text += s.slice(i + 9, end);
+          flush();
+          parent.appendChild(doc.createCDATASection(s.slice(i + 9, end)));
           i = end + 3;
           continue;
         }
@@ -8796,6 +8814,8 @@ function xmlSerialize(root) {
     switch (n.nodeType) {
       case 1: return element(n, ns, map);
       case 3: return escText(n.data);
+      case 4: return '<![CDATA[' + n.data + ']]>';
+      case 7: return '<?' + n.target + ' ' + n.data + '?>';
       case 8: return '<!--' + n.data + '-->';
       case 9: case 11: { var out = ''; for (var k = n.firstChild; k; k = k.nextSibling) out += node(k, ns, map); return out; }
       case 10: return '<!DOCTYPE ' + n.name + (n.publicId ? ' PUBLIC "' + n.publicId + '"' : n.systemId ? ' SYSTEM' : '') + (n.systemId ? ' "' + n.systemId + '"' : '') + '>';

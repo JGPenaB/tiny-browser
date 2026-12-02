@@ -163,7 +163,7 @@ struct ScriptHost::Impl {
     std::unordered_map<std::string, std::vector<Selector>> selectorCache;
     Store localStore, sessionStore;
     JSObject *nodeProto = nullptr, *elementProto = nullptr, *htmlProto = nullptr, *documentProto = nullptr, *charDataProto = nullptr,
-             *textProto = nullptr, *commentProto = nullptr, *doctypeProto = nullptr, *eventProto = nullptr, *classListProto = nullptr, *styleProto = nullptr,
+             *textProto = nullptr, *commentProto = nullptr, *cdataProto = nullptr, *piProto = nullptr, *doctypeProto = nullptr, *eventProto = nullptr, *classListProto = nullptr, *styleProto = nullptr,
              *computedProto = nullptr, *nodeListProto = nullptr, *storageProto = nullptr, *collectionProto = nullptr,
              *radioListProto = nullptr, *formControlsProto = nullptr, *optionsProto = nullptr, *unknownProto = nullptr;
     std::vector<ReflSpec> reflSpecs;  // what each reflecting accessor reflects (its index in data2)
@@ -347,8 +347,8 @@ struct ScriptHost::Impl {
                        : n->ns == 0 && unknownElement(n->name) ? unknownProto
                                                     : htmlProto;
         } else
-            h->proto = n->type == Node::T::Document ? documentProto : n->type == Node::T::Comment ? commentProto
-                       : n->type == Node::T::Doctype ? doctypeProto : textProto;
+            h->proto = n->type == Node::T::Document ? documentProto : n->type == Node::T::Comment ? (n->name.empty() ? commentProto : piProto)
+                       : n->type == Node::T::Doctype ? doctypeProto : n->name == "#cdata-section" ? cdataProto : textProto;
         wrappers[n] = h;
         return V(h);
     }
@@ -1675,7 +1675,9 @@ void serialize(const Node* n, std::string& out) {
             else
                 escapeInto(n->text, out, false);
             break;
-        case Node::T::Comment: out += "<!--" + n->text + "-->"; break;
+        case Node::T::Comment:  // (a processing instruction, a comment with a target: HTML 13.3, "<?" target data ">")
+            out += n->name.empty() ? "<!--" + n->text + "-->" : "<?" + n->name + " " + n->text + ">";
+            break;
         case Node::T::Doctype: out += "<!DOCTYPE " + n->name + ">"; break;
         case Node::T::Document:
             for (auto& k : n->kids) serialize(k.get(), out);
@@ -1708,7 +1710,9 @@ std::string upper(std::string s) {
 // ---------------------------------------------------------------------------- Node
 JSFN(nodeType) {
     Node* n = thisNode(ci);
-    int t = n->type == Node::T::Document ? 9 : n->type == Node::T::Text ? 3 : n->type == Node::T::Comment ? 8 : n->type == Node::T::Doctype ? 10
+    // (a CDATA section is a text node named #cdata-section; a processing instruction a comment named by its target)
+    int t = n->type == Node::T::Document ? 9 : n->type == Node::T::Text ? (n->name == "#cdata-section" ? 4 : 3)
+          : n->type == Node::T::Comment ? (n->name.empty() ? 8 : 7) : n->type == Node::T::Doctype ? 10
           : Impl::isFragment(n) || n->isShadowRoot() ? 11 : 1;
     return Value::i32(t);
 }
@@ -1717,8 +1721,8 @@ JSFN(nodeName) {
     Node* n = thisNode(ci);
     switch (n->type) {
         case Node::T::Document: return ci.vm.strv("#document");
-        case Node::T::Text: return ci.vm.strv("#text");
-        case Node::T::Comment: return ci.vm.strv("#comment");
+        case Node::T::Text: return ci.vm.strv(n->name == "#cdata-section" ? "#cdata-section" : "#text");
+        case Node::T::Comment: return n->name.empty() ? ci.vm.strv("#comment") : val8(ci.vm, n->name);
         case Node::T::Doctype: return val8(ci.vm, n->name);
         default: return val8(ci.vm, Impl::isFragment(n) ? n->name : qualifiedName(n));
     }
@@ -1992,6 +1996,13 @@ JSFN(replaceChild) {
         I(ci.vm).remove(old);
     }
     return ci.arg(1);
+}
+JSFN(specialNodeFn) {  // __specialNode(kind, data, target): a CDATA section (0) or a processing instruction (1)
+    Impl& im = I(ci.vm);
+    bool pi = ci.vm.toInt32(ci.arg(0)) == 1;
+    Node* n = im.newText(str8(ci.vm, ci.arg(1)), pi ? Node::T::Comment : Node::T::Text);
+    n->name = pi ? str8(ci.vm, ci.arg(2)) : "#cdata-section";
+    return im.wrap(n);
 }
 JSFN(cloneNode) {
     Impl& im = I(ci.vm);
@@ -6635,6 +6646,9 @@ void ScriptHost::Impl::setup() {
     charDataProto = vm.newObject(nodeProto);
     textProto = vm.newObject(charDataProto);
     commentProto = vm.newObject(charDataProto);
+    cdataProto = vm.newObject(textProto);    // CDATASection (DOM 4.12): a Text
+    piProto = vm.newObject(charDataProto);   // ProcessingInstruction (DOM 4.13): CharacterData with a target
+    getter(piProto, "target", nodeName);
     getter(documentProto, "documentElement", docElementGet, nullptr, 0);
     getter(documentProto, "head", docElementGet, nullptr, 1);
     getter(documentProto, "body", docElementGet, nullptr, 2);
@@ -6754,6 +6768,7 @@ void ScriptHost::Impl::setup() {
         JSObject* proto;
     } ctors[] = {{"Node", nodeProto}, {"Element", elementProto}, {"HTMLElement", htmlProto}, {"Document", documentProto},
                  {"HTMLDocument", documentProto}, {"CharacterData", charDataProto}, {"Text", textProto}, {"Comment", commentProto},
+                 {"CDATASection", cdataProto}, {"ProcessingInstruction", piProto},
                  {"DocumentType", doctypeProto},
                  {"DocumentFragment", fragmentProto}, {"NodeList", nodeListProto}, {"HTMLCollection", collectionProto},
                  {"HTMLFormControlsCollection", formControlsProto}, {"HTMLOptionsCollection", optionsProto}, {"RadioNodeList", radioListProto}};
@@ -6779,7 +6794,7 @@ void ScriptHost::Impl::setup() {
         Value pc = parent ? vm.get(V(parent), "constructor") : Value::undef();
         if (pc.isObject()) c.asObject()->proto = pc.asObject();
     };
-    for (const char* n : {"Element", "HTMLElement", "Document", "CharacterData", "Text", "Comment", "DocumentFragment"}) inherit(n);
+    for (const char* n : {"Element", "HTMLElement", "Document", "CharacterData", "Text", "Comment", "DocumentFragment", "CDATASection", "ProcessingInstruction"}) inherit(n);
     getter(charDataProto, "data", nodeValueGet, nodeValueSet);
     auto iface = [&](const char* name, JSObject* parent, const std::vector<const char*>& tags, std::initializer_list<RP> props) {
         JSObject* proto = vm.newObject(parent);
@@ -7262,6 +7277,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__netAbort", netAbortFn, 1);
     vm.defFn(G, "__netStream", netStreamFn, 6);
     vm.defFn(G, "__treeVersion", treeVersionFn, 0);
+    vm.defFn(G, "__specialNode", specialNodeFn, 3);
     vm.defFn(G, "__cssBlock", cssBlockFn, 3);
     vm.defFn(G, "__cssAnims", cssAnimsFn, 2);
     vm.defFn(G, "__cssAnimOp", cssAnimOpFn, 4);

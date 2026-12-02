@@ -1,0 +1,36 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>CDATA and processing instruction test</title></head>
+<body>
+<script>
+// CDATASection and ProcessingInstruction nodes (DOM 4.12, 4.13, 4.5): an XML document's CDATA sections and processing
+// instructions are nodes of their own (types 4 and 7), with their interfaces (a CDATA section is a Text; a
+// processing instruction has a target), serialized back as they were; createCDATASection() is for XML documents only
+// and refuses "]]>"; createProcessingInstruction() wants a name for its target and refuses "?>"; in an HTML document a
+// processing instruction serializes as "<?target data>" (HTML 13.3; Chrome writes "<?target data?>", its one failure here).
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  console.log((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')'));
+}
+function threw(fn) { try { fn(); return 'none'; } catch (e) { return e.name; } }
+var xml = new DOMParser().parseFromString('<?xml-stylesheet href="a.css"?><feed><title><![CDATA[A & <b>]]></title><?app go now?><t>x<![CDATA[y]]>z</t></feed>', 'application/xml');
+var pi = xml.firstChild, title = xml.querySelector('title'), cdata = title.firstChild, inner = xml.querySelector('feed').childNodes[1];
+t('the prolog\'s processing instruction', [pi.nodeType, pi.nodeName, pi.target, pi.data, pi instanceof ProcessingInstruction, pi instanceof CharacterData, String(pi)].join('|'),
+  '7|xml-stylesheet|xml-stylesheet|href="a.css"|true|true|[object ProcessingInstruction]');
+t('a CDATA section', [cdata.nodeType, cdata.nodeName, cdata.data, cdata instanceof CDATASection, cdata instanceof Text, title.textContent, String(cdata)].join('|'),
+  '4|#cdata-section|A & <b>|true|true|A & <b>|[object CDATASection]');
+t('one in an element', [inner.nodeType, inner.target, inner.data].join('|'), '7|app|go now');
+t('beside text', Array.from(xml.querySelector('t').childNodes).map(function (n) { return n.nodeType + ':' + n.data; }).join(' '), '3:x 4:y 3:z');
+t('serialized', new XMLSerializer().serializeToString(xml), '<?xml-stylesheet href="a.css"?><feed><title><![CDATA[A & <b>]]></title><?app go now?><t>x<![CDATA[y]]>z</t></feed>');
+var made = xml.createCDATASection('c'), made2 = xml.createProcessingInstruction('p', 'q');
+t('made', [made.nodeType, made.ownerDocument === xml, made2.nodeType, made2.target, made2.data, made2.cloneNode().target, made2.isEqualNode(xml.createProcessingInstruction('p', 'q'))].join(), '4,true,7,p,q,p,true');
+t('refused', [threw(function () { document.createCDATASection('x'); }), threw(function () { xml.createCDATASection('a]]>b'); }),
+  threw(function () { xml.createProcessingInstruction('1x', ''); }), threw(function () { xml.createProcessingInstruction('a', 'b?>'); })].join(),
+  'NotSupportedError,InvalidCharacterError,InvalidCharacterError,InvalidCharacterError');
+var div = document.createElement('div');
+div.appendChild(document.createProcessingInstruction('php', 'echo 1'));
+t('in an HTML document', [div.innerHTML, div.firstChild.nodeType].join('|'), '<?php echo 1>|7');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'CDATA and processing instruction test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>
