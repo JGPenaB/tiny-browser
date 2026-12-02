@@ -3211,6 +3211,33 @@ class PannerNode extends AudioNode {
   Object.defineProperty(PannerNode.prototype, n, { get: function () { return this['_' + n]; }, enumerable: true, configurable: true });
 });
 BaseAudioContext.prototype.createPanner = function createPanner() { return new PannerNode(this); };
+// ConvolverNode (1.17): the input convolved with an impulse response of 1, 2 or 4 channels at the context's rate
+class ConvolverNode extends AudioNode {
+  constructor(context, options) {
+    super(audioKey);
+    options = options || {};
+    var rule = atMostStereo('ConvolverNode');
+    this._countRule = rule.count; this._modeRule = rule.mode;
+    this._init(context, 16, 1, 1, options, 2, 'clamped-max');
+    this._buffer = null;
+    this._normalize = !options.disableNormalization;
+    if (options.buffer !== undefined && options.buffer !== null) this.buffer = options.buffer;
+  }
+  get normalize() { return this._normalize; }
+  set normalize(v) { this._normalize = !!v; }
+  get buffer() { return this._buffer; }
+  set buffer(b) {
+    if (b !== null && !(b instanceof AudioBuffer)) throw new TypeError("Failed to set the 'buffer' property on 'ConvolverNode': The provided value is not of type 'AudioBuffer'.");
+    if (b && [1, 2, 4].indexOf(b.numberOfChannels) < 0) throw audioError('NotSupportedError', "Failed to set the 'buffer' property on 'ConvolverNode': The buffer must have 1, 2, or 4 channels, not " + b.numberOfChannels);
+    if (b && b.sampleRate !== this._ctx.sampleRate) throw audioError('NotSupportedError', "Failed to set the 'buffer' property on 'ConvolverNode': The buffer sample rate " + b.sampleRate + ' does not match the context rate of ' + this._ctx.sampleRate + ' Hz.');
+    this._buffer = b;
+    audioNative.set(this._ctx._id, this._id, 'convolver', b ? b._channels.map(function (c) { return c.slice(); }) : null, b ? b.sampleRate : 0, this._normalize);
+  }
+}
+BaseAudioContext.prototype.createConvolver = function createConvolver() { return new ConvolverNode(this); };
+Object.defineProperty(ConvolverNode.prototype, Symbol.toStringTag, { value: 'ConvolverNode', configurable: true });
+Object.defineProperty(G, 'ConvolverNode', { value: ConvolverNode, writable: true, configurable: true });
+
 [AudioListener, PannerNode].forEach(function (c) {
   Object.defineProperty(c.prototype, Symbol.toStringTag, { value: c.name, configurable: true });
   Object.defineProperty(G, c.name, { value: c, writable: true, configurable: true });

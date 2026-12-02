@@ -41,7 +41,7 @@ constexpr double kNever = std::numeric_limits<double>::infinity();
 constexpr double kPi = 3.14159265358979323846;
 
 enum NodeType { Destination, Gain, Oscillator, BufferSource, ConstantSource, Biquad, Delay, StereoPanner, Analyser, Compressor, WaveShaper,
-                Splitter, Merger, IIRFilter, Panner, Listener };
+                Splitter, Merger, IIRFilter, Panner, Listener, Convolver };
 
 // An automation event (1.6.3): setValueAtTime, linearRampToValueAtTime, exponentialRampToValueAtTime,
 // setTargetAtTime, setValueCurveAtTime
@@ -65,6 +65,16 @@ struct Buffer {
     double sampleRate = 44100;
     std::vector<std::vector<float>> channels;
     size_t length() const { return channels.empty() ? 0 : channels[0].size(); }
+};
+// A convolver's impulse response, as the spectra of its 128-frame parts (each zero-padded to 256 points), for
+// uniformly partitioned overlap-save convolution; and, for each input channel, the spectra of its last inputs
+struct Convolution {
+    int channels = 0;                                      // (the response's: 1, 2 or 4)
+    std::vector<std::vector<std::vector<std::complex<float>>>> parts;  // [channel][part][bin]
+    float scale = 1;
+    std::vector<std::vector<std::vector<std::complex<float>>>> history;  // [input channel][part ago][bin]
+    std::vector<std::vector<float>> last;                  // [input channel]: its previous 128 frames
+    size_t at = 0;                                         // (where the newest input spectrum is in history)
 };
 constexpr size_t kAnalysed = 32768;  // (the most an analyser looks back: its largest fftSize)
 struct ANode {
@@ -96,6 +106,7 @@ struct ANode {
     float reduction = 0;
     double refDistance = 1, maxDistance = 10000, rolloff = 1, coneInner = 360, coneOuter = 360, coneOuterGain = 0;  // a panner's
     int distanceModel = 1;                        // (linear, inverse, exponential)
+    std::shared_ptr<Convolution> convolution;     // a convolver's response
     std::vector<float> curve;                     // a wave shaper's curve
     bool hasCurve = false;
     std::vector<int> outChannels = {1};           // each output's channels
@@ -298,6 +309,56 @@ const std::vector<std::vector<float>>& builtInTables(int type) {
     return made[type];
 }
 
+// An FFT of 256 points, in place (forward, or inverse unscaled)
+void fft256(std::complex<float>* x, bool inverse) {
+    const int n = 256;
+    for (int i = 1, j = 0; i < n; ++i) {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap(x[i], x[j]);
+    }
+    for (int len = 2; len <= n; len <<= 1) {
+        double a = (inverse ? 2 : -2) * kPi / len;
+        std::complex<float> w((float)std::cos(a), (float)std::sin(a));
+        for (int i = 0; i < n; i += len) {
+            std::complex<float> wk = 1;
+            for (int k = 0; k < len / 2; ++k, wk *= w) {
+                auto u = x[i + k], v = x[i + k + len / 2] * wk;
+                x[i + k] = u + v, x[i + k + len / 2] = u - v;
+            }
+        }
+    }
+}
+// A convolver's response prepared (1.17: normalized by its RMS power when asked, calculateNormalizationScale)
+std::shared_ptr<Convolution> prepareConvolution(const std::vector<std::vector<float>>& ir, double rate, bool normalize) {
+    auto cv = std::make_shared<Convolution>();
+    cv->channels = (int)ir.size();
+    size_t length = ir.empty() ? 0 : ir[0].size();
+    if (normalize) {
+        double power = 0;
+        for (auto& ch : ir)
+            for (float s : ch) power += (double)s * s;
+        power = std::sqrt(power / (std::max<size_t>(1, ir.size() * length)));
+        if (!std::isfinite(power) || power < 0.000125) power = 0.000125;
+        double scale = 1 / power * 0.00125;
+        if (rate > 0) scale *= 44100 / rate;
+        if (cv->channels == 4) scale *= 0.5;
+        cv->scale = (float)scale;
+    }
+    size_t parts = std::max<size_t>(1, (length + kQuantum - 1) / kQuantum);
+    for (auto& ch : ir) {
+        std::vector<std::vector<std::complex<float>>> spectra;
+        for (size_t p = 0; p < parts; ++p) {
+            std::vector<std::complex<float>> x(256);
+            for (int i = 0; i < kQuantum && p * kQuantum + i < ch.size(); ++i) x[i] = ch[p * kQuantum + i];
+            fft256(x.data(), false);
+            spectra.push_back(std::move(x));
+        }
+        cv->parts.push_back(std::move(spectra));
+    }
+    return cv;
+}
 // ---- rendering (2.4): a node's outputs for the quantum, its inputs and parameters first
 void pull(Context& c, int id);
 const std::vector<float>* outputOf(Context& c, Conn k, int& channels) {
@@ -622,6 +683,55 @@ void pull(Context& c, int id) {
             if ((int)o < count) std::copy(in.begin() + o * kQuantum, in.begin() + (o + 1) * kQuantum, n.outs[o].begin());
         }
         break;
+    case Convolver: {  // (1.17: mono or stereo in; a response of 1, 2 or 4 channels: what goes where)
+        Convolution* cv = n.convolution.get();
+        if (!cv || !cv->channels) {
+            setOutput(n, 0, 1);
+            break;
+        }
+        int outs = count == 1 && cv->channels == 1 ? 1 : 2;
+        setOutput(n, 0, outs);
+        size_t P = cv->parts[0].size();
+        if ((int)cv->history.size() != count) {
+            cv->history.assign(count, std::vector<std::vector<std::complex<float>>>(P, std::vector<std::complex<float>>(256)));
+            cv->last.assign(count, std::vector<float>(kQuantum, 0.f));
+            cv->at = 0;
+        }
+        cv->at = (cv->at + 1) % P;
+        for (int ch = 0; ch < count; ++ch) {  // (this input's spectrum: its last 128 frames, then these)
+            auto& x = cv->history[ch][cv->at];
+            for (int i = 0; i < kQuantum; ++i) x[i] = cv->last[ch][i], x[kQuantum + i] = in[ch * kQuantum + i];
+            std::copy(in.begin() + ch * kQuantum, in.begin() + (ch + 1) * kQuantum, cv->last[ch].begin());
+            fft256(x.data(), false);
+        }
+        auto convolve = [&](int input, int response, float* out) {  // (out += input * response, overlap-save)
+            std::vector<std::complex<float>> y(256);
+            for (size_t p = 0; p < P; ++p) {
+                const auto& x = cv->history[input][(cv->at + P - p) % P];
+                const auto& h = cv->parts[response][p];
+                for (int k = 0; k <= 128; ++k) y[k] += x[k] * h[k];
+            }
+            for (int k = 129; k < 256; ++k) y[k] = std::conj(y[256 - k]);  // (a real signal's spectrum)
+            fft256(y.data(), true);
+            for (int i = 0; i < kQuantum; ++i) out[i] += y[kQuantum + i].real() / 256 * cv->scale;
+        };
+        float* L = n.outs[0].data();
+        float* R = outs == 2 ? L + kQuantum : nullptr;
+        int inR = count == 2 ? 1 : 0;
+        if (cv->channels == 1) {
+            convolve(0, 0, L);
+            if (R) convolve(inR, 0, R);
+        } else if (cv->channels == 2) {
+            convolve(0, 0, L);
+            convolve(inR, 1, R);
+        } else {  // (true stereo: left to left and right, right to left and right)
+            convolve(0, 0, L);
+            convolve(0, 1, R);
+            convolve(inR, 2, L);
+            convolve(inR, 3, R);
+        }
+        break;
+    }
     case Panner: {  // (6: azimuth from the listener, equal-power panning, the distance model's gain and the cone's)
         setOutput(n, 0, 2);
         ANode& L = c.nodes[-1];
@@ -946,6 +1056,7 @@ Value audioCreate(CallInfo& ci) {  // create(context, type, n) -> node id; n: a 
     case Analyser: n.recent.assign(kAnalysed, 0.f); break;
     case Splitter: outputs = std::clamp((int)arg, 1, 32), n.channelCount = outputs, n.mode = 2, n.interpretation = 1; break;
     case Merger: inputs = std::clamp((int)arg, 1, 32), n.channelCount = 1, n.mode = 2; break;
+    case Convolver: n.mode = 1; break;
     case Panner: n.params = {param(0, -big, big), param(0, -big, big), param(0, -big, big), param(1, -big, big), param(0, -big, big), param(0, -big, big)}, n.mode = 1; break;
     default: break;
     }
@@ -1047,6 +1158,12 @@ Value audioSet(CallInfo& ci) {  // set(context, node, key, value, ...)
     else if (key == "loopStart") n->loopStart = vm.toNumber(v);
     else if (key == "loopEnd") n->loopEnd = vm.toNumber(v);
     else if (key == "filterType") n->filter = vm.toInt32(v);
+    else if (key == "convolver") {  // (value: an array of the response's channels, or null; then its rate and whether to normalize)
+        std::vector<std::vector<float>> ir;
+        if (v.isObject() && v.asObject()->cls == Cls::Array)
+            for (Value ch : ((JSArray*)v.asObject())->elems) ir.push_back(floatsOf(ch));
+        n->convolution = ir.empty() ? nullptr : prepareConvolution(ir, vm.toNumber(ci.arg(4)), vm.toBool(ci.arg(5)));
+    }
     else if (key == "distanceModel") n->distanceModel = vm.toInt32(v);
     else if (key == "refDistance") n->refDistance = vm.toNumber(v);
     else if (key == "maxDistance") n->maxDistance = vm.toNumber(v);

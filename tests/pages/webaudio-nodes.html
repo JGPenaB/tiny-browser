@@ -6,7 +6,8 @@
 // four types, a lowpass and a highpass on a constant), an IIR filter on an impulse, a delay and a delay in a feedback
 // cycle (at least a render quantum), equal-power stereo panning, a wave shaper's curve, a splitter and a merger
 // swapping two channels, an analyser's time-domain and frequency data, a compressor reducing, disconnect() and its
-// errors, and what the constructors refuse. Chrome passes all but three, where it departs from the spec: it adds a
+// errors, what the constructors refuse, and a convolver (a response of two frames, one longer than a render quantum,
+// a stereo one, normalized, 1.17). Chrome passes all but three, where it departs from the spec: it adds a
 // render quantum to a feedback cycle, reports a compressor's reduction without its make-up gain, and throws
 // InvalidAccessError for a short wave shaper curve.
 var pass = 0, fail = 0, rate = 8000;
@@ -79,6 +80,18 @@ checks.push(offline(2, 128, function (c) {
   b.getChannelData(0).fill(1); b.getChannelData(1).fill(0.5);
   s.buffer = b; s.connect(split); split.connect(merge, 0, 1); split.connect(merge, 1, 0); merge.connect(c.destination); s.start();
 }).then(function (x) { got['split and merged, swapped'] = pick(x[0].getChannelData(0), [5]) + '/' + pick(x[0].getChannelData(1), [5]); }));
+function convolved(name, irChannels, irLength, taps, normalize, frames) {
+  checks.push(offline(2, 512, function (c) {
+    var ir = c.createBuffer(irChannels, irLength, rate), v = c.createConvolver(), s = impulse(c, 4);
+    taps.forEach(function (k) { ir.getChannelData(k[0])[k[1]] = k[2]; });
+    v.normalize = normalize; v.buffer = ir;
+    s.connect(v).connect(c.destination); s.start();
+  }).then(function (x) { got[name] = pick(x[0].getChannelData(0), frames) + '/' + pick(x[0].getChannelData(1), frames); }));
+}
+convolved('convolved', 1, 2, [[0, 0, 1], [0, 1, 0.5]], false, [0, 1, 2]);
+convolved('convolved, a long response', 1, 300, [[0, 0, 1], [0, 150, 0.5], [0, 299, 0.25]], false, [0, 1, 150, 299, 300]);
+convolved('convolved, a stereo response', 2, 1, [[0, 0, 1], [1, 0, 0.5]], false, [0]);
+convolved('convolved, normalized', 1, 1, [[0, 0, 1]], true, [0]);
 var an;
 checks.push(offline(1, 4096, function (c) {
   var s = c.createConstantSource();
@@ -105,6 +118,9 @@ checks.push(offline(1, 128, function (c) {
   got['disconnect errors'] = [threw(function () { g.disconnect(other); }), threw(function () { g.disconnect(5); }), threw(function () { g.disconnect(c.destination, 0, 3); })].join();
 }).then(function (x) { got['disconnected'] = pick(x[0].getChannelData(0), [5]); }));
 var c1 = new OfflineAudioContext(1, 128, rate);
+var cv = c1.createConvolver();
+got['convolver refused'] = [threw(function () { cv.buffer = c1.createBuffer(3, 4, rate); }), threw(function () { cv.buffer = c1.createBuffer(1, 4, 44100); }),
+  threw(function () { cv.channelCount = 3; })].join();
 got['refused'] = [threw(function () { c1.createAnalyser().fftSize = 100; }), threw(function () { c1.createDelay(200); }),
   threw(function () { c1.createStereoPanner().channelCount = 3; }), threw(function () { c1.createChannelSplitter(2).channelCount = 3; }),
   threw(function () { c1.createIIRFilter([0, 0], [1]); }), threw(function () { c1.createWaveShaper().curve = new Float32Array(1); }),
@@ -124,7 +140,10 @@ var want = {
   'disconnect errors': 'InvalidAccessError,IndexSizeError,IndexSizeError', 'disconnected': '0',
   // (a wave shaper's curve shorter than 2: InvalidStateError, 1.31; Chrome throws InvalidAccessError)
   'refused': 'IndexSizeError,NotSupportedError,NotSupportedError,InvalidStateError,InvalidStateError,InvalidStateError,NotSupportedError',
-  'shapes': '1024,1541.27,6,3,2,k-rate'
+  'shapes': '1024,1541.27,6,3,2,k-rate',
+  'convolved': '1,0.5,0/1,0.5,0', 'convolved, a long response': '1,0,0.5,0.25,0/1,0,0.5,0.25,0',
+  'convolved, a stereo response': '1/0.5', 'convolved, normalized': '0.0069/0.0069',
+  'convolver refused': 'NotSupportedError,NotSupportedError,NotSupportedError'
 };
 Promise.all(checks).then(function () {
   Object.keys(want).forEach(function (k) { t(k, got[k], want[k]); });
