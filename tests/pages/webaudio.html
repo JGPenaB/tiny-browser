@@ -1,0 +1,113 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Web Audio test</title></head>
+<body>
+<script>
+// Web Audio (Web Audio API 1.1) rendered offline, checked against the spec's formulas: a constant source, gain,
+// parameter automation (setValueAtTime, linear and exponential ramps, setTargetAtTime, setValueCurveAtTime), a
+// parameter driven by a node, a sine oscillator, a buffer played at half speed (linear interpolation), with an offset
+// and a duration, mono up-mixed to stereo and stereo down-mixed to mono, start and stop times to the frame, the ended
+// and complete events, the context's state, and the errors the API throws. Chrome passes all but the order of events,
+// where it fires complete before the promise's callbacks run (the spec resolves the promise first).
+var pass = 0, fail = 0, rate = 8000;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  console.log((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')'));
+}
+function near(a, b, eps) { return Math.abs(a - b) <= (eps || 1e-6); }
+function pick(data, frames) { return frames.map(function (i) { return Math.round(data[i] * 1e5) / 1e5; }).join(); }
+function offline(channels, length, build) {
+  var ctx = new OfflineAudioContext(channels, length, rate);
+  build(ctx);
+  return ctx.startRendering();
+}
+var checks = [
+  offline(2, 256, function (c) { var s = c.createConstantSource(); s.offset.value = 0.5; s.connect(c.destination); s.start(); }).then(function (b) {
+    t('a constant source, up-mixed to both channels', [b.numberOfChannels, b.length, b.sampleRate, pick(b.getChannelData(0), [0, 255]), pick(b.getChannelData(1), [0, 255])].join('|'), '2|256|8000|0.5,0.5|0.5,0.5');
+  }),
+  offline(1, 256, function (c) { var s = c.createConstantSource(), g = c.createGain(); g.gain.value = 0.25; s.connect(g).connect(c.destination); s.start(); }).then(function (b) {
+    t('gain', pick(b.getChannelData(0), [0, 100, 255]), '0.25,0.25,0.25');
+  }),
+  offline(1, 8000, function (c) { var s = c.createConstantSource(); s.offset.setValueAtTime(0, 0); s.offset.linearRampToValueAtTime(1, 1); s.connect(c.destination); s.start(); }).then(function (b) {
+    var d = b.getChannelData(0);
+    t('a linear ramp: n / 8000', [near(d[0], 0), near(d[2000], 0.25), near(d[4000], 0.5), near(d[7999], 7999 / 8000)].join(), 'true,true,true,true');
+  }),
+  offline(1, 8000, function (c) { var s = c.createConstantSource(); s.offset.setValueAtTime(1, 0); s.offset.exponentialRampToValueAtTime(0.01, 1); s.connect(c.destination); s.start(); }).then(function (b) {
+    var d = b.getChannelData(0);
+    t('an exponential ramp: 0.01 ^ (n / 8000)', [near(d[0], 1), near(d[4000], 0.1, 1e-5), near(d[6000], Math.pow(0.01, 0.75), 1e-5)].join(), 'true,true,true');
+  }),
+  offline(1, 8000, function (c) { var s = c.createConstantSource(); s.offset.setValueAtTime(1, 0); s.offset.setTargetAtTime(0, 0.25, 0.1); s.connect(c.destination); s.start(); }).then(function (b) {
+    var d = b.getChannelData(0);
+    t('setTargetAtTime: e ^ -((t - 0.25) / 0.1)', [near(d[1000], 1), near(d[3000], Math.exp(-1.25), 1e-5), near(d[6000], Math.exp(-5), 1e-5)].join(), 'true,true,true');
+  }),
+  offline(1, 8000, function (c) { var s = c.createConstantSource(); s.offset.setValueCurveAtTime([0, 1, 0], 0, 1); s.connect(c.destination); s.start(); }).then(function (b) {
+    var d = b.getChannelData(0);
+    t('a value curve, interpolated', [near(d[0], 0), near(d[2000], 0.5, 1e-4), near(d[4000], 1, 1e-4), near(d[6000], 0.5, 1e-4)].join(), 'true,true,true,true');
+  }),
+  offline(1, 256, function (c) {
+    var a = c.createConstantSource(), b2 = c.createConstantSource(), g = c.createGain();
+    a.offset.value = 0.5; g.gain.value = 0; a.connect(g.gain); b2.connect(g).connect(c.destination); a.start(); b2.start();
+  }).then(function (b) {
+    t('a parameter driven by a node (0 + 0.5)', pick(b.getChannelData(0), [0, 255]), '0.5,0.5');
+  }),
+  offline(1, 256, function (c) { var o = c.createOscillator(); o.frequency.value = 440; o.connect(c.destination); o.start(); }).then(function (b) {
+    var d = b.getChannelData(0), ok = true;
+    for (var i = 0; i < 256; i++) if (!near(d[i], Math.sin(2 * Math.PI * 440 * i / rate), 1e-4)) ok = false;
+    t('a sine oscillator: sin(2 pi 440 n / 8000)', ok, true);
+  }),
+  offline(1, 16, function (c) {
+    var buf = c.createBuffer(1, 8, rate), s = c.createBufferSource();
+    for (var i = 0; i < 8; i++) buf.getChannelData(0)[i] = i;
+    s.buffer = buf; s.playbackRate.value = 0.5; s.connect(c.destination); s.start();
+  }).then(function (b) {
+    // (past the last frame the engine chooses: as Chrome, on along the line through the last two)
+    t('a buffer at half speed, interpolated', pick(b.getChannelData(0), [0, 1, 2, 3, 13, 14, 15]), '0,0.5,1,1.5,6.5,7,7.5');
+  }),
+  offline(1, 16, function (c) {
+    var buf = c.createBuffer(1, 8, rate), s = c.createBufferSource();
+    for (var i = 0; i < 8; i++) buf.getChannelData(0)[i] = i + 1;
+    s.buffer = buf; s.connect(c.destination); s.start(0, 2 / rate, 3 / rate);
+  }).then(function (b) {
+    t('a buffer from an offset, for a duration', pick(b.getChannelData(0), [0, 1, 2, 3, 4]), '3,4,5,0,0');
+  }),
+  offline(1, 16, function (c) {
+    var buf = c.createBuffer(2, 4, rate), s = c.createBufferSource();
+    buf.getChannelData(0).fill(1); buf.getChannelData(1).fill(0.5);
+    s.buffer = buf; s.connect(c.destination); s.start();
+  }).then(function (b) {
+    t('stereo down-mixed to mono: (L + R) / 2', pick(b.getChannelData(0), [0, 3, 4]), '0.75,0.75,0');
+  }),
+  offline(1, 1024, function (c) { var s = c.createConstantSource(); s.connect(c.destination); s.start(300 / rate); s.stop(700 / rate); }).then(function (b) {
+    t('start and stop to the frame', pick(b.getChannelData(0), [299, 300, 699, 700]), '0,1,1,0');
+  }),
+  new Promise(function (resolve) {
+    var c = new OfflineAudioContext(1, 512, rate), s = c.createConstantSource(), log = [c.state];
+    s.onended = function () { log.push('ended'); };
+    c.onstatechange = function () { log.push(c.state); };
+    c.oncomplete = function (e) { log.push('complete ' + (e instanceof OfflineAudioCompletionEvent) + ' ' + e.renderedBuffer.length); };
+    s.connect(c.destination); s.start(0); s.stop(100 / rate);
+    c.startRendering().then(function (b) {
+      log.push('resolved ' + b.length);
+      setTimeout(function () {  // (the promise first, then the complete event and the close in tasks of their own: 1.3.3)
+        t('events and state', log.join(','), 'suspended,running,ended,resolved 512,complete true 512,closed');
+        resolve();
+      }, 50);
+    });
+  })
+];
+function threw(fn) { try { fn(); return 'none'; } catch (e) { return e.name; } }
+var c1 = new OfflineAudioContext(1, 128, rate), c2 = new OfflineAudioContext(1, 128, rate), once = c1.createConstantSource();
+once.start();
+t('errors', [threw(function () { once.start(); }), threw(function () { c1.createBuffer(1, 0, rate); }), threw(function () { new OfflineAudioContext(1, 128, 100); }),
+  threw(function () { c1.createGain().connect(c2.destination); }), threw(function () { c1.createGain().gain.exponentialRampToValueAtTime(0, 1); }),
+  threw(function () { c1.createOscillator().type = 'custom'; }), threw(function () { c1.createConstantSource().stop(); }),
+  threw(function () { c1.createGain().gain.setValueAtTime(1, -1); })].join(),
+  'InvalidStateError,NotSupportedError,NotSupportedError,InvalidAccessError,RangeError,InvalidStateError,InvalidStateError,RangeError');
+t('the shape of things', [c1.sampleRate, c1.length, c1.destination.channelCount, c1.destination.maxChannelCount, c1.createGain().gain.defaultValue,
+  c1.createOscillator().frequency.maxValue, c1.createBufferSource().playbackRate.automationRate, String(c1), c1.createGain().numberOfInputs].join(),
+  '8000,128,1,1,1,4000,k-rate,[object OfflineAudioContext],1');
+Promise.all(checks).then(function () {
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Web Audio test: ' + pass + ' passed, ' + fail + ' failed';
+});
+</script></body></html>

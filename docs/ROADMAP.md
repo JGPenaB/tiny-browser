@@ -436,6 +436,14 @@ and the new pages pass in a reference browser too.
   paints it light purple) until the user clicks. The directive is no part of the document's URL (`location.hash` and
   `href` leave it out), and there is a `document.fragmentDirective`. Not in frames. `textfragment.html` passes here
   and in Chrome, which finds the same matches.
+- **Web Audio, offline** (Web Audio API 1.1): `OfflineAudioContext` renders a graph of `GainNode`, `OscillatorNode`
+  (sine exact, the others band-limited from their Fourier series, as `PeriodicWave`s are), `AudioBufferSourceNode`
+  (linear interpolation, loops, offset and duration), `ConstantSourceNode` and the destination, a render quantum of
+  128 frames at a time, with channel up- and down-mixing (speakers and discrete), every `AudioParam` automation
+  (`setValueAtTime`, linear and exponential ramps, `setTargetAtTime`, `setValueCurveAtTime`, cancelling) and
+  parameters driven by nodes; `AudioBuffer`, start and stop to the frame, `ended`, `complete` and `statechange` in the
+  spec's order (Chrome fires `complete` before the promise's callbacks). The graph is rendered in C++
+  (`webaudio.cpp`). `webaudio.html` passes 15/15.
 - **Selection.modify() by lines and sentences**: a line up or down keeps the caret's column, as the browser lays the
   lines out (from the first or last line, to its start or end), `lineboundary` goes to the line's start or end, and
   a sentence to the next or previous of ICU's sentence boundaries in the block (`sentenceboundary` to the current
@@ -683,7 +691,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   A declaration of an unknown property stays in `cssText`. The shorthands not named under "Declaration blocks" above
   (`font`, `animation`, `outline`, `list-style`, `text-decoration`, `columns`, `grid` and its parts)
   are kept as given, serialized part by part, and not split into longhands.
-- **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, `AudioContext`, `OffscreenCanvas` in
+- **APIs not there yet.** Ed25519 and X25519 in `crypto.subtle` (not in Windows' CNG), service and shared workers, `AudioContext`
+  playing to the speakers, `decodeAudioData` and Web Audio's other nodes, `OffscreenCanvas` in
   workers, the Reporting API.
 - **CSS not there yet.** A spanner deeper than a multi-column container's child. In vertical writing: a vertical
   root element (the whole page), horizontal content inside vertical content, `text-orientation`,

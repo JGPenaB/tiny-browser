@@ -21,6 +21,7 @@
 #include "deflate.h"
 #include "url.h"
 #include "media.h"
+#include "webaudio.h"
 #include "profiler.h"
 #include "webgl.h"
 
@@ -7280,6 +7281,7 @@ void ScriptHost::Impl::setup() {
     webgl_install(vm, G, canvases);
     canvas2d_install(vm, G, canvases);
     media_install(vm, G, canvases);
+    webaudio_install(vm, G);
     try {
         vm.eval(utf8to16(kScriptPrelude), "browser:prelude");
         cloneFn = vm.get(V(G), "structuredClone");
@@ -7325,6 +7327,7 @@ ScriptHost::~ScriptHost() {
         webgl_release(im.vm);  // what this window's canvases and players hold (their registries are per realm)
         canvas2d_release(im.vm);
         media_release(im.vm);
+        webaudio_release(im.vm);
     }
     if (!im.ownedVm) {
         // a realm in another page's engine: its window outlives it there, without a document, and what it keeps goes
