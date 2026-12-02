@@ -388,6 +388,13 @@ and the new pages pass in a reference browser too.
   the inline formatting elements (formatRemove); `insertHorizontalRule` splits its block round a rule.
   `editformat.html` matches Chrome in all 35 cases. `queryCommandValue` is "" for all but the justify commands, as the
   draft has it (Chrome gives bold's and the lists' state as "true" or "false").
+- **Typing style** (Editing APIs draft 2.2, state and value overrides): bold, italic, underline, strikethrough and the
+  value commands with nothing selected (`execCommand`, or Ctrl+B, Ctrl+I and Ctrl+U, which fire `beforeinput` and no
+  `input`) change nothing yet, but `queryCommandState` answers as they will be and the text typed next gets them,
+  nested as Chrome nests them (`font` and the background `span` outside, then `b`, `i`, `u`, `strike`); a second
+  bold cancels the first and moving the caret drops them. As the draft's tests have it they last through a delete, a
+  new paragraph or line and the block commands, where Chrome drops them on a delete and a block command.
+  `edittyping.html` passes 15/15 (Chrome fails the 2 cases where it drops them, and puts one text in a node of its own).
 - **Lists, indenting and alignment** (Editing APIs draft 7): `insertOrderedList` and `insertUnorderedList` make each
   selected paragraph (a block, or a run of text up to a `<br>`, cut out of a block that holds more) an item of a list,
   a `p` or `div` becoming the `li`, joining a list of the kind next to it; when all are in such a list they come out
@@ -621,10 +628,9 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **DOM.** `Selection.modify()` does not move by lines or sentences, and the Range `getRangeAt()` gives is a new one after the tree changes;
   `Attr` nodes are approximations; there are no CDATASection or ProcessingInstruction nodes (XML's CDATA sections
   become text, its processing instructions are passed over), and setting outerHTML in an XML document parses HTML.
-- **Editing.** Of `execCommand` only the commands above (with a collapsed selection formatting does nothing rather
-  than styling what is typed next; no `styleWithCSS` or `defaultParagraphSeparator`, so new paragraphs are always
-  divs; making a list does not turn an indentation into a nested list), pasting keeps only the text (no HTML), no
-  IME composition.
+- **Editing.** Of `execCommand` only the commands above (no `styleWithCSS` or `defaultParagraphSeparator`, so new
+  paragraphs are always divs; making a list does not turn an indentation into a nested list; pasting does not take
+  the typing style), pasting keeps only the text (no HTML), no IME composition.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,
   not in the user's locale.
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"

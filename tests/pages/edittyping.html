@@ -1,0 +1,102 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Typing style test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#ed{position:absolute;left:10px;top:10px;width:400px;font:16px serif;border:1px solid #999}#ed p{margin:0}#results{margin-top:120px}</style></head>
+<body><div id="ed" contenteditable><p>one two</p></div>
+<div id="results"></div>
+<script>
+// Formatting with nothing selected (Editing APIs draft 2.2, state and value overrides): bold, italic, underline,
+// strikethrough and the value commands at a caret change nothing then, but queryCommandState answers as they will
+// be, and the text typed next (insertText) gets them, nested as a reference browser nests them (font and span outside,
+// then b, i, u, strike); a second bold cancels the first; moving the caret drops them. The draft keeps them through a
+// delete, a new paragraph or line and the block commands (its tests, web-platform-tests editing/data/multitest.js);
+// Chrome drops them on a delete and a block command (cases 10 and 11 fail there, and case 2 by the caret below). Ctrl+B with nothing selected, then
+// typing, makes bold text too, with a beforeinput for the key and no input (keys from the test runner: case 14).
+// Chrome puts the x of case 2 in a text node of its own (the caret 0.1@1).
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var ed = document.getElementById('ed'), events = [];
+ed.addEventListener('beforeinput', function (e) { events.push('before ' + e.inputType); });
+ed.addEventListener('input', function (e) { events.push(e.inputType + (e.data ? ' ' + e.data : '')); });
+function where(node, offset) {
+  var path = [];
+  for (var n = node; n && n !== ed; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+  return path.join('.') + '@' + offset;
+}
+function state() {
+  var s = getSelection();
+  return ed.innerHTML + ' ' + where(s.anchorNode, s.anchorOffset) + (s.isCollapsed ? '' : '-' + where(s.focusNode, s.focusOffset));
+}
+function textAt(path) { var n = ed; path.forEach(function (i) { n = n.childNodes[i]; }); return n; }
+function run(name, html, at, commands) {
+  ed.innerHTML = html;
+  events = [];
+  ed.focus();
+  var node = textAt(at[0]);
+  getSelection().collapse(node, at[1]);
+  var results = commands.map(function (c) {
+    if (c[0] === 'state') return 'state ' + document.queryCommandState(c[1]);
+    if (c[0] === 'move') { getSelection().collapse(node, c[1]); return 'moved'; }
+    return document.execCommand(c[0], false, c[1]);
+  });
+  return name + ': ' + results.join() + ' ' + state() + ' [' + events.join(', ') + ']';
+}
+var got = [
+  run('bold', '<p>one two</p>', [[0, 0], 3], [['bold'], ['state', 'bold'], ['insertText', 'x'], ['insertText', 'y'], ['state', 'bold']]),
+  run('bold twice', '<p>one two</p>', [[0, 0], 3], [['bold'], ['bold'], ['state', 'bold'], ['insertText', 'x']]),
+  run('bold italic', '<p>one two</p>', [[0, 0], 3], [['bold'], ['italic'], ['insertText', 'x']]),
+  run('italic bold', '<p>one two</p>', [[0, 0], 3], [['italic'], ['bold'], ['insertText', 'x']]),
+  run('unbold', '<p><b>one</b> two</p>', [[0, 0, 0], 3], [['bold'], ['state', 'bold'], ['insertText', 'x']]),
+  run('colour', '<p>one two</p>', [[0, 0], 3], [['foreColor', 'red'], ['insertText', 'x']]),
+  run('moved', '<p>one two</p>', [[0, 0], 3], [['bold'], ['move', 5], ['state', 'bold'], ['insertText', 'x']]),
+  run('three', '<p>one two</p>', [[0, 0], 3], [['underline'], ['strikeThrough'], ['fontSize', '5'], ['insertText', 'x']]),
+  run('paragraph', '<p>one two</p>', [[0, 0], 3], [['bold'], ['insertParagraph'], ['insertText', 'x']]),
+  run('delete', '<p>one two</p>', [[0, 0], 3], [['bold'], ['delete'], ['insertText', 'x']]),
+  run('block command', '<p>one two</p>', [[0, 0], 3], [['bold'], ['justifyCenter'], ['insertText', 'x']]),
+  run('background', '<p>one two</p>', [[0, 0], 3], [['backColor', 'yellow'], ['bold'], ['insertText', 'x']]),
+  run('fonts', '<p>one two</p>', [[0, 0], 3], [['fontName', 'Arial'], ['fontSize', '5'], ['foreColor', 'red'], ['foreColor', 'blue'], ['insertText', 'x']])
+];
+var want = [
+  'bold: true,state true,true,true,state true <p>one<b>xy</b> two</p> 0.1.0@2 [insertText x, insertText y]',
+  'bold twice: true,true,state false,true <p>onex two</p> 0.0@4 [insertText x]',
+  'bold italic: true,true,true <p>one<b><i>x</i></b> two</p> 0.1.0.0@1 [insertText x]',
+  'italic bold: true,true,true <p>one<b><i>x</i></b> two</p> 0.1.0.0@1 [insertText x]',
+  'unbold: true,state false,true <p><b>one</b>x two</p> 0.1@1 [insertText x]',
+  'colour: true,true <p>one<font color="#ff0000">x</font> two</p> 0.1.0@1 [insertText x]',
+  'moved: true,moved,state false,true <p>one txwo</p> 0.0@6 [insertText x]',
+  'three: true,true,true,true <p>one<font size="5"><u><strike>x</strike></u></font> two</p> 0.1.0.0.0@1 [insertText x]',
+  'paragraph: true,true,true <p>one</p><p><b>x</b> two</p> 1.0.0@1 [insertParagraph, insertText x]',
+  'delete: true,true,true <p>on<b>x</b> two</p> 0.1.0@1 [deleteContentBackward, insertText x]',
+  'block command: true,true,true <div style="text-align: center;"><p>one<b>x</b> two</p></div> 0.0.1.0@1 [formatJustifyCenter, insertText x]',
+  'background: true,true,true <p>one<span style="background-color: yellow;"><b>x</b></span> two</p> 0.1.0.0@1 [insertText x]',
+  'fonts: true,true,true,true,true <p>one<font color="#0000ff" face="Arial" size="5">x</font> two</p> 0.1.0@1 [insertText x]',
+  'Ctrl+B, typing <p>one two<b>z</b></p> 0.1.0@1 [before formatBold, before insertText, insertText z]'
+];
+ed.innerHTML = '<p>one two</p>';
+ed.focus();
+getSelection().collapse(ed.firstChild.firstChild, 7);
+events = [];
+document.addEventListener('keyup', function (e) {
+  if (e.key !== 'z') return;
+  got.push('Ctrl+B, typing ' + state() + ' [' + events.join(', ') + ']');
+  setTimeout(summary, 0);
+});
+var summarized = false;
+setTimeout(summary, 30000);
+function summary() {
+  if (summarized) return;
+  summarized = true;
+  t('cases', got.length, want.length);
+  got.forEach(function (g, i) { t('case ' + (i + 1), g, want[i]); });
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Typing style test: ' + pass + ' passed, ' + fail + ' failed';
+}
+</script></body></html>

@@ -1266,6 +1266,28 @@ function blockQuery(doc, c) {  // queryCommandState and queryCommandValue for th
 }
 )JS"
 R"JS(
+// Formatting with nothing selected (Editing APIs draft 2.2, state and value overrides): what a format or value command
+// at a caret would do, kept for the text typed there next. Edits keep them, as the draft has it (a delete, a new
+// paragraph or line, the block commands, insertHTML); a caret moved elsewhere drops them.
+var overrides = null;  // { at: [node, offset], states: { bold: true, ... }, values: { foreColor: 'red', ... } }
+function overridesNow(sel) {
+  if (overrides && sel.rangeCount && sel.isCollapsed && sel.focusNode === overrides.at[0] && sel.focusOffset === overrides.at[1]) return overrides;
+  return overrides = null;
+}
+function overridesAt(sel) { return overridesNow(sel) || (overrides = { at: [sel.focusNode, sel.focusOffset], states: {}, values: {} }); }
+function styledNow(sel, style) { var o = overridesNow(sel); return o && style in o.states ? o.states[style] : formatState(sel, style); }
+function applyOverrides(sel, host, o, at, length) {  // to the text just typed: font and span outside, then b, i, u, strike
+  sel.setBaseAndExtent(at[0], at[1] - length, at[0], at[1]);
+  ['foreColor', 'fontName', 'fontSize', 'backColor'].forEach(function (k) {
+    var s = k in o.values && valueStyle(k, o.values[k]);
+    if (s) setValue(sel, host, s);
+  });
+  ['bold', 'italic', 'underline', 'strikethrough'].forEach(function (k) {
+    if (k in o.states && o.states[k] !== formatState(sel, k)) restyle(sel, host, formatStyles[k], !o.states[k]);
+  });
+  var r = sel.getRangeAt(0);
+  sel.collapse(r.endContainer, r.endOffset);
+}
 var removable = /^(ABBR|ACRONYM|B|BDI|BDO|BIG|BLINK|CITE|CODE|DFN|EM|FONT|I|INS|KBD|MARK|NOBR|Q|S|SAMP|SMALL|SPAN|STRIKE|STRONG|SUB|SUP|TT|U|VAR)$/;
 function editEvent(type, kind, data, pasted) {
   var e = trustedEvent(type, true, type === 'beforeinput');
@@ -1323,8 +1345,10 @@ function editStep(kind, data, scripted) {
       splitSpaces(after, host);
       block.before(hr);
       sel.collapse(hr.parentNode, indexOf(hr) + 1);
-    } else if (sel.isCollapsed) return true;
-    else if (kind === 'removeFormat') restyle(sel, host, { tags: removable }, true);
+    } else if (sel.isCollapsed) {
+      if (kind !== 'removeFormat' && valueStyle(kind, data)) overridesAt(sel).values[kind === 'hiliteColor' ? 'backColor' : kind] = data;
+      return true;
+    } else if (kind === 'removeFormat') restyle(sel, host, { tags: removable }, true);
     else {
       var s = valueStyle(kind, data);
       if (!s) return true;
@@ -1361,8 +1385,9 @@ function editStep(kind, data, scripted) {
     return true;
   }
   var formats = { formatBold: 'bold', formatItalic: 'italic', formatUnderline: 'underline', formatStrikeThrough: 'strikethrough' };
-  if (kind in formats) {  // (nothing selected: nothing done, and no events)
-    if (plain || sel.isCollapsed || (!scripted && !host.dispatchEvent(editEvent('beforeinput', kind, null, null)))) return true;
+  if (kind in formats) {  // (nothing selected: the style kept for what is typed next, and no input event)
+    if (plain || (!scripted && !host.dispatchEvent(editEvent('beforeinput', kind, null, null)))) return true;
+    if (sel.isCollapsed) { overridesAt(sel).states[formats[kind]] = !styledNow(sel, formats[kind]); return true; }
     format(sel, host, formats[kind]);
     host.dispatchEvent(editEvent('input', kind, null, null));
     return true;
@@ -1375,6 +1400,7 @@ function editStep(kind, data, scripted) {
               ? rangeTo(sel, wordMove([sel.focusNode, sel.focusOffset], host, kind === 'deleteWordBackward')) : sel.getRangeAt(0), at;
   if (deleting && range.collapsed && kind !== 'deleteContentBackward' && kind !== 'deleteContentForward') return true;  // (nothing to delete)
   if (!scripted && !host.dispatchEvent(editEvent('beforeinput', kind, data, pasted))) return true;
+  var typing = kind === 'insertText' ? overridesNow(sel) : null;
   if (!range.collapsed) {  // (what is selected goes first, and is all a delete does)
     range.deleteContents();
     sel.collapse(range.startContainer, range.startOffset);
@@ -1391,6 +1417,11 @@ function editStep(kind, data, scripted) {
       at = insertTextAt(sel.focusNode, sel.focusOffset, data);
       rebalance(at[0], at[1], host);
       rebalance(at[0], at[1] - data.length, host);
+      if (typing && data) {  // (the styles kept for it)
+        applyOverrides(sel, host, typing, at, data.length);
+        at = [sel.focusNode, sel.focusOffset];
+        overrides = null;
+      }
     } else if (kind === 'insertFromPaste') {  // (text; each line after the first a new paragraph)
       data.split(/\r\n|\r|\n/).forEach(function (line, i) {
         if (i) { sel.collapse.apply(sel, at); at = editParagraph(sel, host); }
@@ -1474,7 +1505,10 @@ function editHook(kind, data, scripted) {
   if (!mutating.test(kind)) return editStep(kind, data, scripted);
   var sel = document.getSelection(), host = sel.rangeCount ? editingHost(sel.focusNode) : null, before = selectionNow(), result;
   if (!host) return editStep(kind, data, scripted);
+  overridesNow(sel);  // (dropped if the caret has moved since)
   var records = recording(host, function () { result = editStep(kind, data, scripted); });
+  if (overrides && sel.rangeCount && sel.isCollapsed) overrides.at = [sel.focusNode, sel.focusOffset];
+  else overrides = null;
   if (records.length) {
     var last = undoSteps[undoSteps.length - 1], typing = kind === 'insertText' && !scripted;
     if (typing && last && last.open && last.host === host) { last.records = last.records.concat(records); last.after = selectionNow(); }
@@ -1522,7 +1556,7 @@ Document.prototype.queryCommandEnabled = function queryCommandEnabled(command) {
 Document.prototype.queryCommandState = function queryCommandState(command) {
   var c = String(command).toLowerCase();
   if (blockCommands.test(c) && c !== 'indent' && c !== 'outdent') return !!commandHost(this) && blockQuery(this, c)[0];
-  return c in formatStyles && !!commandHost(this) && formatState(this.getSelection(), c);
+  return c in formatStyles && !!commandHost(this) && styledNow(this.getSelection(), c);
 };
 Document.prototype.queryCommandIndeterm = function queryCommandIndeterm() { return false; };
 // (a command's value: the alignment for the justify commands, and none, '', for the others here, as the draft has it;
