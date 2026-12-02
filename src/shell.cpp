@@ -2214,6 +2214,7 @@ public:
                 else bindImage(p, n, false);
             }
             if (std::string source = fe_image_source(n); !source.empty()) ask(source);  // (Filter Effects 1, 9.15)
+            if (n->style && n->style->display == Display::ListItem && !n->style->listImage.empty()) ask(n->style->listImage);  // (a marker's picture)
             // the pictures of background-image (CSS Backgrounds 3, 2.1) and mask-image (CSS Masking 1, 7), on ::before
             // and ::after boxes too
             for (const Node* box : {static_cast<const Node*>(n), static_cast<const Node*>(n->before.get()), static_cast<const Node*>(n->after.get())}) {

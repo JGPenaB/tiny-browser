@@ -504,7 +504,12 @@ and the new pages pass in a reference browser too.
   Chrome's within one level in every case of `svgfilters.html`. A url() to no `<filter>` element still drops the
   whole filter, as the standard says, where Chrome applies the rest of it.
 - **Computed url()s** (CSSOM 6.7.2): a computed `<url>` is absolute and quoted, a `style` attribute's too (they
-  stayed as written); a fragment alone stays a local reference (CSS Values 4, 4.5.1). `cssurls.html` passes in Chrome too. (`list-style-image` is not there yet.)
+  stayed as written); a fragment alone stays a local reference (CSS Values 4, 4.5.1). `cssurls.html` passes in Chrome too.
+- **list-style-image** (CSS Lists 3, 3.2): a list item's marker is the picture it names (also from the `list-style`
+  shorthand, and with `list-style-type: none`), once it has loaded: outside, ending a little before the first line on
+  its baseline, which a taller picture pushes down as in Chrome; inside, the picture and a space. One that does not
+  load leaves the type's marker. Its computed value is the absolute url() or none. `listimage.html` matches Chrome's
+  marker and text places to a pixel (an inside marker's text is 2px nearer).
 - **clipPath text and clip rules** (CSS Masking 1, 6.1): a `<clipPath>` clips with its text too (the glyphs'
   outlines), and with the union of its shapes each by its own `clip-rule` (one evenodd shape filled by one rule for
   all before). `cliptext.html` matches Chrome's clipped areas to a pixel.

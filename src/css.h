@@ -304,6 +304,8 @@ struct Style {
     // 9 decimal-leading-zero 10 lower-greek 11 disclosure-open 12 disclosure-closed
     // 9 decimal-leading-zero 10 lower-greek
     uint8_t listStyle = 0;
+    // list-style-image (CSS Lists 3, 3.2; inherited): the marker's picture, its URL as written (empty: none)
+    std::string listImage;
     uint8_t textTransform = 0;  // 1 upper, 2 lower, 3 capitalize
     // CSS Text 3 (inherited): letter-spacing and word-spacing in px (normal is 0), text-indent, overflow-wrap
     // (1 break-word or anywhere: a word too long for its line may break anywhere), word-break (1 break-all)

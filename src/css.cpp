@@ -2029,7 +2029,7 @@ bool supports_declaration(std::string_view decl) {
         "grid", "grid-area", "grid-auto-columns", "grid-auto-flow", "grid-auto-rows", "grid-column", "grid-column-end",
         "grid-column-start", "grid-row", "grid-row-end", "grid-row-start", "grid-template", "grid-template-areas",
         "grid-template-columns", "grid-template-rows", "height", "inline-size", "inset", "justify-content", "justify-items",
-        "justify-self", "left", "line-height", "list-style", "list-style-type", "margin", "margin-bottom", "margin-left",
+        "justify-self", "left", "line-height", "list-style", "list-style-image", "list-style-type", "margin", "margin-bottom", "margin-left",
         "margin-right", "margin-top", "mask", "mask-image", "mask-size", "mask-position", "mask-repeat", "mask-origin", "mask-clip",
         "-webkit-mask", "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "max-height", "max-width", "min-height", "min-width", "opacity",
         "overflow", "overflow-x", "overflow-y", "padding", "padding-bottom", "padding-left", "padding-right", "padding-top",
@@ -3534,7 +3534,7 @@ void copy_prop(Style& d, const Style& s, std::string_view p) {
     else if (istarts(p, "text-decoration")) {
         d.underline = s.underline;
         d.strike = s.strike;
-    } else if (istarts(p, "list-style")) d.listStyle = s.listStyle;
+    } else if (istarts(p, "list-style")) d.listStyle = s.listStyle, d.listImage = s.listImage;
     else if (p == "text-transform") d.textTransform = s.textTransform;
     else if (p == "letter-spacing") d.letterSpacing = s.letterSpacing;
     else if (p == "border-spacing") std::copy(s.borderSpacing, s.borderSpacing + 2, d.borderSpacing);
@@ -3657,6 +3657,7 @@ void inherit(Style& s, const Style& p) {
     s.strike = p.strike;
     s.whiteSpace = p.whiteSpace;
     s.listStyle = p.listStyle;
+    s.listImage = p.listImage;
     s.textTransform = p.textTransform;
     s.letterSpacing = p.letterSpacing;
     s.wordSpacing = p.wordSpacing;
@@ -4806,11 +4807,24 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         else if (lv == "pre-line") s.whiteSpace = 4;
     } else if (prop == "text-wrap" || prop == "text-wrap-mode") {
         if (lv == "nowrap" && s.whiteSpace == 0) s.whiteSpace = 2;
+    } else if (prop == "list-style-image") {  // url() or none
+        std::string url;
+        if (lv == "none") s.listImage.clear();
+        else if (parse_url_token(std::string(trim(val)), url)) s.listImage = url;
     } else if (prop == "list-style-type" || prop == "list-style") {
         for (auto& t : T) {
             int ls = list_kw(t);
             if (ls >= 0) s.listStyle = (uint8_t)ls;
             if (prop == "list-style" && (t == "inside" || t == "outside")) set_keyword(s, *kept_keyword("list-style-position"), &t);
+        }
+        if (prop == "list-style") {  // (its image: a url() among its parts, else none)
+            s.listImage.clear();
+            size_t at = lower(val).find("url(");
+            if (at != std::string::npos) {
+                size_t end = val.find(')', at);
+                std::string url;
+                if (end != std::string::npos && parse_url_token(val.substr(at, end - at + 1), url)) s.listImage = url;
+            }
         }
     } else if (prop == "container") {  // container: <container-name> [ / <container-type> ]
         std::string name = lv, type = "normal";
@@ -6568,9 +6582,10 @@ void StyleEngine::makeMarker(Node* e, Cascade& L) {
     std::string content = lower(trim(ms->content)), text;
     if (content == "none") return;
     if (content.empty() || content == "normal") {
-        if (li.listStyle == 4) return;  // list-style-type: none
+        // list-style-type: none has no text, but an image may still show (list-style-image)
+        if (li.listStyle == 4 && li.listImage.empty()) return;
         bool numeric = list_style_numeric(li.listStyle);
-        text = counter_text(li.listItem, li.listStyle) + (numeric ? "." : "") + (inside ? " " : "");
+        if (li.listStyle != 4) text = counter_text(li.listItem, li.listStyle) + (numeric ? "." : "") + (inside ? " " : "");
     } else if (!generatedText(e, *ms, text))
         return;
     auto box = std::make_unique<Node>();

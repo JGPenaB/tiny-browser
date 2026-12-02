@@ -1,0 +1,31 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>list-style-image test</title>
+<style>body{font:16px Arial;margin:0}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+ul{margin:0;padding-left:60px;position:absolute;left:0;width:300px}#u1{top:20px;list-style-image:url(wide.png)}#u2{top:80px;list-style:square url("wide.png") inside}
+#u3{top:120px;list-style:none url(wide.png)}#u4{top:160px;list-style-image:url(missing.png)}#results{position:absolute;top:220px;left:20px}</style></head>
+<body><ul id="u1"><li id="a">first</li></ul><ul id="u2"><li id="b">inside</li></ul><ul id="u3"><li id="c">type none</li></ul><ul id="u4"><li id="d">missing</li></ul>
+<div id="results"></div>
+<script>
+// list-style-image (CSS Lists 3, 3.2) as a reference browser has it: the marker is the picture (wide.png, 40 by 20,
+// red then blue), ending a little before the first line, on its baseline; from the list-style shorthand too, and with
+// list-style-type none; a picture that does not load leaves the type's marker (a disc). Its computed value is the
+// absolute url(), or none. Checked by eye and by pixel; an inside marker's picture is not drawn yet (its text is).
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+window.addEventListener('load', function () {
+  var base = new URL('.', location.href).href, g = function (id) { return getComputedStyle(document.getElementById(id)).listStyleImage; };
+  t('computed', [g('a'), g('b'), g('c'), getComputedStyle(document.body).listStyleImage].join(' | '),
+    ['url("' + base + 'wide.png")', 'url("' + base + 'wide.png")', 'url("' + base + 'wide.png")', 'none'].join(' | '));
+  t('the shorthand', [getComputedStyle(document.getElementById('b')).listStylePosition, getComputedStyle(document.getElementById('c')).listStyleType].join(), 'inside,none');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'list-style-image test: ' + pass + ' passed, ' + fail + ' failed';
+});
+</script></body></html>

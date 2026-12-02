@@ -3312,6 +3312,7 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     if (name == "object-fit") return oneOf(s.objectFit, {"fill", "contain", "cover", "none", "scale-down"});
     if (name == "object-position") return length(s.objectPos[0], "50%") + " " + length(s.objectPos[1], "50%");
     if (name == "aspect-ratio") return s.aspectRatio > 0 ? cssNumber(s.aspectRatio) + " / 1" : "auto";
+    if (name == "list-style-image") return s.listImage.empty() ? "none" : "url(\"" + s.listImage + "\")";
     if (name == "list-style-type") {
         static const char* const types[] = {"disc", "circle", "square", "decimal", "none", "lower-alpha", "upper-alpha", "lower-roman",
                                             "upper-roman", "decimal-leading-zero", "lower-greek", "disclosure-open", "disclosure-closed"};

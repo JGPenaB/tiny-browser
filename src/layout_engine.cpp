@@ -850,6 +850,8 @@ void turnTree(Ctx& c, Box& b) {
 
 SvgImage svgFilters(Ctx& c, SvgImage img);
 
+int listImageOf(Ctx& c, const Style& s);
+
 void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color bg) {
     if (n->type == Node::T::Text) {
         addText(b, n->text, st, link, inl, bg, n);
@@ -877,6 +879,18 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
     it.link = link;
     it.node = n;
     it.inl = n;
+    if (nm == "::marker" && n->parent && n->parent->style) {
+        // an inside marker whose list-style-image has loaded (CSS Lists 3, 3.2): the picture, then a space
+        if (int pic = listImageOf(c, *n->parent->style); pic >= 0) {
+            const ImageRes& im = (*c.in.images)[pic];
+            it.k = Item::Image;
+            it.w = (float)im.w, it.h = (float)im.h;
+            it.img = pic;
+            b.items.push_back(std::move(it));
+            addText(b, " ", s, link, n, bg);
+            return;
+        }
+    }
     if (nm == "img") {
         int idx = -1;
         if (c.in.imgNode) {
@@ -3579,6 +3593,14 @@ SvgImage svgFilters(Ctx& c, SvgImage img) {
     return img;
 }
 
+// The picture a list item's list-style-image names, once it has loaded: its place in the page's pictures, else -1
+int listImageOf(Ctx& c, const Style& s) {
+    if (s.listImage.empty() || !c.in.imgByUrl || !c.in.images) return -1;
+    auto it = c.in.imgByUrl->find(resolve_url(c.in.doc->baseUrl, s.listImage));
+    if (it == c.in.imgByUrl->end() || it->second < 0 || it->second >= (int)c.in.images->size() || (*c.in.images)[it->second].w <= 0) return -1;
+    return it->second;
+}
+
 void layoutTurned(Ctx& c, Box& b, float cx, float top, float cw);
 
 void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
@@ -3898,6 +3920,15 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
                 columnsFrom = mark(c);
             }
             float y = iy, pend = 0;
+            // an outside marker's picture taller than the first line's text makes that line taller (it stands on
+            // the line's baseline, as other browsers make it): the content starts lower by the difference
+            if (own && s && s->display == Display::ListItem && b.node && b.node->outsideMarker)
+                if (int pic = listImageOf(c, *s); pic >= 0) {
+                    float a0, d0;
+                    c.in.ts->metrics(*s, a0, d0);
+                    float half = std::max(0.f, (s->lh() - (a0 + d0)) / 2);  // (the half-leading above the text)
+                    y += std::max(0.f, (float)(*c.in.images)[pic].h - a0 - half);
+                }
             bool firstKid = true;
             // (multi-column) where the column set being filled begins, and whether a spanner just ended the one before
             float segTop = iy;
@@ -4024,7 +4055,8 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
 
     if (b.kind == BK::Block && own && s->display == Display::ListItem && !s->hidden && b.node && b.node->outsideMarker &&
         !b.node->outsideMarker->kids.empty()) {
-        // the outside ::marker (CSS Lists 3, 3.1): its text in its style, ending a little before the first line
+        // the outside ::marker (CSS Lists 3, 3.1): its text in its style, ending a little before the first line; or the
+        // picture list-style-image names (3.2), on the line's baseline, when it has loaded (else the text)
         const Style& mst = *b.node->outsideMarker->style;
         std::wstring m = widen(b.node->outsideMarker->kids[0]->text);
         float a, d, la, ld;
@@ -4032,11 +4064,23 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         c.in.ts->metrics(*s, la, ld);
         float mw = c.in.ts->width(mst, m);
         float base = b.firstBaseline >= 0 ? b.firstBaseline : iy + la;
+        if (int pic = listImageOf(c, *s); pic >= 0) {
+            const ImageRes& im = (*c.in.images)[pic];
+            float gap = mst.fontSize * 0.45f;
+            DItem picture;
+            picture.k = DItem::K::Image;
+            picture.img = pic;
+            picture.w = (float)im.w, picture.h = (float)im.h;
+            picture.x = s->rtl ? b.x + b.w - b.b[1] - b.p[1] + gap : ix - picture.w - gap;
+            picture.y = base - picture.h;
+            push(c, std::move(picture));
+            m.clear();
+        }
         Style ms = mst;
         ms.underline = ms.strike = false;
         float gap = mst.fontSize * 0.45f;  // (on the side the lines start on: the right when they read right to left)
         float mx = s->rtl ? b.x + b.w - b.b[1] - b.p[1] + gap : ix - mw - gap;
-        emitText(c, mx, base - a, mw, a + d, ms, m, 0, 0, nullptr, s->rtl);
+        if (!m.empty()) emitText(c, mx, base - a, mw, a + d, ms, m, 0, 0, nullptr, s->rtl);
     }
 
     for (size_t i = 0; i < b.abs.size(); ++i) layoutAbs(c, b, *b.abs[i]);
