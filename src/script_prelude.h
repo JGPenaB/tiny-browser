@@ -1138,6 +1138,8 @@ class XMLHttpRequest extends EventTarget {
       var text = typeof data === 'string' ? data : new TextDecoder().decode(data);
       this.responseText = text;
       if (t === 'json') { try { this.response = JSON.parse(text); } catch (e) { this.response = null; } } else this.response = text;
+      this._doc = undefined;
+      if (t === 'document') this.response = this.responseXML;
     }
     this._set(2); this._set(3); this._set(4); this._fire('load'); this._fire('loadend');
   }
@@ -1152,6 +1154,25 @@ class XMLHttpRequest extends EventTarget {
   abort() { if (this._id) { netAbort(this._id); this._id = 0; this._set(4); this._fire('abort'); this._fire('loadend'); } this.readyState = 0; }
 }
 ['UNSENT', 'OPENED', 'HEADERS_RECEIVED', 'LOADING', 'DONE'].forEach(function (n, i) { XMLHttpRequest[n] = XMLHttpRequest.prototype[n] = i; });
+// responseXML (XHR 3.6.9, the document response): an XML type's response parsed as XML (null when it is not
+// well-formed), an HTML one as HTML when the response type is "document"; null before the response is done
+Object.defineProperty(XMLHttpRequest.prototype, 'responseXML', {
+  get: function () {
+    var t = this.responseType;
+    if (t !== '' && t !== 'document') throw new DOMException("Failed to read the 'responseXML' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'document' (was '" + t + "').", 'InvalidStateError');
+    if (this.readyState !== 4 || !this._rh) return null;
+    if (this._doc !== undefined) return this._doc;
+    var mime = (this._rh.get('content-type') || '').split(';')[0].trim().toLowerCase(), doc = null;
+    var xml = mime === 'text/xml' || mime === 'application/xml' || /\+xml$/.test(mime) || (t === 'document' && mime === '');
+    if (t === 'document' && mime === 'text/html') doc = newDocument(0, this.responseText);
+    else if (xml) {
+      doc = xmlDocument(newDocument(2), mime === '' || mime === 'text/xml' ? 'application/xml' : mime);
+      try { parseXML(this.responseText, doc); } catch (e) { doc = null; }
+    }
+    return this._doc = doc;
+  },
+  enumerable: true, configurable: true
+});
 )JS"
 R"JS(
 // ---- EventSource (HTML 9.2): server-sent events, read from a stream as it arrives (__netStream)
@@ -1344,7 +1365,8 @@ Document.prototype.importNode = function (n, deep) {
 function createHTMLDocument(title) { return newDocument(1, title === undefined ? undefined : String(title)); }
 function createDocument(namespace, qualifiedName, doctype) {
   if (arguments.length < 2) throw new TypeError("Failed to execute 'createDocument' on 'DOMImplementation': 2 arguments required, but only " + arguments.length + ' present.');
-  var d = newDocument(2);
+  // (an XMLDocument, of the content type its namespace gives: DOM 4.5.1)
+  var d = xmlDocument(newDocument(2), namespace === 'http://www.w3.org/1999/xhtml' ? 'application/xhtml+xml' : namespace === 'http://www.w3.org/2000/svg' ? 'image/svg+xml' : 'application/xml');
   if (doctype !== undefined && doctype !== null) d.appendChild(d.adoptNode(doctype));
   qualifiedName = qualifiedName === null ? '' : String(qualifiedName);
   if (qualifiedName) d.appendChild(d.createElementNS(namespace, qualifiedName));
@@ -6977,7 +6999,8 @@ Object.defineProperty(G, 'trustedTypes', { get: function () { return trustedType
 });
 var docProto = Object.getPrototypeOf(document);
 function docGetter(name, get) { Object.defineProperty(docProto, name, { get: get, enumerable: true, configurable: true }); }
-docGetter('contentType', function () { return 'text/html'; });     // HTML documents (DOM 4.5)
+docGetter('contentType', function () { return xmlDocumentTypes.get(this) || 'text/html'; });  // (DOM 4.5: an XML document's its type's)
+Object.setPrototypeOf(XMLDocument.prototype, Document.prototype);
 docGetter('prerendering', function () { return false; });          // Prerendering Revamped: never prerendered here
 docProto.onprerenderingchange = null;
 docProto.hasStorageAccess = function () { return Promise.resolve(true); };  // Storage Access API: a top-level document has it
@@ -6999,8 +7022,246 @@ performance.setResourceTimingBufferSize = function () {};
 performance.onresourcetimingbufferfull = null;
 )JS"
 R"JS(
-// DOMParser (HTML 8.5.1): a document of its own, its scripts not run. HTML is parsed as HTML; the XML types have no
-// XML parser here yet, so their markup is read as HTML and its first element becomes the document element.
+// ---- XML (XML 1.0 fifth edition, Namespaces in XML 1.0): a well-formed document parsed into a document's tree. A
+// well-formedness or namespace error throws an Error whose message says what and where (line and column). CDATA
+// sections become text, and processing instructions (other than the XML declaration) are passed over: this DOM has
+// no nodes of those types. The document type declaration's internal subset is read for internal general entities
+// with literal values, which references in text and attribute values then expand; the rest of it is skipped.
+var XML_NS = 'http://www.w3.org/XML/1998/namespace', XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
+var xmlNameStart = 'A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\u{10000}-\\u{EFFFF}';
+var xmlNameRe = new RegExp('[:' + xmlNameStart + '][:' + xmlNameStart + '\\-.0-9\\u00B7\\u0300-\\u036F\\u203F\\u2040]*', 'uy');
+function parseXML(source, doc) {
+  var s = String(source).replace(/\r\n?/g, '\n'), i = 0, n = s.length, entities = Object.create(null);
+  var bad = /[\0-\x08\x0B\x0C\x0E-\x1F￾￿]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/.exec(s);
+  function fail(what, at) {
+    at = at === undefined ? i : at;
+    var before = s.slice(0, at), line = before.split('\n').length, col = at - before.lastIndexOf('\n');
+    throw new Error('error on line ' + line + ' at column ' + col + ': ' + what);
+  }
+  if (bad) fail('Char 0x' + bad[0].charCodeAt(bad[0].length - 1).toString(16).toUpperCase() + ' out of allowed range', bad.index);
+  function ws() { var st = i; while (i < n && (s[i] === ' ' || s[i] === '\t' || s[i] === '\n')) i++; return i > st; }
+  function at(t) { return s.startsWith(t, i); }
+  function expect(t, what) { if (!at(t)) fail(what || "'" + t + "' expected"); i += t.length; }
+  function name() {
+    xmlNameRe.lastIndex = i;
+    var m = xmlNameRe.exec(s);
+    if (!m) fail('Name expected');
+    i += m[0].length;
+    return m[0];
+  }
+  function quoted() {
+    var q = s[i];
+    if (q !== '"' && q !== "'") fail('String expected');
+    var end = s.indexOf(q, i + 1);
+    if (end < 0) fail('Unterminated string');
+    var v = s.slice(i + 1, end);
+    i = end + 1;
+    return v;
+  }
+  var predefined = { lt: '<', gt: '>', amp: '&', apos: "'", quot: '"' };
+  function reference() {  // at '&': a character reference or an entity's replacement text
+    var st = i++;
+    if (s[i] === '#') {
+      var hex = s[++i] === 'x';
+      if (hex) i++;
+      var from = i;
+      while (i < n && (hex ? /[0-9a-fA-F]/ : /[0-9]/).test(s[i])) i++;
+      if (i === from || s[i] !== ';') fail('CharRef: invalid character value', st);
+      var cp = parseInt(s.slice(from, i), hex ? 16 : 10);
+      i++;
+      if (!(cp === 9 || cp === 10 || cp === 13 || (cp >= 0x20 && cp <= 0xD7FF) || (cp >= 0xE000 && cp <= 0xFFFD) || (cp >= 0x10000 && cp <= 0x10FFFF)))
+        fail('xmlParseCharRef: invalid xmlChar value ' + cp, st);
+      return String.fromCodePoint(cp);
+    }
+    var nm = name();
+    if (s[i] !== ';') fail("EntityRef: expecting ';'");
+    i++;
+    if (nm in predefined) return predefined[nm];
+    if (nm in entities) return entities[nm];
+    fail("Entity '" + nm + "' not defined", st);
+  }
+  function attrValue() {  // (normalized: references expanded, white space characters made spaces; no '<')
+    var raw = quoted(), out = '', k = 0, save = i, base = save - raw.length - 1;
+    while (k < raw.length) {
+      var c = raw[k];
+      if (c === '<') fail("Unescaped '<' not allowed in attributes values", base + k);
+      if (c === '&') { i = base + k; out += reference(); k = i - base; continue; }
+      out += c === '\t' || c === '\n' ? ' ' : c;
+      k++;
+    }
+    i = save;
+    return out;
+  }
+  function doctype() {  // <!DOCTYPE name ExternalID? [internal subset]? >
+    i += 9;
+    if (!ws()) fail('Space required after DOCTYPE');
+    var nm = name(), publicId = '', systemId = '';
+    ws();
+    if (at('PUBLIC')) { i += 6; ws(); publicId = quoted(); ws(); if (s[i] === '"' || s[i] === "'") systemId = quoted(); }
+    else if (at('SYSTEM')) { i += 6; ws(); systemId = quoted(); }
+    ws();
+    if (s[i] === '[') {
+      i++;
+      while (i < n && s[i] !== ']') {
+        if (ws()) continue;
+        if (at('<!ENTITY')) {
+          i += 8; ws();
+          var parameter = s[i] === '%';
+          if (parameter) { i++; ws(); }
+          var en = name(); ws();
+          if (s[i] === '"' || s[i] === "'") {
+            var v = quoted();
+            if (!parameter && !(en in entities)) entities[en] = v.replace(/&#x([0-9a-fA-F]+);|&#([0-9]+);/g, function (m, h, d) { return String.fromCodePoint(parseInt(h || d, h ? 16 : 10)); });
+          }
+          var close = s.indexOf('>', i);
+          if (close < 0) fail('EntityDecl: entity ' + en + ' not terminated');
+          i = close + 1;
+        } else if (at('<!--')) comment(null);
+        else if (at('<?')) pi(null);
+        else if (at('<!')) {  // (another declaration: passed over, with its quoted strings)
+          while (i < n && s[i] !== '>') { if (s[i] === '"' || s[i] === "'") quoted(); else i++; }
+          i++;
+        } else if (s[i] === '%') { i++; name(); expect(';'); }
+        else fail('DOCTYPE improperly terminated');
+      }
+      expect(']');
+      ws();
+    }
+    expect('>', 'DOCTYPE improperly terminated');
+    doc.appendChild(createDocumentType(nm, publicId, systemId));
+  }
+  function comment(parent) {
+    i += 4;
+    var end = s.indexOf('--', i);
+    if (end < 0) fail('Comment not terminated');
+    if (s[end + 2] !== '>') fail("Double hyphen within comment", end);
+    var data = s.slice(i, end);
+    i = end + 3;
+    if (parent) parent.appendChild(doc.createComment(data));
+  }
+  function pi(parent) {  // (its target checked; this DOM has no processing instruction nodes)
+    i += 2;
+    var target = name();
+    if (/^xml$/i.test(target)) fail('XML declaration allowed only at the start of the document');
+    var end = s.indexOf('?>', i);
+    if (end < 0) fail('PI ' + target + ' never end ...');
+    if (end > i && !/[ \t\n]/.test(s[i])) fail('ParsePI: PI ' + target + ' space expected');
+    i = end + 2;
+  }
+  function element(parent, scope) {  // at '<' followed by a name
+    var start = i++;
+    var qname = name(), attrs = [], seen = Object.create(null);
+    for (;;) {
+      var spaced = ws();
+      if (at('/>') || s[i] === '>') break;
+      if (!spaced) fail('attributes construct error');
+      var an = name();
+      ws(); expect('=', "Specification mandates value for attribute " + an); ws();
+      if (seen[an]) fail('Attribute ' + an + ' redefined');
+      seen[an] = true;
+      attrs.push([an, attrValue()]);
+    }
+    // the namespaces in scope: the parent's, with this element's declarations over them
+    var mine = Object.create(scope);
+    attrs.forEach(function (a) {
+      if (a[0] === 'xmlns') mine[''] = a[1];
+      else if (a[0].startsWith('xmlns:')) {
+        var p = a[0].slice(6);
+        if (a[1] === '') fail('xmlns:' + p + ': Empty XML namespace is not allowed', start);
+        if ((p === 'xml') !== (a[1] === XML_NS) || p === 'xmlns' || a[1] === XMLNS_NS) fail('xmlns:' + p + ': reserved prefix or namespace', start);
+        mine[p] = a[1];
+      }
+    });
+    function resolve(q, isElement) {
+      var colon = q.indexOf(':');
+      if (colon < 0) return isElement ? (mine[''] || null) : null;
+      if (colon === 0 || colon === q.length - 1 || q.indexOf(':', colon + 1) >= 0) fail('Failed to parse QName \'' + q + '\'', start);
+      var p = q.slice(0, colon);
+      if (!(p in mine) || mine[p] === undefined) fail('Namespace prefix ' + p + ' on ' + q.slice(colon + 1) + ' is not defined', start);
+      return mine[p];
+    }
+    var el = doc.createElementNS(resolve(qname, true), qname), expanded = Object.create(null);
+    attrs.forEach(function (a) {
+      var ns = a[0] === 'xmlns' || a[0].startsWith('xmlns:') ? XMLNS_NS : resolve(a[0], false), local = a[0].slice(a[0].indexOf(':') + 1);
+      var key = ns + '|' + local;
+      if (expanded[key]) fail('Namespaced Attribute ' + local + ' in \'' + ns + '\' redefined', start);
+      expanded[key] = true;
+      el.setAttributeNS(ns, a[0], a[1]);
+    });
+    parent.appendChild(el);
+    if (at('/>')) { i += 2; return; }
+    i++;
+    content(el, mine);
+    expect('</', 'Premature end of data in tag ' + qname);
+    var end = name();
+    if (end !== qname) fail('Opening and ending tag mismatch: ' + qname + ' and ' + end);
+    ws();
+    expect('>');
+  }
+  function content(parent, scope) {
+    var text = '';
+    var flush = function () { if (text) { parent.appendChild(doc.createTextNode(text)); text = ''; } };
+    while (i < n) {
+      var c = s[i];
+      if (c === '<') {
+        if (at('</')) break;
+        if (at('<!--')) { flush(); comment(parent); continue; }
+        if (at('<![CDATA[')) {
+          var end = s.indexOf(']]>', i + 9);
+          if (end < 0) fail('CData section not finished');
+          text += s.slice(i + 9, end);
+          i = end + 3;
+          continue;
+        }
+        if (at('<?')) { flush(); pi(parent); continue; }
+        flush();
+        element(parent, scope);
+        continue;
+      }
+      if (c === '&') { text += reference(); continue; }
+      if (c === ']' && at(']]>')) fail("Sequence ']]>' not allowed in content");
+      var next = i + 1;
+      while (next < n && s[next] !== '<' && s[next] !== '&' && s[next] !== ']') next++;
+      text += s.slice(i, next);
+      i = next;
+    }
+    flush();
+  }
+  // the prolog: the XML declaration (only first), comments, processing instructions, one document type declaration
+  if (at('<?xml') && /[ \t\n?]/.test(s[i + 5] || '')) {
+    var decl = s.indexOf('?>', i);
+    if (decl < 0) fail('parsing XML declaration: \'?>\' expected');
+    if (!/^<\?xml\s+version\s*=\s*(["'])1\.[0-9]+\1/.test(s.slice(0, decl))) fail('Malformed declaration expecting version');
+    i = decl + 2;
+  }
+  var root = false, doctyped = false, scope = Object.create(null);
+  scope.xml = XML_NS;
+  for (;;) {
+    ws();
+    if (i >= n) break;
+    if (at('<!--')) comment(doc);
+    else if (at('<?')) pi(doc);
+    else if (at('<!DOCTYPE')) {
+      if (doctyped || root) fail('Extra content at the end of the document');
+      doctyped = true;
+      doctype();
+    } else if (s[i] === '<' && !root) { root = true; element(doc, scope); }
+    else fail(root ? 'Extra content at the end of the document' : 'Start tag expected, \'<\' not found');
+  }
+  if (!root) fail('Document is empty');
+}
+// The MIME type of a document made for one of the XML types, and its interface (DOM 4.5: XMLDocument)
+var xmlDocumentTypes = new WeakMap();
+function xmlDocument(doc, type) {
+  xmlDocumentTypes.set(doc, type);
+  Object.setPrototypeOf(doc, XMLDocument.prototype);
+  return doc;
+}
+)JS"
+R"JS(
+// DOMParser (HTML 8.5.1): a document of its own, its scripts not run. HTML is parsed as HTML, the XML types as XML
+// into an XMLDocument, which for markup that is not well-formed holds a parsererror element in Mozilla's namespace
+// and what went wrong (other browsers put theirs elsewhere in what they did parse)
 class DOMParser {
   parseFromString(string, type) {
     if (arguments.length < 2) throw new TypeError("Failed to execute 'parseFromString' on 'DOMParser': 2 arguments required, but only " + arguments.length + ' present.');
@@ -7008,9 +7269,15 @@ class DOMParser {
     if (['text/html', 'text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'].indexOf(type) < 0)
       throw new TypeError("Failed to execute 'parseFromString' on 'DOMParser': The provided value '" + type + "' is not a valid enum value of type DOMParserSupportedType.");
     if (type === 'text/html') return newDocument(0, String(string));
-    var d = newDocument(2), holder = d.createElement('div');
-    holder.innerHTML = String(string);
-    if (holder.firstElementChild) d.appendChild(holder.firstElementChild);
+    var d = xmlDocument(newDocument(2), type);
+    try {
+      parseXML(string, d);
+    } catch (e) {
+      while (d.firstChild) d.removeChild(d.firstChild);
+      var root = d.createElementNS('http://www.mozilla.org/newlayout/xml/parsererror.xml', 'parsererror');
+      root.textContent = e.message;
+      d.appendChild(root);
+    }
     return d;
   }
 }

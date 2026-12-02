@@ -394,6 +394,14 @@ and the new pages pass in a reference browser too.
   `left` and `right` auto in a right-to-left block, flex or grid container goes at the right of its static position.
   `rtlscroll.html` passes in Chrome too. Multi-column columns run from the right in right-to-left content (CSS
   Multicol 1, 4.1), the column rules between them; `multicolrtl.html` passes in Chrome too.
+- **An XML parser** (XML 1.0, Namespaces in XML 1.0): DOMParser's XML types, `XMLHttpRequest.responseXML` (and the
+  "document" response type) and `createDocument` give XMLDocuments of their type, the markup parsed as XML: names as
+  written, elements and attributes in the namespaces their prefixes and defaults name, attribute values normalized,
+  character references and internal general entities expanded, the doctype made; markup that is not well-formed
+  (mismatched tags, an undefined entity or prefix, two roots, `]]>` in text, a doubled attribute, `--` in a comment,
+  forbidden characters) gives a document holding a parsererror element, as the HTML standard has it (Chrome puts its
+  own inside what it did parse). `xmlparse.html` passes in Chrome too. The test server now serves `.xml` as
+  application/xml.
 - **Computed styles of pseudo-elements** (CSSOM 9): `getComputedStyle(element, pseudo)` gives the pseudo-element's
   style (it gave the element's): ::before, ::after, ::marker, ::first-letter, ::first-line, ::selection,
   ::placeholder, ::backdrop and ::file-selector-button, named with their colons (one for the four of CSS 2) in any
@@ -557,7 +565,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
 - **Pseudo-elements.** `::target-text`, `::spelling-error` and `::grammar-error` are not there, and of custom highlights `highlightsFromPoint()` is not there and only their colour and background are painted.
 - **DOM.** `Selection.modify()` does not move by lines or sentences, and the Range `getRangeAt()` gives is a new one after the tree changes;
-  `Attr` nodes are approximations, there is no XML parser (DOMParser reads the XML types as HTML).
+  `Attr` nodes are approximations; there are no CDATASection or ProcessingInstruction nodes (XML's CDATA sections
+  become text, its processing instructions are passed over), and XMLSerializer writes HTML.
 - **Editing.** Of `execCommand` only the commands above (no links, lists, colours, fonts, `insertHTML`, undo; with a
   collapsed selection formatting does nothing rather than styling what is typed next), pasting keeps only the text (no HTML), no
   IME composition.

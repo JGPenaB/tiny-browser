@@ -1,0 +1,53 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>XML parsing test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div>
+<script>
+// XML (XML 1.0, Namespaces in XML 1.0) as DOMParser, createDocument and XMLHttpRequest give it, as a reference
+// browser has it: elements in the namespaces their prefixes and defaults name, names as written, attributes with
+// their namespaces and normalized values, references and internal entities expanded, CDATA as text; an XMLDocument of
+// the type asked for; and for markup that is not well-formed (mismatched tags, an undefined entity or prefix, two
+// roots), a document holding a parsererror element.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function parse(s, type) { return new DOMParser().parseFromString(s, type || 'application/xml'); }
+function broken(s) { return parse(s).getElementsByTagName('parsererror').length > 0; }
+var d = parse('<?xml version="1.0"?>\n<Root xmlns="urn:a" xmlns:p="urn:p"><p:Child attr="1" p:x="2">text &amp; more<![CDATA[<raw>]]>&#65;&#x42;</p:Child><!--c--><e/></Root>');
+var r = d.documentElement, c = r.firstChild;
+t('document', [d instanceof XMLDocument, d.contentType, d.childNodes.length, r.tagName, r.namespaceURI].join(), 'true,application/xml,1,Root,urn:a');
+t('prefixed element', [c.tagName, c.localName, c.prefix, c.namespaceURI].join(), 'p:Child,Child,p,urn:p');
+t('attributes', [c.getAttribute('attr'), c.getAttributeNS('urn:p', 'x'), c.attributes[1].namespaceURI, c.getAttributeNode('attr').namespaceURI].join(), '1,2,urn:p,');
+t('text', c.textContent, 'text & more<raw>AB');
+t('comment and empty element', [r.childNodes[1].nodeType, r.childNodes[1].data, r.lastChild.localName, r.lastChild.namespaceURI].join(), '8,c,e,urn:a');
+var e = parse('<!DOCTYPE r [<!ENTITY who "world"><!ENTITY amp2 "&#38;">]><r a="x&#10;y\tz &who;">hello &who;</r>');
+t('doctype and entities', [e.doctype && e.doctype.name, e.documentElement.textContent, JSON.stringify(e.documentElement.getAttribute('a'))].join(), 'r,hello world,"x\\ny z world"');
+t('not well-formed', [broken('<a><b></a>'), broken('<a>&nope;</a>'), broken('<p:a/>'), broken('<a/><b/>'), broken(''), broken('<a x="1" x="2"/>'), broken('<a>]]></a>'), broken('<a><!-- -- --></a>')].join(),
+  'true,true,true,true,true,true,true,true');
+t('well-formed edge cases', [broken('<a/>'), broken('<?xml version="1.0"?><!-- c --><a/><!-- d -->'), broken('<a xmlns:p="urn:p" p:b="1" b="2"/>')].join(), 'false,false,false');
+var svg = parse('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="5"/></svg>', 'image/svg+xml');
+t('SVG', [svg.contentType, svg.documentElement instanceof SVGElement, svg.documentElement.firstChild.getAttribute('width')].join(), 'image/svg+xml,true,5');
+var x = parse('<html xmlns="http://www.w3.org/1999/xhtml"><body><p class="a">x</p></body></html>', 'application/xhtml+xml');
+t('XHTML', [x.contentType, x.documentElement.namespaceURI, x.getElementsByTagName('p')[0].className].join(), 'application/xhtml+xml,http://www.w3.org/1999/xhtml,a');
+var cd = document.implementation.createDocument('http://www.w3.org/2000/svg', 'svg', null);
+t('createDocument', [cd instanceof XMLDocument, cd.contentType, document.implementation.createDocument(null, null, null).contentType].join(), 'true,image/svg+xml,application/xml');
+var xhr = new XMLHttpRequest();
+xhr.open('GET', 'sample.xml', false);
+xhr.send();
+var feed = xhr.responseXML;
+t('responseXML', [feed instanceof XMLDocument, feed.documentElement.localName, feed.documentElement.namespaceURI, feed.getElementsByTagName('title')[1].textContent].join(),
+  'true,feed,http://www.w3.org/2005/Atom,One');
+var h = new XMLHttpRequest();
+h.open('GET', 'xmlparse.html', false);
+h.send();
+t('responseXML of HTML', h.responseXML, 'null');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'XML parsing test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

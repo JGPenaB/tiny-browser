@@ -82,7 +82,7 @@ class H(BaseHTTPRequestHandler):
         elif u.path.startswith("/pages/"):  # the script test pages in tests/pages, served so they have an http origin
             root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pages")
             path = os.path.normpath(os.path.join(root, *u.path[len("/pages/"):].split("/")))
-            binary = {".gif": "image/gif", ".png": "image/png", ".jpg": "image/jpeg", ".mp4": "video/mp4"}.get(os.path.splitext(path)[1])
+            binary = {".gif": "image/gif", ".png": "image/png", ".jpg": "image/jpeg", ".mp4": "video/mp4", ".xml": "application/xml"}.get(os.path.splitext(path)[1])
             try:
                 if not path.startswith(root + os.sep):
                     raise OSError("outside the pages folder")
