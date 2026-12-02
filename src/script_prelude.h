@@ -7283,11 +7283,123 @@ class DOMParser {
 }
 class XMLSerializer {
   serializeToString(n) {
-    if (n.nodeType === 10)  // (DOM Parsing 3.2.1.6: PUBLIC with a public ID, SYSTEM with only a system ID)
-      return '<!DOCTYPE ' + n.name + (n.publicId ? ' PUBLIC "' + n.publicId + '"' : n.systemId ? ' SYSTEM' : '') + (n.systemId ? ' "' + n.systemId + '"' : '') + '>';
-    return n.outerHTML !== undefined ? n.outerHTML : String(n.textContent || '');
+    if (!(n instanceof Node)) throw new TypeError("Failed to execute 'serializeToString' on 'XMLSerializer': parameter 1 is not of type 'Node'.");
+    return xmlSerialize(n);
   }
 }
+)JS"
+R"JS(
+// The XML serialization of a node (DOM Parsing 3.2, its well-formedness not required): elements with the prefixes
+// and namespace declarations their namespaces need (a namespace prefix map, prefixes ns1, ns2... made where none is
+// declared), an element with no children closed in its start tag ("<br />" for an HTML void element), text with &,
+// < and > escaped, attribute values with &, ", < and > too
+function xmlSerialize(root) {
+  var XHTML = 'http://www.w3.org/1999/xhtml', voids = /^(area|base|basefont|bgsound|br|col|embed|frame|hr|img|input|keygen|link|menuitem|meta|param|source|track|wbr)$/;
+  var index = { n: 1 };
+  var escText = function (v) { return v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
+  var escAttr = function (v) { return v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
+  var copyMap = function (m) { var c = new Map(); m.forEach(function (v, k) { c.set(k, v.slice()); }); return c; };
+  var add = function (m, ns, p) { var l = m.get(ns); if (l) l.push(p); else m.set(ns, [p]); };
+  var preferred = function (m, ns, p) {
+    var l = m.get(ns);
+    if (!l) return null;
+    return l.indexOf(p) >= 0 ? p : l[l.length - 1];
+  };
+  function node(n, ns, map) {
+    switch (n.nodeType) {
+      case 1: return element(n, ns, map);
+      case 3: return escText(n.data);
+      case 8: return '<!--' + n.data + '-->';
+      case 9: case 11: { var out = ''; for (var k = n.firstChild; k; k = k.nextSibling) out += node(k, ns, map); return out; }
+      case 10: return '<!DOCTYPE ' + n.name + (n.publicId ? ' PUBLIC "' + n.publicId + '"' : n.systemId ? ' SYSTEM' : '') + (n.systemId ? ' "' + n.systemId + '"' : '') + '>';
+    }
+    return '';
+  }
+  function element(el, inherited, map) {
+    map = copyMap(map);
+    var local = Object.create(null), localDefault = null, ignoreDefault = false, attrs = Array.from(el.attributes);
+    attrs.forEach(function (a) {  // (the namespaces it declares itself)
+      if (a.namespaceURI !== XMLNS_NS) return;
+      if (a.prefix === null) { localDefault = a.value; return; }
+      var def = a.value === '' ? null : a.value;
+      if (def === XML_NS) return;
+      var l = map.get(def);
+      if (l && l.indexOf(a.localName) >= 0) return;
+      add(map, def, a.localName);
+      local[a.localName] = a.value;
+    });
+    var ns = el.namespaceURI, name = el.localName, qname, out = '<';
+    if (inherited === ns) {
+      if (localDefault !== null) ignoreDefault = true;
+      qname = ns === XML_NS ? 'xml:' + name : name;
+      out += qname;
+    } else {
+      var prefix = el.prefix, candidate = preferred(map, ns, prefix);
+      if (candidate !== null) {
+        qname = candidate + ':' + name;
+        if (localDefault !== null && localDefault !== XML_NS) inherited = localDefault === '' ? null : localDefault;
+        out += qname;
+      } else if (prefix !== null) {
+        if (prefix in local) prefix = 'ns' + index.n++;
+        add(map, ns, prefix);
+        qname = prefix + ':' + name;
+        out += qname + ' xmlns:' + prefix + '="' + escAttr(ns || '') + '"';
+        if (localDefault !== null) inherited = localDefault === '' ? null : localDefault;
+      } else if (localDefault === null || localDefault !== ns) {
+        ignoreDefault = true;
+        qname = name;
+        inherited = ns;
+        out += qname + ' xmlns="' + escAttr(ns || '') + '"';
+      } else {
+        qname = name;
+        inherited = ns;
+        out += qname;
+      }
+    }
+    attrs.forEach(function (a) {
+      var candidate = null;
+      if (ignoreDefault && a.namespaceURI === XMLNS_NS && a.prefix === null) return;
+      if (a.namespaceURI !== null) {
+        candidate = preferred(map, a.namespaceURI, a.prefix);
+        if (a.namespaceURI === XMLNS_NS) {
+          if (a.value === XML_NS || (a.prefix === null && ignoreDefault) || (a.prefix !== null && local[a.localName] !== a.value)) return;
+          if (a.prefix === 'xmlns') candidate = 'xmlns';  // (a default namespace's declaration stays xmlns="...")
+        } else if (candidate === null) {
+          // (its own prefix where that names no other namespace here, as other browsers keep it; else one made)
+          var taken = a.prefix === null || a.prefix in local;
+          map.forEach(function (l) { taken = taken || l.indexOf(a.prefix) >= 0; });
+          candidate = taken ? 'ns' + index.n++ : a.prefix;
+          add(map, a.namespaceURI, candidate);
+          out += ' xmlns:' + candidate + '="' + escAttr(a.namespaceURI) + '"';
+        }
+      }
+      out += ' ' + (candidate !== null ? candidate + ':' : '') + a.localName + '="' + escAttr(a.value) + '"';
+    });
+    var kids = ns === XHTML && name === 'template' && el.content ? el.content : el;
+    if (!kids.firstChild && (ns !== XHTML || voids.test(name))) return out + (ns === XHTML ? ' />' : '/>');
+    out += '>';
+    for (var k = kids.firstChild; k; k = k.nextSibling) out += node(k, inherited, map);
+    return out + '</' + qname + '>';
+  }
+  var start = new Map();
+  start.set(XML_NS, ['xml']);
+  return node(root, null, start);
+}
+// innerHTML and outerHTML of what is in an XML document read as XML (HTML 8.5.2: its fragment serializing algorithm)
+['innerHTML', 'outerHTML'].forEach(function (name) {
+  var was = Object.getOwnPropertyDescriptor(Element.prototype, name);
+  if (!was || !was.get) return;
+  Object.defineProperty(Element.prototype, name, {
+    get: function () {
+      if (!xmlDocumentTypes.has(this.ownerDocument)) return was.get.call(this);
+      if (name === 'outerHTML') return xmlSerialize(this);
+      var out = '';
+      for (var k = this.firstChild; k; k = k.nextSibling) out += xmlSerialize(k);
+      return out;
+    },
+    set: was.set, enumerable: was.enumerable, configurable: true
+  });
+});
 
 )JS"
 R"JS(

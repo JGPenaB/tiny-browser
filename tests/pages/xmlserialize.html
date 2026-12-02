@@ -1,0 +1,36 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>XML serialization test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div>
+<script>
+// XMLSerializer and the innerHTML and outerHTML of what is in an XML document (DOM Parsing 3.2, HTML 8.5.2), as a
+// reference browser writes them: namespace declarations where a namespace needs one (a prefix kept, or ns1 made for
+// an attribute with none), elements with no children closed in their start tag, an HTML element in its namespace
+// with " />" for a void one, text and attribute values escaped.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var d = new DOMParser().parseFromString('<r xmlns="urn:a" xmlns:p="urn:p"><c a="1"/><p:d p:x="&amp;&lt;"/>t&amp;x<!--z--></r>', 'application/xml');
+var s = new XMLSerializer();
+t('a document', s.serializeToString(d), '<r xmlns="urn:a" xmlns:p="urn:p"><c a="1"/><p:d p:x="&amp;&lt;"/>t&amp;x<!--z--></r>');
+t('innerHTML', d.documentElement.innerHTML, '<c xmlns="urn:a" a="1"/><p:d xmlns:p="urn:p" p:x="&amp;&lt;"/>t&amp;x<!--z-->');
+t('outerHTML', d.documentElement.outerHTML, s.serializeToString(d));
+var e = document.createElementNS('urn:b', 'b:e');
+e.setAttributeNS('urn:c', 'c:k', 'v');
+e.setAttributeNS('urn:q', 'k2', 'w');
+t('made prefixes', s.serializeToString(e), '<b:e xmlns:b="urn:b" xmlns:c="urn:c" c:k="v" xmlns:ns1="urn:q" ns1:k2="w"/>');
+var div = document.createElement('div');
+div.innerHTML = '<br><span title="a&quot;b">x</span>';
+t('HTML elements', s.serializeToString(div), '<div xmlns="http://www.w3.org/1999/xhtml"><br /><span title="a&quot;b">x</span></div>');
+t('text and comment', [s.serializeToString(document.createTextNode('a<b>&')), s.serializeToString(document.createComment('c'))].join(' '), 'a&lt;b&gt;&amp; <!--c-->');
+t('HTML document still HTML', div.innerHTML, '<br><span title="a&quot;b">x</span>');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'XML serialization test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>
