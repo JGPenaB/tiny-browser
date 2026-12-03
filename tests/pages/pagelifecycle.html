@@ -1,0 +1,82 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Page lifecycle test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:60px;height:40px}</style></head>
+<body><div id="results"></div>
+<script>
+// The load and page transition events (HTML 13.2.7, the end; 7.4.?, unload): the window's load event and then pageshow
+// (a PageTransitionEvent, bubbling and cancelable, persisted false), both at the window with the document as their
+// target (the legacy target override flag). A document that goes (here: its frame navigated) is unloaded after the
+// documents of its own frames: pagehide while still visible, its visibility then hidden (visibilitychange), and the
+// unload event; meanwhile window.open gives null and a navigation it asks for is not done. A frame that is removed
+// is destroyed without unloading (HTML 7.3.?, destroy a child navigable): no events. Where Chrome departs from it: it
+// unloads a document before the documents of its frames, and it unloads a removed frame's document (pagehide,
+// visibilitychange and unload), so its second and fourth cases fail.
+var q = location.search;
+if (q === '?outer' || q === '?inner' || q === '?removed') {
+  var log = window.top.lifecycleLog, name = q.slice(1);
+  var note = function (ev) {
+    log.push([name, ev.type, ev.target === document, ev.currentTarget === window, ev.eventPhase, ev.persisted, document.visibilityState].join(' '));
+  };
+  addEventListener('pagehide', note);
+  addEventListener('visibilitychange', note);
+  addEventListener('unload', function (ev) {
+    note(ev);
+    if (name === 'outer') {
+      window.top.openedInUnload = window.open('about:blank');
+      location.href = '?navigated-in-unload';
+    }
+  });
+  if (name === 'outer') {
+    var inner = document.createElement('iframe');
+    inner.src = '?inner';
+    document.body.appendChild(inner);
+  }
+} else if (q === '') {
+  var pass = 0, fail = 0;
+  var t = function (name, got, want) {
+    var ok = String(got) === String(want);
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+    document.getElementById('results').appendChild(row);
+    console.log(row.textContent);
+  };
+  var wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var loaded = function (f) { return new Promise(function (r) { f.onload = function () { f.onload = null; r(); }; }); };
+  var lifecycleLog = [], openedInUnload = 'not run', seen = [];
+  addEventListener('load', function (ev) {
+    seen.push(['load', ev.constructor.name, ev.target === document, ev.currentTarget === window, ev.eventPhase, ev.bubbles, document.readyState].join(' '));
+  });
+  addEventListener('pageshow', function (ev) {
+    seen.push(['pageshow', ev instanceof PageTransitionEvent, ev.persisted, ev.bubbles, ev.cancelable, ev.target === document, ev.eventPhase].join(' '));
+  });
+  document.addEventListener('pageshow', function () { seen.push('pageshow at the document'); });
+  addEventListener('load', async function () {
+    await wait(0);
+    t('load, then pageshow, at the window with the document as target', seen.join(' | '),
+      'load Event true true 2 false complete | pageshow true false true true true 2');
+    var f = document.createElement('iframe');
+    f.src = '?outer';
+    document.body.appendChild(f);
+    await loaded(f);
+    f.src = '?after';
+    await loaded(f);
+    await wait(100);
+    t('a frame navigated: its frame unloads first, pagehide then visibilitychange then unload', lifecycleLog.join(' | '),
+      'inner pagehide true true 2 false visible | inner visibilitychange true true 3  hidden | inner unload true true 2  hidden | ' +
+      'outer pagehide true true 2 false visible | outer visibilitychange true true 3  hidden | outer unload true true 2  hidden');
+    t('while unloading: window.open gives null, a navigation is not done', [openedInUnload, f.contentWindow.location.search].join(), ',?after');
+    lifecycleLog.length = 0;
+    var r = document.createElement('iframe');
+    r.src = '?removed';
+    document.body.appendChild(r);
+    await loaded(r);
+    r.remove();
+    await wait(100);
+    t('a frame removed: no events', lifecycleLog.join(' | '), '');
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+    document.title = 'Page lifecycle test: ' + pass + ' passed, ' + fail + ' failed';
+  });
+}
+</script></body></html>

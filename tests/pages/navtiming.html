@@ -1,0 +1,43 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Navigation timing test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div>
+<script>
+// The time origin (HR Time 3) on the epoch's clock, where the navigation started, and the navigation's times
+// (Navigation Timing 2): a PerformanceNavigationTiming entry, from the time origin, its times in order and its type
+// (location.reload() makes a reload) and the unload event of the document before when of the same origin (HTML 7.4.?,
+// unload: a reload's is), and the legacy performance.timing (epoch milliseconds, truncated as WebIDL converts an
+// unsigned long long, and 0 for what has not happened yet) and performance.navigation. The page reloads itself once.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var reloaded = sessionStorage.getItem('navtiming') === 'reloaded', beforeLoad = performance.timing.loadEventEnd;
+if (!reloaded) {
+  sessionStorage.setItem('navtiming', 'reloaded');
+  addEventListener('load', function () { setTimeout(function () { location.reload(); }, 0); });
+} else {
+  sessionStorage.removeItem('navtiming');
+  addEventListener('load', function () { setTimeout(function () {
+    var drift = Math.abs(performance.timeOrigin + performance.now() - Date.now()), timing = performance.timing, n = performance.getEntriesByType('navigation');
+    t('the time origin on the epoch clock', [drift < 100, timing.navigationStart === Math.floor(performance.timeOrigin), performance.timeOrigin <= Date.now()].join(), 'true,true,true');
+    var e = n[0], order = [e.fetchStart, e.responseEnd, e.domInteractive, e.domContentLoadedEventStart, e.domContentLoadedEventEnd, e.domComplete, e.loadEventStart, e.loadEventEnd];
+    t('the navigation entry', [n.length, e instanceof PerformanceNavigationTiming, e instanceof PerformanceResourceTiming, e.name === location.href, e.entryType, e.startTime, e.initiatorType,
+      order.every(function (v, i) { return i === 0 || v >= order[i - 1]; }), e.loadEventEnd > 0, e.duration === e.loadEventEnd, e.type, e.redirectCount, e.toJSON().type,
+      e.unloadEventStart > 0, e.unloadEventEnd >= e.unloadEventStart, e.toJSON().unloadEventEnd === e.unloadEventEnd].join(),
+      '1,true,true,true,navigation,0,navigation,true,true,true,reload,0,reload,true,true,true');
+    var legacy = [timing.navigationStart, timing.responseEnd, timing.domInteractive, timing.domContentLoadedEventStart, timing.domContentLoadedEventEnd, timing.domComplete, timing.loadEventStart, timing.loadEventEnd];
+    t('performance.timing', [beforeLoad, legacy.every(function (v, i) { return v > 0 && (i === 0 || v >= legacy[i - 1]); }),
+      timing.unloadEventStart >= timing.navigationStart && timing.unloadEventEnd >= timing.unloadEventStart, typeof timing.toJSON().loadEventEnd].join(), '0,true,true,number');
+    t('performance.navigation', [performance.navigation.type, performance.navigation.redirectCount, PerformanceNavigation.TYPE_RELOAD, PerformanceObserver.supportedEntryTypes.indexOf('navigation') >= 0].join(), '1,0,1,true');
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+    document.title = 'Navigation timing test: ' + pass + ' passed, ' + fail + ' failed';
+  }, 0); });
+}
+</script></body></html>

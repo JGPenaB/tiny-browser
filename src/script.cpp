@@ -20,6 +20,7 @@
 #include "script_prelude.h"
 #include "deflate.h"
 #include "url.h"
+#include <chrono>
 #include "curve25519.h"
 #include "media.h"
 #include "webaudio.h"
@@ -166,7 +167,8 @@ struct ScriptHost::Impl {
     std::unordered_map<const void*, std::unordered_map<std::string, Handler>> handlers;
     std::vector<Timer> timers;
     std::unordered_map<std::string, std::vector<Selector>> selectorCache;
-    Store localStore, sessionStore;
+    std::shared_ptr<StorageArea> localArea, sessionArea;  // (shared with the other documents that have them)
+    Value localObj, sessionObj;                           // their Storage objects
     JSObject *nodeProto = nullptr, *elementProto = nullptr, *htmlProto = nullptr, *documentProto = nullptr, *charDataProto = nullptr,
              *textProto = nullptr, *commentProto = nullptr, *cdataProto = nullptr, *piProto = nullptr, *doctypeProto = nullptr, *eventProto = nullptr, *classListProto = nullptr, *styleProto = nullptr,
              *computedProto = nullptr, *nodeListProto = nullptr, *storageProto = nullptr, *collectionProto = nullptr,
@@ -215,7 +217,15 @@ struct ScriptHost::Impl {
     std::unordered_map<std::string, JSObject*> eventProtos;
     Value domException, cloneFn;  // the prelude's DOMException class and structuredClone
     std::string readyState = "loading";
-    double startMs = now_ms();
+    double startMs = now_ms();  // the time origin (HR Time 3): where the navigation started, on now_ms()'s clock
+    // when the document reached domInteractive, domContentLoadedEventStart and End, domComplete, loadEventStart and
+    // End (ms from the time origin; -1 not yet: Navigation Timing 2)
+    double loadTimes[6] = {-1, -1, -1, -1, -1, -1};
+    void timeNow(int which) { loadTimes[which] = now_ms() - startMs; }
+    // the document's page showing flag (HTML 7.4.?: from pageshow to pagehide), whether its unloading made it hidden,
+    // and its event loop's termination nesting level (above zero while it unloads: HTML 8.1.7.?)
+    bool pageShowing = false, unloadHidden = false;
+    int terminating = 0;
     int nextTimer = 1, depth = 0;
     bool dead = false;
     std::shared_ptr<NetShared> net = std::make_shared<NetShared>();
@@ -1310,11 +1320,12 @@ struct ScriptHost::Impl {
         return f;
     }
     Value handlerFor(const void* key, Value, const std::string& type) { return handlerValue(key, "on" + type); }
-    bool fire(Node* target, Value ev) {
+    // (documentTarget: an event at the window with the legacy target override flag, DOM 2.9: its target is the document)
+    bool fire(Node* target, Value ev, bool documentTarget = false) {
         JSHost* e = (JSHost*)ev.asObject();
         std::string type = utf16to8(vm.toStr16(vm.get(ev, "type")));
         bool bubbles = vm.toBool(vm.get(ev, "bubbles"));
-        Value window = V(vm.global), targetV = target ? wrap(target) : window;
+        Value window = V(vm.global), targetV = target ? wrap(target) : documentTarget ? wrap(docNode()) : window;
         vm.set(ev, "target", targetV);
         vm.set(ev, "srcElement", targetV);
         std::vector<Node*> path;
@@ -1376,7 +1387,7 @@ struct ScriptHost::Impl {
         };
         if (target && leaves) run(this, window, 1);
         for (size_t i = path.size(); i-- > 1;) run(path[i], wrap(path[i]), 1);
-        run(target ? (const void*)target : (const void*)this, targetV, 2);
+        run(target ? (const void*)target : (const void*)this, target ? targetV : window, 2);
         if (bubbles && target) {
             for (size_t i = 1; i < path.size(); ++i) run(path[i], wrap(path[i]), 3);
             if (leaves) run(this, window, 3);
@@ -3997,6 +4008,18 @@ JSFN(promptFn) {
 }
 JSFN(noopFn) { return Value::undef(); }
 JSFN(performanceNow) { return Value::dbl(now_ms() - I(ci.vm).startMs); }
+// __navTimes(): [fetch ms, type, redirects, domInteractive, domContentLoadedEventStart, End, domComplete,
+// loadEventStart, End, unloadEventStart, End] (the times from the time origin, -1 for what has not happened; the
+// unload times are those of the document before, when of this origin)
+JSFN(navTimesFn) {
+    Impl& im = I(ci.vm);
+    auto info = im.client.navigationInfo();
+    JSArray* a = ci.vm.newArray();
+    a->elems = {Value::num(info.fetchMs), Value::i32(info.type), Value::i32(info.redirects)};
+    for (double t : im.loadTimes) a->elems.push_back(Value::num(t));
+    for (double t : {info.unloadStartMs, info.unloadEndMs}) a->elems.push_back(Value::num(t < 0 ? -1 : std::max(0.0, t - im.startMs)));
+    return V(a);
+}
 JSFN(viewportGet) {  // data: 0 innerWidth, 1 innerHeight, 2 scrollY, 3 scrollX
     float w, h, sy;
     I(ci.vm).client.viewport(w, h, sy);
@@ -4600,7 +4623,9 @@ JSFN(framesOp) {  // data: 0 self, 1 parent, 2 top, 3 children, 4 ofElement(el),
             return V(g);
         }
         case 8: im.framesHook = ci.arg(0); return Value::undef();
-        case 19: return Value::i32(im.client.openWindow(str8(vm, ci.arg(0)), str8(vm, ci.arg(1)), vm.toBool(ci.arg(2))));  // open(url, target, noopener)
+        case 19:  // (none while the document unloads: HTML 7.2.2.1, the window open steps)
+            if (im.terminating) return Value::i32(0);
+            return Value::i32(im.client.openWindow(str8(vm, ci.arg(0)), str8(vm, ci.arg(1)), vm.toBool(ci.arg(2))));  // open(url, target, noopener)
         case 20: return Value::i32(im.client.windowOpener());
         case 21: im.client.disownOpener(); return Value::undef();
         case 22: im.client.closeWindow(vm.toInt32(ci.arg(0))); return Value::undef();
@@ -4754,7 +4779,7 @@ JSFN(locationSet) {  // href, hash, search, pathname assignments and assign()/re
     return Value::undef();
 }
 JSFN(locationReload) {
-    I(ci.vm).client.navigate(I(ci.vm).url, true);
+    I(ci.vm).client.reloadDocument(I(ci.vm).url);
     return Value::undef();
 }
 JSFN(locationToString) { return val8(ci.vm, I(ci.vm).url); }
@@ -5070,7 +5095,31 @@ JSFN(historyGo) {  // data: the delta of back() and forward(), 0 for go(delta)
 }
 
 // ---- storage
-Store& storeOf(JSObject* o) { return *(Store*)((JSHost*)o)->ptr; }
+Store& storeOf(JSObject* o) { return ((StorageArea*)((JSHost*)o)->ptr)->items; }
+void storePut(Store& s, const std::u16string& key, const std::u16string& val);  // (below)
+// A change of a storage area, told to the browser (the other documents' storage events, and keeping it)
+void storageChanged(Vm& vm, JSObject* o, const std::u16string* key, const std::u16string* oldValue, const std::u16string* newValue) {
+    Impl& im = I(vm);
+    im.client.storageChanged(((JSHost*)o)->ptr == im.localArea.get(), key, oldValue, newValue);
+}
+// setItem (HTML 12.2.1.2): nothing when it has the value already; a QuotaExceededError past 5 MiB of keys and values
+constexpr size_t kStorageQuota = 5 * 1024 * 1024;
+void storageSet(Vm& vm, JSObject* o, const std::u16string& key, const std::u16string& value) {
+    Store& s = storeOf(o);
+    const std::u16string* had = nullptr;
+    size_t used = 0;
+    for (auto& e : s) {
+        if (e.first == key) had = &e.second;
+        else used += e.first.size() + e.second.size();
+    }
+    if (had && *had == value) return;
+    if (used + key.size() + value.size() > kStorageQuota)
+        throwDom(I(vm), "QuotaExceededError", ("Failed to execute 'setItem' on 'Storage': Setting the value of '" + utf16to8(key) + "' exceeded the quota.").c_str());
+    std::u16string old = had ? *had : std::u16string();
+    bool existed = had != nullptr;
+    storePut(s, key, value);
+    storageChanged(vm, o, &key, existed ? &old : nullptr, &value);
+}
 bool storageHookGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
     if (ownsKey(o, k)) return false;
     for (auto& e : storeOf(o))
@@ -5090,7 +5139,7 @@ void storePut(Store& s, const std::u16string& key, const std::u16string& val) {
 }
 bool storageHookSet(Vm& vm, JSObject* o, PropKey k, Value v) {
     if (ownsKey(o, k)) return false;
-    storePut(storeOf(o), k.str()->s, vm.toStr16(v));
+    storageSet(vm, o, k.str()->s, vm.toStr16(v));
     return true;
 }
 bool storeErase(Store& s, const std::u16string& key) {
@@ -5101,14 +5150,26 @@ bool storeErase(Store& s, const std::u16string& key) {
         }
     return false;
 }
-bool storageHookDel(Vm&, JSObject* o, PropKey k) { return k.isString() && storeErase(storeOf(o), k.str()->s); }
+bool storageRemove(Vm& vm, JSObject* o, const std::u16string& key) {  // (removeItem: nothing when it is not there)
+    Store& s = storeOf(o);
+    for (auto& e : s)
+        if (e.first == key) {
+            std::u16string old = e.second;
+            storeErase(s, key);
+            storageChanged(vm, o, &key, &old, nullptr);
+            return true;
+        }
+    return false;
+}
+bool storageHookDel(Vm& vm, JSObject* o, PropKey k) { return k.isString() && (storageRemove(vm, o, k.str()->s), true); }
 void storageHookKeys(Vm& vm, JSObject* o, std::vector<PropKey>& out) {
     for (auto& e : storeOf(o)) out.push_back(PropKey::of(vm.atom(std::u16string_view(e.first))));
 }
 const HostHooks kStorageHooks{storageHookGet, storageHookSet, storageHookDel, storageHookKeys};
 JSFN(storageOp) {  // data: 0 getItem, 1 setItem, 2 removeItem, 3 clear, 4 key, 5 length
     Vm& vm = ci.vm;
-    Store& s = storeOf(thisHost(ci, HK_Storage));
+    JSObject* host = thisHost(ci, HK_Storage);
+    Store& s = storeOf(host);
     switch (ci.callee->data.asInt()) {
         case 0: {
             std::u16string key = vm.toStr16(ci.arg(0));
@@ -5117,12 +5178,17 @@ JSFN(storageOp) {  // data: 0 getItem, 1 setItem, 2 removeItem, 3 clear, 4 key, 
             return Value::null();
         }
         case 1: {
-            std::u16string key = vm.toStr16(ci.arg(0));
-            storePut(s, key, vm.toStr16(ci.arg(1)));
+            std::u16string key = vm.toStr16(ci.arg(0)), value = vm.toStr16(ci.arg(1));
+            storageSet(vm, host, key, value);
             return Value::undef();
         }
-        case 2: storeErase(s, vm.toStr16(ci.arg(0))); return Value::undef();
-        case 3: s.clear(); return Value::undef();
+        case 2: storageRemove(vm, host, vm.toStr16(ci.arg(0))); return Value::undef();
+        case 3:
+            if (!s.empty()) {  // (clear: nothing when it is empty)
+                s.clear();
+                storageChanged(vm, host, nullptr, nullptr, nullptr);
+            }
+            return Value::undef();
         case 4: {
             double i = vm.toInteger(ci.arg(0));
             return i >= 0 && i < (double)s.size() ? vm.strv(s[(size_t)i].first) : Value::null();
@@ -5253,7 +5319,7 @@ JSFN(docCharacterSet) {  // (DOM 4.5; charset and inputEncoding are the same, le
     return val8(ci.vm, thisNode(ci) == im.doc.root.get() ? im.doc.characterSet : std::string("UTF-8"));
 }
 // (a document of its own, DOMParser's and the like, has no window: hidden, without focus)
-bool docShown(CallInfo& ci) { Impl& im = I(ci.vm); return thisNode(ci) == im.doc.root.get() && im.client.documentVisible(); }
+bool docShown(CallInfo& ci) { Impl& im = I(ci.vm); return thisNode(ci) == im.doc.root.get() && !im.unloadHidden && im.client.documentVisible(); }
 JSFN(docVisibilityState) { return ci.vm.strv(docShown(ci) ? "visible" : "hidden"); }
 JSFN(docHidden) { return Value::boolean(!docShown(ci)); }
 JSFN(docHasFocus) { Impl& im = I(ci.vm); return Value::boolean(thisNode(ci) == im.doc.root.get() && im.client.documentHasFocus()); }
@@ -6582,6 +6648,7 @@ void drainNet(Impl& im) {
 static Value pointerCaptureFn(CallInfo& ci);  // (below, with the pointer events)
 void ScriptHost::Impl::setup() {
     profiler_start();
+    if (double s = client.navigationInfo().startMs; s >= 0 && s <= startMs) startMs = s;  // (the time origin: the navigation's start)
     if (!ownedVm) realm = vm.createRealm();  // a frame's window beside its parent's
     RealmScope inRealm(vm, realm, true);
     vm.hostData = this;
@@ -6619,6 +6686,8 @@ void ScriptHost::Impl::setup() {
         g.mark(detailsHook);
         g.mark(attrHook);
         g.mark(blobHook);
+        g.mark(localObj);
+        g.mark(sessionObj);
         g.mark(captureNow);
         g.mark(capturePending);
         g.mark(captureHover);
@@ -7367,7 +7436,11 @@ void ScriptHost::Impl::setup() {
     JSObject* perf = vm.newObject();
     vm.def(G, "performance", V(perf), PF_ALL);
     method(perf, "now", performanceNow, 0);
-    vm.def(perf, "timeOrigin", Value::num(startMs), PF_ALL);
+    {  // (on the Unix epoch's clock: HR Time 3, 4.?)
+        double epoch = (double)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count() / 1000;
+        vm.def(perf, "timeOrigin", Value::num(epoch - (now_ms() - startMs)), PF_ALL);
+    }
+    vm.defFn(G, "__navTimes", navTimesFn, 0);
     for (const char* n : {"mark", "measure", "clearMarks", "clearMeasures"}) method(perf, n, noopFn, 1);
     for (const char* n : {"getEntries", "getEntriesByName", "getEntriesByType"}) method(perf, n, emptyArrayFn, 1);
 
@@ -7454,12 +7527,16 @@ void ScriptHost::Impl::setup() {
     getter(storageProto, "length", storageOp, nullptr, 5);
     struct {
         const char* name;
-        Store* store;
-    } stores[] = {{"localStorage", &localStore}, {"sessionStorage", &sessionStore}};
+        bool local;
+    } stores[] = {{"localStorage", true}, {"sessionStorage", false}};
     for (auto& s : stores) {
+        auto& area = s.local ? localArea : sessionArea;
+        area = client.storageArea(s.local);
+        if (!area) area = std::make_shared<StorageArea>();
         JSHost* h = vm.alloc<JSHost>();
         h->hostKind = HK_Storage;
-        h->ptr = s.store;
+        h->ptr = area.get();
+        (s.local ? localObj : sessionObj) = V(h);
         h->proto = storageProto;
         h->hooks = &kStorageHooks;
         if (sandbox & SB_Origin) {  // an opaque origin has no storage (HTML 12.2.3): reading the attribute throws
@@ -7548,6 +7625,27 @@ ScriptHost::ScriptHost(Document& doc, const std::string& url, Client& client, co
     impl_->setup();
 }
 bool ScriptHost::scriptsPending() const { return impl_->loadPending; }
+void ScriptHost::storageEvent(bool local, const std::u16string* key, const std::u16string* oldValue, const std::u16string* newValue, const std::string& url) {
+    Impl& im = *impl_;
+    if (im.dead) return;
+    RealmScope realmScope(im.vm, im.realm, true);
+    Entry entry(im);
+    Vm& vm = im.vm;
+    Value ev = im.makeEvent("storage", false, false);
+    JSObject* e = ev.asObject();
+    if (auto it = im.eventProtos.find("StorageEvent"); it != im.eventProtos.end()) e->proto = it->second;
+    auto str = [&](const std::u16string* s) { return s ? vm.strv(*s) : Value::null(); };
+    vm.def(e, "key", str(key), PF_ALL);
+    vm.def(e, "oldValue", str(oldValue), PF_ALL);
+    vm.def(e, "newValue", str(newValue), PF_ALL);
+    vm.def(e, "url", im.val8(url), PF_ALL);
+    vm.def(e, "storageArea", local ? im.localObj : im.sessionObj, PF_ALL);
+    try {
+        im.fire(nullptr, ev);
+    } catch (JSThrow&) {
+        im.reportError();
+    }
+}
 void ScriptHost::visibilityChanged() {
     if (impl_->dead) return;
     dispatch(impl_->docNode(), "visibilitychange", true, false);
@@ -7684,6 +7782,7 @@ void ScriptHost::runScripts(const std::vector<ScriptSource>& scripts) {
         im.currentScript = Value::null();
     }
     im.readyState = "interactive";  // the document is parsed; deferred scripts see this state
+    im.timeNow(0);
     dispatch(im.docNode(), "readystatechange", false, false);
     if (im.deferred.empty() || im.dead || !im.pageScripts.isObject()) {
         fireLoadEvents();
@@ -7716,19 +7815,59 @@ void ScriptHost::runScripts(const std::vector<ScriptSource>& scripts) {
     im.callPage("deferred", args, 2);
 }
 
+// An event at the window whose target is the document (the legacy target override flag): load and unload, and a
+// page transition event (HTML 7.4.?: bubbles, cancelable, and persisted false, as no document is kept here)
+static void windowEvent(Impl& im, const char* type, bool pageTransition) {
+    if (im.dead) return;
+    Entry entry(im);
+    Value ev = im.makeEvent(type, pageTransition, pageTransition);
+    if (pageTransition) im.vm.def(ev.asObject(), "persisted", Value::boolean(false), PF_ALL);
+    try {
+        im.fire(nullptr, ev, true);
+    } catch (JSThrow&) {
+        im.reportError();
+    }
+}
 // The end of parsing (HTML 13.2.7): DOMContentLoaded now, then the window's load event once nothing delays it
 void ScriptHost::fireLoadEvents() {
     Impl& im = *impl_;
     RealmScope realmScope(im.vm, im.realm, true);
     im.loadPending = im.loadDue = false;
+    im.timeNow(1);
     dispatch(im.docNode(), "DOMContentLoaded", true, false);
+    im.timeNow(2);
     im.windowLoadDue = true;
-    if (!im.dead && !im.client.loadBlocked()) {
-        im.windowLoadDue = false;
-        im.readyState = "complete";
-        dispatch(im.docNode(), "readystatechange", false, false);
-        dispatch(nullptr, "load", false, false);
+    if (!im.dead && !im.client.loadBlocked()) finishLoad();
+}
+void ScriptHost::finishLoad() {
+    Impl& im = *impl_;
+    im.windowLoadDue = false;
+    im.readyState = "complete";
+    im.timeNow(3);
+    dispatch(im.docNode(), "readystatechange", false, false);
+    im.timeNow(4);
+    windowEvent(im, "load", false);
+    im.timeNow(5);
+    im.pageShowing = true;
+    windowEvent(im, "pageshow", true);
+}
+void ScriptHost::unload(double& start, double& end) {
+    Impl& im = *impl_;
+    start = end = now_ms();
+    if (im.dead) return;
+    RealmScope realmScope(im.vm, im.realm, true);
+    im.terminating++;
+    if (im.pageShowing) {
+        im.pageShowing = false;
+        windowEvent(im, "pagehide", true);
+        bool wasVisible = !im.unloadHidden && im.client.documentVisible();
+        im.unloadHidden = true;
+        if (wasVisible) dispatch(im.docNode(), "visibilitychange", true, false);
     }
+    start = now_ms();
+    windowEvent(im, "unload", false);
+    end = now_ms();
+    im.terminating--;
 }
 
 bool ScriptHost::dispatch(Node* target, const std::string& type, bool bubbles, bool cancelable) {
@@ -8180,12 +8319,7 @@ void ScriptHost::pump() {
         webaudio_pump(im.vm);  // the audio contexts' sources that ended
     }
     if (im.loadDue) fireLoadEvents();
-    else if (im.windowLoadDue && !im.client.loadBlocked()) {
-        im.windowLoadDue = false;
-        im.readyState = "complete";
-        dispatch(im.docNode(), "readystatechange", false, false);
-        dispatch(nullptr, "load", false, false);
-    }
+    else if (im.windowLoadDue && !im.client.loadBlocked()) finishLoad();
     while (!im.hashChanges.empty() && !im.dead) {
         auto [oldUrl, newUrl] = im.hashChanges.front();
         im.hashChanges.erase(im.hashChanges.begin());

@@ -23,6 +23,11 @@ struct ScriptSource {
     bool async = false;     // runs as soon as it is ready
 };
 
+// A Web Storage area (HTML 12.2.1): its key and value pairs, in the order they were first set
+struct StorageArea {
+    std::vector<std::pair<std::u16string, std::u16string>> items;
+};
+
 class ScriptHost {
 public:
     // What the scripting layer needs from the browser shell. All calls happen on the UI thread.
@@ -45,6 +50,20 @@ public:
             float x = 0, y = 0, w = 0, h = 0, screenW = 0, screenH = 0, availW = 0, availH = 0, dpr = 1;
         };
         virtual WindowGeometry windowGeometry() { return {}; }
+        // The navigation the document came of (Navigation Timing 2): when it started (now_ms()'s clock; < 0: not
+        // known), how long its fetch took, its type (0 navigate, 1 reload, 2 back or forward) and redirects
+        struct NavigationInfo {
+            double startMs = -1, fetchMs = 0;
+            double unloadStartMs = -1, unloadEndMs = -1;  // the unload event of the document before, when of this origin (now_ms())
+            int type = 0, redirects = 0;
+        };
+        virtual NavigationInfo navigationInfo() { return {}; }
+        // Web Storage (HTML 12.2): the document's local or session storage area, shared with the other documents
+        // that have it (null: one of the document's own); and a change made to it, for those documents' storage
+        // events and to be kept (a null key: cleared)
+        virtual std::shared_ptr<StorageArea> storageArea(bool local) { return nullptr; }
+        virtual void storageChanged(bool local, const std::u16string* key, const std::u16string* oldValue, const std::u16string* newValue) {}
+        virtual void reloadDocument(const std::string& url) { navigate(url, true); }  // location.reload(): a reload
         virtual float pageHeight() { return 0; }  // how tall the laid-out page is: what the viewport scrolls over
         // getBBox() of an element inside an svg (SVG 2, 8.10): x y width height in its user space; false if not drawn
         virtual bool svgBBox(const Node* n, float out[4]) { return false; }
@@ -182,6 +201,14 @@ public:
     void workerMessage(const std::string& data);  // a message the page posted to this worker (serialized)
     bool scriptsPending() const;  // deferred scripts and modules have not all run yet
     void visibilityChanged();  // the page was shown or hidden: a visibilitychange event (HTML 7.2.? update the visibility state)
+    // A storage event (HTML 12.2.1.5): another document changed this one's local or session storage area
+    void storageEvent(bool local, const std::u16string* key, const std::u16string* oldValue, const std::u16string* newValue, const std::string& url);
+    // The window's load event, with its times (domComplete, loadEventStart and End), then pageshow (HTML 13.2.7)
+    void finishLoad();
+    // Unloading the document (HTML 7.4.?, unload), which is not kept (not salvageable): pagehide when its page is
+    // showing, its visibility hidden, then the unload event. start and end: when the unload event began and ended
+    // (now_ms()), for the next document's Navigation Timing.
+    void unload(double& start, double& end);
     // The object a blob: URL of this window's stands for, when it is a Blob (File API 8.3): its bytes and type
     bool objectURL(const std::string& url, std::string& bytes, std::string& type);
     bool loadOutstanding() const;  // its scripts ran and its window's load event is still to come

@@ -1,0 +1,61 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Web Storage test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:40px;height:20px}</style></head>
+<body><div id="results"></div>
+<script>
+// Web Storage (HTML 12.2): a document's localStorage is its origin's, shared with the other documents of the origin,
+// and its sessionStorage its tab's for the origin, shared with that tab's frames of it; a change made in one fires a
+// storage event in each of the others (not in the one that made it) with the key, the old and new values, the URL of
+// the document that made it, and the receiving document's own Storage object; a set of the same value, a removal of
+// a key that is not there and a clear of an empty area change nothing and fire nothing; past the quota setItem is a
+// QuotaExceededError. Where Chrome departs from it: its events of session storage come before those of local storage
+// made earlier (the standard queues them in the order of the changes). The quota is each browser's own (5 MiB
+// here, as the standard suggests); the reference browser's embedded view allows over 40 MiB, so its quota case fails.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function e(f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } }
+localStorage.clear();
+sessionStorage.clear();
+var heard = [], frameHeard = [];
+addEventListener('storage', function (ev) {
+  heard.push([ev.storageArea === localStorage ? 'local' : ev.storageArea === sessionStorage ? 'session' : '?', ev.key, ev.oldValue, ev.newValue, ev.url === f.contentDocument.URL,
+    ev instanceof StorageEvent].join(' '));
+});
+var f = document.createElement('iframe');
+f.srcdoc = '<p>frame';
+f.onload = async function () {
+  var w = f.contentDocument.defaultView;  // (the frame's window itself: here contentWindow is a proxy of it)
+  w.addEventListener('storage', function (ev) { frameHeard.push(ev.key); });
+  w.localStorage.setItem('a', '1');
+  w.localStorage.setItem('a', '2');
+  w.localStorage.setItem('a', '2');
+  w.localStorage.removeItem('nothing');
+  w.sessionStorage.setItem('s', 'x');
+  w.localStorage.removeItem('a');
+  w.localStorage.setItem('b', '3');
+  w.localStorage.clear();
+  w.localStorage.clear();
+  t('shared with a frame of the origin; the events not yet (they are tasks)', [localStorage.length, sessionStorage.getItem('s'), w.sessionStorage === sessionStorage, heard.length].join(), '0,x,false,0');
+  await new Promise(function (r) { setTimeout(r, 100); });
+  t('the storage events, in the other document only', heard.join(' | ') + ' || ' + frameHeard.length,
+    'local a  1 true true | local a 1 2 true true | session s  x true true | local a 2  true true | local b  3 true true | local    true true || 0');
+  localStorage.setItem('own', 'v');
+  await new Promise(function (r) { setTimeout(r, 50); });
+  t('a change here: heard in the frame', frameHeard.join(), 'own');
+  var big = 'x'.repeat(12 * 1024 * 1024);  // (past any quota: the standard suggests 5 MiB)
+  t('the quota', [e(function () { localStorage.setItem('big', big); }), localStorage.getItem('big'), localStorage.length].join(), 'QuotaExceededError,,1');
+  localStorage.clear();
+  sessionStorage.clear();
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Web Storage test: ' + pass + ' passed, ' + fail + ' failed';
+};
+document.body.appendChild(f);
+</script></body></html>

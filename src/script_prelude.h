@@ -5905,6 +5905,98 @@ class PerformanceObserver {
 });
 )JS"
 R"JS(
+// ---- Navigation Timing 2: the document's navigation as a PerformanceNavigationTiming entry (from the time origin,
+// where the navigation started; its fetch at once, the response at its end), and the legacy performance.timing (on
+// the epoch's clock, 0 for what has not happened) and performance.navigation
+var navTimes = G.__navTimes;
+delete G.__navTimes;
+function navTime(i) { var t = navTimes()[i]; return t < 0 ? 0 : t; }
+class PerformanceResourceTiming extends PerformanceEntry {
+  constructor(key) { if (key !== entryKey) throw new TypeError('Illegal constructor'); super(entryKey); }
+}
+class PerformanceNavigationTiming extends PerformanceResourceTiming {
+  constructor(key) { if (key !== entryKey) throw new TypeError('Illegal constructor'); super(entryKey); }
+  get initiatorType() { return 'navigation'; }
+  get nextHopProtocol() { return 'http/1.1'; }
+  get workerStart() { return 0; }
+  get redirectStart() { return 0; }
+  get redirectEnd() { return 0; }
+  get fetchStart() { return 0; }
+  get domainLookupStart() { return 0; }
+  get domainLookupEnd() { return 0; }
+  get connectStart() { return 0; }
+  get connectEnd() { return 0; }
+  get secureConnectionStart() { return 0; }
+  get requestStart() { return 0; }
+  get responseStart() { return navTime(0); }
+  get responseEnd() { return navTime(0); }
+  get transferSize() { return 0; }
+  get encodedBodySize() { return 0; }
+  get decodedBodySize() { return 0; }
+  get unloadEventStart() { return navTime(9); }
+  get unloadEventEnd() { return navTime(10); }
+  get domInteractive() { return navTime(3); }
+  get domContentLoadedEventStart() { return navTime(4); }
+  get domContentLoadedEventEnd() { return navTime(5); }
+  get domComplete() { return navTime(6); }
+  get loadEventStart() { return navTime(7); }
+  get loadEventEnd() { return navTime(8); }
+  get type() { return ['navigate', 'reload', 'back_forward'][navTimes()[1]] || 'navigate'; }
+  get redirectCount() { return navTimes()[2]; }
+  toJSON() {
+    var j = PerformanceEntry.prototype.toJSON.call(this), self = this;
+    ['initiatorType', 'nextHopProtocol', 'workerStart', 'redirectStart', 'redirectEnd', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart',
+     'connectEnd', 'secureConnectionStart', 'requestStart', 'responseStart', 'responseEnd', 'transferSize', 'encodedBodySize', 'decodedBodySize',
+     'unloadEventStart', 'unloadEventEnd', 'domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart',
+     'loadEventEnd', 'type', 'redirectCount'].forEach(function (k) { j[k] = self[k]; });
+    return j;
+  }
+}
+var navEntry = new PerformanceNavigationTiming(entryKey);
+entryState.set(navEntry, { name: location.href, type: 'navigation', start: 0, duration: 0, detail: null });
+Object.defineProperty(navEntry, 'duration', { get: function () { return navTime(8); }, configurable: true });
+perfEntries.push(navEntry);
+addEventListener('load', function () { setTimeout(function () {  // (once the load event is over: told to observers)
+  perfObservers.forEach(function (o) { var s = entryState.get(o); if (s.types.indexOf('navigation') >= 0) s.buffer.push(navEntry); });
+  if (!perfTaskQueued) { perfTaskQueued = true; setTimeout(deliverPerformance, 0); }
+}, 0); });
+class PerformanceTiming {
+  constructor(key) { if (key !== entryKey) throw new TypeError('Illegal constructor'); }
+  toJSON() { var j = {}, self = this; timingNames.forEach(function (k) { j[k] = self[k]; }); return j; }
+}
+timingNames.forEach(function (k) {
+  var at = { navigationStart: 'start', fetchStart: 'start', domainLookupStart: 'start', domainLookupEnd: 'start', connectStart: 'start', connectEnd: 'start',
+    requestStart: 'start', responseStart: 0, responseEnd: 0, domLoading: 0, domInteractive: 3, domContentLoadedEventStart: 4, domContentLoadedEventEnd: 5,
+    domComplete: 6, loadEventStart: 7, loadEventEnd: 8, unloadEventStart: 9, unloadEventEnd: 10 }[k];
+  Object.defineProperty(PerformanceTiming.prototype, k, { get: function () {
+    if (at === undefined) return 0;
+    // (an unsigned long long: WebIDL 3.2.? converts the time by truncating it)
+    if (at === 'start') return Math.floor(performance.timeOrigin);
+    var t = navTimes()[at];
+    return t < 0 ? 0 : Math.floor(performance.timeOrigin + t);
+  }, enumerable: true, configurable: true });
+});
+class PerformanceNavigation {
+  constructor(key) { if (key !== entryKey) throw new TypeError('Illegal constructor'); }
+  get type() { var t = navTimes()[1]; return t === 2 ? 2 : t === 1 ? 1 : 0; }
+  get redirectCount() { return navTimes()[2]; }
+  toJSON() { return { type: this.type, redirectCount: this.redirectCount }; }
+}
+[['TYPE_NAVIGATE', 0], ['TYPE_RELOAD', 1], ['TYPE_BACK_FORWARD', 2], ['TYPE_RESERVED', 255]].forEach(function (c) {
+  Object.defineProperty(PerformanceNavigation, c[0], { value: c[1], enumerable: true });
+  Object.defineProperty(PerformanceNavigation.prototype, c[0], { value: c[1], enumerable: true });
+});
+var timingObject = new PerformanceTiming(entryKey), navigationObject = new PerformanceNavigation(entryKey);
+Object.defineProperty(performance, 'timing', { get: function () { return timingObject; }, enumerable: true, configurable: true });
+Object.defineProperty(performance, 'navigation', { get: function () { return navigationObject; }, enumerable: true, configurable: true });
+supportedTypes = Object.freeze(['mark', 'measure', 'navigation']);
+[['PerformanceResourceTiming', PerformanceResourceTiming], ['PerformanceNavigationTiming', PerformanceNavigationTiming], ['PerformanceTiming', PerformanceTiming],
+ ['PerformanceNavigation', PerformanceNavigation]].forEach(function (c) {
+  Object.defineProperty(c[1].prototype, Symbol.toStringTag, { value: c[0], configurable: true });
+  Object.defineProperty(G, c[0], { value: c[1], writable: true, configurable: true });
+});
+)JS"
+R"JS(
 // ---- CompressionStream and DecompressionStream (WHATWG Compression): transform streams of bytes in the deflate,
 // deflate-raw and gzip formats. What comes in is gathered and handed on at the end of the stream (__compression).
 var compressionNative = G.__compression;
@@ -6743,11 +6835,6 @@ navigator.connection = { effectiveType: '4g', downlink: 10, rtt: 50, saveData: f
 navigator.clipboard = { writeText: function () { return Promise.reject(new DOMException('Clipboard access is not available', 'NotAllowedError')); }, readText: function () { return Promise.reject(new DOMException('Clipboard access is not available', 'NotAllowedError')); } };
 navigator.webdriver = false; navigator.pdfViewerEnabled = false; navigator.deviceMemory = 8;
 
-performance.timeOrigin = Date.now() - performance.now();
-var t0 = Math.floor(performance.timeOrigin);
-performance.timing = { navigationStart: t0, fetchStart: t0, domainLookupStart: t0, domainLookupEnd: t0, connectStart: t0, connectEnd: t0, secureConnectionStart: t0, requestStart: t0, responseStart: t0, responseEnd: t0,
-  domLoading: t0, domInteractive: 0, domContentLoadedEventStart: 0, domContentLoadedEventEnd: 0, domComplete: 0, loadEventStart: 0, loadEventEnd: 0, unloadEventStart: 0, unloadEventEnd: 0, redirectStart: 0, redirectEnd: 0 };
-performance.navigation = { type: 0, redirectCount: 0 };
 performance.memory = { usedJSHeapSize: 0, totalJSHeapSize: 0, jsHeapSizeLimit: 0 };
 
 G.requestIdleCallback = function (cb) { return setTimeout(function () { cb({ didTimeout: false, timeRemaining: function () { return 10; } }); }, 1); };

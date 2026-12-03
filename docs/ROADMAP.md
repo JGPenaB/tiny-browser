@@ -337,12 +337,31 @@ and the new pages pass in a reference browser too.
   `PerformanceMark` and `PerformanceMeasure` entries (between marks by name, times, or start, end, duration and
   detail), read back by start time, type and name and cleared by name, with their errors; `PerformanceObserver` is
   told of them in a task, buffered ones too, and lists `mark` and `measure` as its supported types (they were no-ops,
-  and `getEntries()` always empty). There are no Navigation, Resource or Paint Timing entries yet.
+  and `getEntries()` always empty). There are no Resource or Paint Timing entries yet.
   `usertiming.html` passes in Chrome too.
 - **Window geometry** (CSSOM View 4, 5): `screenX`, `screenY`, `screenLeft` and `screenTop` are the window's place on
   the screen (they were not there), `outerWidth` and `outerHeight` its frame (they were its viewport),
   `devicePixelRatio` the display's scale (it was 1), and the screen's sizes are in CSS pixels, `availWidth` and
   `availHeight` its work area without the taskbar (they were the whole screen). `windowgeometry.html`.
+- **Navigation Timing** (Navigation Timing 2, HR Time 3): the time origin is where the navigation started, on the
+  epoch's clock (`performance.timeOrigin` was the script host's start); a `PerformanceNavigationTiming` entry (a
+  `PerformanceResourceTiming`) has the navigation's type (`reload`, `back_forward`), the response's end, the
+  document's interactive, DOMContentLoaded, complete and load times and the unload event of the document before when
+  it was of the same origin, and observers are told of it after the load event; the legacy `performance.timing` (epoch
+  milliseconds, truncated, 0 for what has not happened) and `performance.navigation` follow it (they were static).
+  `navtiming.html` passes in Chrome too.
+- **Web Storage** (HTML 12.2): `localStorage` is shared by all the origin's documents and kept on disk (not in a
+  headless run), `sessionStorage` by the tab's documents of the origin, survives its reloads and is copied to a
+  window it opens (each document had areas of its own that went with it); a change fires `storage` events, as tasks,
+  in the other documents that have the area (they were not fired), setting the same value, removing what is not there
+  or clearing an empty area change nothing, and past 5 MiB `setItem` throws a QuotaExceededError. `webstorage.html`;
+  Chrome fires session storage events ahead of local ones made earlier, and the pane allows over 40 MiB.
+- **Page lifecycle** (HTML 13.2.7, 7.4.?): after the window's load event comes `pageshow`, and a document that goes (it
+  navigates, its frame does, its tab or the window closes) is unloaded after the documents of its frames: `pagehide`,
+  its visibility then hidden, and `unload` (none of them were fired). Load, unload and the page transition events have
+  the document as their target; while a document unloads `window.open` gives null and its navigations are dropped.
+  A removed frame's document is destroyed without unloading. `pagelifecycle.html`; Chrome unloads a document before
+  its frames' documents, and unloads a removed frame's.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,
@@ -804,6 +823,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   (a system `font`, the `-webkit-` ones) are kept as given, and not split into longhands. A font family named by
   identifiers is serialized as written (CSSOM 6.7.2 makes every family name a string; Chrome quotes those with
   spaces).
+- **Page lifecycle.** `beforeunload` is not fired (nothing asks before leaving a page), and no document is kept in
+  a back/forward cache (`persisted` is always false).
 - **APIs not there yet.** Service and shared workers, Web Audio's HRTF panning
   (it pans as "equalpower"), `MediaElementAudioSourceNode`, `ScriptProcessorNode` and `AudioWorklet`, `OffscreenCanvas` in
   workers, the Reporting API.

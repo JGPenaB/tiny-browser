@@ -388,6 +388,9 @@ struct Tab {
     std::string navRequest;  // navigation asked for by script; done once the script has returned
     std::string navSource;   // the URL of the document that asked for it, when that was another window's
     bool shownSeen = true;   // whether its document was last told it is shown (visibilitychange)
+    double navStartMs = -1;  // when its navigation started (now_ms()), and of what type: 0 navigate, 1 reload, 2 back or
+    int navType = 0, nextNavType = 0;  // forward (nextNavType: what the next one is, set before it starts)
+    double unloadStartMs = -1, unloadEndMs = -1;  // the unload event of the document before, when of the same origin
     std::vector<std::string> jsUrls;  // javascript: URLs navigated to by script, to run in turn when it has returned
     // A nested browsing context (HTML 7.3.1): the tab of an iframe's document. It is not among the window's tabs but
     // belongs to its parent's page, and is laid out in the iframe's content box.
@@ -404,6 +407,12 @@ struct Tab {
         int source = 0;
     };
     std::vector<Message> inbox;  // messages from other windows, delivered as tasks (HTML 9.3.3)
+    struct StorageNote {  // a storage event to fire, as a task (HTML 12.2.1.5)
+        bool local;
+        std::optional<std::u16string> key, oldValue, newValue;
+        std::string url, origin;
+    };
+    std::vector<StorageNote> storageNotes;
     double activatedAt = -1e9;   // its window's last activation timestamp (HTML 6.4.1), in now_ms() time
     int openerId = 0;            // (top-level) the window whose script or link opened it, 0 when none or let go
     bool scriptOpened = false;   // opened by window.open or a link's target: its scripts may close it
@@ -526,6 +535,10 @@ public:
     std::vector<std::unique_ptr<Tab>> tabs;
     int active = 0, nextId = 1;
     bool windowActive = true, minimized = false;  // the window has the system focus; it is minimized
+    // Web Storage (HTML 12.2): the local storage areas by origin (kept on disk, but for a headless run's), and the
+    // session ones by top-level tab and origin
+    std::map<std::string, std::shared_ptr<StorageArea>> localAreas;
+    std::map<std::pair<int, std::string>, std::shared_ptr<StorageArea>> sessionAreas;
     float W = 1280, H = 860, scale = 1;
 
     bool addrFocus = false, addrSel = false;
@@ -841,6 +854,80 @@ public:
             if (x == &t) return true;
         return false;
     }
+    // ---- Web Storage
+    static const Tab& topOf(const Tab& t) {
+        const Tab* x = &t;
+        while (x->parent) x = x->parent;
+        return *x;
+    }
+    std::wstring storageFile(const std::string& origin) {  // (%APPDATA%\TinyBrowser\storage\<the origin in hex>.dat)
+        std::wstring dir = app_data_dir() + L"\\storage";
+        CreateDirectoryW(dir.c_str(), nullptr);
+        std::wstring name;
+        for (unsigned char c : origin) name += L"0123456789abcdef"[c >> 4], name += L"0123456789abcdef"[c & 15];
+        return dir + L"\\" + name + L".dat";
+    }
+    // (the file: for each pair, the key's and then the value's length in UTF-16 units, 4 bytes each, and the units)
+    void loadArea(StorageArea& a, const std::string& origin) {
+        std::string data;
+        if (!read_file(storageFile(origin), data)) return;
+        size_t at = 0;
+        auto take = [&](std::u16string& out) {
+            uint32_t n = 0;
+            if (at + 4 > data.size()) return false;
+            memcpy(&n, data.data() + at, 4);
+            at += 4;
+            if (at + (size_t)n * 2 > data.size()) return false;
+            out.assign((const char16_t*)(data.data() + at), n);
+            at += (size_t)n * 2;
+            return true;
+        };
+        std::u16string k, v;
+        while (at < data.size() && take(k) && take(v)) a.items.push_back({k, v});
+    }
+    void saveArea(const StorageArea& a, const std::string& origin) {
+        std::string data;
+        auto put = [&](const std::u16string& s) {
+            uint32_t n = (uint32_t)s.size();
+            data.append((const char*)&n, 4);
+            data.append((const char*)s.data(), s.size() * 2);
+        };
+        for (auto& [k, v] : a.items) put(k), put(v);
+        write_file_atomic(storageFile(origin), data.data(), data.size());
+    }
+    // A document's area: none for an opaque origin (its own then)
+    std::shared_ptr<StorageArea> storageAreaFor(Tab& t, bool local) {
+        std::string origin = originOf(t);
+        if (istarts(origin, "null:")) return nullptr;
+        if (local) {
+            auto& a = localAreas[origin];
+            if (!a) {
+                a = std::make_shared<StorageArea>();
+                if (!headless) loadArea(*a, origin);
+            }
+            return a;
+        }
+        auto& a = sessionAreas[{topOf(t).id, origin}];
+        if (!a) a = std::make_shared<StorageArea>();
+        return a;
+    }
+    // A change: kept, and told to every other document with the area (its storage event, HTML 12.2.1.5)
+    void storageChanged(Tab& source, bool local, const std::u16string* key, const std::u16string* oldValue, const std::u16string* newValue) {
+        std::string origin = originOf(source), url = source.page ? source.page->url : std::string();
+        if (local && !headless)
+            if (auto it = localAreas.find(origin); it != localAreas.end()) saveArea(*it->second, origin);
+        int top = topOf(source).id;
+        std::vector<int> ids;
+        for (auto& tab : tabs) eachTab(*tab, [&](Tab& x) { ids.push_back(x.id); });
+        for (int id : ids) {
+            Tab* x = findTab(id);
+            if (!x || x == &source || !x->page || !x->page->script || originOf(*x) != origin || (!local && topOf(*x).id != top)) continue;
+            auto opt = [](const std::u16string* s) { return s ? std::optional<std::u16string>(*s) : std::nullopt; };
+            x->storageNotes.push_back({local, opt(key), opt(oldValue), opt(newValue), url, origin});
+            scheduleScript(*x, 0);
+        }
+    }
+
     // After a tab is switched, opened or closed, or the window minimized or restored: the documents shown or hidden
     // since are told (a visibilitychange event)
     void noteVisibility() {
@@ -860,6 +947,17 @@ public:
 
     void closeTab(int i) {
         if (i < 0 || i >= (int)tabs.size()) return;
+        {  // closing it unloads its documents (HTML 7.3.1.?, definitely close a top-level traversable)
+            int id = tabs[i]->id;
+            double start, end;
+            unloadDocuments(*tabs[i], start, end);
+            i = -1;
+            for (int j = 0; j < (int)tabs.size(); ++j)
+                if (tabs[j]->id == id) i = j;
+            if (i < 0) return;
+        }
+        for (auto it = sessionAreas.begin(); it != sessionAreas.end();)  // (its session storage goes with it)
+            it = it->first.first == tabs[i]->id ? sessionAreas.erase(it) : std::next(it);
         if (hwnd) KillTimer(hwnd, 1000 + tabs[i]->id);
         tabs.erase(tabs.begin() + i);
         if (tabs.empty()) newTab("about:home");
@@ -971,6 +1069,7 @@ public:
         bool sameDocument = t.page && !t.loading && t.hist[to].doc != 0 && t.hist[to].doc == t.hist[t.hi].doc;
         t.hi = to;
         if (!sameDocument) {
+            t.nextNavType = 2;
             navigate(t, t.hist[to].url, false);
             return;
         }
@@ -992,6 +1091,9 @@ public:
     void startLoad(Tab& t, const std::string& url, const FetchOpts* req = nullptr, bool fromPage = false, const std::string* source = nullptr) {
         t.navPending = false;  // (a navigation that starts now goes after any that a script asked for before)
         t.navSource.clear();
+        t.navStartMs = now_ms();
+        t.navType = t.nextNavType;
+        t.nextNavType = 0;
         t.frameLoadPending = false;  // (and after a frame's load of its src still to come: HTML 7.4.2.2, a newer one wins)
         t.jsUrls.clear();
         uint32_t sandbox = creationSandbox(t);
@@ -1072,7 +1174,10 @@ public:
     }
     void reload() {
         Tab* t = cur();
-        if (t && t->hi >= 0) startLoad(*t, t->hist[t->hi].url);
+        if (t && t->hi >= 0) {
+            t->nextNavType = 1;
+            startLoad(*t, t->hist[t->hi].url);
+        }
     }
 
     void onLoaded(LoadResult* raw) {
@@ -1085,6 +1190,21 @@ public:
     }
 
     void installPage(Tab& t, std::unique_ptr<LoadResult> r) {
+        // the document before goes (HTML 7.4.?, unload a document and its descendants), and the times of its unload
+        // event are the new one's when they are of the same origin (HTML 7.4.?, unload, step 22)
+        t.unloadStartMs = t.unloadEndMs = -1;
+        if (t.page) {
+            std::string before = originOf(t);
+            std::string after = (r->sandbox & SB_Origin)                    ? std::string("null:")
+                                : istarts(r->url, "about:") && t.parent ? originOf(*t.parent)
+                                                                         : urlOrigin(r->url);
+            int id = t.id;
+            double start, end;
+            unloadDocuments(t, start, end);
+            if (findTab(id) != &t) return;  // (its frame went while the documents unloaded)
+            if (before == after && !istarts(after, "null:")) t.unloadStartMs = start, t.unloadEndMs = end;
+            t.storageNotes.clear();  // (the storage events still to come were the old document's)
+        }
         auto p = std::make_unique<Page>();
         p->url = r->url;
         p->textDirectives = takeFragmentDirective(p->url);
@@ -1147,6 +1267,33 @@ public:
             t.parent->page->lateEvents.push_back({t.frameElement, true});
             scheduleScript(*t.parent, 0);
         }
+    }
+
+    // Unloading a document and its descendants (HTML 7.4.?): the documents of its frames first, then its own. What
+    // they ask for meanwhile is not done: navigations (its unload counter is above zero) and forms to submit. start
+    // and end: when t's own unload event began and ended (now_ms(), -1 when it has no script).
+    void unloadDocuments(Tab& t, double& start, double& end) {
+        int id = t.id;
+        std::vector<int> frames;
+        for (auto& [node, f] : t.frames) frames.push_back(f->id);
+        for (int frame : frames)
+            if (Tab* f = findTab(frame)) {
+                double s, e;
+                unloadDocuments(*f, s, e);
+            }
+        start = end = -1;
+        Tab* x = findTab(id);
+        if (!x || !x->page || !x->page->script) return;
+        bool navPending = x->navPending, navReplace = x->navReplace;
+        std::string navRequest = x->navRequest, navSource = x->navSource;
+        std::vector<std::string> jsUrls = x->jsUrls;
+        Node *submitForm = x->submitForm, *submitBy = x->submitBy;
+        x->page->script->unload(start, end);
+        if (!(x = findTab(id))) return;
+        x->navPending = navPending, x->navReplace = navReplace;
+        x->navRequest = navRequest, x->navSource = navSource;
+        x->jsUrls = jsUrls;
+        x->submitForm = submitForm, x->submitBy = submitBy;
     }
 
     // The frame of an iframe of t's page: made when first asked for (HTML 4.8.5: when it is inserted), and loading
@@ -1419,6 +1566,23 @@ public:
             }
             app.requestNavigation(*t, url, replace, tab.page ? tab.page->url : std::string());
             return true;
+        }
+        void reloadDocument(const std::string& url) override {
+            tab.nextNavType = 1;
+            app.requestNavigation(tab, url, true);
+        }
+        std::shared_ptr<StorageArea> storageArea(bool local) override { return app.storageAreaFor(tab, local); }
+        void storageChanged(bool local, const std::u16string* key, const std::u16string* oldValue, const std::u16string* newValue) override {
+            app.storageChanged(tab, local, key, oldValue, newValue);
+        }
+        NavigationInfo navigationInfo() override {
+            NavigationInfo n;
+            n.startMs = tab.navStartMs;
+            n.type = tab.navType;
+            if (Page* p = page()) n.fetchMs = p->tFetch;
+            n.unloadStartMs = tab.unloadStartMs;
+            n.unloadEndMs = tab.unloadEndMs;
+            return n;
         }
         WindowGeometry windowGeometry() override {  // (headless: a window of W by H at 0, 0 on a screen of that size)
             WindowGeometry g;
@@ -1790,6 +1954,14 @@ public:
         n.windowName = name;
         n.openerId = opener;
         n.scriptOpened = true;
+        if (opener)  // (a window opened by another starts with a copy of its session storage: HTML 7.3.1.?)
+            if (Tab* from = findTab(opener)) {
+                int top = topOf(*from).id;
+                std::vector<std::pair<std::string, std::shared_ptr<StorageArea>>> copies;
+                for (auto& [key, area] : sessionAreas)
+                    if (key.first == top) copies.push_back({key.second, std::make_shared<StorageArea>(*area)});
+                for (auto& [origin, area] : copies) sessionAreas[{n.id, origin}] = area;
+            }
         requestNavigation(n, url.empty() ? "about:blank" : url, true, source);
         return n;
     }
@@ -1981,6 +2153,19 @@ public:
         if (t.navPending || !t.jsUrls.empty()) {  // another window's script navigated this one
             afterScript(t);
             if (t.frameLoadPending || t.loading) return;
+        }
+        if (!t.storageNotes.empty()) {  // storage events: to the document that is here now, if still of that origin
+            std::vector<Tab::StorageNote> notes;
+            notes.swap(t.storageNotes);
+            int id = t.id;
+            for (auto& n : notes) {
+                Tab* x = findTab(id);
+                if (!x || !x->page || !x->page->script || originOf(*x) != n.origin) break;
+                auto ptr = [](const std::optional<std::u16string>& s) { return s ? &*s : nullptr; };
+                x->page->script->storageEvent(n.local, ptr(n.key), ptr(n.oldValue), ptr(n.newValue), n.url);
+                if ((x = findTab(id))) afterScript(*x);
+            }
+            if (!findTab(id)) return;
         }
         if (!t.inbox.empty()) {  // messages from other windows: to the document that is here now, if its origin is the one asked for
             std::vector<Tab::Message> got;
@@ -6809,10 +6994,18 @@ public:
             case WM_APP_SCRIPT:
                 if (Tab* t = findTab((int)wp)) runScriptTimers(*t);
                 return 0;
-            case WM_DESTROY:
+            case WM_DESTROY: {
+                std::vector<int> ids;  // (the window closing closes its tabs: their documents unload)
+                for (auto& t : tabs) ids.push_back(t->id);
+                for (int id : ids)
+                    if (Tab* t = findTab(id)) {
+                        double start, end;
+                        unloadDocuments(*t, start, end);
+                    }
                 CookieJar::get().save();
                 PostQuitMessage(0);
                 return 0;
+            }
         }
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
