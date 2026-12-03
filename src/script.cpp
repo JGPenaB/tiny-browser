@@ -271,6 +271,7 @@ struct ScriptHost::Impl {
     std::unordered_map<Node*, std::vector<Node*>> slotWas;  // (pointers only compared, never followed)
     Value slotCheckFn;
     Value fullscreenHook;     // the prelude's: called with "exit" (the user left) or "removed" (the element left the tree)
+    Value currentEvent;       // the window's current event (DOM 2.10, inner invoke), which window.event gives
     Value fullscreenGoneFn;
     Value detailsHook;  // the prelude's: called with a details element and whether it was open, when that changes
     Value attrHook;     // the prelude's: an element that has Attr nodes lost an attribute (element, namespace, local name, value)
@@ -1543,6 +1544,15 @@ struct ScriptHost::Impl {
         };
         auto run = [&](const void* key, Value cur, int phase) {
             if (e->flagA) return;
+            // (DOM 2.10, inner invoke: the event is the window's current event while the listeners of this target run,
+            // unless the target is a node in a shadow tree; the one before comes back after them)
+            struct CurrentEvent {
+                Value& slot;
+                Value before;
+                ~CurrentEvent() { slot = before; }
+            } current{currentEvent, currentEvent};
+            const Node* at = key == (const void*)this ? nullptr : (const Node*)key;
+            currentEvent = at && (at->isShadowRoot() || shadow_root_of(at)) ? Value::undef() : ev;
             if (g_shadowRoots && target) {
                 Value seen = wrap(seenFrom(key == (const void*)this ? nullptr : (Node*)key));
                 vm.set(ev, "target", seen);
@@ -4213,6 +4223,16 @@ const void* targetKey(CallInfo& ci, Node*& node) {
 JSFN(isDomTarget) {
     Value v = ci.arg(0);
     return Value::boolean(toNode(v) || (v.isObject() && v.asObject() == ci.vm.global));
+}
+JSFN(swapCurrentEvent) {  // (the prelude's targets: the window's current event is this one now; the one before is given back)
+    Value before = I(ci.vm).currentEvent;
+    I(ci.vm).currentEvent = ci.arg(0);
+    return before;
+}
+JSFN(windowEventGet) { return I(ci.vm).currentEvent; }
+JSFN(windowEventSet) {  // ([Replaceable]: a value set takes the attribute's place, WebIDL 3.7.6)
+    ci.vm.defineOwn(ci.vm.global, PropKey::of(ci.vm.atom("event")), ci.arg(0), PF_ALL);
+    return Value::undef();
 }
 JSFN(addEventListener) {
     Vm& vm = ci.vm;
@@ -7060,6 +7080,7 @@ void drainNet(Impl& im) {
 
 // ---------------------------------------------------------------------------- setup
 static Value pointerCaptureFn(CallInfo& ci);  // (below, with the pointer events)
+void webidlEnumerable(Vm& vm);  // (below)
 void ScriptHost::Impl::setup() {
     profiler_start();
     if (double s = client.navigationInfo().startMs; s >= 0 && s <= startMs) startMs = s;  // (the time origin: the navigation's start)
@@ -7097,6 +7118,7 @@ void ScriptHost::Impl::setup() {
         g.mark(slotCheckFn);
         g.mark(backupQueueFn);
         g.mark(fullscreenHook);
+        g.mark(currentEvent);
         g.mark(sheetHook);
         g.mark(detailsHook);
         g.mark(attrHook);
@@ -7155,8 +7177,8 @@ void ScriptHost::Impl::setup() {
         }
         vm.defineAccessor(o, PropKey::of(vm.atom(name)), V(g), s, PF_C | PF_E);
     };
-    auto method = [&](JSObject* o, const char* name, NativeFn fn, int len, int data = 0) {
-        JSNative* n = vm.defFn(o, name, fn, len);
+    auto method = [&](JSObject* o, const char* name, NativeFn fn, int len, int data = 0) {  // (enumerable: WebIDL 3.7.6)
+        JSNative* n = vm.defFn(o, name, fn, len, PF_ALL);
         n->data = Value::i32(data);
         return n;
     };
@@ -7170,6 +7192,7 @@ void ScriptHost::Impl::setup() {
         method(domEvents, "removeEventListener", removeEventListener, 2);
         method(domEvents, "dispatchEvent", dispatchEventFn, 1);
         method(domEvents, "isTarget", isDomTarget, 1);
+        method(domEvents, "swapCurrentEvent", swapCurrentEvent, 1);
         vm.def(G, "__domEvents", V(domEvents), PF_ALL);
     }
     nodeProto = vm.newObject();
@@ -7770,19 +7793,19 @@ void ScriptHost::Impl::setup() {
         // event handler IDL attributes: GlobalEventHandlers on elements, the document and the window,
         // WindowEventHandlers on the window (and, forwarded to it, on <body>)
         static const char* const global[] = {
-            "onabort", "onauxclick", "onbeforeinput", "onbeforetoggle", "onblur", "oncancel", "oncanplay", "oncanplaythrough",
-            "onchange", "onclick", "onclose", "oncontextlost", "oncontextmenu", "oncontextrestored", "oncopy", "oncuechange",
-            "oncut", "ondblclick", "ondrag", "ondragend", "ondragenter", "ondragleave", "ondragover", "ondragstart", "ondrop",
+            "onabort", "onauxclick", "onbeforeinput", "onbeforematch", "onbeforetoggle", "onblur", "oncancel", "oncanplay", "oncanplaythrough",
+            "onchange", "onclick", "onclose", "oncommand", "oncontextlost", "oncontextmenu", "oncontextrestored", "oncuechange",
+            "ondblclick", "ondrag", "ondragend", "ondragenter", "ondragleave", "ondragover", "ondragstart", "ondrop",
             "ondurationchange", "onemptied", "onended", "onerror", "onfocus", "onformdata", "oninput", "oninvalid", "onkeydown",
             "onkeypress", "onkeyup", "onload", "onloadeddata", "onloadedmetadata", "onloadstart", "onmousedown", "onmouseenter",
-            "onmouseleave", "onmousemove", "onmouseout", "onmouseover", "onmouseup", "onpaste", "onpause", "onplay", "onplaying",
+            "onmouseleave", "onmousemove", "onmouseout", "onmouseover", "onmouseup", "onpause", "onplay", "onplaying",
             "onprogress", "onratechange", "onreset", "onresize", "onscroll", "onscrollend", "onsecuritypolicyviolation",
             "onseeked", "onseeking", "onselect", "onslotchange", "onstalled", "onsubmit", "onsuspend", "ontimeupdate", "ontoggle",
             "onvolumechange", "onwaiting", "onwheel", "onanimationstart", "onanimationend", "onanimationiteration",
             "onanimationcancel", "ontransitionrun", "ontransitionstart", "ontransitionend", "ontransitioncancel",
             "onpointerdown", "onpointerup", "onpointermove", "onpointerover", "onpointerout", "onpointerenter",
-            "onpointerleave", "onpointercancel", "ongotpointercapture", "onlostpointercapture", "onselectstart",
-            "onselectionchange"};
+            "onpointerleave", "onpointercancel", "onpointerrawupdate", "ongotpointercapture", "onlostpointercapture",
+            "onselectstart", "onselectionchange"};
         static const char* const window[] = {"onafterprint", "onbeforeprint", "onbeforeunload", "onhashchange",
                                              "onlanguagechange", "onmessage", "onmessageerror", "onoffline", "ononline",
                                              "onpagehide", "onpagereveal", "onpageshow", "onpageswap", "onpopstate",
@@ -7798,6 +7821,11 @@ void ScriptHost::Impl::setup() {
             handler(documentProto, n);
             handler(G, n);
         }
+        for (const char* n : {"oncopy", "oncut", "onpaste"}) {  // (DocumentAndElementEventHandlers: no window's)
+            handler(htmlProto, n);
+            handler(svg, n);
+            handler(documentProto, n);
+        }
         for (const char* n : {"onfullscreenchange", "onfullscreenerror"}) {
             handler(elementProto, n);
             handler(documentProto, n);
@@ -7807,6 +7835,7 @@ void ScriptHost::Impl::setup() {
         handler(documentProto, "onvisibilitychange");
     }
     vm.def(G, "document", wrap(docNode()), PF_C | PF_E);
+    getter(G, "event", windowEventGet, windowEventSet);
     method(G, "setTimeout", setTimeoutFn, 2);
     method(G, "setInterval", setIntervalFn, 2);
     method(G, "requestAnimationFrame", requestAnimationFrameFn, 1);
@@ -8035,11 +8064,67 @@ void ScriptHost::Impl::setup() {
     try {
         vm.eval(utf8to16(kScriptPrelude), "browser:prelude");
         cloneFn = vm.get(V(G), "structuredClone");
+        webidlEnumerable(vm);
     } catch (JSThrow&) {
         reportError();
     }
     pageScripts = vm.get(V(G), "__pageScripts");
     vm.del(G, PropKey::of(vm.atom("__pageScripts")));
+}
+
+// WebIDL 3.7.6, 3.7.7 and 3.13: what an interface defines is enumerable (its operations and attributes, on its
+// prototype, on itself when static, on the window, and a namespace's), but for an interface prototype object's
+// constructor; interface objects, legacy factory functions and namespaces are not, on the window. The prelude's
+// classes make theirs as the language does, not enumerable, and some go on the window by assignment: once it has
+// run, they get here the attributes WebIDL gives them. The language's own globals (ECMA-262 19 and Annex B, ECMA-402)
+// and WebAssembly's are left as they are, as are the names starting with "_" (the prelude's own).
+void webidlEnumerable(Vm& vm) {
+    static const std::unordered_set<std::u16string_view> language = {
+        u"globalThis", u"Infinity", u"NaN", u"undefined", u"eval", u"isFinite", u"isNaN", u"parseFloat", u"parseInt", u"decodeURI",
+        u"decodeURIComponent", u"encodeURI", u"encodeURIComponent", u"escape", u"unescape", u"AggregateError", u"Array", u"ArrayBuffer",
+        u"AsyncDisposableStack", u"BigInt", u"BigInt64Array", u"BigUint64Array", u"Boolean", u"DataView", u"Date", u"DisposableStack",
+        u"Error", u"EvalError", u"FinalizationRegistry", u"Float16Array", u"Float32Array", u"Float64Array", u"Function", u"Int8Array",
+        u"Int16Array", u"Int32Array", u"Iterator", u"Map", u"Number", u"Object", u"Promise", u"Proxy", u"RangeError", u"ReferenceError",
+        u"RegExp", u"Set", u"SharedArrayBuffer", u"String", u"SuppressedError", u"Symbol", u"SyntaxError", u"TypeError", u"Uint8Array",
+        u"Uint8ClampedArray", u"Uint16Array", u"Uint32Array", u"URIError", u"WeakMap", u"WeakRef", u"WeakSet", u"Atomics", u"JSON",
+        u"Math", u"Reflect", u"Intl", u"WebAssembly"};
+    auto capitalized = [](std::u16string_view s) { return !s.empty() && s[0] >= u'A' && s[0] <= u'Z'; };
+    auto enumerate = [](JSObject* o, std::initializer_list<std::u16string_view> skip) {
+        for (Prop& p : o->props) {
+            if (!p.key.isString() || !(p.flags & PF_C) || (p.flags & PF_LAZY)) continue;
+            std::u16string_view n = p.key.str()->s;
+            if (!n.empty() && n[0] != u'_' && std::find(skip.begin(), skip.end(), n) == skip.end()) p.flags |= PF_E;
+        }
+    };
+    std::unordered_set<JSObject*> done;
+    std::vector<Value> names;  // (taken first: reading a value may add properties, which moves them)
+    RootScope keep(vm, names);
+    for (Prop& p : vm.global->props) {
+        if (!p.key.isString() || !(p.flags & PF_C) || (p.flags & PF_LAZY)) continue;
+        std::u16string_view n = p.key.str()->s;
+        if (!n.empty() && n[0] != u'_' && !language.count(n)) names.push_back(V(p.key.str()));
+    }
+    for (Value name : names) {
+        PropKey key = PropKey::of(name.asCell());
+        Prop* p = vm.global->find(key);
+        if (!p) continue;
+        Value v = (p->flags & PF_ACC) ? Value::undef() : p->val;
+        bool isInterface = false, isNamespace = false;
+        if (vm.isCallable(v)) {  // (an interface object, a legacy factory function or an alias of one: a capitalized name)
+            Value name = vm.get(v, "name");
+            isInterface = name.isString() && capitalized(vm.toStr16(name));
+        } else if (v.isObject()) {
+            std::u16string_view n = key.str()->s;
+            isNamespace = capitalized(n) || n == u"console";
+        }
+        p = vm.global->find(key);
+        if (isInterface || isNamespace) p->flags &= ~PF_E;
+        else p->flags |= PF_E;
+        if ((!isInterface && !isNamespace) || !done.insert(v.asObject()).second) continue;
+        enumerate(v.asObject(), {u"length", u"name", u"prototype", u"arguments", u"caller"});
+        Value proto = isInterface ? vm.get(v, "prototype") : Value::undef();
+        if (proto.isObject()) enumerate(proto.asObject(), {u"constructor"});
+    }
 }
 
 // ---------------------------------------------------------------------------- public interface

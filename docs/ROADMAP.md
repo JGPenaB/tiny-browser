@@ -421,6 +421,22 @@ and the new pages pass in a reference browser too.
   `DOMImplementation` for each document, which makes doctypes of that document (it was a new plain object each
   time); an element's `dataset` is a `DOMStringMap` and `getClientRects()` gives a `DOMRectList` (it gave an array).
   `classstrings.html` passes in Chromium too.
+- **The window's members as WebIDL and HTML have them** (WebIDL 3.7.6, 3.7.7 and 3.13): operations and attributes
+  are enumerable, on the window (`Object.keys(window)` lists `setTimeout`, `fetch`, `document`...), on interface
+  prototypes, as statics and on namespaces, but an interface prototype's `constructor`; interface objects, legacy
+  factory functions (`Image`, `Option`, `Audio`), aliases (`webkitURL`) and namespaces (`CSS`, `console`) are not.
+  The classes written in JavaScript had theirs the language's way (none enumerable) and some globals went on the
+  window by assignment (enumerable); a native pass after setup sets them (the same pass in JavaScript took about 6 ms
+  for each window). `window.event` is the event while the listeners of any target run (DOM 2.10, inner invoke), undefined for those
+  of a node in a shadow tree and after, the one before coming back after a nested dispatch, and can be replaced. The
+  legacy members are there (HTML 7.2.6, 8.1.3, 16.3.4; CSSOM View 4): the six `BarProp` bars (shown), `status`,
+  `external` with its two operations, `captureEvents()` and `releaseEvents()` (also on the document),
+  `clientInformation`; `moveTo()`, `moveBy()`, `resizeTo()` and `resizeBy()` move and size only windows a script
+  opened, so none here; `originAgentCluster` is true (`document.domain` cannot be set) and `crossOriginIsolated`
+  false; `crypto` is an attribute. `oncopy`, `oncut` and `onpaste` are no longer the window's
+  (DocumentAndElementEventHandlers), and `onbeforematch`, `oncommand` and `onpointerrawupdate` are there. Against
+  Edge the window lacks only the members of APIs not here yet and Chrome's own. `windowmembers.html` passes in
+  Chromium too.
 - **Traversal** (DOM 6): `NodeIterator` and `TreeWalker` follow the spec's algorithms. They cannot be constructed,
   their members are on the prototype, and the filter is a function or an object whose `acceptNode` is looked up
   for each node. The filter's answer is an unsigned short, and a filter that runs its own walker throws

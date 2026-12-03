@@ -76,9 +76,14 @@ class EventTarget {
     return !e.defaultPrevented;
   }
 }
+var swapCurrentEvent;  // (the engine's: makes an event the window's current one, giving back the one before)
 function invokeListeners(target, e, phase) {
   e.currentTarget = target;
   e.eventPhase = phase;
+  var before = swapCurrentEvent(e);  // (DOM 2.10, inner invoke: window.event while the listeners run)
+  try { invokeListenersNow(target, e, phase); } finally { swapCurrentEvent(before); }
+}
+function invokeListenersNow(target, e, phase) {
   var map = listenerLists.get(target), list = map && map.get(e.type);
   // (a handler that eventHandler() made is among the listeners, in its place; one kept as a plain property comes first)
   var h = phase === 1 || (list && list.some(function (l) { return l.handler; })) ? null : target['on' + e.type];
@@ -141,6 +146,7 @@ Object.setPrototypeOf(Node, EventTarget);
 (function () {
   var engine = G.__domEvents, P = EventTarget.prototype;
   delete G.__domEvents;
+  swapCurrentEvent = engine.swapCurrentEvent;
   var own = { add: P.addEventListener, remove: P.removeEventListener, dispatch: P.dispatchEvent };
   function inEngine(target) { return target === undefined || target === null || engine.isTarget(target); }
   var operations = {
@@ -8347,6 +8353,49 @@ Object.setPrototypeOf(Performance.prototype, EventTarget.prototype);  // (HR Tim
 eventHandler(Performance.prototype, 'onresourcetimingbufferfull');
 named('Window').prototype = windowProto;
 Object.defineProperty(windowProto, 'constructor', { value: Window, writable: true, configurable: true });
+// The window's legacy members (HTML 7.2.2, 7.2.6, 8.1.3 and 16.3.4; CSSOM View 4): the bars of a browsing context
+// that is no popup, all shown; status, which shows nothing; external, whose search provider operations, like
+// captureEvents() and releaseEvents(), do nothing; clientInformation, the navigator by another name; moveTo() and
+// the others, which move or size only a popup that a script opened, so here nothing; whether the agent cluster is
+// origin-keyed, as it is here (document.domain cannot be set), and cross-origin isolated, as it is not.
+(function () {
+  function replaceable(name, get) {  // ([Replaceable]: a value set takes the attribute's place, WebIDL 3.7.6)
+    Object.defineProperty(G, name, { get: get, set: function (v) { Object.defineProperty(G, name, { value: v, writable: true, enumerable: true, configurable: true }); },
+                                     enumerable: true, configurable: true });
+  }
+  var BarProp = function BarProp() { throw new TypeError('Illegal constructor'); };
+  Object.defineProperty(BarProp.prototype, 'visible', { get: function () { return true; }, enumerable: true, configurable: true });
+  Object.defineProperty(G, 'BarProp', { value: BarProp, writable: true, configurable: true });
+  ['locationbar', 'menubar', 'personalbar', 'scrollbars', 'statusbar', 'toolbar'].forEach(function (n) {
+    var bar = Object.create(BarProp.prototype);
+    replaceable(n, function () { return bar; });
+  });
+  var External = function External() { throw new TypeError('Illegal constructor'); }, external = Object.create(External.prototype);
+  var nothing = { AddSearchProvider() {}, IsSearchProviderInstalled() {}, captureEvents() {}, releaseEvents() {} };
+  ['AddSearchProvider', 'IsSearchProviderInstalled'].forEach(function (n) {
+    Object.defineProperty(External.prototype, n, { value: nothing[n], writable: true, enumerable: true, configurable: true });
+  });
+  Object.defineProperty(G, 'External', { value: External, writable: true, configurable: true });
+  replaceable('external', function () { return external; });
+  ['captureEvents', 'releaseEvents'].forEach(function (n) {
+    Object.defineProperty(G, n, { value: nothing[n], writable: true, enumerable: true, configurable: true });
+    Object.defineProperty(Document.prototype, n, { value: ({ captureEvents() {}, releaseEvents() {} })[n], writable: true, enumerable: true, configurable: true });
+  });
+  var status = '', nav = navigator;
+  Object.defineProperty(G, 'status', { get: function () { return status; }, set: function (v) { status = String(v); }, enumerable: true, configurable: true });
+  replaceable('clientInformation', function () { return nav; });
+  var moves = {
+    moveTo(x, y) { if (arguments.length < 2) throw new TypeError("Failed to execute 'moveTo' on 'Window': 2 arguments required, but only " + arguments.length + ' present.'); },
+    moveBy(x, y) { if (arguments.length < 2) throw new TypeError("Failed to execute 'moveBy' on 'Window': 2 arguments required, but only " + arguments.length + ' present.'); },
+    resizeTo(width, height) { if (arguments.length < 2) throw new TypeError("Failed to execute 'resizeTo' on 'Window': 2 arguments required, but only " + arguments.length + ' present.'); },
+    resizeBy(x, y) { if (arguments.length < 2) throw new TypeError("Failed to execute 'resizeBy' on 'Window': 2 arguments required, but only " + arguments.length + ' present.'); }
+  };
+  for (var n in moves) Object.defineProperty(G, n, { value: moves[n], writable: true, enumerable: true, configurable: true });
+  Object.defineProperty(G, 'originAgentCluster', { get: function () { return true; }, enumerable: true, configurable: true });
+  Object.defineProperty(G, 'crossOriginIsolated', { get: function () { return false; }, enumerable: true, configurable: true });
+  var crypto = G.crypto;  // ([SameObject] readonly attribute Crypto crypto)
+  Object.defineProperty(G, 'crypto', { get: function () { return crypto; }, enumerable: true, configurable: true });
+})();
 Object.defineProperty(windowNamesObject, Symbol.toStringTag, { value: 'WindowProperties', configurable: true });  // (WebIDL 3.7.4)
 ['XMLDocument',
  'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'Touch',

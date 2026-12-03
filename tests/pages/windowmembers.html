@@ -1,0 +1,102 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Window members test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div><div id="host"></div><button id="b">b</button>
+<script>
+// What the window has, as WebIDL and HTML define it: which of its properties are enumerable (WebIDL 3.7.6, 3.7.7 and
+// 3.13: operations and attributes are, interface objects, legacy factory functions and namespaces are not, nor an
+// interface prototype object's constructor), window.event while listeners run (HTML 7.2.2; DOM 2.10, inner invoke),
+// and its legacy members (HTML 7.2.6, 8.1.3 and 16.3.4; CSSOM View 4).
+var pass = 0, fail = 0;
+function t(name, f, want) {
+  var got;
+  try { got = String(f()); } catch (e) { got = '!' + e.name + ': ' + e.message; }
+  var ok = got === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var keys = Object.keys(window);
+var has = function (list) { return list.map(function (n) { return keys.indexOf(n) >= 0; }).join(); };
+t('the window\'s operations and attributes are enumerable', function () {
+  return has(['setTimeout', 'alert', 'fetch', 'getComputedStyle', 'queueMicrotask', 'structuredClone', 'document', 'onload', 'self', 'crypto', 'event', 'status']);
+}, 'true,true,true,true,true,true,true,true,true,true,true,true');
+t('its interface objects, legacy factory functions and namespaces are not, nor the language\'s globals', function () {
+  return has(['Node', 'Range', 'Animation', 'Image', 'Option', 'Audio', 'CSS', 'console', 'NodeFilter', 'webkitURL', 'parseInt', 'JSON', 'Math', 'Object']);
+}, 'false,false,false,false,false,false,false,false,false,false,false,false,false,false');
+t('what an interface defines is enumerable, but its prototype\'s constructor', function () {
+  var e = function (o, n) { var d = Object.getOwnPropertyDescriptor(o, n); return d ? d.enumerable : 'missing'; };
+  return [e(Node.prototype, 'appendChild'), e(Element.prototype, 'getAttribute'), e(Headers.prototype, 'append'), e(URL.prototype, 'href'),
+          e(AbortSignal.prototype, 'throwIfAborted'), e(URL, 'canParse'), e(Response, 'json'), e(console, 'log'), e(CSS, 'supports'),
+          e(Node.prototype, 'constructor'), e(URL.prototype, 'constructor'), e(Node, 'ELEMENT_NODE')].join();
+}, 'true,true,true,true,true,true,true,true,true,false,false,true');
+
+var seen = [];
+var b = document.getElementById('b');
+b.addEventListener('click', function (e) { seen.push(window.event === e, event === e); });
+b.onclick = function (e) { seen.push('handler ' + (window.event === e)); };
+b.click();
+t('window.event is the event while its listeners and handlers run, and undefined after', function () { return seen.join() + ', after: ' + typeof window.event; },
+  'true,true,handler true, after: undefined');
+t('for the listeners of any target', function () {
+  var got, target = new EventTarget();
+  target.addEventListener('x', function (e) { got = window.event === e; });
+  target.dispatchEvent(new Event('x'));
+  return got;
+}, true);
+t('but undefined for those of a node in a shadow tree', function () {
+  var root = document.getElementById('host').attachShadow({ mode: 'open' }), r = [];
+  root.innerHTML = '<span id="inside">x</span>';
+  root.getElementById('inside').addEventListener('click', function () { r.push('span ' + typeof window.event); });
+  root.addEventListener('click', function () { r.push('root ' + typeof window.event); });
+  document.getElementById('host').addEventListener('click', function (e) { r.push('host ' + (window.event === e)); });
+  root.getElementById('inside').click();
+  return r.join();
+}, 'span undefined,root undefined,host true');
+t('an event dispatched from a listener is the current one until its listeners are done', function () {
+  var r = [];
+  var f = function (e) { r.push(e.type + ' ' + (window.event === e)); if (e.type === 'outer') b.dispatchEvent(new Event('inner')); r.push('back ' + (window.event === e)); };
+  b.addEventListener('outer', f);
+  b.addEventListener('inner', f);
+  b.dispatchEvent(new Event('outer'));
+  return r.join();
+}, 'outer true,inner true,back true,back true');
+t('window.event can be replaced', function () {
+  var d = Object.getOwnPropertyDescriptor(window, 'event');
+  window.event = 5;
+  var v = window.event;
+  delete window.event;
+  return [typeof d.get, typeof d.set, v, typeof window.event].join();
+}, 'function,function,5,undefined');
+
+t('the bars are shown, each one BarProp', function () {
+  var bars = [locationbar, menubar, personalbar, scrollbars, statusbar, toolbar];
+  return bars.map(function (bar) { return Object.prototype.toString.call(bar) + ' ' + bar.visible; }).join() + ' ' + (locationbar === locationbar) +
+    ' ' + (locationbar !== menubar) + ' ' + (locationbar instanceof BarProp);
+}, '[object BarProp] true,[object BarProp] true,[object BarProp] true,[object BarProp] true,[object BarProp] true,[object BarProp] true true true true');
+t('status keeps a string; external, captureEvents() and releaseEvents() do nothing', function () {
+  var before = JSON.stringify(status);
+  status = 7;
+  return [before, JSON.stringify(status), Object.prototype.toString.call(external), external.AddSearchProvider(), external.IsSearchProviderInstalled(),
+          captureEvents(), releaseEvents(), document.captureEvents(), document.releaseEvents(), captureEvents.length].join();
+}, '"","7",[object External],,,,,,,0');
+t('clientInformation is the navigator; originAgentCluster and crossOriginIsolated', function () {
+  return [clientInformation === navigator, originAgentCluster, crossOriginIsolated, typeof Object.getOwnPropertyDescriptor(window, 'crypto').get].join();
+}, 'true,true,false,function');
+t('moveTo(), moveBy(), resizeTo() and resizeBy() move and size no window that a script did not open', function () {
+  var before = [screenX, screenY, outerWidth, outerHeight].join();
+  moveTo(5, 5); moveBy(5, 5); resizeTo(100, 100); resizeBy(5, 5);
+  var missing = [];
+  ['moveTo', 'moveBy', 'resizeTo', 'resizeBy'].forEach(function (n) { try { window[n](1); missing.push('no error'); } catch (e) { missing.push(e.name); } });
+  return [before === [screenX, screenY, outerWidth, outerHeight].join(), moveTo.length].concat(missing).join();
+}, 'true,2,TypeError,TypeError,TypeError,TypeError');
+t('oncopy, oncut and onpaste are the document\'s and elements\', not the window\'s; the newer handlers are everywhere', function () {
+  var o = function (target) { return ['oncopy', 'oncut', 'onpaste', 'onbeforematch', 'oncommand', 'onpointerrawupdate'].map(function (n) { return n in target ? 1 : 0; }).join(''); };
+  return [o(window), o(document), o(document.body), o(document.createElementNS('http://www.w3.org/2000/svg', 'svg'))].join();
+}, '000111,111111,111111,111111');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Window members test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>
