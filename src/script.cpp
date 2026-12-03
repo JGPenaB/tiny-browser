@@ -437,6 +437,15 @@ struct ScriptHost::Impl {
             doc.restyleAll = true;
         client.domChanged();
     }
+    // A change of parent's children: `came`, when one came (else one went). The newcomer is styled on its own, and the
+    // others round it again only where the rules look at that (the shell's restyleChanged decides).
+    void childrenChanged(Node* parent, Node* came) {
+        ++domVersion;
+        parent->kidsDirty = true;
+        if (came) came->newSubtree = true;
+        doc.restyleSome = true;
+        client.domChanged();
+    }
     // ---- exceptions nothing caught (HTML 8.1.4.6, report an exception)
     std::unordered_set<std::string> mutedScripts;  // the files of scripts whose errors are muted (HTML 8.1.3.2)
     bool reportingError = false;                   // the global object is in error reporting mode
@@ -663,6 +672,7 @@ struct ScriptHost::Impl {
                 }
         std::unique_ptr<Node> u = take(child);
         if (!u) return;
+        if (from) childrenChanged(from, nullptr);
         if (from && quiet < 2) record("childList", from, nullptr, child, nullptr, fromPrev, fromNext);
         if (wasConnected) noteTree(child, false);
         u->parent = parent;
@@ -676,7 +686,8 @@ struct ScriptHost::Impl {
         parent->kids.insert(parent->kids.begin() + pos, std::move(u));
         reindex(parent);
         rangeChange(0, parent, nullptr, (int)pos);
-        changed(holdsSheet(child) ? nullptr : parent);
+        if (holdsSheet(child)) changed();
+        else childrenChanged(parent, child);
         if (!quiet)
             record("childList", parent, child, nullptr, nullptr, pos > 0 ? parent->kids[pos - 1].get() : nullptr,
                    pos + 1 < parent->kids.size() ? parent->kids[pos + 1].get() : nullptr);
@@ -701,7 +712,8 @@ struct ScriptHost::Impl {
         std::unique_ptr<Node> u = take(n);
         if (u) orphans[n] = std::move(u);
         leaveTopLayer(n);
-        changed(holdsSheet(n) ? nullptr : parent);
+        if (holdsSheet(n)) changed();
+        else childrenChanged(parent, nullptr);
         record("childList", parent, nullptr, n, nullptr, prev, next);
         if (wasConnected) noteTree(n, false);
     }
@@ -1658,14 +1670,17 @@ using Impl = ScriptHost::Impl;
 // Every entry from the browser into page script goes through one of these: it arms the time limit, and when
 // the outermost one ends it runs promise callbacks and gives the garbage collector a chance.
 Node* toNode(Value v);
+// How long a task's scripts may run: 8 seconds; TB_SCRIPT_DEADLINE_MS (a debugging aid) gives slowed-down runs more
+static uint64_t scriptTimeLimit() {
+    static const uint64_t limit = getenv("TB_SCRIPT_DEADLINE_MS") ? std::max(1000ull, strtoull(getenv("TB_SCRIPT_DEADLINE_MS"), nullptr, 10)) : 8000;
+    return limit;
+}
 struct Entry {
     Impl& im;
     RealmScope realmScope;  // a task of this page's runs in its realm
     explicit Entry(Impl& i) : im(i), realmScope(i.vm, i.realm, true) {
-        // 8 seconds; TB_SCRIPT_DEADLINE_MS (a debugging aid) gives slowed-down runs more
-        static const uint64_t limit = getenv("TB_SCRIPT_DEADLINE_MS") ? std::max(1000ull, strtoull(getenv("TB_SCRIPT_DEADLINE_MS"), nullptr, 10)) : 8000;
         if (im.depth++ == 0) {
-            im.vm.deadlineTick = GetTickCount64() + limit;
+            im.vm.deadlineTick = GetTickCount64() + scriptTimeLimit();
             im.taskStart = GetTickCount64();
             advance_animation_clock();  // (a task: its animations' time stays this through it)
         }
@@ -8050,9 +8065,12 @@ ScriptHost::~ScriptHost() {
     impl_->net->alive = false;  // results still on their way are dropped
 }
 
+// Time the browser spent for a script (styling and layout it asked for) is not counted against it; but a task stops
+// four times its limit after it began whatever it spent the time on, so that a loop forcing layout again and again ends
 void ScriptHost::hostTime(uint64_t ms) {
-    uint64_t deadline = impl_->vm.deadlineTick;
-    if (deadline) impl_->vm.deadlineTick = deadline + ms;
+    Impl& im = *impl_;
+    uint64_t deadline = im.vm.deadlineTick;
+    if (deadline) im.vm.deadlineTick = std::max(deadline, std::min(deadline + ms, im.taskStart + 4 * scriptTimeLimit()));
 }
 
 bool ScriptHost::busy() const {

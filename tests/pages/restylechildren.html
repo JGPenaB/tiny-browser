@@ -1,0 +1,126 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Styles after children change test</title>
+<style>body{font:16px "Segoe UI",sans-serif;margin:8px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+i{font-style:normal}
+.pl > *:first-child { color: rgb(200, 0, 0); }
+.pl > *:last-child { background-color: rgb(0, 0, 200); }
+.pl > *:nth-child(even) { border-left-color: rgb(0, 150, 0); }
+.pl > *:only-child { outline-color: rgb(150, 0, 150); }
+.pl > *:nth-last-child(2) { border-right-color: rgb(0, 100, 100); }
+.pl > b:first-of-type { column-rule-color: rgb(10, 20, 30); }
+.sib .mark + i { color: rgb(200, 100, 0); }
+.sib .mark ~ u { color: rgb(0, 120, 200); }
+.em:empty { color: rgb(200, 0, 0); }
+.em:empty + p { color: rgb(0, 0, 200); }
+body > .newcomer { color: rgb(1, 2, 3); }
+.newcomer span { color: rgb(4, 5, 6); }
+.cs { counter-reset: c; }
+.cs .h::before { counter-increment: c; content: counter(c, upper-roman); }
+.h { display: inline-block; margin-right: 6px; }
+ol.in { list-style: upper-roman inside; padding: 0; }
+ol.in li { white-space: nowrap; }
+</style></head>
+<body><div id="results"></div>
+<div class="pl" id="pl"><i id="p1">one</i><b id="p2">two</b></div>
+<div class="sib" id="sib"><i id="s1">a</i><i id="s2">b</i><u id="s3">c</u></div>
+<div class="em" id="em"></div><p id="emNext">after the empty one</p>
+<div class="em" id="em2"><span id="lone">x</span></div>
+<div class="cs"><div id="w1"><span class="h" id="h1"></span></div><div id="w2"><span class="h" id="h2"></span><span class="h" id="h3"></span></div></div>
+<div><span id="l1">I</span> <span id="l2">II</span> <span id="l3">III</span> <span id="l4">IV</span></div>
+<ol class="in" id="ol"><li id="li1"><span>one</span></li><li id="li2"><span id="li2s">two</span></li></ol>
+<script>
+// Styles after children come and go, as a full restyle would give them, where only part of the page is styled again
+// (Selectors 4, 14 and 13.1; CSS Lists 3, 4): structural pseudo-classes and sibling combinators of the siblings round
+// a child that came or went, :empty and an element after an :empty one, a child that moves from one parent to another,
+// an element that comes into <body>, and counters shown in generated content and in markers outside the part styled
+// again. Each check styles the page first, so that the change is the only one to style again.
+var pass = 0, fail = 0;
+var t = function (name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+};
+var $ = function (id) { return document.getElementById(id); };
+var cs = function (el, p) { return getComputedStyle(el)[p]; };
+// which of the structural rules each child of .pl matches: first, last, even, only, second to last, first <b>
+function places() {
+  return Array.prototype.map.call($('pl').children, function (k) {
+    return k.id + ':' + [cs(k, 'color') === 'rgb(200, 0, 0)' ? 'F' : '', cs(k, 'backgroundColor') === 'rgb(0, 0, 200)' ? 'L' : '',
+      cs(k, 'borderLeftColor') === 'rgb(0, 150, 0)' ? 'E' : '', cs(k, 'outlineColor') === 'rgb(150, 0, 150)' ? 'O' : '',
+      cs(k, 'borderRightColor') === 'rgb(0, 100, 100)' ? '2' : '', cs(k, 'columnRuleColor') === 'rgb(10, 20, 30)' ? 'B' : ''].join('');
+  }).join(' ');
+}
+var seen = [places()];
+var front = document.createElement('b');
+front.id = 'p0';
+$('pl').insertBefore(front, $('p1'));
+seen.push(places());
+var end = document.createElement('i');
+end.id = 'p3';
+$('pl').appendChild(end);
+seen.push(places());
+$('p1').remove();
+seen.push(places());
+$('p0').remove();
+$('p3').remove();
+seen.push(places());
+t('first, last, nth-child, only-child, nth-last-child and first-of-type as children come and go', seen.join(' | '),
+  ['p1:F2 p2:LEB', 'p0:FB p1:E2 p2:L', 'p0:FB p1:E p2:2 p3:LE', 'p0:FB p2:E2 p3:L', 'p2:FLOB'].join(' | '));
+
+var sibs = function () { return [cs($('s2'), 'color'), cs($('s3'), 'color')].join(' '); };
+seen = [sibs()];
+var mark = document.createElement('i');
+mark.className = 'mark';
+$('sib').insertBefore(mark, $('s2'));
+seen.push(sibs());
+mark.remove();
+seen.push(sibs());
+t('+ and ~ after a sibling comes before them and goes', seen.join(' | '),
+  ['rgb(0, 0, 0) rgb(0, 0, 0)', 'rgb(200, 100, 0) rgb(0, 120, 200)', 'rgb(0, 0, 0) rgb(0, 0, 0)'].join(' | '));
+
+var empties = function () { return [cs($('em'), 'color'), cs($('emNext'), 'color'), cs($('em2'), 'color')].join(' '); };
+seen = [empties()];
+$('em').appendChild(document.createTextNode('text'));
+seen.push(empties());
+$('em').firstChild.remove();
+seen.push(empties());
+$('em').appendChild($('lone'));  // (from one parent to another: the one it left is empty now)
+seen.push(empties());
+t(':empty, and the element after an :empty one, as children come and go and one moves', seen.join(' | '),
+  ['rgb(200, 0, 0) rgb(0, 0, 200) rgb(0, 0, 0)', 'rgb(0, 0, 0) rgb(0, 0, 0) rgb(0, 0, 0)', 'rgb(200, 0, 0) rgb(0, 0, 200) rgb(0, 0, 0)',
+   'rgb(0, 0, 0) rgb(0, 0, 0) rgb(200, 0, 0)'].join(' | '));
+
+var comer = document.createElement('div');
+comer.className = 'newcomer';
+comer.innerHTML = '<span id="comerSpan">new</span>';
+document.body.appendChild(comer);
+t('an element that comes into <body>, and what it holds', [cs(comer, 'color'), cs($('comerSpan'), 'color')].join(' '), 'rgb(1, 2, 3) rgb(4, 5, 6)');
+
+var w = function (id) { return Math.round($(id).getBoundingClientRect().width * 10) / 10; };
+var counted = function () {
+  return ['h0', 'h1', 'h2', 'h3'].filter(function (id) { return $(id); }).map(function (id, k) { return w(id) === w('l' + (k + 1)) ? 'ok' : id + ' ' + w(id) + ' vs ' + w('l' + (k + 1)); }).join(' ');
+};
+seen = [counted()];
+var h0 = document.createElement('span');
+h0.className = 'h';
+h0.id = 'h0';
+$('w1').insertBefore(h0, $('h1'));
+seen.push(counted());
+t('counter() in generated content, counted again after an element comes before the part styled again', seen.join(' | '), 'ok ok ok | ok ok ok ok');
+
+// an inside marker's text takes room before the item's own: upper-roman, so "I. " is narrower than "II. "
+var at = function () { return Math.round($('li2s').getBoundingClientRect().left - $('li2').getBoundingClientRect().left); };
+var before = at();
+$('li2s').className = 'changed';  // (styles the second item again on its own: its number starts afresh, then is counted again)
+var after = at();
+var first = document.createElement('li');
+first.innerHTML = '<span>zero</span>';
+$('ol').insertBefore(first, $('li1'));
+var third = at();
+t('list markers counted again after part of the list is styled again', [after === before, third > before].join(' '), 'true true');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+</script></body></html>

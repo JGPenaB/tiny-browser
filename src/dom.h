@@ -132,9 +132,17 @@ struct Node {
     float scrollLeft = 0, scrollRangeX = 0;  // the same across: how far it is scrolled right, and can be
     uint8_t ceState = 0;  // custom element state (HTML 4.13.3): 0 not custom, or not yet; 1 custom; 2 its constructor failed
     uint8_t ns = 0;       // the element's namespace: 0 HTML, 1 SVG, 2 MathML (its name stays in lower case)
-    // changed since the last restyle (its attributes, children or text, or the user state it matches): the subtree
-    // of its parent is styled again, which covers its descendants, its siblings and :empty
+    // changed since the last restyle (its attributes or text, the user state it matches, or its children where what
+    // came is not told, as by innerHTML): the subtree of its parent is styled again, which covers its descendants, its
+    // siblings and :empty
     bool styleDirty = false;
+    // Children came or went since the last restyle (kidsDirty, on the parent), and this element came (newSubtree):
+    // the newcomer is styled on its own, and its new siblings again only where the rules look at places among them
+    bool kidsDirty = false, newSubtree = false;
+    // What the selectors matched so far have looked at, which a change of children may change (set while matching, and
+    // kept): the places of its children among each other (structural pseudo-classes, sibling combinators), and
+    // whether it is :empty, with whether it was when styled last
+    mutable bool kidsPlacesMatter = false, emptinessMatters = false, emptyWhenStyled = false;
     bool attrNodes = false;  // a script made Attr nodes of its attributes: an attribute's removal is told to its node
 
     Node();

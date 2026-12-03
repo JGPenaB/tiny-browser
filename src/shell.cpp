@@ -3026,7 +3026,7 @@ public:
         for (std::vector<Node*> st{p.doc->root.get()}; !st.empty();) {
             Node* n = st.back();
             st.pop_back();
-            n->styleDirty = false;
+            n->styleDirty = n->kidsDirty = n->newSubtree = false;
             if (n->anim && n->style && (n->style->animations || !n->anim->transitions.empty())) p.animatedNodes.push_back(n);
             for (auto& k : n->kids) st.push_back(k.get());
             if (n->shadow) st.push_back(n->shadow.get());
@@ -3044,23 +3044,51 @@ public:
         while (r && r->type == Node::T::Element && r->name == "slot" && shadow_root_of(r)) r = flat_parent(r);
         return r;
     }
-    // Styles again only round the nodes marked as changed: the subtree of each one's parent, with the sheets and the
-    // rule index of the last full restyle. False when it has to be the whole page (the style engine says when).
+    // Styles again only round the nodes marked as changed, with the sheets and the rule index of the last full restyle:
+    // for an element that changed, the subtree of its parent (which its siblings and :empty reach); for one that came,
+    // its own subtree; for an element whose children came or went, its subtree where the rules look at the places of
+    // its children, else nothing more. False when it has to be the whole page (the style engine says when).
     bool restyleChanged(Page& p) {
         double t0 = now_ms();
         std::vector<Node*> roots, changed;
         bool rootTouched = false;
+        auto aroundElement = [&](Node* e) {
+            Node* r = e && e->type == Node::T::Element ? restyleRootOf(e) : nullptr;
+            if (r) changed.push_back(e);
+            // a changed <style> or <link> changes the rules themselves
+            bool sheet = e && e->type == Node::T::Element && e->ns == 0 && (e->name == "style" || e->name == "link");
+            if (!r || r->type != Node::T::Element || r == p.doc->html || sheet) rootTouched = true;
+            else roots.push_back(r);
+        };
+        // Whether a change of e's children leaves the rest of the page as it was, but for the rules that look at the
+        // places of its children (Node::kidsPlacesMatter): not where it made e :empty or no longer, where e's state or
+        // what it shows comes from its children (form controls and the like, a slot, a shadow host, dir=auto and
+        // <bdi>), nor where a ::first-letter or ::first-line may move
+        auto childrenOnly = [&](const Node* e) {
+            static const std::unordered_set<std::string> fromChildren = {"style", "link", "textarea", "select", "optgroup", "option",
+                                                                         "datalist", "fieldset", "form", "details", "summary", "slot", "bdi"};
+            if (!e || e->type != Node::T::Element || e->isShadowRoot() || e->shadow || (e->ns == 0 && fromChildren.count(e->name))) return false;
+            if (e->emptinessMatters && is_empty_element(e) != e->emptyWhenStyled) return false;
+            const std::string* dir = e->attr("dir");
+            return !(dir && lower(*dir) == "auto") && !p.styles.lineOrLetterRules();
+        };
         for (std::vector<Node*> st{p.doc->root.get()}; !st.empty();) {
             Node* n = st.back();
             st.pop_back();
-            if (n->styleDirty) {
-                Node* e = n->type == Node::T::Element ? n : n->parent;  // a text node's change is its element's
-                Node* r = e && e->type == Node::T::Element ? restyleRootOf(e) : nullptr;
-                if (r) changed.push_back(e);
-                // a changed <style> or <link> changes the rules themselves
-                bool sheet = e && e->type == Node::T::Element && e->ns == 0 && (e->name == "style" || e->name == "link");
-                if (!r || r->type != Node::T::Element || r == p.doc->html || sheet) rootTouched = true;
-                else roots.push_back(r);
+            // an element that came: its subtree, which covers its own changes since (its parent's children changed too)
+            if (n->newSubtree && n->type == Node::T::Element && flat_parent(n) == n->parent && childrenOnly(n->parent)) {
+                roots.push_back(n);
+                changed.push_back(n);
+            } else {
+                if (n->newSubtree && n->type == Node::T::Element) aroundElement(n->parent);
+                if (n->styleDirty) aroundElement(n->type == Node::T::Element ? n : n->parent);  // (a text node's change is its element's)
+            }
+            if (n->kidsDirty) {
+                if (!childrenOnly(n)) aroundElement(n);
+                else {
+                    changed.push_back(n);  // (for :has())
+                    if (n->kidsPlacesMatter) roots.push_back(n);
+                }
             }
             for (auto& k : n->kids) st.push_back(k.get());
             if (n->shadow) st.push_back(n->shadow.get());

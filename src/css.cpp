@@ -3140,6 +3140,22 @@ bool match_compound(const Compound& c, const Node* e) {
         }
     }
     for (auto& p : c.pseudos) {
+        switch (p.k) {  // (what a change of children may change is noted: Node::kidsPlacesMatter, emptinessMatters)
+            case Pseudo::FirstChild:
+            case Pseudo::LastChild:
+            case Pseudo::OnlyChild:
+            case Pseudo::NthChild:
+            case Pseudo::NthLastChild:
+            case Pseudo::FirstOfType:
+            case Pseudo::LastOfType:
+            case Pseudo::NthOfType:
+            case Pseudo::NthLastOfType:
+            case Pseudo::OnlyOfType:
+                if (e->parent) e->parent->kidsPlacesMatter = true;
+                break;
+            default:
+                break;
+        }
         switch (p.k) {
             case Pseudo::FirstChild:
                 if (e->elemIndex != 0) return false;
@@ -3156,10 +3172,15 @@ bool match_compound(const Compound& c, const Node* e) {
             case Pseudo::Link:
                 if (!((e->name == "a" || e->name == "area") && e->attr("href"))) return false;
                 break;
-            case Pseudo::Empty:
-                for (auto& k : e->kids)
-                    if (k->type == Node::T::Element || (k->type == Node::T::Text && !k->text.empty())) return false;
+            case Pseudo::Empty: {
+                bool empty = is_empty_element(e);
+                if (g_hasLog) {  // (while styling: whether it was :empty then)
+                    e->emptinessMatters = true;
+                    e->emptyWhenStyled = empty;
+                }
+                if (!empty) return false;
                 break;
+            }
             case Pseudo::NthChild:
                 if (!match_nth(p.a, p.b, (int)e->elemIndex + 1)) return false;
                 break;
@@ -3443,6 +3464,7 @@ bool match_at(const Selector& s, int idx, const Node* e, int budget) {
     }
     par = e->parent;  // siblings are those of the real tree
     if (!par) return false;
+    par->kidsPlacesMatter = true;
     if (comb == '+') {
         const Node* prev = nullptr;
         for (auto& k : par->kids) {
@@ -5917,8 +5939,8 @@ void StyleEngine::build(float vw, float vh) {
     all_.clear();
     sheetBuckets_.clear();
     scopes_.clear();
-    needsFull_ = false;
     hasLooksAcross_ = false;
+    lineOrLetterRules_ = false;
     userActions_ = 0;
     hasMedia_ = false;
     // The layer order (CSS Cascade 5, 6.4.3): layers in the order their names first appear, each after the layers
@@ -5984,10 +6006,8 @@ void StyleEngine::build(float vw, float vh) {
             if (last.never) continue;
             userActions_ |= user_actions(r.sel);
             bool gen = last.pseudoElement != 0;
+            lineOrLetterRules_ = lineOrLetterRules_ || last.pseudoElement == 6 || last.pseudoElement == 7;
             Buckets& b = sheetBuckets_.back();
-            if (!needsFull_) {
-                for (const Decl& d : *r.decls) needsFull_ = needsFull_ || (d.prop == "content" && d.val.find("counter") != std::string::npos);
-            }
             if (!hasLooksAcross_) {
                 std::function<bool(const Selector&)> looksAcross = [&](const Selector& sel) {
                     for (auto& c : sel.parts)
@@ -6083,7 +6103,7 @@ void StyleEngine::compute(Document& d, float vw, float vh) {
 }
 
 bool StyleEngine::computeSubtrees(Document& d, const std::vector<Node*>& roots) {
-    if (needsFull_ || builtW_ < 0 || !d.html || !d.html->style) return false;
+    if (builtW_ < 0 || !d.html || !d.html->style) return false;
     g_properties = &d.properties;
     g_hasLog = &hasTried_;
     struct Done {
@@ -6164,18 +6184,60 @@ std::vector<Node*> StyleEngine::hasAnchorsChanged(const std::vector<Node*>& chan
     return anchors;
 }
 
+namespace {
+// Puts text in a generated box (a pseudo-element's, or a marker's), whose only child is its text, if it has any
+void set_box_text(Node* box, std::string text) {
+    if (!box->kids.empty()) {
+        box->kids[0]->text = std::move(text);
+        return;
+    }
+    if (text.empty()) return;
+    auto t = std::make_unique<Node>();
+    t->type = Node::T::Text;
+    t->text = std::move(text);
+    box->append(std::move(t));
+}
+}  // namespace
+
+// The text of a list item's marker (CSS Lists 3, 3): its content, or by default the item's number in its
+// list-style-type. False when it has no marker (content: none, or list-style: none without an image).
+bool StyleEngine::markerText(Node* e, const Style& li, const Style& marker, bool inside, std::string& text) {
+    std::string content = lower(trim(marker.content));
+    if (content == "none") return false;
+    if (content.empty() || content == "normal") {
+        // list-style-type: none has no text, but an image may still show (list-style-image)
+        if (li.listStyle == 4 && li.listImage.empty()) return false;
+        if (li.listStyle != 4) text = counter_text(li.listItem, li.listStyle) + (list_style_numeric(li.listStyle) ? "." : "") + (inside ? " " : "");
+        return true;
+    }
+    return generatedText(e, marker, text);
+}
+
+// After styling only some subtrees, which started their counters afresh, the counters of the whole page are applied
+// again in tree order, and the texts that show them (markers, content with counter() or counters()) made again
 void StyleEngine::renumber(Node* e) {
     Style& s = *e->style;
     if (s.display == Display::None) return;
-    int was = s.listItem;
     applyCounters(s, s.display == Display::ListItem, depth_);
-    if (e->marker && s.listItem != was && !e->marker->kids.empty())
-        e->marker->kids[0]->text = counter_text(s.listItem, s.listStyle) + (list_style_numeric(s.listStyle) ? ". " : " ");
-    if (e->before && e->before->style) applyCounters(*e->before->style, false, depth_ + 1);
+    for (Node* m : {e->marker.get(), e->outsideMarker.get()}) {
+        std::string text;
+        if (m && m->style && markerText(e, s, *m->style, m == e->marker.get(), text)) set_box_text(m, std::move(text));
+    }
+    auto showCounters = [&](Node* box) {
+        std::string text;
+        if (box->style->content.find("counter") != std::string::npos && generatedText(e, *box->style, text)) set_box_text(box, std::move(text));
+    };
+    if (e->before && e->before->style) {
+        applyCounters(*e->before->style, false, depth_ + 1);
+        showCounters(e->before.get());
+    }
     ++depth_;
     for (Node* k : FlatKids(e))
         if (k->type == Node::T::Element && k->style && k != e->before.get() && k != e->after.get() && k != e->marker.get() && k != e->firstLetter.get()) renumber(k);
-    if (e->after && e->after->style) applyCounters(*e->after->style, false, depth_);
+    if (e->after && e->after->style) {
+        applyCounters(*e->after->style, false, depth_);
+        showCounters(e->after.get());
+    }
     --depth_;
     while (!counters_.empty() && counters_.back().depth > depth_) counters_.pop_back();
 }
@@ -6298,6 +6360,12 @@ void StyleEngine::applyCounters(Style& s, bool listItem, int depth) {
 }
 
 bool list_style_numeric(uint8_t style) { return style > 2 && style != 4 && style != 11 && style != 12; }
+
+bool is_empty_element(const Node* e) {
+    for (auto& k : e->kids)
+        if (k->type == Node::T::Element || (k->type == Node::T::Text && !k->text.empty())) return false;
+    return true;
+}
 std::string counter_text(int value, uint8_t style) {
     auto alphabetic = [](int v, const char* const* digits, int n) {  // bijective base n: a, b, ... z, aa, ab ...
         std::vector<const char*> r;
@@ -6792,15 +6860,8 @@ void StyleEngine::makeMarker(Node* e, Cascade& L) {
     for (auto& p : L)
         if (applies(p.second->prop) && !istarts(p.second->prop, "font")) apply(*ms, li, p.second->prop, p.second->val);
     bool inside = *style_keyword(li, "list-style-position") == "inside";
-    std::string content = lower(trim(ms->content)), text;
-    if (content == "none") return;
-    if (content.empty() || content == "normal") {
-        // list-style-type: none has no text, but an image may still show (list-style-image)
-        if (li.listStyle == 4 && li.listImage.empty()) return;
-        bool numeric = list_style_numeric(li.listStyle);
-        if (li.listStyle != 4) text = counter_text(li.listItem, li.listStyle) + (numeric ? "." : "") + (inside ? " " : "");
-    } else if (!generatedText(e, *ms, text))
-        return;
+    std::string text;
+    if (!markerText(e, li, *ms, inside, text)) return;
     auto box = std::make_unique<Node>();
     box->type = Node::T::Element;
     box->name = "::marker";

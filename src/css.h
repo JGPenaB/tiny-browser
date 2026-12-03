@@ -615,6 +615,8 @@ std::string color_str(const Color& c);
 std::string counter_text(int value, uint8_t style);
 // Whether a list style is a numbering, which an outside marker follows with a full stop
 bool list_style_numeric(uint8_t style);
+// :empty (Selectors 4, 14.2): no element children, and no text but empty text (comments do not count)
+bool is_empty_element(const Node* e);
 bool selector_parse(std::string_view text, Selector& out);
 bool selector_matches(const Selector& s, const Node* e);
 
@@ -652,6 +654,8 @@ public:
         bool matched;
     };
     bool hasMedia() const { return hasMedia_; }
+    // Whether a rule styles a ::first-letter or ::first-line, which a change of children anywhere in a block may move
+    bool lineOrLetterRules() const { return lineOrLetterRules_; }
     size_t ruleCount() const { return all_.size(); }
     // Which kinds of UserState the rules in force look at, so that the shell restyles only when one of them changes
     enum : uint8_t { UsesHover = 1, UsesActive = 2, UsesFocus = 4, UsesFormState = 8, UsesTarget = 16 };
@@ -708,11 +712,12 @@ private:
         int depth;
     };
     void applyCounters(Style& s, bool listItem, int depth);
-    void renumber(Node* e);  // the counters of e's subtree applied again in tree order, list markers updated
-    bool needsFull_ = false;  // a rule that computeSubtrees cannot honour (see there)
+    void renumber(Node* e);  // the counters of e's subtree applied again in tree order, the texts showing them updated
+    bool markerText(Node* e, const Style& li, const Style& marker, bool inside, std::string& text);
     std::unordered_map<const Node*, std::vector<HasTried>> hasTried_;  // by the element tried
     // whether a :has() in the rules looks at later siblings
     bool hasLooksAcross_ = false;
+    bool lineOrLetterRules_ = false;
     bool generatedText(Node* e, const Style& s, std::string& out);
     std::vector<Counter> counters_;
     int depth_ = 0;
