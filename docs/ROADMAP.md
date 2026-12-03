@@ -952,6 +952,11 @@ and the new pages pass in a reference browser too.
   4.1.3); and `overflow` does not apply to an inline box (CSS Overflow 3), so one holding a float neither clips it nor
   keeps it from what follows. `tables.html` passes in Chrome too but for where Chrome departs from the standard: it
   drops a text node of white space alone in a table or a row, even between two inline boxes.
+- **The address bar's text field** has a selection of its own (it had all or nothing): a press puts the caret there
+  and a drag selects, a press that focuses the bar without a drag selects all of it, a double press a word and a
+  triple press all; Shift with the arrows, Home and End extends the selection and Ctrl moves by words; typing and
+  pasting replace the selection, Backspace and Delete remove it (with Ctrl, a word), and Ctrl+C and Ctrl+X copy and
+  cut the selection rather than the whole address.
 
 ## Known gaps
 

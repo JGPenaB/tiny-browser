@@ -562,9 +562,16 @@ public:
     std::map<std::pair<int, std::string>, std::shared_ptr<StorageArea>> sessionAreas;
     float W = 1280, H = 860, scale = 1;
 
-    bool addrFocus = false, addrSel = false;
+    // The address bar's text field: its text, the caret, and the other end of the selection (the anchor: the caret's
+    // place when nothing is selected). A press drags a selection out; a press that focuses it and does not drag selects
+    // all of it, a double press a word, a triple press all.
+    bool addrFocus = false;
     std::wstring addrText;
-    size_t caret = 0;
+    size_t caret = 0, addrAnchor = 0;
+    bool addrDragging = false, addrFocusing = false;
+    int addrPresses = 0;
+    double addrPressAt = 0;
+    float addrPressX = 0;
 
     // Focused form control in the active page.
     Node* focus = nullptr;
@@ -5527,23 +5534,19 @@ public:
             ComPtr<IDWriteTextLayout> L;
             ts.factory()->CreateTextLayout(shown.c_str(), (UINT32)shown.size(), fUi.Get(), 100000.f, a.h(), &L);
             if (L) {
-                float caretX = 0, scrollX = 0;
+                float caretX = 0, anchorX = 0, scrollX = 0, cy;
                 if (addrFocus) {
-                    float cy;
                     DWRITE_HIT_TEST_METRICS m;
                     L->HitTestTextPosition((UINT32)caret, FALSE, &caretX, &cy, &m);
-                    float avail = a.r - 16 - tx;
-                    if (caretX > avail) scrollX = caretX - avail;
+                    L->HitTestTextPosition((UINT32)addrAnchor, FALSE, &anchorX, &cy, &m);
+                    scrollX = addrScroll(caretX);
                 }
                 rt->PushAxisAlignedClip(D2D1::RectF(tx - 2, a.t, a.r - 12, a.b), D2D1_ANTIALIAS_MODE_ALIASED);
-                if (addrFocus && addrSel && !shown.empty()) {
-                    DWRITE_TEXT_METRICS tm;
-                    L->GetMetrics(&tm);
-                    fill(rt, {tx - scrollX, a.t + 8, tx - scrollX + tm.widthIncludingTrailingWhitespace, a.b - 8}, 0xc7dbfb);
-                }
+                if (addrFocus && addrAnchor != caret)
+                    fill(rt, {tx - scrollX + std::min(caretX, anchorX), a.t + 8, tx - scrollX + std::max(caretX, anchorX), a.b - 8}, 0xc7dbfb);
                 brush->SetColor(hexc(addrFocus ? 0x202124 : 0x3c4043));
                 rt->DrawTextLayout(D2D1::Point2F(tx - scrollX, a.t), L.Get(), brush.Get());
-                if (addrFocus && !addrSel) fill(rt, {tx - scrollX + caretX, a.t + 8, tx - scrollX + caretX + 1.2f, a.b - 8}, 0x202124);
+                if (addrFocus && addrAnchor == caret) fill(rt, {tx - scrollX + caretX, a.t + 8, tx - scrollX + caretX + 1.2f, a.b - 8}, 0x202124);
                 rt->PopAxisAlignedClip();
             }
         }
@@ -5981,6 +5984,13 @@ public:
         return i < (int)t->page->devLines.size() ? i : -1;
     }
 
+    // How far the address bar's text is scrolled to keep the caret in view, given where the caret is in it
+    float addrScroll(float caretX) {
+        RectF a = addrRect();
+        float avail = a.r - 32 - a.l;
+        return caretX > avail ? caretX - avail : 0;
+    }
+    // The place in the address bar's text nearest window x
     size_t addrHit(float x) {
         RectF a = addrRect();
         float tx = a.l + 16;
@@ -5990,17 +6000,90 @@ public:
         float caretX, cy;
         DWRITE_HIT_TEST_METRICS m;
         L->HitTestTextPosition((UINT32)caret, FALSE, &caretX, &cy, &m);
-        float avail = a.r - 16 - tx, scrollX = caretX > avail ? caretX - avail : 0;
         BOOL trailing, inside;
-        L->HitTestPoint(x - tx + scrollX, a.h() / 2, &trailing, &inside, &m);
+        L->HitTestPoint(x - tx + addrScroll(caretX), a.h() / 2, &trailing, &inside, &m);
         return std::min(addrText.size(), (size_t)m.textPosition + (trailing ? 1 : 0));
+    }
+    // A word step in a text field (Ctrl+Left and Ctrl+Right): a character over, then on over the letters and digits
+    static size_t wordStep(const std::wstring& v, size_t at, bool forward) {
+        auto isWord = [](wchar_t c) { return iswalnum(c) != 0; };
+        if (forward) {
+            if (at < v.size()) ++at;
+            while (at < v.size() && isWord(v[at])) ++at;
+        } else {
+            if (at > 0) --at;
+            while (at > 0 && isWord(v[at - 1])) --at;
+        }
+        return at;
+    }
+    size_t addrLo() const { return std::min(addrAnchor, caret); }
+    size_t addrHi() const { return std::max(addrAnchor, caret); }
+    bool addrDeleteSelection() {
+        if (addrAnchor == caret) return false;
+        size_t lo = addrLo();
+        addrText.erase(lo, addrHi() - lo);
+        caret = addrAnchor = lo;
+        return true;
+    }
+    // A press in the address bar (the first of a double or triple one counted by addrPresses)
+    void addrPress(float x, bool wasFocus, bool shift) {
+        double now = now_ms();
+        addrPresses = wasFocus && now - addrPressAt < GetDoubleClickTime() && std::fabs(x - addrPressX) < 4 ? addrPresses + 1 : 1;
+        addrPressAt = now;
+        addrPressX = x;
+        if (!wasFocus) {
+            focusAddr();
+            caret = 0;  // (hit-tested as it was shown: from its start)
+        }
+        size_t at = addrHit(x);
+        if (addrPresses >= 3) {
+            addrAnchor = 0;
+            caret = addrText.size();
+        } else if (addrPresses == 2) {  // the word there (letters and digits), or the character there when it is not in one
+            auto isWord = [](wchar_t c) { return iswalnum(c) != 0; };
+            size_t lo = at, hi = at;
+            while (lo > 0 && isWord(addrText[lo - 1])) --lo;
+            while (hi < addrText.size() && isWord(addrText[hi])) ++hi;
+            if (lo == hi && hi < addrText.size()) ++hi;
+            addrAnchor = lo;
+            caret = hi;
+        } else {
+            caret = at;
+            if (!shift || !wasFocus) addrAnchor = at;
+            addrDragging = true;
+            addrFocusing = !wasFocus;
+            if (hwnd) SetCapture(hwnd);  // (the drag goes on outside the window)
+        }
+    }
+    // The keys that move the caret or delete in the address bar; false for the others
+    bool addrKey(WPARAM vk, bool shift, bool ctrl) {
+        switch (vk) {
+            case VK_LEFT:
+                if (!shift && addrAnchor != caret) caret = addrLo();
+                else caret = ctrl ? wordStep(addrText, caret, false) : caret - (caret > 0);
+                break;
+            case VK_RIGHT:
+                if (!shift && addrAnchor != caret) caret = addrHi();
+                else caret = ctrl ? wordStep(addrText, caret, true) : caret + (caret < addrText.size());
+                break;
+            case VK_HOME: caret = 0; break;
+            case VK_END: caret = addrText.size(); break;
+            case VK_DELETE:  // (with Ctrl, to the end of the word)
+                if (!addrDeleteSelection() && caret < addrText.size()) addrText.erase(caret, (ctrl ? wordStep(addrText, caret, true) : caret + 1) - caret);
+                shift = false;
+                break;
+            default: return false;
+        }
+        if (!shift) addrAnchor = caret;
+        invalidate();
+        return true;
     }
 
     void openNewTab() {
         newTab("about:home");
         focusAddr();
         addrText.clear();
-        caret = 0;
+        caret = addrAnchor = 0;
     }
     void openFile() {
         if (!hwnd) return;
@@ -6134,10 +6217,10 @@ public:
         Tab* t = cur();
         addrFocus = true;
         conFocus = false;
-        addrSel = true;
         focus = nullptr;
         popup = -1;
         addrText = t ? t->addr : L"";
+        addrAnchor = 0;
         caret = addrText.size();
         invalidate();
     }
@@ -6213,11 +6296,7 @@ public:
                 } else
                     reload();
             } else if (addrRect().hit(x, y)) {
-                if (!wasFocus) focusAddr();
-                else {
-                    addrSel = false;
-                    caret = addrHit(x);
-                }
+                addrPress(x, wasFocus, hwnd && GetKeyState(VK_SHIFT) < 0);
             } else if (rbtn(2).hit(x, y)) toggleBookmark();
             else if (rbtn(1).hit(x, y)) {
                 if (Tab* t = cur()) navigate(*t, "about:bookmarks");
@@ -6331,6 +6410,17 @@ public:
     // The release of a left-button press: pointerup and mouseup, then the click and what it does, when the release is
     // on the element pressed or inside it
     void onMouseUp(float x, float y) {
+        if (addrDragging) {
+            addrDragging = false;
+            if (hwnd) ReleaseCapture();
+            if (addrFocusing && caret == addrAnchor) {  // (a press that focused the address bar and did not drag)
+                addrAnchor = 0;
+                caret = addrText.size();
+            }
+            addrFocusing = false;
+            invalidate();
+            return;
+        }
         if (!routeTab) selTabId = 0;
         RectF fr;
         if (!routeTab && !dragSb)
@@ -6425,6 +6515,12 @@ public:
     }
 
     void onMouseMove(float x, float y) {
+        if (addrDragging && (GetKeyState(VK_LBUTTON) < 0 || !hwnd)) {  // a selection dragged out in the address bar
+            caret = addrHit(x);
+            invalidate();
+            return;
+        }
+        addrDragging = false;
         RectF fr;
         if (selTabId && !routeTab && (GetKeyState(VK_LBUTTON) < 0 || !hwnd)) {  // extending a selection, in the window it began in
             Tab* s = findTab(selTabId);
@@ -6663,13 +6759,10 @@ public:
     }
 
     void addrInsert(const std::wstring& s) {
-        if (addrSel) {
-            addrText.clear();
-            caret = 0;
-            addrSel = false;
-        }
+        addrDeleteSelection();
         addrText.insert(caret, s);
         caret += s.size();
+        addrAnchor = caret;
     }
 
     // Sequential focus navigation (HTML 6.6.3): the focusable elements with a tabindex of 1 or more in its order, then
@@ -6970,22 +7063,22 @@ public:
             return;
         }
         switch (ch) {
-            case 1: addrSel = true; break;  // Ctrl+A
-            case 3: setClipboard(addrText); break;
+            case 1:  // Ctrl+A
+                addrAnchor = 0;
+                caret = addrText.size();
+                break;
+            case 3:  // Ctrl+C and Ctrl+X: the selection
             case 24:
-                setClipboard(addrText);
-                addrText.clear();
-                caret = 0;
-                addrSel = false;
+                if (addrAnchor != caret) setClipboard(addrText.substr(addrLo(), addrHi() - addrLo()));
+                if (ch == 24) addrDeleteSelection();
                 break;
             case 22: addrInsert(oneLine(clipboard())); break;
-            case 8:
-                if (addrSel) {
-                    addrText.clear();
-                    caret = 0;
-                    addrSel = false;
-                } else if (caret > 0) {
-                    addrText.erase(--caret, 1);
+            case 8:    // Backspace, and with Ctrl (DEL) to the start of the word
+            case 127:
+                if (!addrDeleteSelection() && caret > 0) {
+                    size_t from = ch == 127 ? wordStep(addrText, caret, false) : caret - 1;
+                    addrText.erase(from, caret - from);
+                    caret = addrAnchor = from;
                 }
                 break;
             case 13: {
@@ -7015,23 +7108,14 @@ public:
         }
         std::wstring* v = focusText();
         if (!v) return false;
-        auto isWord = [](wchar_t c) { return iswalnum(c) != 0; };
         switch (vk) {
             case VK_LEFT:
                 if (!shift && fAnchor != fCaret) fCaret = std::min(fAnchor, fCaret);
-                else if (fCaret > 0) {
-                    --fCaret;
-                    if (ctrl)
-                        while (fCaret > 0 && isWord((*v)[fCaret - 1])) --fCaret;
-                }
+                else fCaret = ctrl ? wordStep(*v, fCaret, false) : fCaret - (fCaret > 0);
                 break;
             case VK_RIGHT:
                 if (!shift && fAnchor != fCaret) fCaret = std::max(fAnchor, fCaret);
-                else if (fCaret < v->size()) {
-                    ++fCaret;
-                    if (ctrl)
-                        while (fCaret < v->size() && isWord((*v)[fCaret])) ++fCaret;
-                }
+                else fCaret = ctrl ? wordStep(*v, fCaret, true) : fCaret + (fCaret < v->size());
                 break;
             case VK_HOME: fCaret = 0; break;
             case VK_END: fCaret = v->size(); break;
@@ -7096,8 +7180,9 @@ public:
                         return true;
                     }
             }
-            if (!addrFocus && t && !focusText() && editKey(*t, vk, shift, true)) return true;
-            if (!addrFocus && focus && (vk == VK_LEFT || vk == VK_RIGHT)) return onFormKey(vk, shift, true);
+            if (addrFocus) return addrKey(vk, shift, true);
+            if (t && !focusText() && editKey(*t, vk, shift, true)) return true;
+            if (focus && (vk == VK_LEFT || vk == VK_RIGHT)) return onFormKey(vk, shift, true);
             if (!addrFocus && !focus) {
                 if (vk == VK_HOME && t) { t->scroll = 0; invalidate(); return true; }
                 if (vk == VK_END && t) { t->scroll = maxScroll(*t); invalidate(); return true; }
@@ -7122,33 +7207,7 @@ public:
             return true;
         }
         if (conFocus && devOpen && devTab == 3) return conKey(vk);
-        if (addrFocus) {
-            switch (vk) {
-                case VK_LEFT:
-                    if (addrSel) caret = 0;
-                    else if (caret > 0) --caret;
-                    addrSel = false;
-                    break;
-                case VK_RIGHT:
-                    if (addrSel) caret = addrText.size();
-                    else if (caret < addrText.size()) ++caret;
-                    addrSel = false;
-                    break;
-                case VK_HOME: caret = 0; addrSel = false; break;
-                case VK_END: caret = addrText.size(); addrSel = false; break;
-                case VK_DELETE:
-                    if (addrSel) {
-                        addrText.clear();
-                        caret = 0;
-                        addrSel = false;
-                    } else if (caret < addrText.size())
-                        addrText.erase(caret, 1);
-                    break;
-                default: return false;
-            }
-            invalidate();
-            return true;
-        }
+        if (addrFocus) return addrKey(vk, shift, false);
         if (vk == VK_TAB) {
             moveFocus(shift ? -1 : 1);
             return true;

@@ -91,6 +91,7 @@ Some want scripted input with `--do`:
 | `editclipboard.html` | `wait:200;key:ctrl+c;key:end;key:ctrl+v;key:ctrl+a;key:ctrl+c;key:end;key:ctrl+v;key:shift+home;key:ctrl+x;key:ctrl+v;key:escape;wait:300` |
 | `editclick.html` | `wait:200;click:20,132;type:a;key:backspace;key:backspace;click:250,192;key:right;key:right;key:left;type:b;key:escape;wait:300` |
 | `designmode.html` | `wait:200;type:k;key:enter;type:x;key:backspace;key:backspace;key:escape;wait:300` |
+| `urlbar.html` (served) | `wait:300;key:ctrl+l;key:end;key:ctrl+shift+left;key:ctrl+c;click:100,130;key:ctrl+v;click:150,60;click:150,60;key:ctrl+c;click:100,130;key:ctrl+v;down:1000,60;move:132,60;up:132,60;key:ctrl+c;click:100,130;key:ctrl+v;key:ctrl+l;type:x;key:backspace;key:ctrl+v;type:#ab;key:backspace;key:left;key:shift+right;type:q;key:shift+home;key:ctrl+x;key:ctrl+v;key:end;key:shift+left;key:delete;type:qzz;key:ctrl+backspace;type:done;key:enter;wait:300` |
 
 The `type:text` op presses the key of each character (keydown, the character, keyup); `key:name` presses enter,
 backspace, delete, tab, escape, shift, left, right, up, down, home, end or a letter, and `key:shift+name` and
@@ -98,6 +99,7 @@ backspace, delete, tab, escape, shift, left, right, up, down, home, end or a let
 A headless run's clipboard is its own, so the clipboard pages leave the user's alone. A headless run's `AudioContext` is rendered in real time to nothing and its audio and video elements play muted underneath (scripts still see their own `muted`), so no sound plays; `TB_AUDIO_DEVICE=1` sends both to the default output device instead (`webaudio-live.html` plays only silence, to try the device path). In the reference browser the editing pages are run with the same keys pressed one by one. The `color:#rrggbb` op answers the next colour picker the same way. The `date:yyyy-mm-dd` op answers the next calendar. The `files:path|path` op gives the next file picker those files instead of opening the Windows dialog (`files:` with none
 cancels it); `files.html` checks the rest against a reference browser through `DataTransfer`. The `size:w,h` op resizes the window, as a user would. The `cursor` op moves the pointer and logs the cursor shown there; `cursor.html` must log `CURSOR` move, crosshair,
 wait, none, default, text, pointer, text and default, in that order.
+`urlbar.html` checks the browser's own address bar (so it has no reference browser): what is copied from it reaches the page as paste events, and the address it is left with is gone to.
 
 `--do` coordinates are in the window, so a page point is about 112 px lower with the default rows. In `layout.html`
 the wheel must log `WHEEL 100 of 100`, the first click `CLICK wheel 6`, the second click, which lands on a row that

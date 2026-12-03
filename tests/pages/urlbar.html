@@ -1,0 +1,42 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Address bar editing test</title>
+<style>body{font:14px sans-serif;margin:8px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#paste{height:30px;border:1px solid #888;margin:0 0 8px}</style></head>
+<body><div id="paste" contenteditable></div><div id="results"></div>
+<script>
+// The address bar's text field, driven from outside the page (docs/TESTING.md has the keys and presses): what it
+// copies arrives here as paste events, and the address it is left with is navigated to, which changes only the
+// fragment here. It checks the browser's own interface, so it has no reference browser.
+// - Ctrl+L, End, Ctrl+Shift+Left, Ctrl+C: the last word ("html");
+// - a press that focuses the bar (selecting all of it), then a second press there: the word pressed ("http");
+// - a press past the end and a drag to the start: all of it;
+// - Ctrl+L and typing replace all; Backspace; Ctrl+V; Left; Shift+Right and typing replace a character; Shift+Home,
+//   Ctrl+X and Ctrl+V; End, Shift+Left and Delete; Ctrl+Backspace deletes a word; Enter goes there.
+var pass = 0, fail = 0, pastes = [];
+var t = function (name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+};
+var start = location.href;
+document.addEventListener('paste', function (e) {
+  pastes.push(e.clipboardData.getData('text/plain'));
+  e.preventDefault();
+});
+var reported = false;
+function report() {
+  if (reported) return;
+  reported = true;
+  t('what was copied from the address bar: a word selected with Ctrl+Shift+Left, a word pressed twice, all of it dragged over',
+    pastes.join(' | '), ['html', 'http', start].join(' | '));
+  t('the address edited and gone to', location.href, start + '#done');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Address bar editing test: ' + pass + ' passed, ' + fail + ' failed';
+}
+addEventListener('hashchange', report);
+setTimeout(report, 8000);
+</script></body></html>
