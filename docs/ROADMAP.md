@@ -452,12 +452,15 @@ and the new pages pass in a reference browser too.
   Chromium too.
 - **Trusted events** (DOM 2.2; WebIDL 3.7.7): `isTrusted` is `[LegacyUnforgeable]`, an own accessor of each event
   (enumerable, not configurable, a getter of its own, no setter), so a script can no longer make an event trusted
-  by its init dictionary, by assigning it or by `defineProperty`. The browser's message events are trusted:
-  `postMessage` to a window of any origin, a `MessagePort`, a `BroadcastChannel`, a worker either way, and
-  server-sent events; `createEvent()` and `click()` (a synthetic event with the not trusted flag) make untrusted
-  ones. Cloudflare's Turnstile drops a message that is not trusted, so its widget never finished; with its test
-  sitekey it now shows "Success!" and hands the page its token, as in Chrome. `eventtrust.html` passes in Chromium
-  too.
+  by its init dictionary, by assigning it or by `defineProperty`. The events the browser fires are trusted, those
+  made in JavaScript with their constructors too (messages from `postMessage` to a window of any origin, a
+  `MessagePort`, a `BroadcastChannel` or a worker, server-sent events, abort, dialog, form, media, animation,
+  IndexedDB, navigation and font loading events, among others): they are dispatched past whatever the page did to
+  `dispatchEvent`, which makes an event untrusted (DOM 2.9) and throws `InvalidStateError` for one being dispatched.
+  `createEvent()` and `click()` (a synthetic event with the not trusted flag) make untrusted ones. Cloudflare's
+  Turnstile drops a message that is not trusted, so its widget never finished; with its test sitekey it now shows
+  "Success!" and hands the page its token, as in Chrome. `eventtrust.html` passes in Chromium too (whose window
+  `load` event stays "being dispatched" after it is over, so the page re-dispatches an image's `error` event).
 - **Traversal** (DOM 6): `NodeIterator` and `TreeWalker` follow the spec's algorithms. They cannot be constructed,
   their members are on the prototype, and the filter is a function or an object whose `acceptNode` is looked up
   for each node. The filter's answer is an unsigned short, and a filter that runs its own walker throws
@@ -1051,8 +1054,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   `viewBox` (the standard keeps them apart). Documents of an XML type opened in a window or frame are parsed as HTML.
   The SVG elements other than text share one prototype (`SVGSVGElement`, `SVGGraphicsElement` and `SVGPathElement`
   are other names for `SVGElement`). An event's attributes but `isTrusted` are own data properties of each event,
-  not accessors on its interface's prototype. Of the events the browser fires, those made in JavaScript with their
-  constructors (media, animation, IndexedDB and request events, among others) are not trusted yet.
+  not accessors on its interface's prototype; whether one is being dispatched is read from its `eventPhase`.
 - **Editing.** Of `execCommand` only the commands above (pasting does not take the typing style), copied markup carries no computed styles (Chrome writes them inline) and pasted style sheets
   are dropped, no IME composition.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,

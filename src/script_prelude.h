@@ -77,6 +77,11 @@ class EventTarget {
   }
 }
 var swapCurrentEvent;  // (the engine's: makes an event the window's current one, giving back the one before)
+// trustEvent(e, trusted = true): e, its isTrusted set: true for one the browser fires. browserDispatch(target, e):
+// dispatches one the browser fires (DOM 2.9, dispatch), trusted, past whatever the page did to dispatchEvent; the
+// browser's events go through it, for dispatchEvent() makes an event untrusted.
+var trustEvent = G.__trustEvent, browserDispatch;
+delete G.__trustEvent;
 function invokeListeners(target, e, phase) {
   e.currentTarget = target;
   e.eventPhase = phase;
@@ -165,9 +170,20 @@ Object.setPrototypeOf(Node, EventTarget);
       var options = arguments[2];
       return inEngine(this) ? engine.removeEventListener.call(this, type, callback, options) : own.remove.call(this, type, callback, options);
     },
-    dispatchEvent(event) { return inEngine(this) ? engine.dispatchEvent.call(this, event) : own.dispatch.call(this, event); }
+    // (DOM 2.7: an event being dispatched cannot be dispatched again; one a script dispatches is not trusted)
+    dispatchEvent(event) {
+      if (event instanceof Event && event.eventPhase !== 0)
+        throw new DOMException("Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched.", 'InvalidStateError');
+      trustEvent(event, false);
+      return inEngine(this) ? engine.dispatchEvent.call(this, event) : own.dispatch.call(this, event);
+    }
   };
   for (var name of Object.keys(operations)) Object.defineProperty(P, name, { value: operations[name], writable: true, enumerable: true, configurable: true });
+  browserDispatch = function (target, event) {
+    trustEvent(event);
+    return inEngine(target) ? engine.dispatchEvent.call(target, event) : own.dispatch.call(target, event);
+  };
+  engine.setBrowserDispatch(browserDispatch);
 })();
 
 class AbortSignal extends EventTarget {
@@ -187,7 +203,7 @@ class AbortController {
   abort(reason) {
     var s = this.signal; if (s.aborted) return;
     s.aborted = true; s.reason = reason === undefined ? new DOMException('The operation was aborted.', 'AbortError') : reason;
-    s.dispatchEvent(new Event('abort'));
+    browserDispatch(s, new Event('abort'));
   }
 }
 
@@ -528,13 +544,13 @@ HTMLInputElement.prototype.showPicker = function () {
   if (!showPicker(this)) throw new DOMException(what + 'HTMLInputElement::showPicker() requires a user gesture.', 'NotAllowedError');
 };
 G.__fileHook(function (input, chosen, cancelled) {
-  if (cancelled) { input.dispatchEvent(new Event('cancel', { bubbles: true })); return; }
+  if (cancelled) { browserDispatch(input, new Event('cancel', { bubbles: true })); return; }
   var before = filesOf(input), files = chosen.map(chosenFile);
   var same = before.length === files.length && files.every(function (f, i) { return f.name === before[i].name && f.size === before[i].size && f.lastModified === before[i].lastModified; });
   setFiles(input, new FileList(fileListKey, files));
   if (same) return;
-  input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-  input.dispatchEvent(new Event('change', { bubbles: true }));
+  browserDispatch(input, new Event('input', { bubbles: true, composed: true }));
+  browserDispatch(input, new Event('change', { bubbles: true }));
 });
 delete G.__fileHook;
 // An entry as the engine takes it: [name, string], or a file's [name, file name, type, bytes]
@@ -613,7 +629,7 @@ function constructEntryList(form, submitter) {
         else for (var f of files) data._l.push([e[0], f]);
       }
     }
-    form.dispatchEvent(new FormDataEvent('formdata', { bubbles: true, formData: data }));
+    browserDispatch(form, new FormDataEvent('formdata', { bubbles: true, formData: data }));
     return data;
   } finally { constructingEntryList.delete(form); }
 }
@@ -712,9 +728,7 @@ R"JS(
 // editable region, each a beforeinput (which can cancel it) and an input event at its editing host; and moving the
 // caret left and right (by lines and to a line's ends the browser moves it, which knows where the lines are)
 var trustedEvent = G.__trustedEvent, designModeNative = G.__designMode, trustedErrorEvent = G.__errorEvent;
-// (trustEvent(e): e, made one the browser fires, its isTrusted true: for the events it makes with their constructors)
-var trustEvent = G.__trustEvent;
-delete G.__trustedEvent; delete G.__designMode; delete G.__errorEvent; delete G.__trustEvent;
+delete G.__trustedEvent; delete G.__designMode; delete G.__errorEvent;
 function editingHost(node) {  // the topmost editable element round a point, or null
   var el = node && (node.nodeType === 1 ? node : node.parentElement);
   if (!el || !el.isContentEditable) return null;
@@ -933,7 +947,7 @@ function clipboardEvent(type, host, text, html) {  // false when script cancelle
   var e = trustedEvent(type, true, true);
   Object.defineProperty(e, 'clipboardData', { value: data, enumerable: true });
   Object.setPrototypeOf(e, ClipboardEvent.prototype);
-  return [host.dispatchEvent(e), data];
+  return [browserDispatch(host, e), data];
 }
 // Formatting (as the Editing APIs draft's simple commands, the way other engines do it without styleWithCSS): bold,
 // italic, underline and strikethrough of what is selected. Where some selected text lacks the style, each such piece
@@ -1608,7 +1622,7 @@ function editStep(kind, data, scripted, extra) {
       if (!s) return true;
       setValue(sel, host, s);
     }
-    host.dispatchEvent(editEvent('input', kind === 'removeFormat' ? 'formatRemove' : '', null, null));
+    browserDispatch(host, editEvent('input', kind === 'removeFormat' ? 'formatRemove' : '', null, null));
     return true;
   }
   if (kind === 'insertHTML' || kind === 'createLink' || kind === 'unlink') {  // (execCommand's; links not in plain text)
@@ -1629,21 +1643,21 @@ function editStep(kind, data, scripted, extra) {
                                                 same: function (n) { return n.getAttribute('href') === data; } }, linkStyle), false);
     } else if (!sel.isCollapsed) restyle(sel, host, linkStyle, true);
     else return true;
-    host.dispatchEvent(editEvent('input', type, data, null));
+    browserDispatch(host, editEvent('input', type, data, null));
     return true;
   }
   if (kind === 'insertOrderedList' || kind === 'insertUnorderedList' || kind === 'formatIndent' || kind === 'formatOutdent' || kind in justifyValues) {
     if (plain) return true;
     blockCommand(sel, host, kind);
-    host.dispatchEvent(editEvent('input', kind, null, null));
+    browserDispatch(host, editEvent('input', kind, null, null));
     return true;
   }
   var formats = { formatBold: 'bold', formatItalic: 'italic', formatUnderline: 'underline', formatStrikeThrough: 'strikethrough' };
   if (kind in formats) {  // (nothing selected: the style kept for what is typed next, and no input event)
-    if (plain || (!scripted && !host.dispatchEvent(editEvent('beforeinput', kind, null, null)))) return true;
+    if (plain || (!scripted && !browserDispatch(host, editEvent('beforeinput', kind, null, null)))) return true;
     if (sel.isCollapsed) { overridesAt(sel).states[formats[kind]] = !styledNow(sel, formats[kind]); return true; }
     format(sel, host, formats[kind]);
-    host.dispatchEvent(editEvent('input', kind, null, null));
+    browserDispatch(host, editEvent('input', kind, null, null));
     return true;
   }
   // (an editing host's paste has its text in dataTransfer, not data: Input Events 2, 4.2)
@@ -1657,7 +1671,7 @@ function editStep(kind, data, scripted, extra) {
   var range = sel.isCollapsed && (kind === 'deleteWordBackward' || kind === 'deleteWordForward')
               ? rangeTo(sel, wordMove([sel.focusNode, sel.focusOffset], host, kind === 'deleteWordBackward')) : sel.getRangeAt(0), at;
   if (deleting && range.collapsed && kind !== 'deleteContentBackward' && kind !== 'deleteContentForward') return true;  // (nothing to delete)
-  if (!scripted && !host.dispatchEvent(editEvent('beforeinput', kind, data, pasted))) return true;
+  if (!scripted && !browserDispatch(host, editEvent('beforeinput', kind, data, pasted))) return true;
   var typing = kind === 'insertText' ? overridesNow(sel) : null;
   if (!range.collapsed) {  // (what is selected goes first, and is all a delete does)
     range.deleteContents();
@@ -1707,7 +1721,7 @@ function editStep(kind, data, scripted, extra) {
     }
   }
   if (at) sel.collapse.apply(sel, inText(at));
-  host.dispatchEvent(editEvent('input', kind, data, pasted));
+  browserDispatch(host, editEvent('input', kind, data, pasted));
   return true;
 }
 )JS"
@@ -1748,12 +1762,12 @@ function history(kind, host, scripted) {  // historyUndo or historyRedo, of host
   var step = null;
   for (var i = from.length - 1; i >= 0 && !step; i--) if (from[i].host === host) step = from.splice(i, 1)[0];
   if (!step) return true;
-  if (!scripted && !host.dispatchEvent(editEvent('beforeinput', kind, null, null))) { from.push(step); return true; }
+  if (!scripted && !browserDispatch(host, editEvent('beforeinput', kind, null, null))) { from.push(step); return true; }
   step.records = recording(host, function () { undoRecords(step.records); });
   selectionBack(kind === 'historyUndo' ? step.before : step.after);
   step.open = false;
   to.push(step);
-  host.dispatchEvent(editEvent('input', kind, null, null));
+  browserDispatch(host, editEvent('input', kind, null, null));
   return true;
 }
 function editHook(kind, data, scripted, extra) {
@@ -1877,7 +1891,7 @@ R"JS(
 // ---- XMLHttpRequest (XHR Standard) and ProgressEvent (XHR 5), with the parts of Fetch, MIME Sniffing and Encoding
 // they use
 var windowGlobal = !G.__workerScope;  // (a window's, where synchronous requests are restricted; not a worker's)
-var fireAt = EventTarget.prototype.dispatchEvent, dateNow = Date.now, xhrSetTimeout = setTimeout, xhrClearTimeout = clearTimeout;
+var dateNow = Date.now, xhrSetTimeout = setTimeout, xhrClearTimeout = clearTimeout;
 var parseJSON = JSON.parse;
 function asciiLower(s) { return s.replace(/[A-Z]+/g, function (c) { return c.toLowerCase(); }); }
 function byteString(v, fail) {  // WebIDL ByteString
@@ -2149,9 +2163,9 @@ function fireProgress(target, type, transmitted, length, computable) {  // (comp
   var e = trustedEvent(type, false, false);
   Object.setPrototypeOf(e, ProgressEvent.prototype);
   progressData.set(e, { lengthComputable: computable === undefined ? length !== 0 : computable, loaded: transmitted, total: length });
-  fireAt.call(target, e);
+  browserDispatch(target, e);
 }
-function fireReadyStateChange(s) { fireAt.call(s.xhr, trustedEvent('readystatechange', false, false)); }
+function fireReadyStateChange(s) { browserDispatch(s.xhr, trustedEvent('readystatechange', false, false)); }
 
 var xhrKey = {}, xhrStates = new WeakMap(), responseFailure = {};
 // a response that is a network error; another is { status, statusText, url, headers, bodyNull }
@@ -2575,7 +2589,7 @@ function esConnect(es) {
       if (a !== 200 || type !== 'text/event-stream') { netAbort(id); s.id = 0; esFail(es); return; }
       parse = esParser(es, new URL(c).origin);
       s.state = 1;
-      es.dispatchEvent(new Event('open'));
+      browserDispatch(es, new Event('open'));
     } else if (kind === 1) {
       if (parse) parse(a);
     } else {
@@ -2590,13 +2604,13 @@ function esConnect(es) {
 function esFail(es) {  // 9.2.3: fail the connection
   if (es._s.state === 2) return;
   es._s.state = 2;
-  es.dispatchEvent(new Event('error'));
+  browserDispatch(es, new Event('error'));
 }
 function esReestablish(es) {  // 9.2.3: reestablish the connection, after the reconnection time
   var s = es._s;
   if (s.state === 2) return;
   s.state = 0;
-  es.dispatchEvent(new Event('error'));
+  browserDispatch(es, new Event('error'));
   if (s.state !== 0) return;
   s.timer = setTimeout(function () { s.timer = 0; if (s.state === 0) esConnect(es); }, s.retry);
 }
@@ -2619,7 +2633,7 @@ function esParser(es, origin) {
     if (data === '') { type = ''; return; }
     var event = trustEvent(new MessageEvent(type || 'message', { data: data.slice(0, -1), origin: origin, lastEventId: lastId }));
     data = ''; type = '';
-    if (es._s.state !== 2) es.dispatchEvent(event);
+    if (es._s.state !== 2) browserDispatch(es, event);
   }
   return function (bytes) {
     var text = decoder.decode(new Uint8Array(bytes), { stream: true }), start = 0;
@@ -3919,7 +3933,7 @@ function mediaFail(el, code) {
   var st = playerFor(el);
   st.error = new MediaError(mediaKey, code);
   settlePlays(st, new DOMException(mediaErrorMessages[code], 'NotSupportedError'));
-  setTimeout(function () { el.dispatchEvent(new Event('error')); }, 0);
+  setTimeout(function () { browserDispatch(el, new Event('error')); }, 0);
 }
 var MP = HTMLMediaElement.prototype;
 delete MP.paused; delete MP.ended; delete MP.currentTime; delete MP.duration; delete MP.volume; delete MP.readyState; delete MP.networkState; delete MP.playbackRate;
@@ -3947,11 +3961,11 @@ mediaProp('volume', function () { var s = NS(this); return s ? s[7] : (playerFor
   v = Number(v);
   if (!(v >= 0 && v <= 1)) throw new DOMException("Failed to set the 'volume' property on 'HTMLMediaElement': The volume provided (" + v + ') is outside the range [0, 1].', 'IndexSizeError');
   var st = playerFor(this); st.volume = v; if (st.id >= 0) mediaNative.set(st.id, 'volume', v);
-  var el = this; setTimeout(function () { el.dispatchEvent(new Event('volumechange')); }, 0);
+  var el = this; setTimeout(function () { browserDispatch(el, new Event('volumechange')); }, 0);
 });
 mediaProp('muted', function () { var s = NS(this); return s ? s[8] : !!playerFor(this).muted; }, function (v) {
   var st = playerFor(this); st.muted = !!v; if (st.id >= 0) mediaNative.set(st.id, 'muted', !!v);
-  var el = this; setTimeout(function () { el.dispatchEvent(new Event('volumechange')); }, 0);
+  var el = this; setTimeout(function () { browserDispatch(el, new Event('volumechange')); }, 0);
 });
 mediaProp('playbackRate', function () { var s = NS(this); return s ? s[9] : 1; }, function (v) { var st = playerFor(this); if (st.id >= 0) mediaNative.set(st.id, 'playbackRate', Number(v)); });
 mediaProp('defaultPlaybackRate', function () { return playerFor(this).defaultRate; }, function (v) { playerFor(this).defaultRate = Number(v); });
@@ -4025,12 +4039,12 @@ mediaNative.hooks(function (kind, id, type) {
     if (type === 'error') { var s = mediaNative.state(id); settlePlays(st, new DOMException(mediaErrorMessages[s[12]] || 'The media could not be played.', 'NotSupportedError')); }
     if (type === 'ended' && !el.loop) {  // reaching the end pauses (HTML 4.8.11.8)
       st.endPaused = true;
-      el.dispatchEvent(new Event('pause'));
+      browserDispatch(el, new Event('pause'));
     }
     if (type === 'play') st.endPaused = false;
     if (type === 'seeking') st.seeking = true;
     if (type === 'seeked') st.seeking = false;
-    el.dispatchEvent(new Event(type));
+    browserDispatch(el, new Event(type));
     if (type === 'play' && st.source) {  // HTML play(): waiting, or notify about playing
       if ((st.rs || 0) >= 3) mediaPlaying(el); else mseFire(el, 'waiting');
     }
@@ -4049,7 +4063,7 @@ var setMediaPseudo = G.__mediaPseudo; delete G.__mediaPseudo;
   }, true);
 });
 // notify about playing (HTML 4.8.11.8): playing, and the play() promises resolve
-function mediaPlaying(el) { mseTask(function () { el.dispatchEvent(new Event('playing')); settlePlays(mediaOf.get(el)); }); }
+function mediaPlaying(el) { mseTask(function () { browserDispatch(el, new Event('playing')); settlePlays(mediaOf.get(el)); }); }
 )JS"
 R"JS(
 // ---- Web Audio (Web Audio API 1.1): contexts, their nodes and parameters, over the graph webaudio.cpp renders. A node
@@ -4379,14 +4393,14 @@ class BaseAudioContext extends EventTarget {
   _setState(state) {
     if (this._state === state) return;
     this._state = state;
-    this.dispatchEvent(new Event('statechange'));
+    browserDispatch(this, new Event('statechange'));
   }
   _reportEnded() {  // (the ended events of the sources that ended, in order)
     var ctx = this;
     Array.prototype.forEach.call(audioNative.ended(this._id), function (id) {
       var key = ctx._id + ':' + id, node = audioSources.get(key);
       audioSources.delete(key);
-      if (node) node.dispatchEvent(new Event('ended'));
+      if (node) browserDispatch(node, new Event('ended'));
     });
   }
   get sampleRate() { return this._rate; }
@@ -4439,7 +4453,7 @@ class OfflineAudioContext extends BaseAudioContext {
         ctx._reportEnded();
         resolve(buffer);  // (then, in tasks of their own, the complete event and the close: 1.3.3)
         setTimeout(function () {
-          ctx.dispatchEvent(new OfflineAudioCompletionEvent('complete', { renderedBuffer: buffer }));
+          browserDispatch(ctx, new OfflineAudioCompletionEvent('complete', { renderedBuffer: buffer }));
           setTimeout(function () { ctx._setState('closed'); }, 0);
         }, 0);
       }, 0);
@@ -4852,7 +4866,7 @@ R"JS(
 // -- MediaSource and SourceBuffer (Media Source Extensions). The bytes are parsed and buffered natively (mse.cpp) and
 // played as a media source of the element's player; readyState, updating and the events are kept here.
 function mseTask(fn) { setTimeout(fn, 0); }
-function mseFire(target, type) { mseTask(function () { target.dispatchEvent(new Event(type)); }); }
+function mseFire(target, type) { mseTask(function () { browserDispatch(target, new Event(type)); }); }
 class SourceBufferList extends EventTarget {
   constructor(key) { if (key !== mediaKey) throw new TypeError('Illegal constructor'); super(); Object.defineProperty(this, '_l', { value: [] }); this.onaddsourcebuffer = null; this.onremovesourcebuffer = null; }
   get length() { return this._l.length; }
@@ -5105,7 +5119,7 @@ class SourceBuffer extends EventTarget {
   _start(work) {
     var sb = this, run = ++this._run;
     this._updating = true;
-    mseTask(function () { if (run === sb._run) sb.dispatchEvent(new Event('updatestart')); });
+    mseTask(function () { if (run === sb._run) browserDispatch(sb, new Event('updatestart')); });
     mseTask(function () { if (run === sb._run) work(); });
   }
   _finish() {
@@ -5134,8 +5148,8 @@ class SourceBuffer extends EventTarget {
       var r = mediaNative.sbAppend(sb._id, bytes), ms = sb._source;
       if (r[0]) {  // the append error algorithm (MSE 3.5.3)
         sb._updating = false;
-        sb.dispatchEvent(new Event('error'));
-        sb.dispatchEvent(new Event('updateend'));
+        browserDispatch(sb, new Event('error'));
+        browserDispatch(sb, new Event('updateend'));
         ms._end('decode');
         return;
       }
@@ -5415,7 +5429,7 @@ var validationMessages = { valueMissing: 'Please fill out this field.', typeMism
   rangeUnderflow: 'The value is too low.', rangeOverflow: 'The value is too high.', stepMismatch: 'Please enter a valid value.', tooLong: 'The value is too long.', tooShort: 'The value is too short.' };
 function checkOne(e) {
   if (barred(e) || validityOf(e).valid) return true;
-  e.dispatchEvent(new Event('invalid', { cancelable: true }));
+  browserDispatch(e, new Event('invalid', { cancelable: true }));
   return false;
 }
 [HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLButtonElement, HTMLFieldSetElement, HTMLOutputElement, HTMLObjectElement].forEach(function (c) {
@@ -5901,7 +5915,7 @@ var selectionKey = {}, documentSelection = null, selectionRange = null;
 function selectionChange() {
   if (selectionChange.queued) return;
   selectionChange.queued = true;
-  setTimeout(function () { selectionChange.queued = false; document.dispatchEvent(new Event('selectionchange')); }, 0);
+  setTimeout(function () { selectionChange.queued = false; browserDispatch(document, new Event('selectionchange')); }, 0);
 }
 function setSelection(an, ao, fn, fo) { selectionRange = null; selectionNative.set(an, ao, fn, fo); selectionChange(); }
 function selectionFollows(r) { if (r === selectionRange) { selectionNative.set(r._sc, r._so, r._ec, r._eo); selectionChange(); } }
@@ -6402,7 +6416,7 @@ class Animation extends EventTarget {
       this._rejectFinished(new DOMException('The user aborted a request.', 'AbortError'));
       this._newPromises();
       var self = this;
-      setTimeout(function () { var e = new AnimationPlaybackEvent('cancel', { timelineTime: self._timeline ? self._timeline.currentTime : null }); self.dispatchEvent(e); }, 0);
+      setTimeout(function () { var e = new AnimationPlaybackEvent('cancel', { timelineTime: self._timeline ? self._timeline.currentTime : null }); browserDispatch(self, e); }, 0);
     }
     this._holdTime = null; this._startTime = null; this._pendingPlay = this._pendingPause = false; this._done = false;
     this._clear();
@@ -6431,7 +6445,7 @@ class Animation extends EventTarget {
         if (self.playState !== 'finished') { self._done = false; return; }
         self._resolveFinished(self);
         var e = new AnimationPlaybackEvent('finish', { currentTime: self.currentTime, timelineTime: self._timeline ? self._timeline.currentTime : null });
-        self.dispatchEvent(e);
+        browserDispatch(self, e);
         var fill = self._effect ? self._effect.getComputedTiming().fill : 'none';
         if (fill !== 'forwards' && fill !== 'both') untrack(self);
       };
@@ -6569,7 +6583,7 @@ function cssRelevant(e) { return e[4] < cssEnd(e) || (e[9] & 1); }  // (current,
     c.settle.reject(new DOMException('The user aborted a request.', 'AbortError'));
     var init = { bubbles: true, elapsedTime: Math.max(0, Math.min(e[4] - e[6], cssEnd(e) - e[6])) / 1000 };
     var event = c.kind === 0 ? new AnimationEvent('animationcancel', Object.assign(init, { animationName: c.name })) : new TransitionEvent('transitioncancel', Object.assign(init, { propertyName: c.name }));
-    setTimeout(function () { e[0].dispatchEvent(event); }, 0);  // (sent with the next update of the animations)
+    setTimeout(function () { browserDispatch(e[0], event); }, 0);  // (sent with the next update of the animations)
   };
   proto.reverse = function () { throw new DOMException("Failed to execute 'reverse' on 'Animation': CSS animations and transitions are not reversed here.", 'NotSupportedError'); };
   proto.updatePlaybackRate = function () {};
@@ -7648,7 +7662,7 @@ function copySecondaryBuffer() {
 function resourceBufferFull() {
   while (resourceSecondary.length) {
     var before = resourceSecondary.length;
-    if (resourceCount >= resourceLimit) performance.dispatchEvent(new Event('resourcetimingbufferfull'));
+    if (resourceCount >= resourceLimit) browserDispatch(performance, new Event('resourcetimingbufferfull'));
     copySecondaryBuffer();
     if (resourceSecondary.length >= before) resourceSecondary = [];  // (no room was made: the rest are dropped)
   }
@@ -7773,12 +7787,12 @@ function closeDialog(d, result) {  // close the dialog (4.11.4): the close event
   var opener = dialogOpeners.get(d);
   dialogOpeners.delete(d);
   if (opener && opener.isConnected && d.contains(document.activeElement)) try { opener.focus(); } catch (e) {}
-  setTimeout(function () { d.dispatchEvent(new Event('close')); }, 0);
+  setTimeout(function () { browserDispatch(d, new Event('close')); }, 0);
 }
 HTMLDialogElement.prototype.close = function (result) { closeDialog(this, result); };
 HTMLDialogElement.prototype.requestClose = function (result) {
   if (!this.hasAttribute('open')) return;
-  if (this.dispatchEvent(new Event('cancel', { cancelable: true }))) closeDialog(this, result);
+  if (browserDispatch(this, new Event('cancel', { cancelable: true }))) closeDialog(this, result);
 };
 // popovers: the attribute's state (auto, manual, hint), and the ones showing, the auto ones in a stack
 function popoverState(el) {
@@ -7802,7 +7816,7 @@ function toggleEvent(type, el, oldState, newState, cancelable) {
   Object.defineProperty(e, 'oldState', { value: oldState, enumerable: true });
   Object.defineProperty(e, 'newState', { value: newState, enumerable: true });
   Object.setPrototypeOf(e, ToggleEvent.prototype);
-  return el.dispatchEvent(e);
+  return browserDispatch(el, e);
 }
 var toggleTasks = new WeakMap();  // a pending toggle event, which a quick change back coalesces with (6.12.1)
 function queueToggle(el, oldState, newState) {
@@ -7925,10 +7939,10 @@ function setSelectionRange(el, start, end, direction) {  // set the selection ra
   textSelection.set(el, start, end, d);
   var after = textSelection.get(el);
   if (after[0] === before[0] && after[1] === before[1] && after[2] === before[2]) return;
-  setTimeout(function () { el.dispatchEvent(new Event('select', { bubbles: true })); }, 0);
+  setTimeout(function () { browserDispatch(el, new Event('select', { bubbles: true })); }, 0);
   if (scheduledSelectionChange.has(el)) return;
   scheduledSelectionChange.add(el);
-  setTimeout(function () { scheduledSelectionChange.delete(el); el.dispatchEvent(new Event('selectionchange', { bubbles: true })); }, 0);
+  setTimeout(function () { scheduledSelectionChange.delete(el); browserDispatch(el, new Event('selectionchange', { bubbles: true })); }, 0);
 }
 function offsetArg(v) { return v === null ? 0 : v >>> 0; }  // (WebIDL unsigned long: ToUint32)
 [HTMLInputElement, HTMLTextAreaElement].forEach(function (c) {
@@ -8517,7 +8531,6 @@ var mediaKey = {}, mediaLists = [], mediaListData = new WeakMap(), mediaEventDat
 var mediaMatches = G.__mediaMatches, mediaSerialize = G.__mediaSerialize, mediaHook = G.__mediaHook;
 delete G.__mediaMatches; delete G.__mediaSerialize; delete G.__mediaHook;
 var addListenerTo = EventTarget.prototype.addEventListener, removeListenerFrom = EventTarget.prototype.removeEventListener;
-var dispatchTo = EventTarget.prototype.dispatchEvent;
 function mediaData(o, data) { var d = data.get(o); if (!d) throw new TypeError('Illegal invocation'); return d; }
 // addListener() and removeListener() take an EventListener? (WebIDL: null and undefined are null, other non-objects fail)
 function mediaListener(method, args) {
@@ -8592,7 +8605,7 @@ mediaHook(function () {  // evaluate media queries and report changes (HTML 8.1.
     var e = trustedEvent('change', false, false);
     Object.setPrototypeOf(e, MediaQueryListEvent.prototype);
     mediaEventData.set(e, { media: d.media, matches: now });
-    Reflect.apply(dispatchTo, list, [e]);
+    browserDispatch(list, e);
   }
 });
 for (var mediaName of ['MediaQueryList', 'MediaQueryListEvent'])
@@ -8767,7 +8780,7 @@ function readSync(reader, args, what, type) {
 }
 // Connections that are not supported yet fail the way a refused connection would, instead of throwing.
 class WebSocket extends EventTarget {
-  constructor(url) { super(); this.url = String(url); this.readyState = 0; this.protocol = ''; this.extensions = ''; this.bufferedAmount = 0; this.binaryType = 'blob'; var self = this; setTimeout(function () { self.readyState = 3; self.dispatchEvent(new Event('error')); var e = new Event('close'); e.code = 1006; e.reason = ''; e.wasClean = false; self.dispatchEvent(e); }, 0); }
+  constructor(url) { super(); this.url = String(url); this.readyState = 0; this.protocol = ''; this.extensions = ''; this.bufferedAmount = 0; this.binaryType = 'blob'; var self = this; setTimeout(function () { self.readyState = 3; browserDispatch(self, new Event('error')); var e = new Event('close'); e.code = 1006; e.reason = ''; e.wasClean = false; browserDispatch(self, e); }, 0); }
   send() { throw new DOMException('WebSocket is not open', 'InvalidStateError'); }
   close() { this.readyState = 3; }
 }
@@ -10530,7 +10543,7 @@ function deliver(port) {
     st.delivering = false;
     var m = st.queue.shift();
     if (!m) return;
-    port.dispatchEvent(messageEvent({ data: m.data, ports: m.ports }));
+    browserDispatch(port, messageEvent({ data: m.data, ports: m.ports }));
     if (st.queue.length) { st.delivering = true; setTimeout(next, 0); }
   }, 0);
 }
@@ -10562,7 +10575,7 @@ G.postMessage = function postMessage(message, targetOrigin, transfer) {
   var data = structuredCopy(message, list), moved = ports.map(movePort);
   setTimeout(function () {
     if (targetOrigin !== '*' && targetOrigin !== G.origin) return;
-    G.dispatchEvent(messageEvent({ data: data, origin: origin, source: caller, ports: moved }));
+    browserDispatch(G, messageEvent({ data: data, origin: origin, source: caller, ports: moved }));
   }, 0);
 };
 
@@ -11456,7 +11469,7 @@ class BroadcastChannel extends EventTarget {
     for (var other of channelsByName.get(st.name) || []) {
       if (other === self) continue;
       (function (dest) {
-        setTimeout(function () { if (!channelState.get(dest).closed) dest.dispatchEvent(messageEvent({ data: structuredCopy(data), origin: origin })); }, 0);
+        setTimeout(function () { if (!channelState.get(dest).closed) browserDispatch(dest, messageEvent({ data: structuredCopy(data), origin: origin })); }, 0);
       })(other);
     }
   }
@@ -11620,7 +11633,7 @@ class TaskSignal extends AbortSignal {
     var p = init && init.priority;
     signalPriority.set(s, p instanceof TaskSignal ? p.priority : p ? checkPriority(p, 'any') : 'user-visible');
     for (var x of list) if (x.aborted) { s.aborted = true; s.reason = x.reason; return s; }
-    for (var y of list) y.addEventListener('abort', function () { if (!s.aborted) { s.aborted = true; s.reason = this.reason; s.dispatchEvent(new Event('abort')); } });
+    for (var y of list) y.addEventListener('abort', function () { if (!s.aborted) { s.aborted = true; s.reason = this.reason; browserDispatch(s, new Event('abort')); } });
     return s;
   }
 }
@@ -11645,7 +11658,7 @@ class TaskController extends AbortController {
     if (p === was) return;
     signalPriority.set(s, p);
     s._changing = true;
-    try { s.dispatchEvent(new TaskPriorityChangeEvent('prioritychange', { previousPriority: was })); } finally { s._changing = false; }
+    try { browserDispatch(s, new TaskPriorityChangeEvent('prioritychange', { previousPriority: was })); } finally { s._changing = false; }
   }
 }
 var taskQueues = { 'user-blocking': [[], []], 'user-visible': [[], []], 'background': [[], []] };  // [continuations, tasks]
@@ -12451,7 +12464,7 @@ function loadModuleScript(src, code) {
   ready.catch(function () {});
   return ready;
 }
-function signal(el, type) { if (el) { try { el.dispatchEvent(new Event(type)); } catch (e) { reportError(e); } } }
+function signal(el, type) { if (el) { try { browserDispatch(el, new Event(type)); } catch (e) { reportError(e); } } }
 function runModuleScript(el, ready, external) {
   return ready.then(function (record) {
     try { modules.run(record).catch(reportError); } catch (e) { reportError(e); }
@@ -13275,7 +13288,7 @@ function fontSetLoading(face) {  // (2.4: a face of the set started loading; the
   set._loading.add(face);
   if (!was) {
     set._ready = new Promise(function (resolve) { set._readySettle = resolve; });
-    setTimeout(function () { set.dispatchEvent(new FontFaceSetLoadEvent('loading', { fontfaces: [] })); }, 0);
+    setTimeout(function () { browserDispatch(set, new FontFaceSetLoadEvent('loading', { fontfaces: [] })); }, 0);
   }
 }
 function fontSetSettled(face) {  // (one done: when none is left, loadingdone or loadingerror, and ready resolves)
@@ -13286,8 +13299,8 @@ function fontSetSettled(face) {  // (one done: when none is left, loadingdone or
   var loaded = set._loaded, failed = set._failed, settle = set._readySettle;
   set._loaded = []; set._failed = []; set._readySettle = null;
   setTimeout(function () {
-    set.dispatchEvent(new FontFaceSetLoadEvent('loadingdone', { fontfaces: loaded }));
-    if (failed.length) set.dispatchEvent(new FontFaceSetLoadEvent('loadingerror', { fontfaces: failed }));
+    browserDispatch(set, new FontFaceSetLoadEvent('loadingdone', { fontfaces: loaded }));
+    if (failed.length) browserDispatch(set, new FontFaceSetLoadEvent('loadingerror', { fontfaces: failed }));
     if (settle) settle(set);
   }, 0);
 }
@@ -13701,7 +13714,7 @@ function resizeObserverSteps() {
   }
   if (!hasResizeObservations('skipped')) return called;
   var message = 'ResizeObserver loop completed with undelivered notifications.';
-  if (dispatchTo.call(G, trustedErrorEvent(message, document.URL, 0, null))) printError(message);
+  if (browserDispatch(G, trustedErrorEvent(message, document.URL, 0, null))) printError(message);
   return true;
 }
 class ResizeObserver {
@@ -13745,7 +13758,7 @@ var scrollEventsOwed = new Set();
 function scrolled(target) {
   if (scrollEventsOwed.has(target)) return;
   scrollEventsOwed.add(target);
-  setTimeout(function () { scrollEventsOwed.delete(target); target.dispatchEvent(new Event('scroll')); }, 0);
+  setTimeout(function () { scrollEventsOwed.delete(target); browserDispatch(target, new Event('scroll')); }, 0);
 }
 function finiteOr0(v) { v = +v; return isFinite(v) ? v : 0; }  // (CSSOM View: normalize non-finite values)
 Object.defineProperty(Element.prototype, 'scrollTop', {
@@ -13864,7 +13877,7 @@ Navigation.prototype = Object.create(EventTarget.prototype, {
     navNative.setState(structuredClone(options.state));
     var from = lastCurrent;
     lastCurrent = currentEntry();
-    navigation.dispatchEvent(new NavigationCurrentEntryChangeEvent('currententrychange', { navigationType: null, from: from }));
+    browserDispatch(navigation, new NavigationCurrentEntryChangeEvent('currententrychange', { navigationType: null, from: from }));
   }, writable: true, configurable: true },
   navigate: { value: function navigate(url, options) {
     options = options || {};
@@ -13924,7 +13937,7 @@ function navigateError(r, error) {
   var ev = new Event('navigateerror');
   Object.defineProperty(ev, 'error', { value: error, enumerable: true });
   Object.defineProperty(ev, 'message', { value: String(error && error.message || error), enumerable: true });
-  navigation.dispatchEvent(ev);
+  browserDispatch(navigation, ev);
 }
 // A new navigation aborts the one still under way: its signal, navigateerror, and its finished promise
 function abortOngoing() {
@@ -13952,7 +13965,7 @@ function fireNavigate(type, url, entry, state, info, cancelable, user) {
     canIntercept: navNative.canRewrite(url), hashChange: type !== 'traverse' && type !== 'reload' && sameDocumentUrl(url) && url !== location.href,
     info: info, signal: controller.signal });
   ev._dispatching = true;
-  var go = navigation.dispatchEvent(ev);
+  var go = browserDispatch(navigation, ev);
   ev._dispatching = false;
   var r = { canceled: !go && ev.cancelable, intercepted: ev._intercepted, handlers: ev._handlers, type: type, controller: controller };
   if (r.canceled) {
@@ -13967,7 +13980,7 @@ function entryChanged(type) {
   var from = lastCurrent;
   lastCurrent = currentEntry();
   if (from === lastCurrent && type !== 'reload') return;
-  navigation.dispatchEvent(new NavigationCurrentEntryChangeEvent('currententrychange', { navigationType: type, from: from }));
+  browserDispatch(navigation, new NavigationCurrentEntryChangeEvent('currententrychange', { navigationType: type, from: from }));
 }
 // After the commit: the intercepting handlers, then navigatesuccess or navigateerror
 function settle(r) {
@@ -13991,7 +14004,7 @@ function settle(r) {
       r.settled = true;
       if (ongoing === r) ongoing = null;
       if (navigation.transition === transition) navigation.transition = null;
-      navigation.dispatchEvent(new Event('navigatesuccess'));
+      browserDispatch(navigation, new Event('navigatesuccess'));
       done(entry);
     }, function (error) {
       if (r.settled) return;
@@ -14308,7 +14321,7 @@ function settleRequest(req, result, error) { req._done = true; req._result = err
 function fireAtRequest(tx, req) {
   var failed = req._error !== null, e = new Event(failed ? 'error' : 'success', { bubbles: failed, cancelable: failed });
   if (tx) activate(tx);
-  var notCanceled = req.dispatchEvent(e);
+  var notCanceled = browserDispatch(req, e);
   if (!tx || tx._state === 'finished') return;
   if (listenerThrew.has(e)) abortTx(tx, idbError('AbortError', 'Uncaught exception in an event handler.'));
   else if (failed && notCanceled) abortTx(tx, req._error);
@@ -14394,7 +14407,7 @@ function pumpTx(tx) {
 function commitTx(tx) {
   tx._state = 'finished';
   tx._saved = null;
-  tx.dispatchEvent(new Event('complete'));
+  browserDispatch(tx, new Event('complete'));
   if (tx._onFinish) tx._onFinish(false);
   txDone(tx);
 }
@@ -14412,9 +14425,9 @@ function abortTx(tx, error) {
   setTimeout(function () {
     for (var item of pending) {
       settleRequest(item.req, undefined, idbError('AbortError', 'The transaction was aborted, so the request cannot be fulfilled.'));
-      item.req.dispatchEvent(new Event('error', { bubbles: true, cancelable: true }));
+      browserDispatch(item.req, new Event('error', { bubbles: true, cancelable: true }));
     }
-    tx.dispatchEvent(new Event('abort', { bubbles: true }));
+    browserDispatch(tx, new Event('abort', { bubbles: true }));
     if (tx._onFinish) tx._onFinish(true);
     txDone(tx);
   }, 0);
@@ -14842,9 +14855,9 @@ function nextInQueue(data) {
 }
 // fire versionchange at the open connections, then blocked at the request if any stay open; go on once they close
 function closeOthers(data, req, oldVersion, newVersion, then) {
-  for (var c of data.connections.slice()) if (!c._closePending) c.dispatchEvent(new IDBVersionChangeEvent('versionchange', { oldVersion: oldVersion, newVersion: newVersion }));
+  for (var c of data.connections.slice()) if (!c._closePending) browserDispatch(c, new IDBVersionChangeEvent('versionchange', { oldVersion: oldVersion, newVersion: newVersion }));
   if (!data.connections.length) { then(); return; }
-  if (data.connections.some(function (c) { return !c._closePending; })) req.dispatchEvent(new IDBVersionChangeEvent('blocked', { oldVersion: oldVersion, newVersion: newVersion }));
+  if (data.connections.some(function (c) { return !c._closePending; })) browserDispatch(req, new IDBVersionChangeEvent('blocked', { oldVersion: oldVersion, newVersion: newVersion }));
   data.waitingForClose = then;
 }
 function openDatabase(req, name, version, done) {
@@ -14852,13 +14865,13 @@ function openDatabase(req, name, version, done) {
   if (version === undefined) version = data.version || 1;
   if (data.version > version) {
     settleRequest(req, undefined, idbError('VersionError', 'The requested version (' + version + ') is less than the existing version (' + data.version + ').'));
-    req.dispatchEvent(new Event('error', { bubbles: true, cancelable: true }));
+    browserDispatch(req, new Event('error', { bubbles: true, cancelable: true }));
     done();
     return;
   }
   if (data.version === version) {
     settleRequest(req, new IDBDatabase(idbKey, data), null);
-    req.dispatchEvent(new Event('success'));
+    browserDispatch(req, new Event('success'));
     done();
     return;
   }
@@ -14881,15 +14894,15 @@ function openDatabase(req, name, version, done) {
         data.connections = data.connections.filter(function (c) { return c !== conn; });
         if (created) idbDatabases.delete(name);
         settleRequest(req, undefined, idbError('AbortError', 'Version change transaction was aborted in upgradeneeded event handler.'));
-        req.dispatchEvent(new Event('error', { bubbles: true, cancelable: true }));
+        browserDispatch(req, new Event('error', { bubbles: true, cancelable: true }));
       } else {
-        req.dispatchEvent(new Event('success'));
+        browserDispatch(req, new Event('success'));
       }
       done();
     };
     var e = new IDBVersionChangeEvent('upgradeneeded', { oldVersion: old, newVersion: version });
     activate(tx);
-    req.dispatchEvent(e);
+    browserDispatch(req, e);
     if (listenerThrew.has(e)) abortTx(tx, idbError('AbortError', 'Uncaught exception in an event handler.'));
     pumpTx(tx);
   });
@@ -14924,7 +14937,7 @@ class IDBFactory {
       closeOthers(data, req, old, null, function () {
         idbDatabases.delete(name);
         settleRequest(req, undefined, null);
-        req.dispatchEvent(new IDBVersionChangeEvent('success', { oldVersion: old, newVersion: null }));
+        browserDispatch(req, new IDBVersionChangeEvent('success', { oldVersion: old, newVersion: null }));
         done();
       });
     });
@@ -14962,7 +14975,7 @@ G.__detailsHook(function (el, wasOpen) {
     detailsToggles.set(el, task);
     setTimeout(function () {
       detailsToggles.delete(el);
-      el.dispatchEvent(new ToggleEvent('toggle', { oldState: task.oldState, newState: task.newState }));
+      browserDispatch(el, new ToggleEvent('toggle', { oldState: task.oldState, newState: task.newState }));
     }, 0);
   }
   var name = el.getAttribute('name');
@@ -14978,7 +14991,7 @@ var fullscreenEl = null, fullscreenNative = G.__fullscreen;
 G.__fullscreenHook(function () { leaveFullscreen(); });  // the user left (Esc), or the element left the tree
 delete G.__fullscreen; delete G.__fullscreenHook;
 var featureAllowed = G.__featureAllowed; delete G.__featureAllowed;
-function fullscreenEvent(target, type) { target.dispatchEvent(new Event(type, { bubbles: true, composed: true })); }
+function fullscreenEvent(target, type) { browserDispatch(target, new Event(type, { bubbles: true, composed: true })); }
 // fully exit fullscreen: the element is no longer shown alone; fullscreenchange at it, or at the document when it
 // left the tree, in a task
 function leaveFullscreen(then) {
@@ -15130,7 +15143,7 @@ portsNative.hook(function (id, side, text) {
   var p = remotePorts.get(id + ':' + side);
   if (!p) return;
   var got;
-  try { got = wireDecodeFull(text); } catch (e) { p.dispatchEvent(trustEvent(new MessageEvent('messageerror'))); return; }
+  try { got = wireDecodeFull(text); } catch (e) { browserDispatch(p, trustEvent(new MessageEvent('messageerror'))); return; }
   portState.get(p).queue.push({ data: got.value, ports: got.ports });
   deliver(p);
 });
@@ -15242,7 +15255,7 @@ if (G.__workers) (function () {
       this.onmessage = null; this.onmessageerror = null; this.onerror = null;
       var blob = objectURLs.get(url.href);
       var load = blob instanceof Blob ? blob.text() : fetchAs(type === 'module' ? 3 : 4, url.href).then(function (r) { if (!r.ok) throw new Error(); return r.text(); });
-      load.then(function (code) { native.start(id, url.href, code, type === 'module'); }, function () { self.dispatchEvent(new Event('error')); });
+      load.then(function (code) { native.start(id, url.href, code, type === 'module'); }, function () { browserDispatch(self, new Event('error')); });
     }
     postMessage(message, options) { native.post(this._id, wireEncode(message, transferList(options))); }
     terminate() { native.terminate(this._id); workerObjects.delete(this._id); }
@@ -15253,12 +15266,12 @@ if (G.__workers) (function () {
     if (kind === 1) {  // an exception the worker did not handle: at the Worker object, then at the window (HTML 8.1.4.6)
       var at = data.indexOf('\n'), at2 = data.indexOf('\n', at + 1);
       var report = [data.slice(at2 + 1), data.slice(0, at), +data.slice(at + 1, at2), null];
-      if (dispatchTo.call(w, trustedErrorEvent.apply(null, report))) dispatchTo.call(G, trustedErrorEvent.apply(null, report));
+      if (browserDispatch(w, trustedErrorEvent.apply(null, report))) browserDispatch(G, trustedErrorEvent.apply(null, report));
       return;
     }
     var got;
-    try { got = wireDecodeFull(data); } catch (e) { w.dispatchEvent(trustEvent(new MessageEvent('messageerror'))); return; }
-    w.dispatchEvent(messageEvent({ data: got.value, ports: got.ports }));
+    try { got = wireDecodeFull(data); } catch (e) { browserDispatch(w, trustEvent(new MessageEvent('messageerror'))); return; }
+    browserDispatch(w, messageEvent({ data: got.value, ports: got.ports }));
   });
   Object.defineProperty(Worker.prototype, Symbol.toStringTag, { value: 'Worker', configurable: true });
   Object.defineProperty(G, 'Worker', { value: Worker, writable: true, configurable: true });
@@ -15441,8 +15454,8 @@ framesNative.hook({
   },
   message: function (data, origin, source) {
     var got;
-    try { got = wireDecodeFull(data); } catch (e) { G.dispatchEvent(trustEvent(new MessageEvent('messageerror', { origin: origin, source: proxyFor(source) }))); return; }
-    G.dispatchEvent(messageEvent({ data: got.value, origin: origin, source: proxyFor(source), ports: got.ports }));
+    try { got = wireDecodeFull(data); } catch (e) { browserDispatch(G, trustEvent(new MessageEvent('messageerror', { origin: origin, source: proxyFor(source) }))); return; }
+    browserDispatch(G, messageEvent({ data: got.value, origin: origin, source: proxyFor(source), ports: got.ports }));
   }
 });
 )JS"
@@ -15487,8 +15500,8 @@ if (G.__workerScope) (function () {
   G.onmessageerror = null;
   scope.hooks(function (data) {
     var got;
-    try { got = wireDecodeFull(data); } catch (e) { G.dispatchEvent(trustEvent(new MessageEvent('messageerror'))); return; }
-    G.dispatchEvent(messageEvent({ data: got.value, ports: got.ports }));
+    try { got = wireDecodeFull(data); } catch (e) { browserDispatch(G, trustEvent(new MessageEvent('messageerror'))); return; }
+    browserDispatch(G, messageEvent({ data: got.value, ports: got.ports }));
   });
 })();
 // WebIDL 3.7.3: an interface prototype object's class string is its interface's name (its @@toStringTag), which

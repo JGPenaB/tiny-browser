@@ -19,7 +19,10 @@ function t(name, got, want) {
   console.log(row.textContent);
 }
 var once = function (target, type) { return new Promise(function (r) { target.addEventListener(type, r, { once: true }); }); };
-var loaded = once(window, 'load');
+var loaded = once(window, 'load'), during = [];
+addEventListener('load', function (e) {
+  try { document.body.dispatchEvent(e); during.push('dispatched'); } catch (x) { during.push(x.name, e.isTrusted); }
+}, { once: true });
 (async function () {
   var a = new Event('a'), d = Object.getOwnPropertyDescriptor(a, 'isTrusted'), d2 = Object.getOwnPropertyDescriptor(new CustomEvent('c'), 'isTrusted');
   t('an own accessor of each event, with a getter of its own and no setter', [typeof d.get, d.set, d.enumerable, d.configurable, d.get.name, d.get.length, d.get !== d2.get,
@@ -44,6 +47,42 @@ var loaded = once(window, 'load');
   var load = await loaded;
   t('the load event is the browser\'s; a getter reads the event it is called on', [load.isTrusted, d.get.call(load), Object.getOwnPropertyDescriptor(load, 'isTrusted').get.call(a)].join(),
     'true,true,false');
+  // (an image's error event once its dispatch is over: Chrome holds the window's load event as still being dispatched)
+  var failed = await new Promise(function (r) { var img = new Image(); img.onerror = function (e) { setTimeout(function () { r(e); }, 0); }; img.src = '/nothing-here.png'; });
+  var div = document.createElement('div'), again, before = failed.isTrusted;
+  div.addEventListener('error', function (e) { again = e.isTrusted; });
+  div.dispatchEvent(failed);
+  t('an event being dispatched cannot be dispatched again; dispatched by a script, it is no longer trusted', during.concat(before, again, failed.isTrusted).join(),
+    'InvalidStateError,true,true,false,false');
+
+  // (the browser's events that it makes with their constructors)
+  var ac = new AbortController(), overridden = false;
+  ac.signal.dispatchEvent = function () { overridden = true; return true; };
+  var aborted = once(ac.signal, 'abort');
+  ac.abort();
+  var x = new XMLHttpRequest(), xload = once(x, 'load');
+  x.open('GET', '/xhr?body=x');
+  x.send();
+  var es0 = new EventSource('/sse'), opened = once(es0, 'open');
+  var dialog = document.body.appendChild(document.createElement('dialog')), closed = once(dialog, 'close');
+  dialog.show();
+  dialog.close();
+  var form = document.body.appendChild(document.createElement('form')), field = form.appendChild(document.createElement('input')), invalid = once(field, 'invalid');
+  var formdata = once(form, 'formdata');
+  field.required = true;
+  field.checkValidity();
+  new FormData(form);
+  var text = document.body.appendChild(document.createElement('input')), selected = once(text, 'select');
+  text.value = 'abc';
+  text.select();
+  var finished = once(document.body.appendChild(document.createElement('div')).animate([{ opacity: 0 }, { opacity: 1 }], 20), 'finish');
+  var dbName = 'eventtrust' + Math.random(), opening = indexedDB.open(dbName), opened2 = once(opening, 'success');
+  var browserEvents = [await aborted, await xload, await opened, await closed, await invalid, await formdata, await selected, await finished, await opened2];
+  es0.close();
+  opening.result.close();
+  indexedDB.deleteDatabase(dbName);
+  t('the browser\'s events are trusted, whatever the page did to dispatchEvent', browserEvents.map(function (e) { return e.type + ' ' + e.isTrusted; }).join() + ', overridden: ' + overridden,
+    'abort true,load true,open true,close true,invalid true,formdata true,select true,finish true,success true, overridden: false');
 
   var self1 = once(window, 'message');
   postMessage('to myself', '*');
@@ -73,7 +112,8 @@ var loaded = once(window, 'load');
   document.body.appendChild(far);
   var fm = await told;
   t('another origin\'s message', [fm.data, fm.origin === other, fm.isTrusted].join(), 'from afar,true,true');
+})().catch(function (e) { t('the checks ran to their end', e && e.stack || e, 'no exception'); }).then(function () {
   console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
   document.title = 'Event trust test: ' + pass + ' passed, ' + fail + ' failed';
-})();
+});
 </script></body></html>

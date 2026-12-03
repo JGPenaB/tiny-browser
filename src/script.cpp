@@ -279,6 +279,7 @@ struct ScriptHost::Impl {
     Value attrHook;     // the prelude's: an element that has Attr nodes lost an attribute (element, namespace, local name, value)
     Value blobHook;     // the prelude's: a blob: URL's Blob as [bytes, type], or null
     Value resourceHook;  // the prelude's: makes a Resource Timing entry of what reportResource gives it
+    Value browserDispatch;  // the prelude's (target, event): dispatches an event the browser fires (trusted)
     Value paintHook;     // the prelude's: makes a Paint Timing entry of a name and a time
     Value mediaHook;     // the prelude's: evaluates its MediaQueryLists again and reports those that changed
     Value resizeHook;    // the prelude's resize observer steps, while a ResizeObserver observes something
@@ -1231,8 +1232,8 @@ struct ScriptHost::Impl {
             std::string origin = page.valid && page.special && !(sandbox & SB_Origin) ? page.origin() : "null";
             script_request(o, sc, origin);
             startFetch(u, o, [this, sc, u, origin](FetchResult& r) {
-                if (!r.error.empty() || r.status >= 400) {
-                    client.consoleMessage(2, L"Could not load script " + widen(u));
+                if (!r.error.empty() || r.status >= 400) {  // (why: its network error, or its status)
+                    client.consoleMessage(2, L"Could not load script " + widen(u) + L" (" + (r.error.empty() ? std::to_wstring(r.status) : widen(r.error)) + L")");
                     fireSimple(sc, "error");
                     return;
                 }
@@ -4342,10 +4343,15 @@ JSFN(eventStopImmediate) {
 }
 JSFN(eventDefaultPrevented) { return Value::boolean(thisHost(ci, HK_Event)->flagC); }
 JSFN(eventIsTrustedGet) { return Value::boolean(thisHost(ci, HK_Event)->flagD); }
-JSFN(trustEventFn) {  // __trustEvent(event): the event, as one the browser fires (isTrusted)
+JSFN(trustEventFn) {  // __trustEvent(event, trusted = true): the event, its isTrusted set (one the browser fires, or not)
     Value ev = ci.arg(0);
-    if (ev.isObject() && ev.asObject()->cls == Cls::Host && ((JSHost*)ev.asObject())->hostKind == HK_Event) ((JSHost*)ev.asObject())->flagD = true;
+    if (ev.isObject() && ev.asObject()->cls == Cls::Host && ((JSHost*)ev.asObject())->hostKind == HK_Event)
+        ((JSHost*)ev.asObject())->flagD = ci.argc < 2 || ci.vm.toBool(ci.args[1]);
     return ev;
+}
+JSFN(browserDispatchSet) {  // domEvents.setBrowserDispatch(fn)
+    I(ci.vm).browserDispatch = ci.arg(0);
+    return Value::undef();
 }
 JSFN(eventInit) {
     Vm& vm = ci.vm;
@@ -7147,6 +7153,7 @@ void ScriptHost::Impl::setup() {
         g.mark(attrHook);
         g.mark(blobHook);
         g.mark(resourceHook);
+        g.mark(browserDispatch);
         g.mark(paintHook);
         g.mark(mediaHook);
         g.mark(resizeHook);
@@ -7216,6 +7223,7 @@ void ScriptHost::Impl::setup() {
         method(domEvents, "dispatchEvent", dispatchEventFn, 1);
         method(domEvents, "isTarget", isDomTarget, 1);
         method(domEvents, "swapCurrentEvent", swapCurrentEvent, 1);
+        method(domEvents, "setBrowserDispatch", browserDispatchSet, 1);
         vm.def(G, "__domEvents", V(domEvents), PF_ALL);
     }
     nodeProto = vm.newObject();
@@ -8794,10 +8802,8 @@ void ScriptHost::resizeSteps() {
     dispatch(nullptr, "resize", false, false);
     Entry entry(im);
     try {
-        Value vv = im.vm.get(V(im.vm.global), "visualViewport");
-        Value fire = vv.isObject() ? im.vm.get(vv, "dispatchEvent") : Value::undef();
-        Value ev = im.makeEvent("resize", false, false);
-        if (im.vm.isCallable(fire)) im.vm.call(fire, vv, &ev, 1);
+        Value args[2] = {im.vm.get(V(im.vm.global), "visualViewport"), im.makeEvent("resize", false, false)};
+        if (args[0].isObject() && im.vm.isCallable(im.browserDispatch)) im.vm.call(im.browserDispatch, Value::undef(), args, 2);
     } catch (JSThrow&) {
         im.reportError();
     }
