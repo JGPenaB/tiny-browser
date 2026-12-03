@@ -7387,6 +7387,7 @@ class PerformanceResourceTiming extends PerformanceEntry {
   toJSON() {
     var j = PerformanceEntry.prototype.toJSON.call(this), self = this;
     resourceNames.forEach(function (k) { j[k] = self[k]; });
+    j.serverTiming = this.serverTiming;  // (Server Timing's partial interface)
     return j;
   }
 }
@@ -7514,6 +7515,109 @@ Object.defineProperty(beforeUnloadProto, 'returnValue', {
 Object.defineProperty(G, 'BeforeUnloadEvent', { value: BeforeUnloadEventCtor, writable: true, configurable: true });
 )JS"
 R"JS(
+// ---- Server Timing: a resource's and a navigation's entry have serverTiming, the metrics of its response's
+// Server-Timing headers (a combined string, '' when the timing info has none), a new frozen array of new
+// PerformanceServerTiming objects each time it is read (its getter steps parse the headers again).
+// Fetch's "get, decode, and split" splits the headers at the commas outside quoted strings. A field is then read as
+// the spec's tests and browsers read it: a token for the metric name, then parameters after each ";", a token name
+// (ASCII case-insensitive: the first of each counts, one without "=" too) and a token or quoted-string value,
+// anything else up to the next ";" ignored. (The prose of "parse a server-timing header field" lets a name run to the
+// next ";" and a parameter's name to the next "=", past a ";", and compares names case-sensitively.) A field without a
+// name is dropped: Chrome drops the fields after it too.
+var serverTimingKey = {}, serverTimingState = new WeakMap();
+class PerformanceServerTiming {
+  constructor(key) { if (key !== serverTimingKey) throw new TypeError('Illegal constructor'); }
+  get name() { return serverTimingState.get(this).name; }
+  get duration() { return serverTimingState.get(this).duration; }
+  get description() { return serverTimingState.get(this).description; }
+  toJSON() { return { name: this.name, duration: this.duration, description: this.description }; }
+}
+// Fetch 2.2, collect an HTTP quoted string from s at i (a '"'), its value extracted: [the value, where it ends]
+function httpQuotedString(s, i) {
+  var v = '';
+  for (i++; ;) {
+    var j = i;
+    while (j < s.length && s[j] !== '"' && s[j] !== '\\') j++;
+    v += s.slice(i, j);
+    i = j;
+    if (i >= s.length) break;
+    if (s[i++] !== '\\') break;
+    if (i >= s.length) { v += '\\'; break; }
+    v += s[i++];
+  }
+  return [v, i];
+}
+// Fetch 2.2, split: a header's values, at the commas outside quoted strings, without the tabs and spaces around them
+function splitHeaderValues(s) {
+  var values = [], cur = '', i = 0;
+  for (;;) {
+    var j = i;
+    while (j < s.length && s[j] !== '"' && s[j] !== ',') j++;
+    cur += s.slice(i, j);
+    i = j;
+    if (i < s.length && s[i] === '"') {
+      j = httpQuotedString(s, i)[1];
+      cur += s.slice(i, j);
+      i = j;
+      if (i < s.length) continue;
+    }
+    values.push(cur.replace(/^[\t ]+|[\t ]+$/g, ''));
+    cur = '';
+    if (i >= s.length) return values;
+    i++;
+  }
+}
+// HTML 2.3.4.3, the rules for parsing floating-point number values: null for an error (as for a value that rounds
+// past the largest double), and never -0
+function htmlFloat(s) {
+  var m = /^[\t\n\f\r ]*([-+]?)(\d+|(?=\.\d))(?:\.(\d*))?(?:[eE]([-+]?\d+))?/.exec(s);
+  if (!m) return null;
+  var v = Number(m[1] + (m[2] || '0') + '.' + (m[3] || '0') + 'e' + (m[4] || '0'));
+  return isFinite(v) ? v + 0 : null;
+}
+function serverTimingMetric(field) {
+  var i = 0;
+  var take = function (re) { var m = re.exec(field.slice(i)); i += m ? m[0].length : 0; return m ? m[0] : ''; };
+  var token = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+/, ows = /^[\t ]*/;
+  var toNextParameter = function () { var j = field.indexOf(';', i); i = j < 0 ? field.length : j; };
+  take(ows);
+  var name = take(token);
+  if (!name) return null;
+  toNextParameter();
+  var params = new Map();
+  while (i < field.length) {
+    i++;
+    take(ows);
+    var param = take(token).toLowerCase(), value = '';
+    take(ows);
+    if (field[i] === '=') {
+      i++;
+      take(ows);
+      if (field[i] === '"') { var q = httpQuotedString(field, i); value = q[0]; i = q[1]; }
+      else value = take(token);
+    }
+    toNextParameter();
+    if (param && !params.has(param)) params.set(param, value);
+  }
+  var metric = new PerformanceServerTiming(serverTimingKey), dur = params.has('dur') ? htmlFloat(params.get('dur')) : 0;
+  serverTimingState.set(metric, { name: name, duration: dur === null ? 0 : dur, description: params.has('desc') ? params.get('desc') : '' });
+  return metric;
+}
+function serverTimingList(headers) {
+  var list = [];
+  if (headers) splitHeaderValues(headers).forEach(function (field) { var m = serverTimingMetric(field); if (m) list.push(m); });
+  return Object.freeze(list);
+}
+Object.defineProperty(PerformanceResourceTiming.prototype, 'serverTiming', {
+  get: function () { return serverTimingList(entryState.get(this).rt.serverTiming); }, enumerable: true, configurable: true
+});
+Object.defineProperty(PerformanceNavigationTiming.prototype, 'serverTiming', {
+  get: function () { return serverTimingList(navTimes()[12]); }, enumerable: true, configurable: true
+});
+Object.defineProperty(PerformanceServerTiming.prototype, Symbol.toStringTag, { value: 'PerformanceServerTiming', configurable: true });
+Object.defineProperty(G, 'PerformanceServerTiming', { value: PerformanceServerTiming, writable: true, configurable: true });
+)JS"
+R"JS(
 // ---- Resource Timing (Resource Timing 3, 4): an entry for each resource fetched, as the browser tells
 // __resourceHook (its times from the time origin; what a failed TAO check or a response that is not CORS-same-origin
 // hides already 0 or ''). Its observers are told of it; it joins the buffer while there is room for it (250 resource
@@ -7527,7 +7631,8 @@ G.__resourceHook(function (a) {
     domainLookupStart: allowed ? fetchStart : 0, domainLookupEnd: allowed ? fetchStart : 0, connectStart: allowed ? fetchStart : 0,
     connectEnd: allowed ? fetchStart : 0, secureConnectionStart: allowed && a[15] ? fetchStart : 0, requestStart: allowed ? fetchStart : 0,
     firstInterimResponseStart: 0, finalResponseHeadersStart: a[6], responseStart: a[6], responseEnd: a[7], transferSize: a[8] + 300,
-    encodedBodySize: a[8], decodedBodySize: a[9], responseStatus: a[10], renderBlockingStatus: a[13] ? 'blocking' : 'non-blocking', contentType: a[11] };
+    encodedBodySize: a[8], decodedBodySize: a[9], responseStatus: a[10], renderBlockingStatus: a[13] ? 'blocking' : 'non-blocking', contentType: a[11],
+    serverTiming: a[16] };
   entryState.set(e, { name: a[0], type: 'resource', start: a[2], duration: a[7] ? a[7] - a[2] : 0, detail: null, rt: rt });
   notifyObservers(e);
   if (resourceCount < resourceLimit && !resourceFullPending) { perfEntries.push(e); resourceCount++; return; }

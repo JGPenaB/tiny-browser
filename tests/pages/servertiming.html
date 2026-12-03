@@ -1,0 +1,79 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Server Timing test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:100px;height:40px}</style></head>
+<body><div id="results"></div>
+<script>
+// Server Timing: a resource's and a navigation's entry have serverTiming, the metrics of the final response's
+// Server-Timing headers (Fetch: get, decode, and split; Server Timing 6, parse a server-timing header field), each a
+// PerformanceServerTiming with its name, duration (dur, read as an HTML floating-point number, else 0) and description
+// (desc, a token or a quoted string, else ""). Only the first of a parameter counts. A response that fails the
+// timing allow check has none (Fetch: its timing info is opaque), but a navigation's entry has its document's
+// whatever the check said. (This page is a secure context, localhost: Fetch sets them only for one.)
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var tok = Date.now() + '-' + Math.random().toString(36).slice(2);
+var xhr = function (base, headers, extra) {
+  return base + '/xhr?body=x' + (extra || '') + headers.map(function (h) { return '&h=' + encodeURIComponent('Server-Timing:' + h); }).join('') + '&t=' + tok + Math.random();
+};
+var entryOf = async function (url) {
+  for (var i = 0; i < 100; i++) {
+    var e = performance.getEntriesByName(url)[0];
+    if (e) return e;
+    await new Promise(function (r) { setTimeout(r, 20); });
+  }
+  return null;
+};
+var metrics = function (e) { return e ? e.serverTiming.map(function (m) { return m.name + '|' + m.duration + '|' + m.description; }).join(' ; ') : 'no entry'; };
+(async function () {
+  var u1 = xhr('', ['miss, db;dur=53, app;dur=47.2', 'cache;desc="Cache Read";dur=23.2']);
+  await fetch(u1).then(function (r) { return r.text(); });
+  var e1 = await entryOf(new URL(u1, location.href).href);
+  t('the metrics of each header, in order', metrics(e1), 'miss|0| ; db|53| ; app|47.2| ; cache|23.2|Cache Read');
+  t('PerformanceServerTiming objects in one frozen array', [e1.serverTiming[0] instanceof PerformanceServerTiming, Object.isFrozen(e1.serverTiming), Array.isArray(e1.serverTiming),
+    Object.prototype.toString.call(e1.serverTiming[1]), JSON.stringify(e1.serverTiming[3]), JSON.stringify(e1.toJSON().serverTiming)].join(' | '),
+    'true | true | true | [object PerformanceServerTiming] | {"name":"cache","duration":23.2,"description":"Cache Read"} | [{"name":"miss","duration":0,"description":""},{"name":"db","duration":53,"description":""},{"name":"app","duration":47.2,"description":""},{"name":"cache","duration":23.2,"description":"Cache Read"}]');
+  t('no constructor', (function () { try { new PerformanceServerTiming(); return 'made'; } catch (e) { return e.name; } })(), 'TypeError');
+
+  var u2 = xhr('', ['a;dur=1;dur=2', 'b;desc="say \\"hi\\", then go";dur=abc', 'c;DUR=5;dur=6', 'd;dur= 1.5e1 ;desc=  tok  more', 'e;dur;dur=3', 'f;foo=1;foo=2;desc=x',
+                   'g ; dur = 7 ; desc = "q" junk', 'h==  "" junk;dur=8']);
+  await fetch(u2).then(function (r) { return r.text(); });
+  t('parameters: the first of each in any case, a token or a quoted string, numbers as HTML reads them', metrics(await entryOf(new URL(u2, location.href).href)),
+    'a|1| ; b|0|say "hi", then go ; c|5| ; d|15|tok ; e|0| ; f|0|x ; g|7|q ; h|8|');
+  var u2b = xhr('', ['i;dur=+.5x, j;dur=1e999, ;dur=1, k;dur=2']);
+  await fetch(u2b).then(function (r) { return r.text(); });
+  // (Chrome 156 reads "+.5x" and "1e999" otherwise, and drops what follows a metric without a name)
+  t('an HTML floating-point number; a metric without a name is dropped, not those after it', metrics(await entryOf(new URL(u2b, location.href).href)), 'i|0.5| ; j|0| ; k|2|');
+
+  var other = 'http://127.0.0.1:' + location.port;
+  var u3 = xhr(other, ['x;dur=1'], '&cors=1'), u4 = xhr(other, ['y;dur=2'], '&cors=1&h=' + encodeURIComponent('Timing-Allow-Origin:*'));
+  await fetch(u3).then(function (r) { return r.text(); });
+  await fetch(u4).then(function (r) { return r.text(); });
+  t('another origin\'s only when the timing allow check passes', [metrics(await entryOf(u3)) || 'none', metrics(await entryOf(u4))].join(' / '), 'none / y|2|');
+  var last = new URL(xhr('', ['final;dur=3'], '&status=404'), location.href).href, u5 = xhr('', ['hop;dur=1'], '&status=302&h=' + encodeURIComponent('Location:' + last));
+  await fetch(u5).then(function (r) { return r.text(); });
+  t('only the final response\'s, whatever its status', metrics(await entryOf(new URL(u5, location.href).href)), 'final|3|');
+
+  var frame = document.createElement('iframe');
+  frame.src = xhr('', ['nav;dur=7;desc=doc'], '&type=text/html');
+  await new Promise(function (r) { frame.onload = r; document.body.appendChild(frame); });
+  var nav = frame.contentWindow.performance.getEntriesByType('navigation')[0];
+  t('a navigation\'s entry has its document\'s, a new array each time; so has its frame\'s', [metrics(nav), nav.serverTiming === nav.serverTiming,
+    frame.contentWindow.PerformanceServerTiming !== PerformanceServerTiming, metrics(await entryOf(frame.src))].join(' / '), 'nav|7|doc / false / true / nav|7|doc');
+  // (a navigation's entry has them whatever the TAO check said: only the frame's entry in its parent goes without)
+  var far = document.createElement('iframe'), told = new Promise(function (r) { addEventListener('message', function (e) { if (e.source === far.contentWindow) r(e.data); }); });
+  far.src = other + '/xhr?type=text/html&body=' + encodeURIComponent('<script>parent.postMessage(performance.getEntriesByType("navigation")[0].serverTiming' +
+    '.map(function (m) { return m.name + "|" + m.duration; }).join(), "*")</' + 'script>') + '&h=' + encodeURIComponent('Server-Timing:far;dur=9') + '&t=' + tok;
+  document.body.appendChild(far);
+  t('another origin\'s document has its own, though its frame\'s entry has none', [await told, metrics(await entryOf(far.src)) || 'none'].join(' / '), 'far|9 / none');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Server Timing test: ' + pass + ' passed, ' + fail + ' failed';
+})();
+</script></body></html>

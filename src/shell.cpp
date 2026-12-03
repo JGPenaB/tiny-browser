@@ -313,6 +313,7 @@ struct Page {
     std::deque<LateRequest> lateQueue;
     std::string originText;  // the document's origin as Url::origin() writes it ("null": opaque)
     int docStatus = 0;       // its response's status
+    std::string docServerTiming;  // and its Server-Timing headers
     // Paint Timing: when the document first had a paintable element, and a contentful one (now_ms(), -1 not yet),
     // kept for its script host, which may come later
     double paintMs[2] = {-1, -1};
@@ -1300,6 +1301,7 @@ public:
         if (t.parent && t.parent->page && istarts(p->url, "about:"))  // about:blank and srcdoc: the parent's base URL
             p->doc->baseUrl = t.parent->page->doc->baseUrl;
         p->docStatus = r->docFetch.status;
+        p->docServerTiming = r->docFetch.serverTiming;
         if (p->sandbox & SB_Origin) p->originText = "null";
         else if (t.parent && t.parent->page && istarts(p->url, "about:")) p->originText = t.parent->page->originText;
         else p->originText = Url::parse(p->url).origin();
@@ -1730,7 +1732,7 @@ public:
             if (Page* p = page()) n.fetchMs = p->tFetch;
             n.unloadStartMs = tab.unloadStartMs;
             n.unloadEndMs = tab.unloadEndMs;
-            if (Page* p = page()) n.status = p->docStatus;
+            if (Page* p = page()) n.status = p->docStatus, n.serverTiming = p->docServerTiming;
             return n;
         }
         WindowGeometry windowGeometry() override {  // (headless: a window of W by H at 0, 0 on a screen of that size)

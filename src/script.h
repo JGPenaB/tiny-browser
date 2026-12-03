@@ -61,6 +61,7 @@ public:
             double unloadStartMs = -1, unloadEndMs = -1;  // the unload event of the document before, when of this origin (now_ms())
             int status = 0;                                // its response's status (0: none, as for about:blank)
             int type = 0, redirects = 0;
+            std::string serverTiming;                      // its response's Server-Timing headers, combined
         };
         virtual NavigationInfo navigationInfo() { return {}; }
         // Web Storage (HTML 12.2): the document's local or session storage area, shared with the other documents

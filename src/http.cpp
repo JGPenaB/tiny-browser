@@ -543,7 +543,7 @@ struct Hop {
     int status = 0;
     std::string body, contentType, location, error, rawHeaders;
     double headersMs = 0;  // when its headers came (now_ms())
-    std::string timingAllowOrigin, protocol;
+    std::string timingAllowOrigin, protocol, serverTiming;
     uint64_t encodedBytes = 0;
 };
 bool cors_allowed(const Hop& response, const FetchOpts& o);
@@ -614,6 +614,7 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
         r.headersMs = now_ms();
         std::string raw = narrow(query_header(rq, WINHTTP_QUERY_RAW_HEADERS_CRLF));
         r.timingAllowOrigin = header_value(raw, "timing-allow-origin");
+        r.serverTiming = header_value(raw, "server-timing");
         DWORD used = 0, usedLen = sizeof used;
         // (the ALPN id of the protocol: an HTTP/1.x response's version is in its status line)
         r.protocol = WinHttpQueryOption(rq, WINHTTP_OPTION_HTTP_PROTOCOL_USED, &used, &usedLen) && (used & WINHTTP_PROTOCOL_FLAG_HTTP2) ? "h2"
@@ -910,6 +911,7 @@ FetchResult fetch(const std::string& url, const FetchOpts& opts) {
         r.responseStartMs = h.headersMs;
         r.encodedBytes = h.encodedBytes;
         r.protocol = h.protocol;
+        r.serverTiming = std::move(h.serverTiming);
         r.crossOrigin = cors;
         r.rawHeaders = o.corsOrigin.empty() ? std::move(h.rawHeaders) :
                        script_response_headers(h.rawHeaders, cors, o.credentials == FetchOpts::Credentials::Include);
@@ -967,6 +969,7 @@ NetEntry net_entry(const std::string& url, const FetchResult& f, const std::stri
         if ((navigation && origin != docOrigin) || !basic) allowed = false;
     }
     e.timingAllowed = allowed;
+    e.serverTiming = allowed ? f.serverTiming : std::string();  // (an opaque timing info has none: Fetch, fetch response handover)
     e.fetchStartMs = allowed && f.redirects ? f.redirectEndMs : f.startMs;  // (opaque: its post-redirect start is its start)
     // What a response tells (Fetch, fetch response handover): its sizes when CORS-same-origin (a request in CORS mode
     // that passed, one whose tainting stayed "basic"); its status and type the same, but for a navigation, when its

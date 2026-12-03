@@ -252,6 +252,7 @@ struct ScriptHost::Impl {
     int terminating = 0;
     int nextTimer = 1, depth = 0;
     bool dead = false;
+    bool secureContext = false;  // (Secure Contexts 3.1)
     std::shared_ptr<NetShared> net = std::make_shared<NetShared>();
     std::unordered_map<int, std::function<void(FetchResult&)>> netCallbacks;
     std::unordered_map<int, Value> netJs;  // JavaScript callbacks of requests in flight
@@ -1068,7 +1069,8 @@ struct ScriptHost::Impl {
         currentScript = prev;
     }
     // A Resource Timing entry (Resource Timing 4, mark resource timing): its times from the time origin, what the TAO
-    // check hides (0, "") when it failed, and what a response that is not CORS-same-origin hides.
+    // check hides (0, "") when it failed, and what a response that is not CORS-same-origin hides. Its Server-Timing
+    // headers are there for a fetch from a secure context (Fetch, fetch response handover).
     void reportResource(const NetEntry& e) {
         if (dead || e.initiator.empty() || !vm.isCallable(resourceHook)) return;
         auto rel = [&](double t) { return t > 0 ? std::max(0.0, t - startMs) : 0.0; };
@@ -1089,7 +1091,8 @@ struct ScriptHost::Impl {
                      val8(allowed ? e.protocol : std::string()),
                      Value::boolean(e.renderBlocking),
                      Value::boolean(allowed),
-                     Value::boolean(istarts(e.url, "https:"))};
+                     Value::boolean(istarts(e.url, "https:")),
+                     val8(secureContext ? e.serverTiming : std::string())};
         JSArray* a = vm.newArray();
         for (Value& x : v) a->elems.push_back(x);
         Value arg = V(a);
@@ -4419,8 +4422,10 @@ JSFN(resourceHookSet) {
 }
 JSFN(userActivationFn) { return Value::boolean(I(ci.vm).client.userActivation(ci.vm.toBool(ci.arg(0)))); }  // (arg: sticky)
 // __navTimes(): [fetch ms, type, redirects, domInteractive, domContentLoadedEventStart, End, domComplete,
-// loadEventStart, End, unloadEventStart, End, response status] (the times from the time origin, -1 for what has not
-// happened; the unload times are those of the document before, when of this origin)
+// loadEventStart, End, unloadEventStart, End, response status, its Server-Timing headers] (the times from the time
+// origin, -1 for what has not happened; the unload times are those of the document before, when of this origin; the
+// Server-Timing headers, whatever the TAO check said, for a secure context: Fetch, fetch response handover, whose
+// navigation from the browser has no client, so the document's own)
 JSFN(navTimesFn) {
     Impl& im = I(ci.vm);
     auto info = im.client.navigationInfo();
@@ -4429,6 +4434,7 @@ JSFN(navTimesFn) {
     for (double t : im.loadTimes) a->elems.push_back(Value::num(t));
     for (double t : {info.unloadStartMs, info.unloadEndMs}) a->elems.push_back(Value::num(t < 0 ? -1 : std::max(0.0, t - im.startMs)));
     a->elems.push_back(Value::i32(info.status));
+    a->elems.push_back(im.val8(im.secureContext ? info.serverTiming : std::string()));
     return V(a);
 }
 JSFN(viewportGet) {  // data: 0 innerWidth, 1 innerHeight, 2 scrollY, 3 scrollX
@@ -7872,6 +7878,7 @@ void ScriptHost::Impl::setup() {
         bool loopback = h == "localhost" || (h.size() > 10 && h.compare(h.size() - 10, 10, ".localhost") == 0) || h.rfind("127.", 0) == 0 || h == "[::1]";
         bool secure = u.scheme == "https" || u.scheme == "wss" || u.scheme == "file" || ((u.scheme == "http" || u.scheme == "ws") && loopback);
         vm.def(G, "isSecureContext", Value::boolean(secure), PF_ALL);
+        secureContext = secure;
     }
     vm.def(G, "__sandbox", Value::i32((int32_t)sandbox), PF_ALL);
     {

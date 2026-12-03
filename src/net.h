@@ -17,14 +17,14 @@ struct FetchResult {
     // Its timing (Fetch's fetch timing info, now_ms() times): when it started, when the last redirect's response came
     // (0: none), when the final response's headers came; the bytes of the final body as they came over the wire (before
     // any content coding was undone), the protocol (an ALPN id), and for each response, redirects too, its URL's origin
-    // and its Timing-Allow-Origin header.
+    // and its Timing-Allow-Origin header; the final response's Server-Timing headers, combined (Fetch: get).
     double startMs = 0, redirectEndMs = 0, responseStartMs = 0;
     int redirects = 0;
     // (a script request) a response on the way came from another origin than the request's: its response tainting
     // is "cors", or "opaque" for a no-cors request (Fetch 4.1, main fetch)
     bool crossOrigin = false;
     uint64_t encodedBytes = 0;
-    std::string protocol;
+    std::string protocol, serverTiming;
     std::vector<std::pair<std::string, std::string>> timingHops;
 };
 
@@ -99,8 +99,9 @@ struct NetEntry {
     // Resource Timing (when `initiator` is set: its initiatorType): the fetch's timing (now_ms() times, 0 for none;
     // fetchStartMs its post-redirect start, responseEndMs its end), whether the TAO check passed for the document
     // that asked (timingAllowed), whether the response is CORS-same-origin for it (its sizes may be told) and whether
-    // its status and type may be (statusExposed), and whether it blocked rendering
-    std::string initiator, protocol, mime;  // (mime: the response's Content-Type, as it came)
+    // its status and type may be (statusExposed), and whether it blocked rendering; its Server-Timing headers when
+    // the TAO check passed
+    std::string initiator, protocol, mime, serverTiming;  // (mime: the response's Content-Type, as it came)
     double startMs = 0, fetchStartMs = 0, redirectEndMs = 0, responseStartMs = 0, responseEndMs = 0;
     int redirects = 0;
     uint64_t encodedBytes = 0;

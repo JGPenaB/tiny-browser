@@ -398,6 +398,19 @@ and the new pages pass in a reference browser too.
   nothing). `resourcetiming.html`; Chrome hides a CORS response's sizes without `Timing-Allow-Origin` and shows an
   opaque image's with it, gives 0 for `transferSize` without it, an opaque entry for another origin's frame and none
   for a srcdoc, and "other" for a module worker's script.
+- **Server Timing** (Server Timing; Fetch, fetch response handover): a resource's and a navigation's entry have
+  `serverTiming`, the metrics of the final response's `Server-Timing` headers, each a `PerformanceServerTiming` (no
+  constructor) with its `name`, `duration` (`dur`, an HTML floating-point number, else 0) and `description` (`desc`,
+  else ""), in a frozen array made anew each time it is read. They are there for a secure context's fetches, and a
+  resource's only when its TAO check passed (an opaque timing info has none); a navigation's whatever it said. The
+  headers are split at the commas outside quoted strings (Fetch: get, decode, and split), and each field read as the
+  spec's tests and browsers read it: a token for the name, then after each `;` a token parameter name (ASCII
+  case-insensitive, the first of each counting) with a token or quoted-string value, anything else up to the next `;`
+  ignored, where the prose of "parse a server-timing header field" lets a name run to the next `;` and a parameter's
+  name to the next `=` (past a `;`) and compares names case-sensitively. A navigation from the browser has no client,
+  so its document's own secure context counts; and a frame's document has its full timing info, as a top-level one,
+  where Fetch keeps it only for a "document" destination. `servertiming.html`; Chrome 156 reads `dur=+.5x` as 0 and
+  `dur=1e999` as Infinity, and drops the metrics after one without a name.
 - **Paint Timing** (Paint Timing; HTML 8.1.7.3, update the rendering): at each rendering update (a window's paint; in a
   scripted run, about 60 a second, also while it waits for a timer) the documents of the tab in front that have a
   rendering opportunity, its own and those of its frames that are laid out, mark paint timing: `first-paint` once
@@ -1049,7 +1062,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   them the transition and animation lists, `transform-origin`, the logical properties, the `font-variant` ones and
   those kept for no rendering).
 - **Page lifecycle.** No document is kept in a back/forward cache (`persisted` is always false).
-- **Resource Timing.** No DNS, connection, TLS or request times are measured (they equal `fetchStart`), no server timing, and
+- **Resource Timing.** No DNS, connection, TLS or request times are measured (they equal `fetchStart`), and
   a script's request that mixed content stops before it is made has no entry.
 - **Paint Timing.** No presentation times (`presentationTime` is null), border images and outside list markers are not
   looked at, a pseudo-element's picture does not count as contentful, an svg counts as having rendered descendants
