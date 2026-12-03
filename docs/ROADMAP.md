@@ -417,6 +417,18 @@ and the new pages pass in a reference browser too.
   up in a removed subtree. Also fixed: a page that replaced a DOM method used by these steps (or the live-range
   steps) could change the tree in the middle of a removal and crash the browser. Changing the tree while they run
   now throws. `traversal.html`.
+- **matchMedia** (CSSOM View 4.2; HTML 8.1.7.3, evaluate media queries and report changes): `matchMedia()` gives a
+  `MediaQueryList`, an `EventTarget` whose `matches` is evaluated each time it is read and whose `media` is the query
+  list serialized (keywords and units in lowercase, `: ` after a feature, spaces around comparisons and ratios,
+  numbers as CSSOM writes them). At each frame, after the resize and scroll steps, the lists of each document whose
+  viewport has another size are evaluated again in the order they were made, and each whose answer changed gets a
+  trusted `MediaQueryListEvent` named change. A list is held weakly, and strongly while it has listeners, so
+  `matchMedia(q).addListener(f)` keeps working. `addListener()`, `removeListener()` and `onchange` work, and
+  `MediaQueryListEvent` can be constructed. Before this, a list was a plain object with a frozen `matches` and
+  listener methods that did nothing. Headless runs now run the resize steps at each frame too, as a window does.
+  `matchmedia.html` passes in Chromium too (viewport narrowed over CDP). Not yet: `calc()` in a query is kept as
+  written in `media` (Chromium simplifies it), and the features that are fixed here (color scheme, pointer) never
+  change, so only the viewport's size brings change events.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,

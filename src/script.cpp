@@ -256,6 +256,8 @@ struct ScriptHost::Impl {
     Value blobHook;     // the prelude's: a blob: URL's Blob as [bytes, type], or null
     Value resourceHook;  // the prelude's: makes a Resource Timing entry of what reportResource gives it
     Value paintHook;     // the prelude's: makes a Paint Timing entry of a name and a time
+    Value mediaHook;     // the prelude's: evaluates its MediaQueryLists again and reports those that changed
+    float mediaSeenW = -1, mediaSeenH = -1;  // (the viewport when they were last evaluated)
     Value datasetProto;  // DOMStringMap.prototype, which an element's dataset has (HTML 3.2.6.8)
     int reportedPaints = 0;  // the paints reported (Paint Timing's previously reported paints): 1 first paint, 2 first contentful
     std::string originText;  // the document's origin, serialized ("null" for an opaque one)
@@ -4771,18 +4773,15 @@ JSFN(scrollToFn) {
     if (y == y) im.client.scrollTo((float)y);
     return Value::undef();
 }
-JSFN(matchMediaFn) {
-    Vm& vm = ci.vm;
-    Impl& im = I(vm);
-    std::string q = str8(vm, ci.arg(0));
+JSFN(mediaMatchesFn) {  // __mediaMatches(list): whether a media query list matches the viewport now (CSSOM View 4.2)
     float w, h, sy;
-    im.client.viewport(w, h, sy);
-    bool ok = media_matches(q, MediaEnv{w, h, 1});  // CSSOM View 4.2
-    JSObject* o = vm.newObject();
-    vm.def(o, "matches", Value::boolean(ok), PF_ALL);
-    vm.def(o, "media", ci.arg(0), PF_ALL);
-    for (const char* n : {"addListener", "removeListener", "addEventListener", "removeEventListener"}) vm.defFn(o, n, noopFn, 1);
-    return V(o);
+    I(ci.vm).client.viewport(w, h, sy);
+    return Value::boolean(media_matches(str8(ci.vm, ci.arg(0)), MediaEnv{w, h, 1}));
+}
+JSFN(mediaSerializeFn) { return val8(ci.vm, media_serialize(str8(ci.vm, ci.arg(0)))); }  // __mediaSerialize(list)
+JSFN(mediaHookSet) {
+    I(ci.vm).mediaHook = ci.arg(0);
+    return Value::undef();
 }
 static const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 JSFN(btoaFn) {
@@ -6806,6 +6805,7 @@ void ScriptHost::Impl::setup() {
         g.mark(blobHook);
         g.mark(resourceHook);
         g.mark(paintHook);
+        g.mark(mediaHook);
         g.mark(datasetProto);
         g.mark(localObj);
         g.mark(sessionObj);
@@ -7518,7 +7518,6 @@ void ScriptHost::Impl::setup() {
     method(G, "confirm", confirmFn, 1);
     method(G, "prompt", promptFn, 1);
     method(G, "getComputedStyle", getComputedStyle, 1);
-    method(G, "matchMedia", matchMediaFn, 1);
     method(G, "scrollTo", scrollToFn, 2, 0);
     method(G, "scroll", scrollToFn, 2, 0);
     method(G, "scrollBy", scrollToFn, 2, 1);
@@ -7567,6 +7566,9 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__userActivation", userActivationFn, 1);
     vm.defFn(G, "__resourceHook", resourceHookSet, 1);
     vm.defFn(G, "__paintHook", paintHookSet, 1);
+    vm.defFn(G, "__mediaMatches", mediaMatchesFn, 1);
+    vm.defFn(G, "__mediaSerialize", mediaSerializeFn, 1);
+    vm.defFn(G, "__mediaHook", mediaHookSet, 1);
     vm.defFn(G, "__datasetProto", datasetProtoSet, 1);
     for (const char* n : {"mark", "measure", "clearMarks", "clearMeasures"}) method(perf, n, noopFn, 1);
     for (const char* n : {"getEntries", "getEntriesByName", "getEntriesByType"}) method(perf, n, emptyArrayFn, 1);
@@ -8003,6 +8005,22 @@ void ScriptHost::markPaintTiming(double paintMs, double contentfulMs) {
             im.reportError();
         }
     }
+}
+bool ScriptHost::evaluateMediaQueries() {
+    Impl& im = *impl_;
+    if (im.dead || !im.vm.isCallable(im.mediaHook)) return false;
+    float w, h, sy;
+    im.client.viewport(w, h, sy);
+    if (w == im.mediaSeenW && h == im.mediaSeenH) return false;
+    im.mediaSeenW = w, im.mediaSeenH = h;
+    RealmScope realmScope(im.vm, im.realm, true);
+    Entry entry(im);
+    try {
+        im.vm.call(im.mediaHook, Value::undef(), nullptr, 0);
+    } catch (JSThrow&) {
+        im.reportError();
+    }
+    return true;
 }
 bool ScriptHost::canvasHasContext(Node* canvas) {
     Impl& im = *impl_;

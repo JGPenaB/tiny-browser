@@ -489,6 +489,8 @@ struct MediaEnv {
 };
 // Whether a <media-query-list> matches (Media Queries 4); an empty list matches
 bool media_matches(std::string_view list, const MediaEnv& env);
+// A <media-query-list> serialized (CSSOM 4.1), as MediaQueryList.media and MediaList.mediaText give it
+std::string media_serialize(std::string_view list);
 // @container (CSS Conditional 5, 3): the container's name (empty for the nearest container that can answer) and
 // its condition, inside the conditions of the @container rules around it
 struct ContainerQuery {

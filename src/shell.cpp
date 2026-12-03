@@ -2217,6 +2217,15 @@ public:
         t.page->script->resizeSteps();
         afterScript(t);
     }
+    // Evaluate media queries and report changes (HTML 8.1.7.3, update the rendering, after the resize and scroll
+    // steps): the MediaQueryLists of the tab's document and its frames' whose answer changed get a change event
+    void noticeMedia(Tab& t) {
+        std::vector<int> ids;
+        eachTab(t, [&](Tab& x) { ids.push_back(x.id); });
+        for (int id : ids)  // (a script may take a frame away)
+            if (Tab* x = findTab(id); x && x->page && x->page->script && x->page->script->evaluateMediaQueries())
+                if ((x = findTab(id))) afterScript(*x);  // (only when scripts ran: it asks for a repaint)
+    }
     // The page was scrolled since its scripts were last told: the document gets a scroll event, which bubbles to the
     // window (CSSOM View, scrolling events), and fixed boxes are laid out again where the viewport is now. Called
     // between tasks and before a frame is painted, never from inside a script.
@@ -2340,6 +2349,8 @@ public:
             Tab* top = findTab(rootId);
             if (!top) break;
             if (headless && now_ms() >= nextFrame) {  // (a frame, as a window paints about 60 times a second)
+                frameSteps(*top);
+                if (!(top = findTab(rootId))) break;
                 renderingUpdate(*top);
                 nextFrame = now_ms() + 16;
                 if (!(top = findTab(rootId))) break;
@@ -2449,6 +2460,15 @@ public:
         }
         int had = (p.paintMs[0] >= 0 ? 1 : 0) | (p.paintMs[1] >= 0 ? 2 : 0);
         if (p.script && (p.script->paintsToReport() & had)) p.script->markPaintTiming(p.paintMs[0], p.paintMs[1]);
+    }
+    // The steps of updating the rendering (HTML 8.1.7.3) that run scripts, before a frame is painted: resize, scroll,
+    // then media queries
+    void frameSteps(Tab& t) {
+        int id = t.id;
+        noticeResize(t);
+        Tab* x = findTab(id);
+        if (x) noticeScroll(*x);
+        if ((x = findTab(id))) noticeMedia(*x);
     }
     // The part of updating the rendering (HTML 8.1.7.3) this browser does at each frame (a window, after it paints):
     // the documents of the tab in front that have a rendering opportunity (its own, and those of its frames whose
@@ -5852,7 +5872,7 @@ public:
 
     void paint() {
         if (W < 1 || H < 1) return;
-        if (Tab* t = cur()) noticeResize(*t), noticeScroll(*t);  // (update the rendering: resize, then scroll)
+        if (Tab* t = cur()) frameSteps(*t);
         double t0 = now_ms();
         ID2D1DeviceContext* dc = gpu.begin();
         if (!dc) return;
@@ -7457,7 +7477,8 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
                     // a window paints about 60 times a second, and with that styles the page: linked sheets are
                     // asked for then, and the load events of those already here are owed from then on
                     if ((c = app.cur()) && now_ms() >= nextFrame) {
-                        app.renderingUpdate(*c);
+                        app.frameSteps(*c);
+                        if ((c = app.cur())) app.renderingUpdate(*c);
                         nextFrame = now_ms() + 16;
                     }
                 }

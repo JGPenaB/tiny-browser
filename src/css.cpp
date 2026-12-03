@@ -5698,16 +5698,9 @@ int media_in_parens(std::string_view v, const MediaEnv& env) {
     }
     return ok;
 }
-// <media-condition>: not <in-parens>, or <in-parens> joined by and, or by or
-int media_condition(std::string_view v, const MediaEnv& env) {
-    v = trim(v);
-    std::string l = lower(v);
-    if (istarts(l, "not ") || istarts(l, "not(")) {
-        int r = media_in_parens(v.substr(3), env);
-        return r < 0 ? -1 : !r;
-    }
-    std::vector<std::string_view> terms;
-    std::string op;
+// The <media-in-parens> of a <media-condition> joined by and, or by or (op: "and", "or", or empty for one); false
+// when the two are mixed without parentheses
+bool condition_terms(std::string_view v, std::vector<std::string_view>& terms, std::string& op) {
     size_t i = 0, start = 0;
     int depth = 0;
     while (i < v.size()) {
@@ -5721,7 +5714,7 @@ int media_condition(std::string_view v, const MediaEnv& env) {
             while (k < v.size() && isalpha((unsigned char)v[k])) ++k;
             std::string w = lower(v.substr(j, k - j));
             if ((w == "and" || w == "or") && k < v.size() && (isws(v[k]) || v[k] == '(')) {
-                if (!op.empty() && op != w) return -1;  // and and or are not mixed without parentheses
+                if (!op.empty() && op != w) return false;
                 op = w;
                 terms.push_back(v.substr(start, i - start));
                 start = i = k;
@@ -5731,6 +5724,19 @@ int media_condition(std::string_view v, const MediaEnv& env) {
         ++i;
     }
     terms.push_back(v.substr(start));
+    return true;
+}
+// <media-condition>: not <in-parens>, or <in-parens> joined by and, or by or
+int media_condition(std::string_view v, const MediaEnv& env) {
+    v = trim(v);
+    std::string l = lower(v);
+    if (istarts(l, "not ") || istarts(l, "not(")) {
+        int r = media_in_parens(v.substr(3), env);
+        return r < 0 ? -1 : !r;
+    }
+    std::vector<std::string_view> terms;
+    std::string op;
+    if (!condition_terms(v, terms, op)) return -1;
     int result = op == "or" ? 0 : 1;
     for (auto t : terms) {
         int r = media_in_parens(t, env);
@@ -5763,7 +5769,87 @@ bool media_query(std::string_view q, const MediaEnv& env) {
     bool r = typeOk && cond == 1;
     return negate ? !r : r;
 }
+// ---- Serializing (CSSOM 4.1, serialize a media query list), as the queries above read them: keywords, feature names,
+// words and units in lowercase, one space between words, ": " after a feature's name, spaces around comparisons and a
+// ratio's "/", numbers as CSSOM writes them; a part that does not parse is kept as written
+bool media_ident(std::string_view s) {
+    if (s.empty() || !(isalpha((unsigned char)s[0]) || s[0] == '-' || s[0] == '_')) return false;
+    for (char c : s)
+        if (!(isalnum((unsigned char)c) || c == '-' || c == '_')) return false;
+    return true;
+}
+std::string media_value_text(std::string_view v) {
+    v = trim(v);
+    auto parts = split_top(v, '/');
+    if (parts.size() == 2) return media_value_text(parts[0]) + " / " + media_value_text(parts[1]);
+    float n;
+    std::string_view unit;
+    if (parse_num(v, n, unit) && (unit.empty() || unit == "%" || media_ident(unit))) return number_text(n) + lower(unit);
+    return media_ident(v) ? lower(v) : std::string(v);
+}
+std::string media_condition_text(std::string_view v);
+std::string media_in_parens_text(std::string_view v) {
+    v = trim(v);
+    if (v.size() < 2 || v[0] != '(' || v.back() != ')') return std::string(v);
+    std::string_view inner = trim(v.substr(1, v.size() - 2));
+    std::string li = lower(inner);
+    if (!inner.empty() && (inner[0] == '(' || istarts(li, "not ") || istarts(li, "not("))) return "(" + media_condition_text(inner) + ")";
+    if (inner.find_first_of("<>=") == std::string::npos) {
+        size_t colon = inner.find(':');
+        std::string_view name = trim(inner.substr(0, colon));
+        if (!media_ident(name)) return std::string(v);
+        return "(" + lower(name) + (colon == std::string::npos ? "" : ": " + media_value_text(inner.substr(colon + 1))) + ")";
+    }
+    std::string out = "(";
+    size_t i = 0, start = 0;
+    while (i < inner.size()) {
+        if (inner[i] == '<' || inner[i] == '>' || inner[i] == '=') {
+            std::string o(1, inner[i]);
+            if (i + 1 < inner.size() && inner[i + 1] == '=' && inner[i] != '=') o += '=', ++i;
+            out += media_value_text(inner.substr(start, i + 1 - o.size() - start)) + " " + o + " ";
+            start = ++i;
+            continue;
+        }
+        ++i;
+    }
+    return out + media_value_text(inner.substr(start)) + ")";
+}
+std::string media_condition_text(std::string_view v) {
+    v = trim(v);
+    std::string l = lower(v);
+    if (istarts(l, "not ") || istarts(l, "not(")) return "not " + media_in_parens_text(v.substr(3));
+    std::vector<std::string_view> terms;
+    std::string op;
+    if (!condition_terms(v, terms, op)) return std::string(v);
+    std::string out;
+    for (size_t k = 0; k < terms.size(); ++k) out += (k ? " " + op + " " : "") + media_in_parens_text(terms[k]);
+    return out;
+}
+std::string media_query_text(std::string_view q) {
+    q = trim(q);
+    std::string l = lower(q);
+    if (q.empty() || q[0] == '(' || istarts(l, "not (") || istarts(l, "not(")) return media_condition_text(q);
+    auto T = tokens(q);
+    size_t i = 0;
+    std::string out;
+    if (lower(T[0]) == "not" || lower(T[0]) == "only") out = lower(T[i++]) + " ";
+    if (i >= T.size() || !media_ident(T[i])) return std::string(q);
+    out += lower(T[i++]);
+    if (i < T.size()) {
+        size_t at = l.find(" and ");
+        if (lower(T[i]) != "and" || at == std::string::npos) return std::string(q);
+        out += " and " + media_condition_text(q.substr(at + 5));
+    }
+    return out;
+}
 }  // namespace
+
+std::string media_serialize(std::string_view list) {
+    if (trim(list).empty()) return "";
+    std::string out;
+    for (auto q : split_top(list, ',')) out += (out.empty() ? "" : ", ") + media_query_text(q);
+    return out;
+}
 
 // The query container of an element for a name (CSS Conditional 5, 3.1): its nearest ancestor with a container-type,
 // and that name among its container-names when there is one

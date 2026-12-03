@@ -1,0 +1,103 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>matchMedia test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><p>matchMedia</p><div id="results"></div>
+<script>
+// CSSOM View 4.2: matchMedia() gives a new MediaQueryList, an EventTarget whose media is the query list serialized
+// and whose matches is evaluated when read. At a rendering update (HTML 8.1.7.3, evaluate media queries and report
+// changes) each list whose answer changed since the last one gets a MediaQueryListEvent named change, in the order
+// the lists were made, even a list nothing else holds. addListener() and removeListener() are change listeners.
+// The run makes the viewport narrower once the page has loaded: here with size:600,500, in Chromium with CDP's
+// device metrics; the test waits for it, then reports.
+var pass = 0, fail = 0;
+var t = function (name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+};
+var e = function (f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } };
+var desc = function (o, k) { var d = Object.getOwnPropertyDescriptor(o, k); return d ? ['value' in d ? typeof d.value : 'get:' + typeof d.get + ' set:' + typeof d.set, d.writable, d.enumerable, d.configurable].join(' ') : 'none'; };
+
+var wide = matchMedia('(max-width: 700px)');
+t('the interfaces', [typeof MediaQueryList, MediaQueryList.length, e(function () { new MediaQueryList(); }), Object.getPrototypeOf(MediaQueryList.prototype) === EventTarget.prototype,
+  wide instanceof MediaQueryList, Object.prototype.toString.call(wide), Object.getOwnPropertyNames(wide).length, desc(MediaQueryList.prototype, 'media'), desc(MediaQueryList.prototype, 'matches'),
+  desc(MediaQueryList.prototype, 'onchange'), desc(MediaQueryList.prototype, 'addListener'), MediaQueryList.prototype.addListener.length, MediaQueryList.prototype.removeListener.length,
+  e(function () { return Object.getOwnPropertyDescriptor(MediaQueryList.prototype, 'matches').get.call({}); }), e(function () { MediaQueryList.prototype.addListener.call({}, function () {}); })].join(' | '),
+  'function | 0 | TypeError | true | true | [object MediaQueryList] | 0 | get:function set:undefined  true true | get:function set:undefined  true true | ' +
+  'get:function set:function  true true | function true true true | 1 | 1 | TypeError | TypeError');
+t('matchMedia(): a new list each time, of the query as a string', [matchMedia.length, desc(window, 'matchMedia'), e(function () { matchMedia(); }), matchMedia('all') !== matchMedia('all'),
+  matchMedia(undefined).media, matchMedia(null).media, matchMedia({ toString: function () { return 'PRINT'; } }).media, e(function () { matchMedia(Symbol()); })].join(),
+  '1,function true true true,TypeError,true,undefined,null,print,TypeError');
+var serialized = [
+  ['(min-width:100px)', '(min-width: 100px)'], ['(MIN-WIDTH: 100PX)', '(min-width: 100px)'], ['SCREEN  and (COLOR)', 'screen and (color)'], ['  screen , print ', 'screen, print'],
+  ['(width>=100px)', '(width >= 100px)'], ['(100px<width<=200px)', '(100px < width <= 200px)'], ['not all and (monochrome)', 'not all and (monochrome)'],
+  ['only screen and (max-width: 600px)', 'only screen and (max-width: 600px)'], ['garbage(', 'garbage('], ['(foo: bar)', '(foo: bar)'], ['foo', 'foo'], ['', ''],
+  ['(min-width: 10.50px)', '(min-width: 10.5px)'], ['(min-width: 1e2px)', '(min-width: 100px)'], ['(prefers-color-scheme:dark)', '(prefers-color-scheme: dark)'],
+  ['(min-aspect-ratio: 16/9)', '(min-aspect-ratio: 16 / 9)'], ['(min-aspect-ratio:16 / 9)', '(min-aspect-ratio: 16 / 9)'], ['(orientation:LANDSCAPE)', '(orientation: landscape)'],
+  ['(color) and (hover)', '(color) and (hover)'], ['(color) or (hover)', '(color) or (hover)'], ['((color))', '((color))'], ['not (color)', 'not (color)'],
+  ['screen and not (color)', 'screen and not (color)'], ['(min-width: 0)', '(min-width: 0)'], ['(min-resolution: 2dppx)', '(min-resolution: 2dppx)'], ['NOT SCREEN', 'not screen'],
+  ['(min-width: 100px) and (max-width: 200px), print and (color)', '(min-width: 100px) and (max-width: 200px), print and (color)'], ['(min-width:  100px )', '(min-width: 100px)'],
+  ['(width: 100PX)', '(width: 100px)'], ['(min-width: +100px)', '(min-width: 100px)'], ['(min-width: 100.0px)', '(min-width: 100px)'],
+  ['(-webkit-min-device-pixel-ratio: 2)', '(-webkit-min-device-pixel-ratio: 2)'], ['screen and (color), garbage(', 'screen and (color), garbage(']];
+t('media: the query list serialized', serialized.filter(function (s) { return matchMedia(s[0]).media !== s[1]; }).map(function (s) { return s[0] + ' => ' + matchMedia(s[0]).media; }).join(' | ') || 'all', 'all');
+var w = innerWidth;
+t('matches: the answer now', [matchMedia('(min-width: ' + w + 'px)').matches, matchMedia('(min-width: ' + (w + 1) + 'px)').matches, matchMedia('(max-width: ' + w + 'px)').matches,
+  matchMedia('screen').matches, matchMedia('print').matches, matchMedia('').matches, matchMedia('garbage(').matches, matchMedia('(foo: bar)').matches, matchMedia('not print').matches,
+  matchMedia('(min-width: 1px) and (max-width: 1px)').matches, matchMedia('(min-width: 1px) or (max-width: 1px)').matches].join(), 'true,false,true,true,false,true,false,false,true,false,true');
+
+var probe = matchMedia('(min-width: 1px)'), calls = [];
+var f = function (ev) { calls.push('f:' + ev.type); }, g = { handleEvent: function () { calls.push('g'); } };
+var fire = function () { calls = []; probe.dispatchEvent(new Event('change')); return calls.join(' ') || 'none'; };
+t('addListener() and removeListener(): change listeners, the same as addEventListener\'s', [probe.addListener(f), fire(), (probe.addEventListener('change', f), fire()), (probe.addListener(g), fire()),
+  (probe.removeListener(f), fire()), (probe.removeEventListener('change', g), fire()), probe.addListener(null), probe.addListener(undefined), e(function () { probe.addListener(5); }),
+  e(function () { probe.addListener(); }), e(function () { probe.removeListener('f'); }), probe.removeListener(null)].join(),
+  ',f:change,f:change,f:change g,g,none,,,TypeError,TypeError,TypeError,');
+var handled = [];
+probe.onchange = function (ev) { handled.push(ev.type + ' ' + (this === probe)); };
+probe.dispatchEvent(new Event('change'));
+t('onchange', [matchMedia('all').onchange, typeof probe.onchange, handled.join()].join(), ',function,change true');
+probe.onchange = null;
+
+var made = new MediaQueryListEvent('change', { media: '(x)', matches: 1, bubbles: true }), plain = new MediaQueryListEvent('change');
+t('MediaQueryListEvent', [MediaQueryListEvent.length, Object.getPrototypeOf(MediaQueryListEvent.prototype) === Event.prototype, made.media, made.matches, made.bubbles, made.isTrusted, made.type,
+  plain.media === '', plain.matches, Object.getOwnPropertyNames(MediaQueryListEvent.prototype).sort().join(' '), desc(MediaQueryListEvent.prototype, 'media'),
+  e(function () { return new MediaQueryListEvent(); }), e(function () { return Object.getOwnPropertyDescriptor(MediaQueryListEvent.prototype, 'media').get.call(new Event('x')); }),
+  new MediaQueryListEvent('x', { media: null }).media, Object.prototype.toString.call(made)].join(),
+  '1,true,(x),true,true,false,change,true,false,constructor matches media,get:function set:undefined  true true,TypeError,TypeError,null,[object MediaQueryListEvent]');
+
+// change events: the viewport narrows below 701px after the load
+var log = [], seen = [];
+var record = function (name) { return function (ev) { log.push(name); seen.push(ev); }; };
+wide.addEventListener('change', record('wide'));
+var narrow = matchMedia('(min-width: 701px)');
+narrow.onchange = record('narrow');
+matchMedia('(max-width: 700px)').addListener(record('unheld'));  // (nothing keeps this one but its listener)
+var steady = matchMedia('(min-width: 100px)');
+steady.addListener(record('steady'));
+var dropped = matchMedia('(max-width: 700px)'), droppedListener = record('dropped');
+dropped.addListener(droppedListener);
+dropped.removeListener(droppedListener);
+var before = [wide.matches, narrow.matches, innerWidth > 700].join();
+var reported = false;
+var report = function () {
+  if (reported) return;
+  reported = true;
+  t('before the resize', before, 'false,true,true');
+  t('a change event for each list whose answer changed, in the order they were made', log.join(' '), 'wide narrow unheld');
+  var first = seen[0] || {};
+  t('the event', [first instanceof MediaQueryListEvent, first.type, first.isTrusted, first.media, first.matches, first.target === wide, first.bubbles, first.cancelable,
+    seen[1] && seen[1].matches, seen[1] && seen[1].media].join(), 'true,change,true,(max-width: 700px),true,true,false,false,false,(min-width: 701px)');
+  t('matches afterwards', [wide.matches, narrow.matches, steady.matches].join(), 'true,false,true');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'matchMedia test: ' + pass + ' passed, ' + fail + ' failed';
+};
+addEventListener('resize', function () { if (innerWidth <= 700) setTimeout(report, 300); });
+addEventListener('load', function () {
+  for (var i = 0, junk; i < 200000; i++) junk = { i: i, s: 'x' + i };  // (garbage, so that a collection may come)
+  setTimeout(report, 4000);  // (no resize came)
+});
+</script></body></html>

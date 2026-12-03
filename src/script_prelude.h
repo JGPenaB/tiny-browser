@@ -30,6 +30,15 @@ var nativeStopImmediate = Event.prototype.stopImmediatePropagation, nativeStopPr
 Event.prototype.stopImmediatePropagation = function () { immediatelyStopped.add(this); propagationStopped.add(this); return nativeStopImmediate.call(this); };
 Event.prototype.stopPropagation = function () { propagationStopped.add(this); return nativeStopPropagation.call(this); };
 function flattenOptions(options) { return typeof options === 'boolean' ? options : !!(options && options.capture); }
+// Targets kept alive while they have listeners, as an event can come to them at any time with nothing else holding
+// them (a MediaQueryList): listenedTargets holds those of them that have any now
+var keptWhileListened = new WeakSet(), listenedTargets = new Set();
+function noteListeners(target) {
+  if (!keptWhileListened.has(target)) return;
+  var map = listenerLists.get(target), any = false;
+  if (map) for (var list of map.values()) if (list.length) { any = true; break; }
+  if (any) listenedTargets.add(target); else listenedTargets.delete(target);
+}
 class EventTarget {
   addEventListener(type, callback, options) {
     if (callback === null || callback === undefined) return;
@@ -43,13 +52,14 @@ class EventTarget {
     var list = map.get(type);
     for (var l of list) if (l.callback === callback && l.capture === capture) return;
     list.push({ callback: callback, capture: capture, once: once, passive: passive, removed: false });
+    noteListeners(this);
     if (signal) { var self = this; signal.addEventListener('abort', function () { self.removeEventListener(type, callback, { capture: capture }); }); }
   }
   removeEventListener(type, callback, options) {
     var capture = flattenOptions(options), map = listenerLists.get(this), list = map && map.get(String(type));
     if (!list) return;
     for (var i = 0; i < list.length; i++)
-      if (list[i].callback === callback && list[i].capture === capture) { list[i].removed = true; list.splice(i, 1); return; }
+      if (list[i].callback === callback && list[i].capture === capture) { list[i].removed = true; list.splice(i, 1); noteListeners(this); return; }
   }
   // DOM 2.9: the path is this target and each "get the parent" (_parentFor) of the one before; capture listeners
   // run from the top down to the target, then the target's, then on the way back up when the event bubbles
@@ -110,6 +120,7 @@ function eventHandler(proto, name) {
                     callback: function (e) { var h = v[name]; if (typeof h === 'function' && h.call(this, e) === false) e.preventDefault(); } });
       if (!f && had)
         for (var i = 0; i < list.length; i++) if (list[i].handler) { list[i].removed = true; list.splice(i, 1); break; }
+      noteListeners(this);
     },
     enumerable: true, configurable: true
   });
@@ -176,7 +187,9 @@ class AbortController {
 // ---- URL and URLSearchParams (URL Standard 6), on the URL parser of url.cpp
 var urlSet = G.__urlSet; delete G.__urlSet;
 // A WebIDL USVString: a symbol cannot be one, and a lone surrogate becomes U+FFFD
-function usv(v) { if (typeof v === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string'); return String(v).toWellFormed(); }
+function usv(v) { return domString(v).toWellFormed(); }
+// A WebIDL DOMString: what ToString gives, which a symbol cannot be
+function domString(v) { if (typeof v === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string'); return String(v); }
 function needArgs(args, n, what) { if (args.length < n) throw new TypeError('Failed to execute ' + what + ': ' + n + ' argument' + (n > 1 ? 's' : '') + ' required, but only ' + args.length + ' present.'); }
 // application/x-www-form-urlencoded (5.1, 5.2): bytes not ASCII alphanumerics, *, -, . or _ are percent-encoded and a
 // space is +; parsing splits on &, then at the first =, turns + into a space and percent-decodes the UTF-8 bytes,
@@ -7122,11 +7135,99 @@ eventHandler(Performance.prototype, 'onresourcetimingbufferfull');
 named('Window').prototype = windowProto;
 Object.defineProperty(windowProto, 'constructor', { value: Window, writable: true, configurable: true });
 Object.defineProperty(windowNamesObject, Symbol.toStringTag, { value: 'WindowProperties', configurable: true });  // (WebIDL 3.7.4)
-['XMLDocument', 'MediaQueryList',
+['XMLDocument',
  'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'Touch',
  'DOMStringMap', 'Plugin', 'MimeType', 'PluginArray', 'MimeTypeArray'].forEach(function (n) { named(n); });
 G.__datasetProto(DOMStringMap.prototype);  // (an element's dataset is a DOMStringMap)
 delete G.__datasetProto;
+// ---- matchMedia (CSSOM View 4.2): a MediaQueryList says whether its media query list matches the viewport now. At a
+// rendering update where the viewport has another size (__mediaHook), the document's lists are evaluated again in
+// the order they were made, and each whose answer is not what it was then gets a change event. They are held weakly,
+// and strongly while they have listeners, since that event can come at any time.
+var mediaKey = {}, mediaLists = [], mediaListData = new WeakMap(), mediaEventData = new WeakMap();
+var mediaMatches = G.__mediaMatches, mediaSerialize = G.__mediaSerialize, mediaHook = G.__mediaHook;
+delete G.__mediaMatches; delete G.__mediaSerialize; delete G.__mediaHook;
+var addListenerTo = EventTarget.prototype.addEventListener, removeListenerFrom = EventTarget.prototype.removeEventListener;
+var dispatchTo = EventTarget.prototype.dispatchEvent;
+function mediaData(o, data) { var d = data.get(o); if (!d) throw new TypeError('Illegal invocation'); return d; }
+// addListener() and removeListener() take an EventListener? (WebIDL: null and undefined are null, other non-objects fail)
+function mediaListener(method, args) {
+  if (args.length < 1) throw new TypeError("Failed to execute '" + method + "' on 'MediaQueryList': 1 argument required, but only 0 present.");
+  var callback = args[0];
+  if (callback === undefined || callback === null) return null;
+  if (Object(callback) !== callback) throw new TypeError("Failed to execute '" + method + "' on 'MediaQueryList': parameter 1 is not of type 'Object'.");
+  return callback;
+}
+class MediaQueryList extends EventTarget {
+  constructor() {  // (length 0: an interface object without a constructor)
+    if (arguments[0] !== mediaKey) throw new TypeError('Illegal constructor');
+    super();
+    var query = arguments[1];
+    mediaListData.set(this, { query: query, media: mediaSerialize(query), matches: mediaMatches(query) });
+    keptWhileListened.add(this);
+  }
+  get media() { return mediaData(this, mediaListData).media; }
+  get matches() { return mediaMatches(mediaData(this, mediaListData).query); }
+  // the legacy aliases of add and remove an event listener for change (not through addEventListener, which a page
+  // may have replaced)
+  addListener(callback) {
+    mediaData(this, mediaListData);
+    callback = mediaListener('addListener', arguments);
+    if (callback !== null) Reflect.apply(addListenerTo, this, ['change', callback]);
+  }
+  removeListener(callback) {
+    mediaData(this, mediaListData);
+    callback = mediaListener('removeListener', arguments);
+    if (callback !== null) Reflect.apply(removeListenerFrom, this, ['change', callback]);
+  }
+}
+enumerableMembers(MediaQueryList);
+eventHandler(MediaQueryList.prototype, 'onchange');
+class MediaQueryListEvent extends Event {
+  constructor(type) {
+    var init = arguments[1], fail = "Failed to construct 'MediaQueryListEvent': ";
+    if (arguments.length < 1) throw new TypeError(fail + '1 argument required, but only 0 present.');
+    if (init !== undefined && init !== null && Object(init) !== init) throw new TypeError(fail + "The provided value is not of type 'MediaQueryListEventInit'.");
+    super(type, init);
+    delete this.matches;  // (the engine's Event leaves its init's members on the event: these two are the prototype's)
+    delete this.media;
+    var matches = false, media = '';  // (MediaQueryListEventInit's members after EventInit's, in order: matches, media)
+    if (init !== undefined && init !== null) {
+      matches = !!init.matches;
+      var given = init.media;
+      if (given !== undefined) media = domString(given);
+    }
+    mediaEventData.set(this, { media: media, matches: matches });
+  }
+  get media() { return mediaData(this, mediaEventData).media; }
+  get matches() { return mediaData(this, mediaEventData).matches; }
+}
+enumerableMembers(MediaQueryListEvent);
+Object.defineProperty(G, 'matchMedia', {
+  value: function matchMedia(query) {
+    if (arguments.length < 1) throw new TypeError("Failed to execute 'matchMedia' on 'Window': 1 argument required, but only 0 present.");
+    var list = new MediaQueryList(mediaKey, domString(query));
+    mediaLists.push(new WeakRef(list));
+    return list;
+  },
+  writable: true, enumerable: true, configurable: true
+});
+mediaHook(function () {  // evaluate media queries and report changes (HTML 8.1.7.3)
+  var lists = [], kept = 0;
+  for (var i = 0; i < mediaLists.length; i++) { var held = mediaLists[i].deref(); if (held) { mediaLists[kept++] = mediaLists[i]; lists.push(held); } }
+  mediaLists.length = kept;
+  for (var list of lists) {
+    var d = mediaListData.get(list), now = mediaMatches(d.query);
+    if (now === d.matches) continue;
+    d.matches = now;
+    var e = trustedEvent('change', false, false);
+    Object.setPrototypeOf(e, MediaQueryListEvent.prototype);
+    mediaEventData.set(e, { media: d.media, matches: now });
+    Reflect.apply(dispatchTo, list, [e]);
+  }
+});
+for (var mediaName of ['MediaQueryList', 'MediaQueryListEvent'])
+  Object.defineProperty(G, mediaName, { value: mediaName === 'MediaQueryList' ? MediaQueryList : MediaQueryListEvent, writable: true, configurable: true });
 // ImageData (HTML 4.12.5.1.15): width by height RGBA pixels in a Uint8ClampedArray
 class ImageData {
   #width; #height; #data;
@@ -13054,7 +13155,7 @@ G.webkitURL = URL;
 if (G.__workerScope) (function () {
   var scope = G.__workerScope;
   delete G.__workerScope;
-  for (var n of ['window', 'document', 'parent', 'top', 'frames', 'opener', 'frameElement', 'alert', 'confirm', 'prompt', 'print', 'localStorage', 'sessionStorage', 'history'])
+  for (var n of ['window', 'document', 'parent', 'top', 'frames', 'opener', 'frameElement', 'alert', 'confirm', 'prompt', 'print', 'localStorage', 'sessionStorage', 'history', 'matchMedia', 'MediaQueryList', 'MediaQueryListEvent'])
     if (Object.getOwnPropertyDescriptor(G, n) && Object.getOwnPropertyDescriptor(G, n).configurable) delete G[n];
   class WorkerGlobalScope extends EventTarget { constructor() { throw new TypeError('Illegal constructor'); } static [Symbol.hasInstance](v) { return v === G; } }
   class DedicatedWorkerGlobalScope extends WorkerGlobalScope { static [Symbol.hasInstance](v) { return v === G; } }
