@@ -30,7 +30,7 @@ script setters), `order.html` (flex and grid items by `order`), `cursor.html` (t
 
 Served by the test server (`python tests/server.py`, then `http://localhost:8765/pages/...`): `net.html`,
 `modules.html`, `late.html`, `history.html`, `svgimg.html`, `masks.html`, `navigation.html` (the Navigation API),
-`indexeddb.html`, `workers.html`, `eventsource.html` (server-sent events from `/sse`), `xhr.html` (XMLHttpRequest against `/xhr`, which answers as its query asks; with `wait:12000`), `fetchapi.html` (Headers, Request, Response and fetch() against `/xhr` and `/res/redirect`; with `wait:15000`), `toplayer.html` (dialogs, popovers, `::backdrop`), `pseudo.html` (`:valid`,
+`indexeddb.html`, `workers.html`, `eventsource.html` (server-sent events from `/sse`), `xhr.html` (XMLHttpRequest against `/xhr`, which answers as its query asks; with `wait:12000`), `fetchapi.html` (Headers, Request, Response and fetch() against `/xhr` and `/res/redirect`; with `wait:15000`), `fileapi.html` (Blob, File, FileReader, FileReaderSync in a worker, blob: URLs; with `wait:6000`), `resourcetiming.html` (with `wait:14000`: Windows takes about 8 seconds to give up on the closed port it loads from), `toplayer.html` (dialogs, popovers, `::backdrop`), `pseudo.html` (`:valid`,
 `:invalid`, `:in-range`, `:indeterminate`, `:dir()`, `:scope`, `::marker`), `frames.html` (nested browsing contexts and
 messages between windows), `frames-same.html` (same-origin frames reached as themselves), `frames-input.html` (input into a frame), `ports.html` (ports sent to workers and frames),
 `sandbox.html` (sandboxed frames, link targets), `windows.html` (window.open and javascript: URLs; the reference

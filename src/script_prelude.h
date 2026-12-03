@@ -312,50 +312,157 @@ class URL {
   toJSON() { return this._p[0]; }
   static parse(url, base) { needArgs(arguments, 1, "'parse' on 'URL'"); var p = parseUrl(usv(url), base === undefined ? undefined : usv(base)); return p ? urlFromParts(p) : null; }
   static canParse(url, base) { needArgs(arguments, 1, "'canParse' on 'URL'"); return !!parseUrl(usv(url), base === undefined ? undefined : usv(base)); }
-  static createObjectURL() { return 'blob:null/' + crypto.randomUUID(); }
-  static revokeObjectURL() {}
 }
 
-// ---- Blob and FormData (enough for requests and feature tests)
-class Blob {
-  constructor(parts, opts) {
-    this.type = (opts && opts.type) || '';
-    var chunks = [], size = 0;
-    for (var p of parts || []) {
-      var u8;
-      if (p instanceof Blob) u8 = p._d;
-      else if (p instanceof ArrayBuffer) u8 = new Uint8Array(p);
-      else if (ArrayBuffer.isView(p)) u8 = new Uint8Array(p.buffer, p.byteOffset, p.byteLength);
-      else u8 = new TextEncoder().encode(String(p));
-      chunks.push(u8); size += u8.length;
-    }
-    var d = new Uint8Array(size), o = 0;
-    for (var c of chunks) { d.set(c, o); o += c.length; }
-    this._d = d; this.size = size;
-  }
-  text() { return Promise.resolve(new TextDecoder().decode(this._d)); }
-  arrayBuffer() { return Promise.resolve(this._d.slice().buffer); }
-  slice(a, b, type) { return new Blob([this._d.slice(a, b)], { type: type }); }
-}
-class File extends Blob {
-  constructor(parts, name, opts) {
-    if (arguments.length < 2) throw new TypeError("Failed to construct 'File': 2 arguments required, but only " + arguments.length + ' present.');
-    super(parts, opts);
-    this.name = String(name);
-    this.lastModified = opts && opts.lastModified !== undefined ? Math.trunc(Number(opts.lastModified)) || 0 : Date.now();
-    this.webkitRelativePath = '';
-  }
-}
-// A file the user chose in a picker ([handle, name, size, last modified, type]): its bytes are read when first
-// needed, through its handle, as the file is then
+)JS"
+R"JS(
+// ---- Blob and File (File API 3, 4): a byte sequence and its type, and a File's name and last modified time, kept
+// internal. Their bytes never change once made, so slices and bodies share them; what script is handed is a copy.
+// A file the user chose in a picker is read when its bytes are first needed, through its handle, as the file is then.
+var blobState = new WeakMap(), internalBlob = {};
 var fileBytes = G.__fileBytes, fileState = G.__fileState, multipart = G.__multipart;
 delete G.__fileBytes; delete G.__fileState; delete G.__multipart;
-function chosenFile(c) {
-  var f = Object.create(File.prototype), bytes = null;
-  Object.assign(f, { type: c[4], name: c[1], lastModified: c[3], size: c[2], webkitRelativePath: '' });
-  Object.defineProperty(f, '_d', { get: function () { if (!bytes) bytes = new Uint8Array(fileBytes(c[0])); return bytes; } });
+function blobOf(b) {  // (Blob's brand check: its state, or a TypeError)
+  var s = blobState.get(b);
+  if (!s) throw new TypeError('Illegal invocation');
+  return s;
+}
+function fileOf(f) {
+  var s = blobOf(f);
+  if (s.name === undefined) throw new TypeError('Illegal invocation');
+  return s;
+}
+function blobBytes(b) {
+  var s = blobOf(b);
+  if (!s.bytes) s.bytes = new Uint8Array(s.read());
+  return s.bytes;
+}
+// A Blob, or a File when file gives its name and lastModified, whose type is the one given (as a response's, which
+// the constructors would lowercase)
+function makeBlob(bytes, type, file) {
+  var b = Object.create((file ? File : Blob).prototype);
+  blobState.set(b, { bytes: bytes, size: bytes.length, type: type, name: file ? file.name : undefined, lastModified: file ? file.lastModified : undefined });
+  return b;
+}
+function chosenFile(c) {  // ([handle, name, size, last modified, type])
+  var f = Object.create(File.prototype);
+  blobState.set(f, { bytes: null, read: function () { return fileBytes(c[0]); }, size: c[2], type: c[4], name: c[1], lastModified: c[3] });
   return f;
 }
+// A type as the constructors and slice() take it: ASCII lowercased, or empty when it is not all printable ASCII
+function blobType(t) { return /^[\x20-\x7e]*$/.test(t) ? asciiLower(t) : ''; }
+// WebIDL: sequence<BlobPart>, each a (BufferSource or Blob or USVString)
+function blobParts(v, fail) {
+  if (v === null || (typeof v !== 'object' && typeof v !== 'function')) throw new TypeError(fail + 'The provided value cannot be converted to a sequence.');
+  var method = v[Symbol.iterator];
+  if (typeof method !== 'function') throw new TypeError(fail + "The object must have a callable @@iterator property.");
+  return sequenceFrom(v, method, function (part) {
+    if (blobState.has(part)) return part;
+    if (ArrayBuffer.isView(part)) {
+      if (!brand(abLength, part.buffer)) throw new TypeError(fail + 'The provided ArrayBufferView value must not be shared.');
+    } else if (!brand(abLength, part)) return usv(part);  // (a SharedArrayBuffer too: it is no BufferSource)
+    if ((ArrayBuffer.isView(part) ? part.buffer : part).resizable) throw new TypeError(fail + 'The provided ArrayBuffer value must not be resizable.');
+    return part;
+  });
+}
+// WebIDL: BlobPropertyBag, or FilePropertyBag, its members read in order (the inherited ones first)
+function blobOptions(v, fail, file) {
+  var o = { endings: 'transparent', type: '' }, x;
+  if (v === undefined || v === null) return o;
+  if (typeof v !== 'object' && typeof v !== 'function') throw new TypeError(fail + "The provided value is not of type '" + (file ? 'FilePropertyBag' : 'BlobPropertyBag') + "'.");
+  if ((x = v.endings) !== undefined) o.endings = enumValue(x, ['transparent', 'native'], 'EndingType', fail);
+  if ((x = v.type) !== undefined) o.type = domString(x);
+  if (file && (x = v.lastModified) !== undefined) o.lastModified = longLong(x);
+  return o;
+}
+function longLong(v) {  // WebIDL: ToNumber, truncated, modulo 2^64 into the signed range (NaN and the infinities are 0)
+  var x = +v;
+  return isFinite(x) ? Number(BigInt.asIntN(64, BigInt(Math.trunc(x)))) : 0;
+}
+function clampedLongLong(v) {  // WebIDL [Clamp]: ToNumber, clamped, rounded to the nearest (a tie to the even one)
+  var x = +v;
+  if (x !== x) return 0;
+  x = Math.min(Math.max(x, -9223372036854775808), 9223372036854775807);
+  var r = Math.round(x);
+  if (r - x === 0.5 && r % 2 !== 0) r--;
+  return r + 0;
+}
+function processBlobParts(parts, endings) {  // File API 3.1.1: the parts' bytes, one after another
+  var chunks = [], size = 0;
+  for (var p of parts) {
+    // (a string's line endings made native, on Windows CR LF)
+    var u8 = blobState.has(p) ? blobBytes(p) : typeof p === 'string' ? utf8Encode(endings === 'native' ? p.replace(/\r\n|\r|\n/g, '\r\n') : p) : bufferSourceBytes(p);
+    chunks.push(u8);
+    size += u8.length;
+  }
+  if (chunks.length === 1 && blobState.has(parts[0])) return chunks[0];
+  var bytes = new Uint8Array(size), at = 0;
+  for (var c of chunks) { bytes.set(c, at); at += c.length; }
+  return bytes;
+}
+// A Blob's get stream (File API 3): a byte stream whose chunks are enqueued in a task (the file reading task source)
+function blobStream(b) {
+  var bytes = blobBytes(b), controller;
+  var stream = new ReadableStream({ type: 'bytes', start: function (c) { controller = c; } });
+  xhrSetTimeout(function () {
+    if (!canCloseOrEnqueue(controller)) return;  // (cancelled already)
+    for (var at = 0; at < bytes.length; at += 65536) bcEnqueue(controller, bytes.subarray(at, at + 65536));
+    byteClose.call(controller);
+    var pending = controller.byobRequest;
+    if (pending) pending.respond(0);
+  }, 0);
+  return stream;
+}
+function blobRead(b, convert) {  // (its brand check rejects, as a promise-returning operation's does)
+  try { return readAllBytes(blobStream(b)).then(convert); } catch (e) { return Promise.reject(e); }
+}
+class Blob {
+  constructor() {
+    var bytes, type;
+    if (arguments[0] === internalBlob) { bytes = arguments[1]; type = arguments[2]; }  // (File's)
+    else {
+      var fail = "Failed to construct 'Blob': ", parts = arguments[0] === undefined ? [] : blobParts(arguments[0], fail), options = blobOptions(arguments[1], fail, false);
+      bytes = processBlobParts(parts, options.endings);
+      type = blobType(options.type);
+    }
+    blobState.set(this, { bytes: bytes, size: bytes.length, type: type, name: undefined, lastModified: undefined });
+  }
+  get size() { return blobOf(this).size; }
+  get type() { return blobOf(this).type; }
+  slice() {  // slice blob (File API 2): start and end from the end when negative, then clamped to the size
+    var size = blobOf(this).size, start = arguments[0], end = arguments[1], contentType = arguments[2];
+    start = start === undefined ? 0 : clampedLongLong(start);
+    end = end === undefined ? size : clampedLongLong(end);
+    contentType = contentType === undefined ? '' : blobType(domString(contentType));
+    var from = start < 0 ? Math.max(size + start, 0) : Math.min(start, size), to = end < 0 ? Math.max(size + end, 0) : Math.min(end, size);
+    return makeBlob(blobBytes(this).subarray(from, Math.max(to, from)), contentType, null);
+  }
+  stream() { return blobStream(this); }
+  text() { return blobRead(this, function (bytes) { return new TextDecoder().decode(bytes); }); }
+  arrayBuffer() { return blobRead(this, function (bytes) { return bytes.buffer; }); }
+  textStream() {
+    var decoder = new TextDecoderStream();
+    handled(pipe(blobStream(this), decoder.writable, {}));
+    return decoder.readable;
+  }
+  bytes() { return blobRead(this, function (bytes) { return bytes; }); }
+}
+enumerableMembers(Blob);
+class File extends Blob {
+  constructor(fileBits, fileName) {
+    var fail = "Failed to construct 'File': ";
+    argsNeeded(arguments, 2, fail);
+    var parts = blobParts(fileBits, fail), name = usv(fileName), options = blobOptions(arguments[2], fail, true);
+    super(internalBlob, processBlobParts(parts, options.endings), blobType(options.type));
+    var s = blobState.get(this);
+    s.name = name;
+    s.lastModified = 'lastModified' in options ? options.lastModified : dateNow();
+  }
+  get name() { return fileOf(this).name; }
+  get lastModified() { return fileOf(this).lastModified; }
+  get webkitRelativePath() { fileOf(this); return ''; }  // (File and Directory Entries: none for a file chosen alone)
+}
+enumerableMembers(File);
 // FileList (File API 5)
 var fileListKey = {};
 class FileList {  // (an input's or a DataTransfer's, which can change it in place: _set)
@@ -424,13 +531,18 @@ G.__fileHook(function (input, chosen, cancelled) {
 });
 delete G.__fileHook;
 // An entry as the engine takes it: [name, string], or a file's [name, file name, type, bytes]
-function engineEntry(p) { return p[1] instanceof Blob ? [p[0], String(p[1].name), String(p[1].type), p[1]._d] : [p[0], String(p[1])]; }
+function engineEntry(p) {
+  if (!blobState.has(p[1])) return [p[0], String(p[1])];
+  var s = fileOf(p[1]);
+  return [p[0], s.name, s.type, blobBytes(p[1])];
+}
 // An entry's value (XHR 4.3, create an entry): a Blob that is no File, or one given a file name, is a File of that
 // name ("blob" by default)
 function formEntryValue(v, filename, argc, what) {
-  if (v instanceof Blob) {
-    if (v instanceof File && filename === undefined) return v;
-    return new File([v], filename === undefined ? 'blob' : String(filename), { type: v.type, lastModified: v.lastModified });
+  if (blobState.has(v)) {
+    var s = blobOf(v), isFile = s.name !== undefined;
+    if (isFile && filename === undefined) return v;
+    return makeBlob(blobBytes(v), s.type, { name: filename === undefined ? 'blob' : usv(filename), lastModified: isFile ? s.lastModified : dateNow() });
   }
   if (argc > 2) throw new TypeError("Failed to execute '" + what + "' on 'FormData': parameter 2 is not of type 'Blob'.");
   return String(v);
@@ -2018,10 +2130,10 @@ function progressOf(e) {
   return d;
 }
 // Fire a progress event (XHR 5.1) or a plain event (readystatechange) at a target
-function fireProgress(target, type, transmitted, length) {
+function fireProgress(target, type, transmitted, length, computable) {  // (computable: unless the length is 0)
   var e = trustedEvent(type, false, false);
   Object.setPrototypeOf(e, ProgressEvent.prototype);
-  progressData.set(e, { lengthComputable: length !== 0, loaded: transmitted, total: length });
+  progressData.set(e, { lengthComputable: computable === undefined ? length !== 0 : computable, loaded: transmitted, total: length });
   fireAt.call(target, e);
 }
 function fireReadyStateChange(s) { fireAt.call(s.xhr, trustedEvent('readystatechange', false, false)); }
@@ -2380,7 +2492,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
     if (s.responseObject !== null) return s.responseObject;
     if (type === 'arraybuffer') {
       try { s.responseObject = receivedBytes(s).slice().buffer; } catch (e) { s.responseObject = responseFailure; return null; }
-    } else if (type === 'blob') s.responseObject = new Blob([receivedBytes(s)], { type: serializeMime(finalMime(s)) });
+    } else if (type === 'blob') s.responseObject = makeBlob(receivedBytes(s), serializeMime(finalMime(s)), null);
     else if (type === 'document') setDocumentResponse(s);
     else {
       if (s.response.bodyNull) return null;
@@ -4459,15 +4571,24 @@ class SourceBuffer extends EventTarget {
   }
 }
 // blob: URLs (File API 8): for Blobs and MediaSources, served from here
-URL.createObjectURL = function (obj) {
-  if (!(obj instanceof Blob) && !(obj instanceof MediaSource)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
-  var u = 'blob:' + (G.origin === 'null' || !G.origin ? 'null' : G.origin) + '/' + crypto.randomUUID();
-  objectURLs.set(u, obj);
-  return u;
-};
-URL.revokeObjectURL = function (u) { objectURLs.delete(String(u)); };
+// (an opaque origin's URLs are blob:null/..., the implementation-defined part)
+Object.assign(URL, {
+  createObjectURL(obj) {
+    var fail = "Failed to execute 'createObjectURL' on 'URL': ";
+    argsNeeded(arguments, 1, fail);
+    if (!blobState.has(obj) && !(obj instanceof MediaSource)) throw new TypeError(fail + 'Overload resolution failed.');
+    var u = 'blob:' + documentOrigin + '/' + crypto.randomUUID();
+    objectURLs.set(u, obj);
+    return u;
+  },
+  revokeObjectURL(url) {  // (a URL that is not a blob: URL of this store is let be)
+    argsNeeded(arguments, 1, "Failed to execute 'revokeObjectURL' on 'URL': ");
+    var parts = parseUrl(domString(url));
+    if (parts && parts[1] === 'blob:') objectURLs.delete(parts[0]);
+  }
+});
 // (a navigation to a blob: URL: the Blob's bytes and type, for the document made of them)
-G.__blobHook(function (u) { var b = objectURLs.get(String(u).replace(/#.*$/, '')); return b instanceof Blob ? [b._d, b.type] : null; });
+G.__blobHook(function (u) { var b = objectURLs.get(String(u).replace(/#.*$/, '')); return blobState.has(b) ? [blobBytes(b), blobOf(b).type] : null; });
 delete G.__blobHook;
 [['TimeRanges', TimeRanges], ['MediaError', MediaError], ['MediaSource', MediaSource], ['SourceBuffer', SourceBuffer], ['SourceBufferList', SourceBufferList],
  ['ManagedMediaSource', undefined]].forEach(function (e) {
@@ -7769,13 +7890,124 @@ Object.defineProperty(DOMRectList.prototype, Symbol.iterator, { value: Array.pro
 });
 G.DOMRectList = DOMRectList;
 class DOMPoint { constructor(x, y, z, w) { this.x = x || 0; this.y = y || 0; this.z = z || 0; this.w = w === undefined ? 1 : w; } }
+)JS"
+R"JS(
+// FileReader (File API 6.2): a read takes the Blob's stream chunk by chunk, its events each in a task of its own
+// (loadstart at the first chunk, progress every 50ms or so from the start and once all is read, then load or error
+// and loadend). abort() or a new read started by a handler ends the read in progress: its tasks not yet run are
+// dropped. The events' loaded and total, which the File API leaves open, are as Chromium gives them: the bytes read
+// and the Blob's size, none for abort.
+var readerStates = new WeakMap();
+function readerOf(fr) {
+  var st = readerStates.get(fr);
+  if (!st) throw new TypeError('Illegal invocation');
+  return st;
+}
+function blobArgument(args, fail) {  // (a read method's Blob argument)
+  argsNeeded(args, 1, fail);
+  if (!blobState.has(args[0])) throw new TypeError(fail + "parameter 1 is not of type 'Blob'.");
+  return args[0];
+}
+// package data (File API 6.3) of the bytes read, as `type`: the Blob's type gives a data: URL its media type, and text
+// its encoding (after the label given, before UTF-8); a byte order mark wins
+function packageData(bytes, type, mimeType, label) {
+  if (type === 'ArrayBuffer') return bytes.slice().buffer;
+  if (type === 'DataURL') return 'data:' + mimeType + ';base64,' + bytesToBase64(bytes);
+  if (type === 'BinaryString') {
+    var s = '';
+    for (var i = 0; i < bytes.length; i += 32768) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+    return s;
+  }
+  var encoding = label === undefined ? null : encodingOf(label), mime;
+  if (!encoding && (mime = parseMime(mimeType)) && mime.params.has('charset')) encoding = encodingOf(mime.params.get('charset'));
+  return decodeBytes(bytes, encoding || 'utf-8');
+}
+function readOperation(fr, blob, type, label) {
+  var st = readerOf(fr);
+  if (st.state === 'loading') throw new DOMException("Failed to execute 'read' on 'FileReader': The object is already busy reading Blobs.", 'InvalidStateError');
+  st.state = 'loading';
+  st.result = null;
+  st.error = null;
+  var run = st.run = {}, reader = blobStream(blob).getReader(), chunks = [], length = 0, total = blobOf(blob).size, first = true;
+  var lastProgress = performance.now(), reported = 0;  // (when progress last fired, and the bytes it told of)
+  run.reader = reader;
+  var task = function (steps) { xhrSetTimeout(function () { if (st.run === run) steps(); }, 0); };
+  var ended = function (failed) {  // (the last task: load or error, and loadend unless a handler started another read)
+    st.state = 'done';
+    if (failed) { st.error = failed; fireProgress(fr, 'error', length, total, true); }
+    else {
+      var bytes = new Uint8Array(length), at = 0;
+      for (var c of chunks) { bytes.set(c, at); at += c.length; }
+      try { st.result = packageData(bytes, type, blobOf(blob).type, label); } catch (e) { st.error = e; fireProgress(fr, 'error', length, total, true); failed = true; }
+      if (!failed) fireProgress(fr, 'load', length, total, true);
+    }
+    if (st.state !== 'loading') fireProgress(fr, 'loadend', length, total, true);
+  };
+  (function next() {
+    reader.read().then(function (r) {
+      if (st.run !== run) return;  // (aborted)
+      if (first) { first = false; task(function () { fireProgress(fr, 'loadstart', 0, total, true); }); }
+      if (r.done) {
+        if (reported < length) task(function () { fireProgress(fr, 'progress', length, total, true); });  // (all of it read)
+        task(function () { ended(null); });
+        return;
+      }
+      chunks.push(r.value);
+      length += r.value.length;
+      var now = performance.now(), loaded = length;
+      if (now - lastProgress >= 50) { lastProgress = now; reported = loaded; task(function () { fireProgress(fr, 'progress', loaded, total, true); }); }
+      next();
+    }, function (e) { if (st.run === run) task(function () { ended(e); }); });
+  })();
+}
+function startRead(fr, args, what, type) {  // (WebIDL: the brand check, then the arguments)
+  readerOf(fr);
+  var blob = blobArgument(args, "Failed to execute '" + what + "' on 'FileReader': ");
+  readOperation(fr, blob, type, type === 'Text' && args[1] !== undefined ? domString(args[1]) : undefined);
+}
 class FileReader extends EventTarget {
-  constructor() { super(); this.readyState = 0; this.result = null; this.error = null; }
-  _read(blob, how) { var self = this; this.readyState = 1; Promise.resolve().then(function () { self.result = how(blob); self.readyState = 2; self.dispatchEvent(new Event('load')); self.dispatchEvent(new Event('loadend')); }); }
-  readAsText(b) { this._read(b, function (b) { return new TextDecoder().decode(b._d); }); }
-  readAsArrayBuffer(b) { this._read(b, function (b) { return b._d.slice().buffer; }); }
-  readAsDataURL(b) { this._read(b, function (b) { var s = ''; for (var i = 0; i < b._d.length; i++) s += String.fromCharCode(b._d[i]); return 'data:' + (b.type || 'application/octet-stream') + ';base64,' + btoa(s); }); }
-  abort() {}
+  constructor() {
+    super();
+    readerStates.set(this, { state: 'empty', result: null, error: null, run: null });
+  }
+  readAsArrayBuffer(blob) { startRead(this, arguments, 'readAsArrayBuffer', 'ArrayBuffer'); }
+  readAsBinaryString(blob) { startRead(this, arguments, 'readAsBinaryString', 'BinaryString'); }
+  readAsText(blob) { startRead(this, arguments, 'readAsText', 'Text'); }
+  readAsDataURL(blob) { startRead(this, arguments, 'readAsDataURL', 'DataURL'); }
+  abort() {
+    var st = readerOf(this);
+    if (st.state !== 'loading') { st.result = null; return; }
+    st.state = 'done';
+    st.result = null;
+    if (st.run) handled(st.run.reader.cancel());
+    st.run = null;
+    fireProgress(this, 'abort', 0, 0, false);
+    if (st.state !== 'loading') fireProgress(this, 'loadend', 0, 0, false);
+  }
+  get readyState() { var s = readerOf(this).state; return s === 'empty' ? 0 : s === 'loading' ? 1 : 2; }
+  get result() { return readerOf(this).result; }
+  get error() { return readerOf(this).error; }
+}
+enumerableMembers(FileReader);
+['onloadstart', 'onprogress', 'onload', 'onabort', 'onerror', 'onloadend'].forEach(function (n) { eventHandler(FileReader.prototype, n); });
+['EMPTY', 'LOADING', 'DONE'].forEach(function (name, i) {
+  Object.defineProperty(FileReader, name, { value: i, enumerable: true });
+  Object.defineProperty(FileReader.prototype, name, { value: i, enumerable: true });
+});
+// FileReaderSync (File API 6.5.1), in workers: the same reads, done at once
+var readerSyncs = new WeakSet();
+class FileReaderSync {
+  constructor() { readerSyncs.add(this); }
+  readAsArrayBuffer(blob) { return readSync(this, arguments, 'readAsArrayBuffer', 'ArrayBuffer'); }
+  readAsBinaryString(blob) { return readSync(this, arguments, 'readAsBinaryString', 'BinaryString'); }
+  readAsText(blob) { return readSync(this, arguments, 'readAsText', 'Text'); }
+  readAsDataURL(blob) { return readSync(this, arguments, 'readAsDataURL', 'DataURL'); }
+}
+enumerableMembers(FileReaderSync);
+function readSync(reader, args, what, type) {
+  if (!readerSyncs.has(reader)) throw new TypeError('Illegal invocation');
+  var blob = blobArgument(args, "Failed to execute '" + what + "' on 'FileReaderSync': "), label = type === 'Text' && args[1] !== undefined ? domString(args[1]) : undefined;
+  return packageData(blobBytes(blob), type, blobOf(blob).type, label);
 }
 // Connections that are not supported yet fail the way a refused connection would, instead of throwing.
 class WebSocket extends EventTarget {
@@ -7788,6 +8020,7 @@ class Notification { constructor() { throw new TypeError('Notifications are not 
 Notification.permission = 'denied';
 var more = { ImageData: ImageData, ImageBitmap: ImageBitmap, createImageBitmap: createImageBitmap, OffscreenCanvas: OffscreenCanvas,
              OffscreenCanvasRenderingContext2D: OffscreenCanvasRenderingContext2D, DOMRect: DOMRect, DOMRectReadOnly: DOMRect, DOMPoint: DOMPoint, FileReader: FileReader, WebSocket: WebSocket, Notification: Notification };
+if (!windowGlobal) more.FileReaderSync = FileReaderSync;  // ([Exposed=(DedicatedWorker,SharedWorker)])
 for (var key of Object.keys(more)) Object.defineProperty(G, key, { value: more[key], writable: true, configurable: true });
 
 )JS"
@@ -8667,8 +8900,6 @@ function readAllBytes(stream) {
  ['CountQueuingStrategy', CountQueuingStrategy], ['TextEncoderStream', TextEncoderStream], ['TextDecoderStream', TextDecoderStream]].forEach(function (e) {
   Object.defineProperty(G, e[0], { value: e[1], writable: true, configurable: true });
 });
-Blob.prototype.stream = function () { return bytesStream(this._d.slice()); };
-Blob.prototype.bytes = function () { return Promise.resolve(this._d.slice()); };
 )JS"
 R"JS(
 // ---- The Fetch API (Fetch Standard 5): Headers, the Body mixin, Request and Response, and fetch() (5.6), which reads
@@ -8947,7 +9178,7 @@ function extractBody(v, keepalive, fail) {  // Fetch 5.2, extract a body with ty
     if (v[$].disturbed || v[$].reader !== undefined) throw new TypeError(fail + 'The ReadableStream is disturbed or locked.');
     return { body: { stream: v, bytes: null, read: false }, type: null };
   }
-  if (v instanceof Blob) return { body: bytesBody(v._d), type: v.type === '' ? null : v.type };
+  if (blobState.has(v)) return { body: bytesBody(blobBytes(v)), type: blobOf(v).type === '' ? null : blobOf(v).type };
   if (v instanceof FormData) {
     var m = multipart(v._l.map(engineEntry));
     return { body: bytesBody(new Uint8Array(m[0])), type: 'multipart/form-data; boundary=' + m[1] };
@@ -9002,7 +9233,7 @@ function multipartEntries(bytes, boundary) {
     var contentEnd = text.indexOf('\r\n' + delimiter, headersEnd + 4);
     if (contentEnd < 0) throw fail;
     var content = bytes.slice(headersEnd + 4, contentEnd);
-    entries.push([decode(name), filename === null ? utf8(content) : new File([content], decode(filename), { type: type === null ? 'text/plain' : type })]);
+    entries.push([decode(name), filename === null ? utf8(content) : makeBlob(content, type === null ? 'text/plain' : type, { name: decode(filename), lastModified: dateNow() })]);
     at = contentEnd + 2 + delimiter.length;
   }
 }
@@ -9028,7 +9259,7 @@ function includeBody(C, bodyOf, headersOf) {
     blob() {
       return consume(this, function (bytes, headers) {
         var mime = extractMime(headers);
-        return new Blob([bytes], { type: mime ? serializeMime(mime) : '' });
+        return makeBlob(bytes, mime ? serializeMime(mime) : '', null);
       });
     },
     bytes() { return consume(this, function (bytes) { return bytes.slice(); }); },
@@ -9349,10 +9580,10 @@ function abortFetchCall(done, request, call, error) {  // abort the fetch() call
 function startFetch(request, bytes, initiator, call, done) {
   if (/^blob:/i.test(request.url)) {  // (Fetch 4.3, scheme fetch: a blob URL's blob, all of it)
     var blob = objectURLs.get(request.url.replace(/#[^]*$/, ''));
-    if (request.method !== 'GET' || !(blob instanceof Blob)) { done.reject(new TypeError('Failed to fetch')); return; }
-    var body = bytesBody(blob._d);
+    if (request.method !== 'GET' || !blobState.has(blob)) { done.reject(new TypeError('Failed to fetch')); return; }
+    var body = bytesBody(blobBytes(blob));
     bodyStream(body);  // (made now, so that an abort can error it)
-    call.response = makeResponseObject({ type: 'basic', status: 200, statusText: 'OK', headers: [['Content-Length', String(blob.size)], ['Content-Type', blob.type]],
+    call.response = makeResponseObject({ type: 'basic', status: 200, statusText: 'OK', headers: [['Content-Length', String(blobOf(blob).size)], ['Content-Type', blobOf(blob).type]],
                                          body: body, urlList: [request.url] }, 'immutable');
     done.resolve(call.response);
     return;
@@ -9454,7 +9685,10 @@ function structuredCopy(value, transfer) {
       var name = errorNames.indexOf(v.name) >= 0 ? v.name : 'Error';
       out = Object.prototype.hasOwnProperty.call(v, 'message') ? new G[name](String(v.message)) : new G[name]();
       if (typeof v.stack === 'string') Object.defineProperty(out, 'stack', { value: v.stack, writable: true, configurable: true });
-    } else if (v instanceof Blob) out = typeof File === 'function' && v instanceof File ? new File([v], v.name, { type: v.type, lastModified: v.lastModified }) : new Blob([v], { type: v.type });
+    } else if (blobState.has(v)) {  // (File API 3, 4: its serialization and deserialization steps)
+      var bs = blobOf(v);
+      out = makeBlob(blobBytes(v), bs.type, bs.name === undefined ? null : { name: bs.name, lastModified: bs.lastModified });
+    }
     else if (v instanceof ImageData) out = new ImageData(new Uint8ClampedArray(v.data), v.width, v.height);
     else if (v instanceof DOMMatrixReadOnly) out = new (v instanceof DOMMatrix ? DOMMatrix : DOMMatrixReadOnly)([v.a, v.b, v.c, v.d, v.e, v.f]);
     else if (v instanceof DOMPoint) out = new DOMPoint(v.x, v.y, v.z, v.w);
@@ -14081,7 +14315,7 @@ function wireEncode(value, transfer) {
     if (brand(Map.prototype.has, v)) return { M: Array.from(Map.prototype.entries.call(v), function (e) { return [enc(e[0]), enc(e[1])]; }) };
     if (brand(Set.prototype.has, v)) return { St: Array.from(Set.prototype.values.call(v), enc) };
     if (v instanceof Error) return { E: errorNames.indexOf(v.name) >= 0 ? v.name : 'Error', m: Object.prototype.hasOwnProperty.call(v, 'message') ? String(v.message) : undefined, s: typeof v.stack === 'string' ? v.stack : undefined };
-    if (v instanceof Blob) return { BL: bytesToBase64(v._d), t: v.type, n: typeof File === 'function' && v instanceof File ? v.name : undefined, lm: v.lastModified };
+    if (blobState.has(v)) { var bs = blobOf(v); return { BL: bytesToBase64(blobBytes(v)), t: bs.type, n: bs.name, lm: bs.lastModified }; }
     if (v instanceof ImageData) return { ID: bytesToBase64(new Uint8Array(v.data.buffer, v.data.byteOffset, v.data.byteLength)), w: v.width, h: v.height };
     if (Array.isArray(v)) return { A: v.length, p: entries(Object.keys(v), function (k) { return v[k]; }) };
     return { O: entries(Object.keys(v), function (k) { return v[k]; }) };
@@ -14115,7 +14349,7 @@ function wireDecode(text) {
     else if ('M' in x) { out = objs[id] = new Map(); for (var e of x.M) out.set(dec(e[0]), dec(e[1])); return out; }
     else if ('St' in x) { out = objs[id] = new Set(); for (var s of x.St) out.add(dec(s)); return out; }
     else if ('E' in x) { out = x.m === undefined ? new G[x.E]() : new G[x.E](x.m); if (x.s !== undefined) Object.defineProperty(out, 'stack', { value: x.s, writable: true, configurable: true }); }
-    else if ('BL' in x) out = x.n !== undefined ? new File([base64ToBytes(x.BL)], x.n, { type: x.t, lastModified: x.lm }) : new Blob([base64ToBytes(x.BL)], { type: x.t });
+    else if ('BL' in x) out = makeBlob(base64ToBytes(x.BL), x.t, x.n === undefined ? null : { name: x.n, lastModified: x.lm });
     else if ('ID' in x) out = new ImageData(new Uint8ClampedArray(base64ToBytes(x.ID).buffer), x.w, x.h);
     else if ('A' in x) { out = objs[id] = new Array(x.A); return fill(out, x.p); }
     else { out = objs[id] = {}; return fill(out, x.O); }

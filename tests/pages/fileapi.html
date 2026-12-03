@@ -1,0 +1,272 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>File API test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><p>File API</p><div id="results"></div>
+<script>
+// The File API (W3C File API): Blob, File, FileReader, FileReaderSync (in a worker) and blob: URLs. The expectations
+// are the specification's, on Windows (native line endings are CR LF). Chromium fails some of them, each a known
+// difference (docs/ROADMAP.md).
+var pass = 0, fail = 0;
+var t = function (name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+};
+var e = function (f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } };
+var desc = function (o, k) { var d = Object.getOwnPropertyDescriptor(o, k); return d ? ['value' in d ? typeof d.value : 'get:' + typeof d.get + ' set:' + typeof d.set, d.writable, d.enumerable, d.configurable].join(' ') : 'none'; };
+var bytesOf = function (b) { return b.bytes().then(function (u) { return [...u].join(' '); }); };
+// what a FileReader read gives: each event with loaded, total, lengthComputable, readyState and the result as it is then
+function read(start, blob) {
+  return new Promise(function (resolve) {
+    var r = new FileReader(), log = [];
+    ['loadstart', 'progress', 'load', 'loadend', 'abort', 'error'].forEach(function (type) {
+      r.addEventListener(type, function (ev) {
+        var result = typeof r.result === 'string' ? JSON.stringify(r.result) : r.result instanceof ArrayBuffer ? 'buffer' + r.result.byteLength : r.result;
+        log.push(type + '(' + [ev.loaded, ev.total, ev.lengthComputable, r.readyState, result] + ')');
+        if (type === 'loadend') setTimeout(function () { resolve({ r: r, log: log.join(' ') }); }, 20);
+      });
+    });
+    start(r, blob);
+    log.push('then:' + r.readyState);
+  });
+}
+
+// ---- the interfaces
+t('the interfaces', [typeof Blob, typeof File, typeof FileReader, typeof FileReaderSync, Blob.length, File.length, FileReader.length, e(function () { Blob(); }), e(function () { File([], 'n'); }),
+  e(function () { FileReader(); }), Object.getPrototypeOf(File.prototype) === Blob.prototype, Object.getPrototypeOf(FileReader.prototype) === EventTarget.prototype,
+  Object.prototype.toString.call(new Blob()), Object.prototype.toString.call(new File([], 'n')), Object.prototype.toString.call(new FileReader()),
+  Object.getOwnPropertyNames(new File(['x'], 'n')).length, Object.getOwnPropertyNames(new FileReader()).length].join(),
+  'function,function,function,undefined,0,2,0,TypeError,TypeError,TypeError,true,true,[object Blob],[object File],[object FileReader],0,0');
+t('their members', [desc(Blob.prototype, 'size'), desc(Blob.prototype, 'type'), desc(Blob.prototype, 'slice'), desc(File.prototype, 'name'), desc(File.prototype, 'lastModified'),
+  ['stream', 'text', 'arrayBuffer', 'bytes', 'textStream'].every(function (k) { return desc(Blob.prototype, k) === 'function true true true'; }),
+  desc(FileReader, 'DONE'), desc(FileReader.prototype, 'LOADING'), [FileReader.EMPTY, FileReader.LOADING, FileReader.DONE].join(''), desc(FileReader.prototype, 'onloadend'),
+  desc(FileReader.prototype, 'readyState'), [Blob.prototype.slice.length, FileReader.prototype.readAsText.length, URL.createObjectURL.length, URL.revokeObjectURL.length].join(''),
+  desc(URL, 'createObjectURL')].join(),
+  'get:function set:undefined  true true,get:function set:undefined  true true,function true true true,get:function set:undefined  true true,get:function set:undefined  true true,' +
+  'true,number false true false,number false true false,012,get:function set:function  true true,get:function set:undefined  true true,0111,function true true true');
+t('brand checks', [e(function () { Blob.prototype.slice.call({}); }), e(function () { Object.getOwnPropertyDescriptor(Blob.prototype, 'size').get.call({}); }),
+  e(function () { Object.getOwnPropertyDescriptor(File.prototype, 'name').get.call(new Blob()); }), e(function () { FileReader.prototype.abort.call(new EventTarget()); }),
+  e(function () { Object.getOwnPropertyDescriptor(FileReader.prototype, 'result').get.call({}); })].join(), 'TypeError,TypeError,TypeError,TypeError,TypeError');
+
+// ---- Blob (File API 3)
+t('Blob: its parts, each a string (UTF-8, lone surrogates replaced), BufferSource or Blob', [new Blob().size, new Blob().type, new Blob(['abc', new Uint8Array([1, 2]), new Blob(['xy'])]).size,
+  new Blob(['\ud800']).size, new Blob([1, null, undefined, { toString: function () { return 'o'; } }]).size, new Blob([new Uint16Array([1, 2, 3]).subarray(1)]).size,
+  new Blob([new DataView(new ArrayBuffer(8), 2, 3)]).size, new Blob((function* () { yield 'a'; yield 'b'; })()).size, new Blob(new Set(['ab'])).size].join(),
+  '0,,7,3,15,4,3,2,2');
+t('Blob: what its arguments cannot be', [e(function () { new Blob(null); }), e(function () { new Blob('abc'); }), e(function () { new Blob({}); }), e(function () { new Blob([Symbol()]); }),
+  e(function () { new Blob([], 1); }), e(function () { new Blob([], { endings: 'unix' }); }), e(function () { new Blob([new ArrayBuffer(1, { maxByteLength: 2 })]); }),
+  e(function () { new Blob([], { type: Symbol() }); }), e(function () { return new Blob(undefined, null).size; })].join(), 'TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,0');
+var order = [];
+new Blob([{ toString: function () { order.push('part'); return ''; } }], { get type() { order.push('type'); return ''; }, get endings() { order.push('endings'); return 'transparent'; } });
+new File([], 'n', { get type() { order.push('type'); return ''; }, get endings() { order.push('endings'); return 'transparent'; }, get lastModified() { order.push('lastModified'); return 1; } });
+t('Blob and File: the parts converted first, then the options in order', order.join(), 'part,endings,type,endings,type,lastModified');
+t('Blob: its type lowercased, or empty when it is not printable ASCII', [new Blob([], { type: 'Text/HTML;Charset=UTF-8' }).type, new Blob([], { type: 'a/bé' }).type,
+  new Blob([], { type: 'a\u0019' }).type, new Blob([], { type: ' X ' }).type, new Blob([], { type: 'nonsense' }).type].join('|'), 'text/html;charset=utf-8||| x |nonsense');
+t('Blob: native line endings (CR LF here) only in strings', [new Blob(['a\nb\rc\r\nd\n\r'], { endings: 'native' }).size, new Blob(['a\nb\rc\r\nd\n\r']).size,
+  new Blob([new Uint8Array([10, 13])], { endings: 'native' }).size, new Blob(['\r\r'], { endings: 'native' }).size].join(), '14,10,2,4');
+var ab = new Blob(['abcdefgh'], { type: 'x/y' });
+t('Blob: slice(), from the end when negative, clamped and rounded (a tie to the even one)', [ab.slice().size, ab.slice(2).size, ab.slice(-3).size, ab.slice(2, -2).size, ab.slice(5, 2).size,
+  ab.slice(-100, 100).size, ab.slice(1.5).size, ab.slice(2.5).size, ab.slice(-1.5).size, ab.slice(NaN).size, ab.slice(0, Infinity).size, ab.slice(0, -Infinity).size, ab.slice('3').size].join(),
+  '8,6,3,4,0,8,6,6,2,8,8,0,5');
+t('Blob: a slice\'s type is its own (lowercased), and it is no File', [ab.slice().type, ab.slice(0, 1, 'A/B').type, ab.slice(0, 1, 'é').type, ab.slice(0, 1, undefined).type,
+  ab.slice(0, 1, null).type, new File(['x'], 'f').slice() instanceof File, ab.slice(1, 7).slice(2, -1).size].join(), ',a/b,,,null,false,3');
+
+// ---- File (File API 4)
+var before = Date.now(), f = new File(['ab', new Blob(['c'])], 'dir/né\ud800.txt', { type: 'Text/Plain' }), after = Date.now();
+t('File: name as given (a USVString), type, size, lastModified now by default', [f.name, f.type, f.size, f.lastModified >= before && f.lastModified <= after, f.webkitRelativePath, f instanceof Blob].join(),
+  'dir/né�.txt,text/plain,3,true,,true');
+t('File: lastModified, a long long', [1.9, -1.9, new Date(5), NaN, '12', Infinity, 2 ** 63, -(2 ** 64) - 2 ** 12].map(function (v) { return new File([], 'n', { lastModified: v }).lastModified; }).join(),
+  '1,-1,5,0,12,0,-9223372036854776000,-4096');
+t('File: what its arguments cannot be', [e(function () { new File(); }), e(function () { new File([]); }), e(function () { new File('x', 'n'); }), e(function () { new File([], 'n', 1); }),
+  e(function () { new File([], Symbol()); }), e(function () { return new File([], undefined).name; })].join(), 'TypeError,TypeError,TypeError,TypeError,TypeError,undefined');
+class MyBlob extends Blob { extra() { return this.size; } }
+class MyFile extends File {}
+t('Blob and File can be subclassed', [new MyBlob(['ab']).extra(), new MyBlob() instanceof MyBlob, new MyFile(['x'], 'm').name, Object.prototype.toString.call(new MyFile([], 'm'))].join(), '2,true,m,[object File]');
+
+// ---- blob: URLs (File API 8)
+var url = URL.createObjectURL(new Blob(['z']));
+t('URL.createObjectURL() and revokeObjectURL()', [new RegExp('^blob:' + location.origin + '/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$').test(url),
+  url !== URL.createObjectURL(new Blob(['z'])), e(function () { URL.createObjectURL(); }), e(function () { URL.createObjectURL({}); }), e(function () { URL.createObjectURL('blob:x'); }),
+  e(function () { URL.revokeObjectURL(); }), e(function () { URL.revokeObjectURL('nonsense'); }), e(function () { URL.revokeObjectURL('http://example.com/'); })].join(),
+  'true,true,TypeError,TypeError,TypeError,TypeError,ok,ok');
+
+var steps = [
+  function () {
+    var u = new Uint8Array([104, 0xc3, 0xa9]), b = new Blob([u, new Uint8Array([33])]);
+    u[0] = 0;  // (the Blob has its own copy)
+    var first, second;
+    return Promise.all([b.text(), b.arrayBuffer().then(function (x) { first = x; return x instanceof ArrayBuffer && x.byteLength; }), b.arrayBuffer().then(function (x) { second = x; new Uint8Array(x)[0] = 1; return x !== first; }),
+      bytesOf(b), new Blob([new Uint8Array([0xef, 0xbb, 0xbf, 0x61, 0xff])]).text(), Blob.prototype.text.call({}).then(null, function (x) { return 'rejected ' + x.name; }),
+      Blob.prototype.bytes.call(1).then(null, function (x) { return 'rejected ' + x.name; })]).then(function (got) {
+      t('Blob: text (UTF-8, a BOM dropped), arrayBuffer and bytes, each new; a brand check rejects', got.join(), 'hé!,4,true,104 195 169 33,a�,rejected TypeError,rejected TypeError');
+    });
+  },
+  function () {
+    var big = new Uint8Array(200000);
+    for (var i = 0; i < big.length; i++) big[i] = i & 255;
+    var b = new Blob([big]), reader = b.stream().getReader(), sizes = [], sum = 0, sorted = true;
+    return (function next() {
+      return reader.read().then(function (r) {
+        if (r.done) return;
+        sizes.push(r.value instanceof Uint8Array);
+        for (var j = 0; j < r.value.length; j++) if (r.value[j] !== ((sum + j) & 255)) sorted = false;
+        sum += r.value.length;
+        return next();
+      });
+    })().then(function () {
+      var byob = e(function () { return typeof new Blob(['x']).stream().getReader({ mode: 'byob' }).read; });
+      return readText(new Blob([new Uint8Array([0xef, 0xbb, 0xbf]), 'hé']).textStream()).then(function (text) {
+        t('Blob: stream() gives its bytes in Uint8Array chunks, a byte stream; textStream() decodes UTF-8', [sizes.length > 1, sizes.every(Boolean), sum, sorted, byob, text, b.stream() !== b.stream()].join(),
+          'true,true,200000,true,function,hé,true');
+      });
+    });
+  },
+  function () {
+    var p = new Blob(['x']).text(), seen = [];
+    p.then(function () { seen.push('text'); });
+    Promise.resolve().then(function () { seen.push('microtask'); });
+    return p.then(function () { return new Promise(function (r) { setTimeout(r, 10); }); }).then(function () { t('Blob: reading takes a task, not just microtasks', seen.join(), 'microtask,text'); });
+  },
+  // ---- FileReader (File API 6.2)
+  function () {
+    var r = new FileReader();
+    t('FileReader: what a new one is', [r.readyState, r.result, r.error, r.onload, e(function () { r.abort(); }), r.readyState].join(), '0,,,,ok,0');
+    return Promise.all([read(function (r, b) { r.readAsText(b); }, new Blob(['abc'])), read(function (r, b) { r.readAsText(b); }, new Blob([])),
+      read(function (r, b) { r.readAsArrayBuffer(b); }, new Blob(['abcd']))]).then(function (got) {
+      t('FileReader: the events of a read and its states', got.map(function (x) { return x.log; }).join(' | '),
+        'then:1 loadstart(0,3,true,1,) progress(3,3,true,1,) load(3,3,true,2,"abc") loadend(3,3,true,2,"abc") | ' +
+        'then:1 loadstart(0,0,true,1,) load(0,0,true,2,"") loadend(0,0,true,2,"") | ' +
+        'then:1 loadstart(0,4,true,1,) progress(4,4,true,1,) load(4,4,true,2,buffer4) loadend(4,4,true,2,buffer4)');
+      var x = got[2].r;
+      t('FileReader: its result is the same ArrayBuffer each time', [x.result === x.result, [...new Uint8Array(x.result)].join(' ')].join(), 'true,97 98 99 100');
+    });
+  },
+  function () {
+    var text = function (blob, label) { return read(function (r, b) { label === undefined ? r.readAsText(b) : r.readAsText(b, label); }, blob).then(function (x) { return x.r.result; }); };
+    var e9 = new Uint8Array([0xe9]);
+    return Promise.all([text(new Blob([e9]), 'windows-1252'), text(new Blob([new Uint8Array([0xff, 0xfe, 0x61, 0])]), 'utf-8'), text(new Blob([e9], { type: 'text/plain;charset=latin1' })),
+      text(new Blob([e9], { type: 'text/plain;charset=latin1' }), 'utf-8'), text(new Blob([e9], { type: 'text/plain;charset=latin1' }), 'bogus'), text(new Blob([e9]), 'iso-2022-kr'),
+      text(new Blob([e9])), text(new Blob([new Uint8Array([0x82, 0xa0])]), ' Shift_JIS ')]).then(function (got) {
+      t('FileReader: readAsText\'s encoding: the label, else the type\'s charset, else UTF-8; a BOM wins', got.join('|'), 'é|a|é|�|é|�|�|あ');
+    });
+  },
+  function () {
+    var as = function (method, blob) { return read(function (r, b) { r[method](b); }, blob).then(function (x) { return x.r.result; }); };
+    return Promise.all([as('readAsDataURL', new Blob(['abc'], { type: 'Text/Plain;A=B' })), as('readAsDataURL', new Blob(['abc'])), as('readAsDataURL', new Blob([])),
+      as('readAsBinaryString', new Blob([new Uint8Array([0xe9, 0x41, 0])]))]).then(function (got) {
+      t('FileReader: readAsDataURL (the type, else none) and readAsBinaryString', got.join('|'), 'data:text/plain;a=b;base64,YWJj|data:;base64,YWJj|data:;base64,|éA\0');
+    });
+  },
+  function () {
+    var r = new FileReader(), seen = [];
+    t('FileReader: what a read method refuses', [e(function () { r.readAsText(); }), e(function () { r.readAsText('x'); }), e(function () { r.readAsDataURL({}); }),
+      e(function () { FileReader.prototype.readAsText.call({}, new Blob()); }), e(function () { r.readAsText(new Blob(), Symbol()); }), r.readyState].join(),
+      'TypeError,TypeError,TypeError,TypeError,TypeError,0');
+    r.readAsText(new Blob(['x']));
+    seen.push(e(function () { r.readAsText(new Blob(['y'])); }), e(function () { r.readAsArrayBuffer(new Blob(['y'])); }), r.readyState);
+    return new Promise(function (resolve) { r.onloadend = function () { resolve(); }; }).then(function () {
+      t('FileReader: another read while one is loading is an InvalidStateError', seen.concat(r.result).join(), 'InvalidStateError,InvalidStateError,1,x');
+    });
+  },
+  function () {
+    return read(function (r, b) { r.readAsText(b); r.abort(); }, new Blob(['abc'])).then(function (x) {
+      var late = [];
+      x.r.onload = function () { late.push('load'); };
+      return new Promise(function (r) { setTimeout(r, 50); }).then(function () {
+        t('FileReader: abort() while loading: abort and loadend at once, and nothing of the read after', [x.log, x.r.readyState, x.r.result, late.length].join(),
+          'abort(0,0,false,2,) loadend(0,0,false,2,) then:2,2,,0');
+      });
+    });
+  },
+  function () {
+    var r = new FileReader(), log = [];
+    r.onloadstart = function () { r.abort(); };
+    ['loadstart', 'progress', 'load', 'abort', 'loadend'].forEach(function (type) { r.addEventListener(type, function () { log.push(type); }); });
+    r.readAsText(new Blob(['x']));
+    var chain = new FileReader(), chained = [], n = 0;
+    chain.onload = function () { chained.push('load ' + chain.result); if (!n++) chain.readAsText(new Blob(['second'])); };
+    chain.onloadend = function () { chained.push('loadend ' + chain.result); };
+    chain.readAsText(new Blob(['first']));
+    var again = new FileReader(), agained = [];
+    again.onabort = function () { agained.push('abort'); again.readAsText(new Blob(['next'])); };
+    again.onloadend = function () { agained.push('loadend ' + again.result); };
+    again.readAsText(new Blob(['first']));
+    again.abort();
+    return new Promise(function (resolve) { setTimeout(resolve, 150); }).then(function () {
+      t('FileReader: abort() in loadstart; a new read from load or abort: no loadend for the first', [log.join(' '), r.readyState, chained.join(' '), agained.join(' ')].join(' | '),
+        'abort loadend loadstart | 2 | load first load second loadend second | abort loadend next');
+    });
+  },
+  function () {
+    var r = new FileReader();
+    r.readAsText(new Blob(['y']));
+    return new Promise(function (resolve) { r.onloadend = resolve; }).then(function () {
+      var during = r.result;
+      r.abort();
+      t('FileReader: abort() once done empties the result and fires nothing', [during, r.result, r.readyState].join(), 'y,,2');
+    });
+  },
+  function () {
+    var r = new FileReader(), events = [];
+    r.onload = function (ev) { events.push(ev instanceof ProgressEvent, ev.isTrusted, ev.bubbles, ev.cancelable, ev.target === r, this === r, ev.eventPhase); };
+    var big = new Blob([new Uint8Array(1500000)]), progress = [];
+    var bigReader = new FileReader();
+    bigReader.onprogress = function (ev) { progress.push(ev.loaded); };
+    bigReader.readAsArrayBuffer(big);
+    r.readAsText(new Blob(['x']));
+    return Promise.all([new Promise(function (resolve) { bigReader.onloadend = resolve; }), new Promise(function (resolve) { r.onloadend = resolve; })]).then(function () {
+      t('FileReader: its events are trusted ProgressEvents that do not bubble; progress ends with all of it', [events.join(), progress[progress.length - 1], bigReader.result.byteLength].join(' '),
+        'true,true,false,false,true,true,2 1500000 1500000');
+    });
+  },
+  // ---- FileReaderSync (File API 6.5), in a worker
+  function () {
+    var code = "var r = new FileReaderSync(), b = new Blob(['h\\u00e9'], { type: 'text/plain;charset=latin1' }), out = [typeof FileReaderSync, typeof FileReader];" +
+      "out.push(r.readAsText(new Blob(['h\\u00e9'])), r.readAsText(b, 'utf-8'), r.readAsText(new Blob([new Uint8Array([0xe9])], { type: 'text/plain;charset=latin1' })), r.readAsDataURL(b), r.readAsArrayBuffer(b).byteLength, r.readAsBinaryString(new Blob([new Uint8Array([65, 0xe9])])));" +
+      "try { r.readAsText('x'); } catch (e) { out.push(e.name); } try { FileReaderSync.prototype.readAsText.call({}, b); } catch (e) { out.push(e.name); }" +
+      "postMessage(out.join('|'));";
+    var w = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+    return new Promise(function (resolve) {
+      w.onmessage = function (ev) { resolve(ev.data); };
+      w.onerror = function () { resolve('the worker failed'); };
+    }).then(function (got) {
+      w.terminate();
+      t('FileReaderSync: in a worker, the same reads at once', got, 'function|function|hé|hé|é|data:text/plain;charset=latin1;base64,aMOp|3|Aé|TypeError|TypeError');
+    });
+  },
+  // ---- Blobs and Files elsewhere
+  function () {
+    var file = new File(['data'], 'f.txt', { type: 'Text/X', lastModified: 7 }), copy = structuredClone(file), blobCopy = structuredClone(new Blob(['b'], { type: 'A/B' }));
+    var fd = new FormData();
+    fd.append('a', new Blob(['x'], { type: 't/x' }));
+    fd.append('b', file, 'renamed');
+    fd.append('c', file);
+    var a = fd.get('a'), b = fd.get('b');
+    var revoked = URL.createObjectURL(new Blob(['r'])), kept = URL.createObjectURL(new Blob(['k']));
+    URL.revokeObjectURL(revoked);
+    URL.revokeObjectURL(kept + '#fragment');  // (not the URL in the store)
+    return Promise.all([copy.text(), fetch(kept).then(function (r) { return r.text(); }, function () { return 'revoked'; }), fetch(revoked).then(function () { return 'kept'; }, function () { return 'revoked'; }),
+      new Response(new Blob(['x'], { type: 'A/B' })).headers.get('content-type')]).then(function (got) {
+      t('structuredClone, FormData and blob: URLs', [copy instanceof File, copy !== file, copy.name, copy.type, copy.lastModified, blobCopy instanceof File, blobCopy.type, a instanceof File, a.name, a.type,
+        b.name, b.lastModified, fd.get('c') === file].concat(got).join(), 'true,true,f.txt,text/x,7,false,a/b,true,blob,t/x,renamed,7,true,data,k,revoked,a/b');
+    });
+  }
+];
+function readText(stream) {
+  var reader = stream.getReader(), out = '';
+  return (function next() { return reader.read().then(function (r) { if (r.done) return out; out += r.value; return next(); }); })();
+}
+var reported = false;
+function report() {
+  if (reported) return;
+  reported = true;
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'File API test: ' + pass + ' passed, ' + fail + ' failed';
+}
+steps.reduce(function (p, step) { return p.then(step); }, Promise.resolve()).then(report, function (err) { t('the steps ran', err && err.stack || err, 'no error'); report(); });
+setTimeout(function () { if (!reported) { t('every step ended in time', 'no', 'yes'); report(); } }, 20000);
+</script></body></html>

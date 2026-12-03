@@ -468,6 +468,22 @@ and the new pages pass in a reference browser too.
   Chromium difference: it ignores a non-null `window`, gives `blob()` the Content-Type lowercased as written instead
   of parsed and serialized, refuses a stream body over HTTP/1.1, and gives HEAD and 204 responses an empty body stream
   instead of none.
+- **The File API** (W3C File API): `Blob` and `File` keep their bytes, type, name and time internal (no own
+  properties), with the constructors' WebIDL conversions (the parts as a sequence of strings, BufferSources and
+  Blobs, then the options in order; a resizable buffer refused), the type lowercased or emptied when not printable
+  ASCII, `endings: "native"` (CR LF here), `lastModified` as a long long, and `slice()` with [Clamp] positions from
+  the end. `stream()` is a byte stream fed in a task, and `text()`, `arrayBuffer()`, `bytes()` and `textStream()`
+  read it. `FileReader` follows the read operation: `readyState` and the constants, `loadstart`, `progress` (every 50ms
+  or so, and once all is read), `load` or `error`, `loadend`, each in a task, with `InvalidStateError` for a second
+  read, `abort()` dropping what is queued, and a new read from a handler ending the old one without its `loadend`.
+  `readAsText` takes the label given, else the Blob type's charset, else UTF-8 (a byte order mark wins);
+  `readAsDataURL` uses the type, or none; `readAsBinaryString` too. `FileReaderSync` in workers.
+  `URL.createObjectURL()` and `revokeObjectURL()` check their arguments, and the latter parses its URL. Responses'
+  and XHR's Blobs keep the type they were given. Before this, Blob and File were plain objects with own `type`,
+  `size` and `_d`, `slice()` took no negative positions or type rules, and FileReader had only `load` and `loadend`,
+  no constants, `abort()`, binary strings or encodings. `fileapi.html`; Chromium fails 4 of its 31 checks, each a
+  Chromium difference: `readAsText` ignores the Blob type's charset and does not trim the label, `readAsDataURL`
+  writes `application/octet-stream` for no type, and `abort()` after a read keeps the result.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,
@@ -956,6 +972,9 @@ What the audit found still missing or approximate, roughly by how often pages me
   default policy (strict-origin-when-cross-origin) whatever `referrer` and `referrerPolicy` say. A response's URL
   list holds only the first and the last URL. `blob:` URLs take no Range header. `Request.destination` is always the
   empty string.
+- **File API.** Each window and worker has a blob URL store of its own, so a worker cannot fetch its page's `blob:`
+  URLs or the page a worker's. A file chosen in a picker that changed on disk since is read as it is now, not failed
+  with NotReadableError. `stream()` enqueues all of a Blob's chunks in one task.
 - **Rendering.** SVG text has no `textPath`, per-character positions or stroke, and of its DOM methods only
   `getComputedTextLength()`, `getNumberOfChars()` and `getSubStringLength()`.
 
