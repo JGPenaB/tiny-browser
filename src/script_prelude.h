@@ -12837,8 +12837,13 @@ class CSSStyleSheet extends StyleSheet {
     try { this.replaceSync(text); } catch (e) { return Promise.reject(e); }
     return Promise.resolve(this);
   }
-  get _text() { return this._disabled ? '' : this._rules.map(function (r) { return r.cssText; }).join('\n'); }
+  get _text() {
+    if (this._disabled) return '';
+    if (this._joined === null) this._joined = this._rules.map(function (r) { return r.cssText; }).join('\n');  // (kept until a change)
+    return this._joined;
+  }
   _changed() {
+    this._joined = null;
     if (this._constructed) { this._roots.forEach(syncAdopted); return; }
     dirtySheets.add(this);
     sheetsDirty();
@@ -12848,7 +12853,7 @@ class CSSStyleSheet extends StyleSheet {
 function cssInitSheet(s, owner, text, href, media) {
   Object.defineProperty(s, '_rules', { value: cssRuleList([]) });
   Object.defineProperty(s, '_roots', { value: new Set() });
-  for (var k of ['_owner', '_href', '_media', '_disabled', '_source', '_constructed', '_crossOrigin']) Object.defineProperty(s, k, { value: null, writable: true });
+  for (var k of ['_owner', '_href', '_media', '_disabled', '_source', '_constructed', '_crossOrigin', '_joined']) Object.defineProperty(s, k, { value: null, writable: true });
   s._owner = owner; s._href = href; s._source = text; s._disabled = false;
   s._media = cssMediaList(media || '', null);
   cssSplitRules(text).forEach(function (p) { var r = cssRuleFrom(p[0], p[1], s, null); if (r) s._rules.push(r); });
