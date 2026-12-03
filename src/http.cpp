@@ -355,6 +355,11 @@ HINTERNET session() {
             DWORD proto = WINHTTP_PROTOCOL_FLAG_HTTP2;
             WinHttpSetOption(h, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &proto, sizeof proto);
             WinHttpSetTimeouts(h, 10000, 10000, 15000, 30000);
+            // Happy Eyeballs (RFC 8305): an IPv4 address is tried soon after an IPv6 one, not once that has failed.
+            // (Without it, a server listening on 127.0.0.1 only took 2 seconds to reach as localhost: Windows retries
+            // a refused connection to ::1.) Ignored by Windows versions before it.
+            BOOL fastFallback = TRUE;
+            WinHttpSetOption(h, WINHTTP_OPTION_IPV6_FAST_FALLBACK, &fastFallback, sizeof fastFallback);
         }
         return h;
     }();
