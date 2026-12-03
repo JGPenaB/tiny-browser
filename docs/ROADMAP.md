@@ -942,6 +942,16 @@ and the new pages pass in a reference browser too.
   among the 3D functions); lengths in a string are single precision; a math function that makes a percentage in
   `scale()` is a SyntaxError; a quad's points lose their identity when it is serialized; `getBBox()` gives an SVGRect;
   `setTransform()` reads a whole DOMMatrixInit; and `perspective(none)` in a string hangs the page.
+- **Anonymous table boxes** (CSS 2 17.2.1, CSS Tables 3 3.2): what a table holds that is not part of a table (text,
+  inline and block boxes, another table) goes in an anonymous row and cell, what a row holds that is not a cell in an
+  anonymous cell, and rows and cells outside a table in an anonymous table, side by side; white space between them
+  makes no cell, and an anonymous box takes only the inherited properties. Before, a table's other content was not
+  shown at all (4chan's replies, which are `display: table`, were empty boxes). With it: rows and cells that float,
+  are positioned or are flex or grid items are blockified (CSS Display 3, 2.7); a form in a table, row group or row
+  is not rendered (HTML 15.3.8); a space at the end of a line no longer adds to a shrink-to-fit width (CSS Text 3,
+  4.1.3); and `overflow` does not apply to an inline box (CSS Overflow 3), so one holding a float neither clips it nor
+  keeps it from what follows. `tables.html` passes in Chrome too but for where Chrome departs from the standard: it
+  drops a text node of white space alone in a table or a row, even between two inline boxes.
 
 ## Known gaps
 
@@ -984,7 +994,10 @@ What the audit found still missing or approximate, roughly by how often pages me
   `text-combine-upright`, and moving the caret by lines; CSS transforms inside it keep their horizontal sense. A
   filter on an element inside another filtered element of an `<svg>` is not drawn (the outer one is). In right-to-left
   content an absolutely positioned box standing in a line keeps its static position on the left. An inline box's
-  opacity fades each thing it paints on its own (not as a group).
+  opacity fades each thing it paints on its own (not as a group). Table captions are not shown, a row group has no box
+  of its own (its `getBoundingClientRect()` is all zeros), and a positioned child of a table or a row is left out.
+  `line-height: normal` is 1.2 times the font size whatever the font (other browsers take the font's ascent, descent
+  and line gap, 15px rather than 16px for 13px Arial).
 - **XMLHttpRequest.** The upload object's events all come when the response's head arrives, not as the body is
   sent. `blob:` URLs cannot be requested. A document response takes the page's base URL. In a worker a synchronous
   request ignores `timeout`, and `open()` does not check that the document is fully active.

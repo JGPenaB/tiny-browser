@@ -197,6 +197,7 @@ struct Ctx {
     uint8_t turned = 0;
     std::deque<Style> turnedStyles;
     std::unordered_map<const Style*, const Style*> turnedOf;
+    std::deque<Style> anonStyles;  // of the anonymous table boxes (anonStyle)
     std::vector<Node*> boxed;
     Box* root = nullptr;
     int layer = 0;
@@ -435,6 +436,27 @@ bool meaningfulRun(const std::vector<Node*>& run, bool pre) {
     return false;
 }
 
+// ---- The anonymous table boxes (CSS 2 17.2.1): a table's content that is not part of a table goes in an anonymous
+// row and cell, a row's in an anonymous cell, and rows and cells outside a table in an anonymous table. An anonymous
+// box inherits from the box it is made in and has the initial value of every other property.
+const Style* anonStyle(Ctx& c, const Style* parent, Display d) {
+    Style& s = c.anonStyles.emplace_back();
+    if (parent) inherit_style(s, *parent);
+    s.display = d;
+    for (float& w : s.border) w = 0;  // (border-style none: the widths compute to 0)
+    return &s;
+}
+bool blankText(const Node* n) {
+    if (n->type != Node::T::Text) return false;
+    for (char ch : n->text)
+        if (!isws(ch)) return false;
+    return true;
+}
+bool tableInternal(const Node* n) {  // a row group, row or cell (out-of-flow ones were blockified)
+    return n->type == Node::T::Element && n->style && internal_table(n->style->display);
+}
+template <class Nodes> void flowNodes(Ctx& c, Box& box, Node* e, const Nodes& nodes, Box* cb);
+
 void addCell(Ctx& c, Box& row, Node* cc, Box* cb) {
     auto cell = mk(BK::Cell, cc);
     cell->cb = cb;
@@ -442,33 +464,77 @@ void addCell(Ctx& c, Box& row, Node* cc, Box* cb) {
     flow(c, *cell, cc, cc->style->position != 0 ? cell.get() : cb);
     row.kids.push_back(std::move(cell));
 }
-
-void collectRows(Ctx& c, Box& t, Node* n, Box* cb, int depth = 0) {
+// An anonymous cell round `run`, the content of `in` that is not a cell; nothing when that is only white space
+void addAnonCell(Ctx& c, Box& row, Node* in, std::vector<Node*>& run, const Style* parent, Box* cb) {
+    if (!run.empty() && meaningfulRun(run, false)) {
+        auto cell = mk(BK::Cell, nullptr);
+        cell->st = anonStyle(c, parent, Display::Cell);
+        cell->cb = cb;
+        flowNodes(c, *cell, in, run, cb);
+        row.kids.push_back(std::move(cell));
+    }
+    run.clear();
+}
+// The children of a row (or of an element shown as one): its cells, and what is between them in anonymous cells
+void addRowCells(Ctx& c, Box& row, Node* e, Box* cb) {
+    std::vector<Node*> run;
+    for (Node* k : BoxKids(e)) {
+        if (k->type == Node::T::Text) {
+            run.push_back(k);
+            continue;
+        }
+        if (k->type != Node::T::Element || !k->style || k->style->display == Display::None || isAbs(k->style.get())) continue;
+        if (k->style->display == Display::Cell) {
+            addAnonCell(c, row, e, run, row.st, cb);
+            addCell(c, row, k, cb);
+        } else
+            run.push_back(k);
+    }
+    addAnonCell(c, row, e, run, row.st, cb);
+}
+// The rows of table `t` from the nodes of `in` (its children, or a row group's): rows as they are, row groups' rows
+// (in a table, not in another row group), and the rest in anonymous rows, a cell as it is and anything else in an
+// anonymous cell. (Captions and positioned children are left out.)
+template <class Nodes> void collectRows(Ctx& c, Box& t, Node* in, const Nodes& nodes, Box* cb, bool inGroup = false) {
     Box* anonRow = nullptr;
-    for (Node* e : BoxKids(n)) {
+    std::vector<Node*> run;
+    auto row = [&]() -> Box& {
+        if (!anonRow) {
+            auto r = mk(BK::Row, nullptr);
+            anonRow = r.get();
+            t.kids.push_back(std::move(r));
+        }
+        return *anonRow;
+    };
+    auto endRun = [&] {
+        if (!run.empty() && meaningfulRun(run, false)) addAnonCell(c, row(), in, run, t.st, cb);
+        run.clear();
+    };
+    for (Node* e : nodes) {
+        if (e->type == Node::T::Text) {
+            run.push_back(e);
+            continue;
+        }
         if (e->type != Node::T::Element || !e->style) continue;
         Display d = e->style->display;
         if (d == Display::None || e->name == "caption" || isAbs(e->style.get())) continue;
-        if (d == Display::Row) {
+        if (d == Display::Row || (d == Display::RowGroup && !inGroup)) {
+            endRun();
             anonRow = nullptr;
-            auto r = mk(BK::Row, e);
-            for (Node* cc : BoxKids(e)) {
-                if (cc->type != Node::T::Element || !cc->style || cc->style->display == Display::None) continue;
-                addCell(c, *r, cc, cb);
+            if (d == Display::RowGroup) {
+                collectRows(c, t, e, BoxKids(e), cb, true);
+                continue;
             }
+            auto r = mk(BK::Row, e);
+            addRowCells(c, *r, e, cb);
             t.kids.push_back(std::move(r));
         } else if (d == Display::Cell) {
-            if (!anonRow) {
-                auto r = mk(BK::Row, nullptr);
-                anonRow = r.get();
-                t.kids.push_back(std::move(r));
-            }
-            addCell(c, *anonRow, e, cb);
-        } else if (depth < 8) {
-            anonRow = nullptr;
-            collectRows(c, t, e, cb, depth + 1);
-        }
+            endRun();
+            addCell(c, row(), e, cb);
+        } else
+            run.push_back(e);
     }
+    endRun();
 }
 
 // Children of a flex container: every element is blockified into its own item, text runs become anonymous items.
@@ -522,7 +588,7 @@ std::unique_ptr<Box> buildBox(Ctx& c, Node* e, Box* cb) {
         a->fillItem = true;
         b->kids.push_back(std::move(a));
     } else if (k == BK::Table) {
-        collectRows(c, *b, e, inner);
+        collectRows(c, *b, e, BoxKids(e), inner);
     } else if (k == BK::Flex || k == BK::Grid) {  // flex items and grid items are made the same way
         flexKids(c, *b, e, inner);
     } else {
@@ -531,7 +597,9 @@ std::unique_ptr<Box> buildBox(Ctx& c, Node* e, Box* cb) {
     return b;
 }
 
-void flow(Ctx& c, Box& box, Node* e, Box* cb) {
+void flow(Ctx& c, Box& box, Node* e, Box* cb) { flowNodes(c, box, e, BoxKids(e), cb); }
+// Lays out `nodes`, the children of `e` (or some of them, in an anonymous cell), in block box `box`
+template <class Nodes> void flowNodes(Ctx& c, Box& box, Node* e, const Nodes& nodes, Box* cb) {
     std::vector<Node*> run;
     bool pre = box.st && (box.st->whiteSpace == 1 || box.st->whiteSpace == 3);
     auto flush = [&] {
@@ -543,7 +611,8 @@ void flow(Ctx& c, Box& box, Node* e, Box* cb) {
         }
         run.clear();
     };
-    for (Node* n : BoxKids(e)) {
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        Node* n = nodes[i];
         if (n->type == Node::T::Text) {
             run.push_back(n);
             continue;
@@ -551,6 +620,28 @@ void flow(Ctx& c, Box& box, Node* e, Box* cb) {
         if (n->type != Node::T::Element || !n->style) continue;
         Display d = n->style->display;
         if (d == Display::None) continue;
+        if (tableInternal(n)) {
+            // rows and cells outside a table: an anonymous table holds them and those next to them, with the white
+            // space and hidden elements between them
+            flush();
+            size_t last = i;
+            for (size_t j = i + 1; j < nodes.size(); ++j) {
+                Node* k = nodes[j];
+                bool hidden = k->type == Node::T::Comment || blankText(k) ||
+                              (k->type == Node::T::Element && (!k->style || k->style->display == Display::None));
+                if (tableInternal(k)) last = j;
+                else if (!hidden) break;
+            }
+            std::vector<Node*> parts;
+            for (; i <= last; ++i) parts.push_back(nodes[i]);
+            --i;
+            auto table = mk(BK::Table, nullptr);
+            table->st = anonStyle(c, box.st, Display::Table);
+            table->cb = cb;
+            collectRows(c, *table, e, parts, cb);
+            box.kids.push_back(std::move(table));
+            continue;
+        }
         if (isAbs(n->style.get())) {
             // its static position (CSS 2 10.3.7): one that was inline-level stands in the line among the content round
             // it, which the lines record; one that was a block goes below the lines before it
@@ -1771,14 +1862,26 @@ void intrinsic(Ctx& c, Box& b) {
         case BK::Marker: break;
         case BK::Anon: {
             buildItems(c, b);
-            float line = 0, word = 0;
+            // (space: the width of a space with nothing after it on its line yet, which goes if nothing comes, as a
+            // space at the end of a line does: CSS Text 3, 4.1.3)
+            float line = 0, word = 0, space = 0;
+            bool spaceBreaks = false;
             for (auto& it : b.items) {
                 if (it.k == Item::Break) {
                     mx = std::max(mx, line);
-                    line = 0;
-                    word = 0;
+                    line = word = space = 0;
                     continue;
                 }
+                if (it.k == Item::Space) {
+                    ensureW(c, it);
+                    space = line > 0 ? it.w : 0;
+                    spaceBreaks = wraps(it.st);
+                    if (spaceBreaks) word = 0;
+                    continue;
+                }
+                line += space;
+                if (!spaceBreaks) word += space;
+                space = 0;
                 if (it.k == Item::Atomic) {
                     intrinsic(c, *it.box);
                     line += it.box->maxW;
@@ -1789,11 +1892,6 @@ void intrinsic(Ctx& c, Box& b) {
                     continue;
                 }
                 ensureW(c, it);
-                if (it.k == Item::Space) {
-                    if (line > 0) line += it.w;
-                    word = wraps(it.st) ? 0 : word + it.w;
-                    continue;
-                }
                 // Percentage-sized replaced content contributes nothing to the minimum.
                 bool pct = (it.k == Item::Image || it.k == Item::Widget) && it.st &&
                            (it.st->width.u == Len::Pct || it.st->maxWidth.u == Len::Pct);

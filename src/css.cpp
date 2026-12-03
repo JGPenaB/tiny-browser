@@ -6418,7 +6418,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     // Flex and grid items are blockified (CSS Display 3, 2.7)
     if (parent.display == Display::Flex || parent.display == Display::InlineFlex || parent.display == Display::Grid ||
         parent.display == Display::InlineGrid) {
-        if (s->display == Display::Inline || s->display == Display::InlineBlock) s->display = Display::Block;
+        if (s->display == Display::Inline || s->display == Display::InlineBlock || internal_table(s->display)) s->display = Display::Block;
         else if (s->display == Display::InlineFlex) s->display = Display::Flex;
         else if (s->display == Display::InlineGrid) s->display = Display::Grid;
     }
@@ -6429,10 +6429,13 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     if (s->position == 2 || s->position == 3 || s->floatSide) {
         s->inlineOrigin = s->display == Display::Inline || s->display == Display::InlineBlock || s->display == Display::InlineFlex ||
                           s->display == Display::InlineGrid;
-        if (s->display == Display::Inline || s->display == Display::InlineBlock) s->display = Display::Block;
+        if (s->display == Display::Inline || s->display == Display::InlineBlock || internal_table(s->display)) s->display = Display::Block;
         else if (s->display == Display::InlineFlex) s->display = Display::Flex;
         else if (s->display == Display::InlineGrid) s->display = Display::Grid;
     }
+    // Overflow applies to block, flex and grid containers and to replaced elements (CSS Overflow 3, 3): an inline box
+    // neither clips nor scrolls what it holds, though its computed value, which scripts read, stays
+    if (s->display == Display::Inline && !replaced_like(e)) s->overflow = 0;
     e->style = std::move(s);
     g_cqFrom = e;  // (its pseudo-elements' container may be the element itself)
     if (e->style->display != Display::None && noneDepth_ == 0) applyCounters(*e->style, e->style->display == Display::ListItem, depth_);
@@ -8653,6 +8656,8 @@ std::string computed_overflow(const Style& s, int axis) {
     if (!scrolls(mine) && scrolls(other)) return mine == "clip" ? "hidden" : "auto";
     return v;
 }
+
+void inherit_style(Style& s, const Style& parent) { inherit(s, parent); }
 
 const std::string* style_keyword(const Style& s, std::string_view prop) {
     const KeptKeyword* k = kept_keyword(prop);

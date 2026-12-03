@@ -64,6 +64,7 @@ table,td,th{border-color:gray}
 thead,tbody,tfoot,tr{border-color:inherit}
 thead,tbody,tfoot{display:table-row-group}
 tr{display:table-row}
+table>form,thead>form,tbody>form,tfoot>form,tr>form{display:none!important}
 td,th{display:table-cell;padding:1px}
 thead,tbody,tfoot,table>tr{vertical-align:middle}
 tr,td,th{vertical-align:inherit}

@@ -12,6 +12,8 @@ namespace tb {
 
 // Contents (CSS Display 3, 2.5): the element makes no box; its children's boxes take its place
 enum class Display : uint8_t { Inline, Block, ListItem, InlineBlock, None, Table, RowGroup, Row, Cell, Flex, InlineFlex, Grid, InlineGrid, Contents };
+// A row group, row or cell: what CSS Display 3 (2.4) calls layout-internal, and blockifies to block
+inline bool internal_table(Display d) { return d == Display::RowGroup || d == Display::Row || d == Display::Cell; }
 
 struct MathExpr;
 double eval_math(const MathExpr& e, float base);  // a math function's value with percentages of `base`
@@ -599,6 +601,8 @@ const char* display_name(Display d);
 // The value of a keyword property kept for scripts (Style::inheritedKw, ownKw), or its initial value; null for a
 // property that is not one of them
 const std::string* style_keyword(const Style& s, std::string_view prop);
+// Gives `s` the inherited properties of `parent` (what an element, or an anonymous box, takes from its parent)
+void inherit_style(Style& s, const Style& parent);
 // The computed overflow-x (axis 0) or overflow-y (CSS Overflow 3, 3.1): visible and clip become auto and hidden when
 // the other axis scrolls
 std::string computed_overflow(const Style& s, int axis);
