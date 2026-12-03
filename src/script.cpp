@@ -4004,6 +4004,14 @@ JSFN(viewportGet) {  // data: 0 innerWidth, 1 innerHeight, 2 scrollY, 3 scrollX
     return Value::num(std::round(which == 0 ? w : which == 1 ? h : which == 2 ? sy : 0));
 }
 JSFN(windowSelfFn) { return V(ci.vm.global); }
+// window and screen geometry (CSSOM View 4, 5): data 0 screenX, 1 screenY, 2 outerWidth, 3 outerHeight, 4
+// devicePixelRatio, 5 screen.width, 6 height, 7 availWidth, 8 availHeight
+JSFN(geometryGet) {
+    auto g = I(ci.vm).client.windowGeometry();
+    float v[] = {g.x, g.y, g.w, g.h, g.dpr, g.screenW, g.screenH, g.availW, g.availH};
+    int which = ci.callee->data.asInt();
+    return Value::num(which == 4 ? v[4] : std::round(v[which]));
+}
 // ---- the primitives of crypto.subtle (W3C Web Cryptography API), on Windows' CNG (bcrypt): hashes, HMAC, AES in
 // GCM, CBC and CTR modes, and PBKDF2. The prelude's SubtleCrypto checks the algorithms and keys and calls these.
 std::vector<uint8_t> bytesArg(Value v) {  // an ArrayBuffer or a view's bytes
@@ -7328,13 +7336,17 @@ void ScriptHost::Impl::setup() {
     for (const char* n : {"focus", "blur", "stop", "print", "postMessage"}) method(G, n, noopFn, 0);
     getter(G, "innerWidth", viewportGet, nullptr, 0);
     getter(G, "innerHeight", viewportGet, nullptr, 1);
-    getter(G, "outerWidth", viewportGet, nullptr, 0);
-    getter(G, "outerHeight", viewportGet, nullptr, 1);
+    getter(G, "outerWidth", geometryGet, nullptr, 2);
+    getter(G, "outerHeight", geometryGet, nullptr, 3);
+    getter(G, "screenX", geometryGet, nullptr, 0);
+    getter(G, "screenLeft", geometryGet, nullptr, 0);
+    getter(G, "screenY", geometryGet, nullptr, 1);
+    getter(G, "screenTop", geometryGet, nullptr, 1);
+    getter(G, "devicePixelRatio", geometryGet, nullptr, 4);
     getter(G, "scrollY", viewportGet, nullptr, 2);
     getter(G, "pageYOffset", viewportGet, nullptr, 2);
     getter(G, "scrollX", viewportGet, nullptr, 3);
     getter(G, "pageXOffset", viewportGet, nullptr, 3);
-    vm.def(G, "devicePixelRatio", Value::i32(1), PF_ALL);
     vm.defineAccessor(G, PropKey::of(vm.atom("name")), V(vm.newNative(windowNameGet, "name", 0)), V(vm.newNative(windowNameSet, "name", 1)),
                       PF_C | PF_E);
     {  // a potentially trustworthy origin (Secure Contexts, 3.1): https, wss, file, and the loopback hosts
@@ -7363,11 +7375,10 @@ void ScriptHost::Impl::setup() {
     client.viewport(vw, vh, sy);
     JSObject* screen = vm.newObject();
     vm.def(G, "screen", V(screen), PF_ALL);
-    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
-    vm.def(screen, "width", Value::i32(sw), PF_ALL);
-    vm.def(screen, "height", Value::i32(sh), PF_ALL);
-    vm.def(screen, "availWidth", Value::i32(sw), PF_ALL);
-    vm.def(screen, "availHeight", Value::i32(sh), PF_ALL);
+    getter(screen, "width", geometryGet, nullptr, 5);
+    getter(screen, "height", geometryGet, nullptr, 6);
+    getter(screen, "availWidth", geometryGet, nullptr, 7);
+    getter(screen, "availHeight", geometryGet, nullptr, 8);
     vm.def(screen, "colorDepth", Value::i32(24), PF_ALL);
     vm.def(screen, "pixelDepth", Value::i32(24), PF_ALL);
 

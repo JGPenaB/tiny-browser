@@ -1420,6 +1420,22 @@ public:
             app.requestNavigation(*t, url, replace, tab.page ? tab.page->url : std::string());
             return true;
         }
+        WindowGeometry windowGeometry() override {  // (headless: a window of W by H at 0, 0 on a screen of that size)
+            WindowGeometry g;
+            float s = app.scale > 0 ? app.scale : 1;
+            g.dpr = s;
+            RECT r{0, 0, (LONG)app.W, (LONG)app.H}, work{0, 0, (LONG)app.W, (LONG)app.H};
+            if (app.hwnd) {
+                GetWindowRect(app.hwnd, &r);
+                SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+                g.screenW = GetSystemMetrics(SM_CXSCREEN) / s, g.screenH = GetSystemMetrics(SM_CYSCREEN) / s;
+            } else {
+                g.screenW = app.W, g.screenH = app.H;
+            }
+            g.x = r.left / s, g.y = r.top / s, g.w = (r.right - r.left) / s, g.h = (r.bottom - r.top) / s;
+            g.availW = (work.right - work.left) / s, g.availH = (work.bottom - work.top) / s;
+            return g;
+        }
         void viewport(float& w, float& h, float& sy) override {  // (a frame's is its iframe's content box)
             w = app.viewW(tab);
             h = app.viewH(tab);

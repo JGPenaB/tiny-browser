@@ -339,6 +339,10 @@ and the new pages pass in a reference browser too.
   told of them in a task, buffered ones too, and lists `mark` and `measure` as its supported types (they were no-ops,
   and `getEntries()` always empty). There are no Navigation, Resource or Paint Timing entries yet.
   `usertiming.html` passes in Chrome too.
+- **Window geometry** (CSSOM View 4, 5): `screenX`, `screenY`, `screenLeft` and `screenTop` are the window's place on
+  the screen (they were not there), `outerWidth` and `outerHeight` its frame (they were its viewport),
+  `devicePixelRatio` the display's scale (it was 1), and the screen's sizes are in CSS pixels, `availWidth` and
+  `availHeight` its work area without the taskbar (they were the whole screen). `windowgeometry.html`.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,

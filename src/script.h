@@ -39,6 +39,12 @@ public:
         virtual std::function<void()> threadWake() = 0;  // callable from any thread: asks for a pump() soon
         virtual void ensureLayout() = 0;        // bring element boxes up to date before script reads them
         virtual void viewport(float& w, float& h, float& scrollY) = 0;
+        // The window's frame on the screen, and the screen and its work area, in CSS pixels, and how many device
+        // pixels one is (CSSOM View 4, 5)
+        struct WindowGeometry {
+            float x = 0, y = 0, w = 0, h = 0, screenW = 0, screenH = 0, availW = 0, availH = 0, dpr = 1;
+        };
+        virtual WindowGeometry windowGeometry() { return {}; }
         virtual float pageHeight() { return 0; }  // how tall the laid-out page is: what the viewport scrolls over
         // getBBox() of an element inside an svg (SVG 2, 8.10): x y width height in its user space; false if not drawn
         virtual bool svgBBox(const Node* n, float out[4]) { return false; }

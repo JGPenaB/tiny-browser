@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Window geometry test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div>
+<script>
+// The window and the screen (CSSOM View 4, 5), in CSS pixels: screenX and screenLeft (and screenY and screenTop) the
+// same, the window's frame (outerWidth, outerHeight) holding its viewport, devicePixelRatio how many device pixels a
+// CSS pixel is, and the screen's work area (availWidth, availHeight) inside it. What each is depends on the machine:
+// these are the relations that hold. (A reference browser's embedded view, when not on screen, gives 0 for the
+// frame and the work area: there these hold once it is shown.)
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var nums = [screenX, screenY, screenLeft, screenTop, outerWidth, outerHeight, devicePixelRatio, screen.width, screen.height, screen.availWidth, screen.availHeight];
+t('numbers', nums.every(function (n) { return typeof n === 'number' && isFinite(n); }), true);
+t('screenLeft and screenTop', [screenLeft === screenX, screenTop === screenY].join(), 'true,true');
+t('the frame holds the viewport', [outerWidth >= innerWidth, outerHeight >= innerHeight].join(), 'true,true');
+t('a device pixel ratio', devicePixelRatio > 0, true);
+t('the work area inside the screen', [screen.availWidth > 0, screen.availWidth <= screen.width, screen.availHeight > 0, screen.availHeight <= screen.height].join(), 'true,true,true,true');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Window geometry test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>
