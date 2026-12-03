@@ -2110,7 +2110,29 @@ function createDocumentType(name, publicId, systemId) {
   if (/[\t\n\f\r >\0]/.test(name)) throw new DOMException("Failed to execute 'createDocumentType' on 'DOMImplementation': The qualified name provided ('" + name + "') contains the invalid character.", 'InvalidCharacterError');
   return createDoctype(name, String(publicId), String(systemId));
 }
-Object.defineProperty(Document.prototype, 'implementation', { get: function () { return { hasFeature: function () { return true; }, createHTMLDocument: createHTMLDocument, createDocument: createDocument, createDocumentType: createDocumentType }; }, configurable: true });
+// each document's DOMImplementation, one for its life ([SameObject]); a doctype it makes is of its document
+var implementationKey = {}, implementationDocs = new WeakMap(), implementations = new WeakMap();
+function implementationDoc(i) { var d = implementationDocs.get(i); if (!d) throw new TypeError('Illegal invocation'); return d; }
+class DOMImplementation {
+  constructor(key, doc) { if (key !== implementationKey) throw new TypeError('Illegal constructor'); implementationDocs.set(this, doc); }
+  createDocumentType(name, publicId, systemId) {
+    var doc = implementationDoc(this), made = createDocumentType.apply(null, arguments);
+    return doc === document ? made : doc.adoptNode(made);
+  }
+  createDocument(namespace, qualifiedName, doctype) { implementationDoc(this); return createDocument.apply(null, arguments); }
+  createHTMLDocument(title) { implementationDoc(this); return createHTMLDocument(title); }
+  hasFeature() { implementationDoc(this); return true; }
+}
+Object.defineProperty(G, 'DOMImplementation', { value: DOMImplementation, writable: true, configurable: true });
+Object.defineProperty(Document.prototype, 'implementation', {
+  get: function implementation() {
+    if (!(this instanceof Document)) throw new TypeError('Illegal invocation');
+    var i = implementations.get(this);
+    if (!i) implementations.set(this, i = new DOMImplementation(implementationKey, this));
+    return i;
+  },
+  enumerable: true, configurable: true
+});
 Object.defineProperty(Document.prototype, 'scrollingElement', { get: function () { return document.documentElement; }, configurable: true });
 Element.prototype.animate = function () { return { cancel: function () {}, finish: function () {}, play: function () {}, pause: function () {}, finished: Promise.resolve(), addEventListener: function () {}, removeEventListener: function () {} }; };
 )JS"
@@ -5438,8 +5460,18 @@ function aesOp(algorithm, key, data, encrypt, usage) {  // (usage: the one the k
     resolve(r);
   });
 }
-Object.defineProperty(crypto, 'subtle', { value: new SubtleCrypto(cryptoKeyKey), enumerable: true, configurable: true });
 G.SubtleCrypto = SubtleCrypto; G.CryptoKey = CryptoKey;
+// the global's crypto is a Crypto (Web Cryptography API 10): its operations and subtle are on the prototype
+(function () {
+  var Crypto = function Crypto() { throw new TypeError('Illegal constructor'); }, subtle = new SubtleCrypto(cryptoKeyKey);
+  ['getRandomValues', 'randomUUID'].forEach(function (n) {
+    Object.defineProperty(Crypto.prototype, n, { value: crypto[n], writable: true, enumerable: true, configurable: true });
+    delete crypto[n];
+  });
+  Object.defineProperty(Crypto.prototype, 'subtle', { get: function () { return subtle; }, enumerable: true, configurable: true });
+  Object.setPrototypeOf(crypto, Crypto.prototype);
+  Object.defineProperty(G, 'Crypto', { value: Crypto, writable: true, configurable: true });
+})();
 )JS"
 R"JS(
 // ---- public-key algorithms (Web Cryptography API 20-24): ECDSA and ECDH on P-256, P-384 and P-521, and
@@ -6894,9 +6926,13 @@ named('Navigator', navigator); named('Location', location); named('Screen', scre
 Object.setPrototypeOf(Performance.prototype, EventTarget.prototype);  // (HR Time 3: Performance is an EventTarget)
 eventHandler(Performance.prototype, 'onresourcetimingbufferfull');
 named('Window').prototype = windowProto;
+Object.defineProperty(windowProto, 'constructor', { value: Window, writable: true, configurable: true });
+Object.defineProperty(windowNamesObject, Symbol.toStringTag, { value: 'WindowProperties', configurable: true });  // (WebIDL 3.7.4)
 ['XMLDocument', 'MediaQueryList',
- 'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'DOMRectList', 'Touch',
- 'DOMImplementation', 'DOMStringMap', 'NodeIterator', 'Plugin', 'MimeType', 'PluginArray', 'MimeTypeArray'].forEach(function (n) { named(n); });
+ 'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'Touch',
+ 'DOMStringMap', 'NodeIterator', 'Plugin', 'MimeType', 'PluginArray', 'MimeTypeArray'].forEach(function (n) { named(n); });
+G.__datasetProto(DOMStringMap.prototype);  // (an element's dataset is a DOMStringMap)
+delete G.__datasetProto;
 // ImageData (HTML 4.12.5.1.15): width by height RGBA pixels in a Uint8ClampedArray
 class ImageData {
   #width; #height; #data;
@@ -6928,6 +6964,23 @@ class DOMRect {
   toJSON() { return { x: this.x, y: this.y, width: this.width, height: this.height, top: this.top, left: this.left, right: this.right, bottom: this.bottom }; }
   static fromRect(r) { r = r || {}; return new DOMRect(r.x, r.y, r.width, r.height); }
 }
+// DOMRectList (Geometry 1, 5): what getClientRects() gives, its rectangles by index (and length and item())
+var rectListKey = {}, rectListLengths = new WeakMap();
+class DOMRectList {
+  constructor(key, rects) {
+    if (key !== rectListKey) throw new TypeError('Illegal constructor');
+    for (var i = 0; i < rects.length; i++) Object.defineProperty(this, i, { value: rects[i], enumerable: true, configurable: true });
+    rectListLengths.set(this, rects.length);
+  }
+  get length() { var n = rectListLengths.get(this); if (n === undefined) throw new TypeError('Illegal invocation'); return n; }
+  item(index) { var i = index >>> 0; return i < this.length ? this[i] : null; }
+}
+Object.defineProperty(DOMRectList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+[Element.prototype, Range.prototype].forEach(function (proto) {
+  var rects = proto.getClientRects;
+  Object.defineProperty(proto, 'getClientRects', { value: { getClientRects() { return new DOMRectList(rectListKey, rects.call(this)); } }.getClientRects, writable: true, enumerable: true, configurable: true });
+});
+G.DOMRectList = DOMRectList;
 class DOMPoint { constructor(x, y, z, w) { this.x = x || 0; this.y = y || 0; this.z = z || 0; this.w = w === undefined ? 1 : w; } }
 class FileReader extends EventTarget {
   constructor() { super(); this.readyState = 0; this.result = null; this.error = null; }
@@ -9351,7 +9404,7 @@ Object.defineProperty(G, 'trustedTypes', { get: function () { return trustedType
  ['BroadcastChannel', BroadcastChannel]].forEach(function (e) {
   Object.defineProperty(G, e[0], { value: e[1], writable: true, configurable: true });
 });
-var docProto = Object.getPrototypeOf(document);
+var docProto = Document.prototype;
 function docGetter(name, get) { Object.defineProperty(docProto, name, { get: get, enumerable: true, configurable: true }); }
 var nativeContentType = Object.getOwnPropertyDescriptor(docProto, 'contentType').get;
 docGetter('contentType', function () { return xmlDocumentTypes.get(this) || nativeContentType.call(this); });  // (DOM 4.5: an XML document's its type's)
@@ -12831,6 +12884,26 @@ if (G.__workerScope) (function () {
     var got;
     try { got = wireDecodeFull(data); } catch (e) { G.dispatchEvent(new MessageEvent('messageerror')); return; }
     G.dispatchEvent(new MessageEvent('message', { data: got.value, ports: got.ports }));
+  });
+})();
+// WebIDL 3.7.3: an interface prototype object's class string is its interface's name (its @@toStringTag), which
+// Object.prototype.toString shows (a Blob is "[object Blob]"). The interfaces above that set none get theirs here:
+// each global interface object (not an alias or a legacy factory function) that is not of the language itself.
+(function () {
+  var language = /^(Object|Function|Array|Number|Boolean|String|Symbol|BigInt|Date|RegExp|Promise|Proxy|Map|Set|WeakMap|WeakSet|WeakRef|FinalizationRegistry|ArrayBuffer|SharedArrayBuffer|DataView|Iterator|AsyncIterator|DisposableStack|AsyncDisposableStack|ShadowRealm|(Aggregate|Eval|Range|Reference|Syntax|Type|URI|Suppressed)?Error|(Big)?(Int|Uint|Float)[0-9]+(Clamped)?Array)$/;
+  Object.getOwnPropertyNames(G).forEach(function (name) {
+    if (!/^[A-Z]/.test(name) || language.test(name)) return;
+    var d = Object.getOwnPropertyDescriptor(G, name), f = d && d.value;
+    if (typeof f !== 'function' || f.name !== name) return;
+    var p = Object.getOwnPropertyDescriptor(f, 'prototype');
+    p = p && p.value;
+    if (!p || typeof p !== 'object' || Object.getOwnPropertyDescriptor(p, Symbol.toStringTag)) return;
+    var c = Object.getOwnPropertyDescriptor(p, 'constructor');
+    if (c && c.value === f) Object.defineProperty(p, Symbol.toStringTag, { value: name, configurable: true });
+  });
+  ['CSS', 'console', 'WebAssembly'].forEach(function (name) {  // (and a namespace object's is its name: WebIDL 3.13)
+    var d = Object.getOwnPropertyDescriptor(G, name), o = d && d.value;
+    if (o && typeof o === 'object' && !Object.getOwnPropertyDescriptor(o, Symbol.toStringTag)) Object.defineProperty(o, Symbol.toStringTag, { value: name, configurable: true });
   });
 })();
 })();

@@ -172,7 +172,7 @@ struct ScriptHost::Impl {
     std::unordered_map<std::string, std::vector<Selector>> selectorCache;
     std::shared_ptr<StorageArea> localArea, sessionArea;  // (shared with the other documents that have them)
     Value localObj, sessionObj;                           // their Storage objects
-    JSObject *nodeProto = nullptr, *elementProto = nullptr, *htmlProto = nullptr, *documentProto = nullptr, *charDataProto = nullptr,
+    JSObject *nodeProto = nullptr, *elementProto = nullptr, *htmlProto = nullptr, *documentProto = nullptr, *htmlDocumentProto = nullptr, *charDataProto = nullptr,
              *textProto = nullptr, *commentProto = nullptr, *cdataProto = nullptr, *piProto = nullptr, *doctypeProto = nullptr, *eventProto = nullptr, *classListProto = nullptr, *styleProto = nullptr,
              *computedProto = nullptr, *nodeListProto = nullptr, *storageProto = nullptr, *collectionProto = nullptr,
              *radioListProto = nullptr, *formControlsProto = nullptr, *optionsProto = nullptr, *unknownProto = nullptr;
@@ -256,6 +256,7 @@ struct ScriptHost::Impl {
     Value blobHook;     // the prelude's: a blob: URL's Blob as [bytes, type], or null
     Value resourceHook;  // the prelude's: makes a Resource Timing entry of what reportResource gives it
     Value paintHook;     // the prelude's: makes a Paint Timing entry of a name and a time
+    Value datasetProto;  // DOMStringMap.prototype, which an element's dataset has (HTML 3.2.6.8)
     int reportedPaints = 0;  // the paints reported (Paint Timing's previously reported paints): 1 first paint, 2 first contentful
     std::string originText;  // the document's origin, serialized ("null" for an opaque one)
     // Pointer capture (Pointer Events 3, 10): the mouse's capture target and its pending override (wrappers, or
@@ -376,7 +377,7 @@ struct ScriptHost::Impl {
                        : n->ns == 0 && unknownElement(n->name) ? unknownProto
                                                     : htmlProto;
         } else
-            h->proto = n->type == Node::T::Document ? documentProto : n->type == Node::T::Comment ? (n->name.empty() ? commentProto : piProto)
+            h->proto = n->type == Node::T::Document ? htmlDocumentProto : n->type == Node::T::Comment ? (n->name.empty() ? commentProto : piProto)
                        : n->type == Node::T::Doctype ? doctypeProto : n->name == "#cdata-section" ? cdataProto : textProto;
         wrappers[n] = h;
         return V(h);
@@ -3411,7 +3412,8 @@ JSFN(datasetGet) {  // ([SameObject])
         JSHost* h = ci.vm.alloc<JSHost>();
         h->hostKind = HK_Dataset;
         h->ptr = n;
-        h->proto = ci.vm.objectProto;
+        Value proto = I(ci.vm).datasetProto;
+        h->proto = proto.isObject() ? proto.asObject() : ci.vm.objectProto;
         h->hooks = &kDataHooks;
         kept = V(h);
     }
@@ -4069,6 +4071,10 @@ JSFN(noopFn) { return Value::undef(); }
 JSFN(performanceNow) { return Value::dbl(now_ms() - I(ci.vm).startMs); }
 JSFN(paintHookSet) {
     I(ci.vm).paintHook = ci.arg(0);
+    return Value::undef();
+}
+JSFN(datasetProtoSet) {
+    I(ci.vm).datasetProto = ci.arg(0);
     return Value::undef();
 }
 JSFN(resourceHookSet) {
@@ -6783,6 +6789,7 @@ void ScriptHost::Impl::setup() {
         g.mark(blobHook);
         g.mark(resourceHook);
         g.mark(paintHook);
+        g.mark(datasetProto);
         g.mark(localObj);
         g.mark(sessionObj);
         g.mark(captureNow);
@@ -6814,7 +6821,7 @@ void ScriptHost::Impl::setup() {
             g.mark(ob->callback);
             for (Value v : ob->records) g.mark(v);
         }
-        for (JSObject* p : {nodeProto, elementProto, htmlProto, documentProto, charDataProto, textProto, commentProto, doctypeProto, eventProto, classListProto, styleProto,
+        for (JSObject* p : {nodeProto, elementProto, htmlProto, documentProto, htmlDocumentProto, charDataProto, textProto, commentProto, doctypeProto, eventProto, classListProto, styleProto,
                             computedProto, nodeListProto, storageProto, collectionProto, radioListProto, formControlsProto})
             g.mark(p);
     });
@@ -7031,6 +7038,7 @@ void ScriptHost::Impl::setup() {
 
     // ---- Document and text nodes
     documentProto = vm.newObject(nodeProto);
+    htmlDocumentProto = vm.newObject(documentProto);  // (HTMLDocument has no members of its own: HTML 3.1.1)
     charDataProto = vm.newObject(nodeProto);
     textProto = vm.newObject(charDataProto);
     commentProto = vm.newObject(charDataProto);
@@ -7156,7 +7164,7 @@ void ScriptHost::Impl::setup() {
         const char* name;
         JSObject* proto;
     } ctors[] = {{"Node", nodeProto}, {"Element", elementProto}, {"HTMLElement", htmlProto}, {"Document", documentProto},
-                 {"HTMLDocument", documentProto}, {"CharacterData", charDataProto}, {"Text", textProto}, {"Comment", commentProto},
+                 {"HTMLDocument", htmlDocumentProto}, {"CharacterData", charDataProto}, {"Text", textProto}, {"Comment", commentProto},
                  {"CDATASection", cdataProto}, {"ProcessingInstruction", piProto},
                  {"DocumentType", doctypeProto},
                  {"DocumentFragment", fragmentProto}, {"NodeList", nodeListProto}, {"HTMLCollection", collectionProto},
@@ -7542,6 +7550,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__userActivation", userActivationFn, 1);
     vm.defFn(G, "__resourceHook", resourceHookSet, 1);
     vm.defFn(G, "__paintHook", paintHookSet, 1);
+    vm.defFn(G, "__datasetProto", datasetProtoSet, 1);
     for (const char* n : {"mark", "measure", "clearMarks", "clearMeasures"}) method(perf, n, noopFn, 1);
     for (const char* n : {"getEntries", "getEntriesByName", "getEntriesByType"}) method(perf, n, emptyArrayFn, 1);
 

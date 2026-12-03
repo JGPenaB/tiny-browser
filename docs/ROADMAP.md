@@ -398,6 +398,15 @@ and the new pages pass in a reference browser too.
   the document was there). `painttiming.html`, `frameload.html`; Chromium marks first paint only once something other
   than the default background is painted, takes a canvas whose context drew nothing as not contentful, and has
   presentation times.
+- **Class strings** (WebIDL 3.7.3, 3.13): every interface prototype object has its interface's name as its own
+  `@@toStringTag` (147 had none, so a `Blob`, a `FormData` or the window showed as `[object Object]` to
+  `Object.prototype.toString`, which libraries tell types apart by), and so do the `CSS` and `console` namespaces. An
+  HTML document is an `HTMLDocument`, whose prototype is over `Document`'s (they were one object, so `Document`'s
+  class string was "HTMLDocument"); the window's prototype is `Window`'s (`window.constructor` is `Window`), over
+  `WindowProperties`; `crypto` is a `Crypto` with its operations on the prototype; `document.implementation` is one
+  `DOMImplementation` for each document, which makes doctypes of that document (it was a new plain object each
+  time); an element's `dataset` is a `DOMStringMap` and `getClientRects()` gives a `DOMRectList` (it gave an array).
+  `classstrings.html` passes in Chromium too.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,
@@ -849,6 +858,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   that is hidden other than by `display: none`, nor follow the spec's word segmentation beyond letters and digits.
 - **DOM.** On an SVG or MathML element, an attribute named in lower case where the SVG name has capitals (`viewbox`) is the same attribute as
   `viewBox` (the standard keeps them apart). Documents of an XML type opened in a window or frame are parsed as HTML.
+  The SVG elements other than text share one prototype (`SVGSVGElement`, `SVGGraphicsElement` and `SVGPathElement`
+  are other names for `SVGElement`).
 - **Editing.** Of `execCommand` only the commands above (pasting does not take the typing style), copied markup carries no computed styles (Chrome writes them inline) and pasted style sheets
   are dropped, no IME composition.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,

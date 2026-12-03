@@ -1,0 +1,93 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Class strings test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><p>Class strings</p><div id="results"></div>
+<script>
+// WebIDL 3.7.3, 3.13: an interface prototype object's class string is its interface's name, held by its own
+// @@toStringTag (not writable, not enumerable, configurable), and a namespace object's is the namespace's name, so
+// Object.prototype.toString tells a Blob or a FormData from a plain object (libraries test for "[object FormData]").
+// An alias (WebKitCSSMatrix) and a legacy factory function (Option) share their interface's prototype. The language's
+// own constructors are left as ECMA-262 has them. Also: an HTML document is an HTMLDocument, whose prototype (with no
+// members of its own) is over Document's, which XMLDocument's is over too (HTML 3.1.1, DOM 4.5); the window's
+// prototype is Window's, over WindowProperties (HTML 7.2.2.3); the global's crypto is a Crypto (Web Cryptography 10).
+var pass = 0, fail = 0;
+var t = function (name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+};
+var e = function (f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } };
+var cls = function (o) { return Object.prototype.toString.call(o).slice(8, -1); };
+var tagOf = function (o) {
+  var d = Object.getOwnPropertyDescriptor(o, Symbol.toStringTag);
+  return d ? [d.value, d.writable, d.enumerable, d.configurable, 'get' in d].join(' ') : 'none';
+};
+t('objects of interfaces', [new Blob([]), new File([], 'f'), new FormData(), new URL('http://a/'), new URLSearchParams(), new Headers(), new Request('http://a/'), new Response(),
+  new AbortController(), new AbortController().signal, new DOMException(), new EventTarget(), new Range(), getSelection(), new TextEncoder(), new TextDecoder(),
+  new ReadableStream(), new WritableStream(), new TransformStream(), new XMLHttpRequest(), new DOMParser(), new XMLSerializer(),
+  document.createTreeWalker(document), document.implementation, navigator, location, screen, performance, document.body.dataset, new MessageChannel(),
+  new MessageChannel().port1, document.body.getClientRects(), customElements, new CSSStyleSheet(), document.timeline].map(cls).join(' '),
+  'Blob File FormData URL URLSearchParams Headers Request Response AbortController AbortSignal DOMException EventTarget Range Selection TextEncoder TextDecoder ' +
+  'ReadableStream WritableStream TransformStream XMLHttpRequest DOMParser XMLSerializer TreeWalker DOMImplementation Navigator Location Screen ' +
+  'Performance DOMStringMap MessageChannel MessagePort DOMRectList CustomElementRegistry CSSStyleSheet DocumentTimeline');
+t('an Event subclass has its own', [new FormDataEvent('formdata', { formData: new FormData() }), new AnimationPlaybackEvent('finish'), new PromiseRejectionEvent('x', { promise: Promise.resolve() })].map(cls).join(' '),
+  'FormDataEvent AnimationPlaybackEvent PromiseRejectionEvent');
+t('the property: own, not writable, not enumerable, configurable', [tagOf(Blob.prototype), tagOf(URL.prototype), tagOf(EventTarget.prototype), tagOf(FormDataEvent.prototype)].join(' | '),
+  'Blob false false true false | URL false false true false | EventTarget false false true false | FormDataEvent false false true false');
+var language = /^(Object|Function|Array|Number|Boolean|String|Symbol|BigInt|Date|RegExp|Promise|Proxy|Map|Set|WeakMap|WeakSet|WeakRef|FinalizationRegistry|ArrayBuffer|SharedArrayBuffer|DataView|Iterator|AsyncIterator|DisposableStack|AsyncDisposableStack|ShadowRealm|(Aggregate|Eval|Range|Reference|Syntax|Type|URI|Suppressed)?Error|(Big)?(Int|Uint|Float)[0-9]+(Clamped)?Array)$/;
+var missing = [], checked = 0;
+Object.getOwnPropertyNames(window).forEach(function (name) {
+  if (!/^[A-Z]/.test(name) || language.test(name)) return;
+  var d = Object.getOwnPropertyDescriptor(window, name), f = d && d.value;
+  if (typeof f !== 'function' || f.name !== name || !f.prototype || f.prototype.constructor !== f) return;
+  checked++;
+  if (tagOf(f.prototype) !== name + ' false false true false') missing.push(name);
+});
+t('every interface object of the window has its own', [checked > 300, missing.join(' ') || 'none'].join(), 'true,none');
+t('an alias and a legacy factory function: their interface\'s', [WebKitCSSMatrix === DOMMatrix, cls(new WebKitCSSMatrix()), Option.prototype === HTMLOptionElement.prototype, cls(new Option()),
+  cls(new Image()), cls(new Audio())].join(), 'true,DOMMatrix,true,HTMLOptionElement,HTMLImageElement,HTMLAudioElement');
+t('the language\'s own constructors as ECMA-262 has them', [tagOf(Object.prototype), tagOf(Array.prototype), tagOf(Error.prototype), tagOf(Function.prototype), Uint8Array.prototype[Symbol.toStringTag],
+  cls(new Uint8Array(1)), cls(new Map()), cls(Promise.resolve()), cls(Math), cls(JSON)].join(), 'none,none,none,none,,Uint8Array,Map,Promise,Math,JSON');
+t('namespaces', [cls(CSS), cls(console), tagOf(CSS), tagOf(console)].join(), 'CSS,console,CSS false false true false,console false false true false');
+
+var xml = document.implementation.createDocument(null, null), html = document.implementation.createHTMLDocument(''), parsed = new DOMParser().parseFromString('<a/>', 'text/xml');
+t('an HTML document is an HTMLDocument, over Document', [cls(document), Object.getPrototypeOf(document) === HTMLDocument.prototype, Object.getPrototypeOf(HTMLDocument.prototype) === Document.prototype,
+  HTMLDocument !== Document, document instanceof Document, cls(html), Object.getPrototypeOf(html) === HTMLDocument.prototype, tagOf(Document.prototype)].join(),
+  'HTMLDocument,true,true,true,true,HTMLDocument,true,Document false false true false');
+t('HTMLDocument has no members of its own; Document has them', [Object.getOwnPropertyNames(HTMLDocument.prototype).join(' '), 'title' in Object.getOwnPropertyDescriptors(Document.prototype),
+  typeof Document.prototype.createElement, typeof Document.prototype.write, e(function () { return new HTMLDocument(); })].join(), 'constructor,true,function,function,TypeError');
+t('an XML document is an XMLDocument, over Document, and has what Document has', [cls(xml), cls(parsed), Object.getPrototypeOf(XMLDocument.prototype) === Document.prototype, xml instanceof HTMLDocument,
+  typeof xml.createElement, typeof xml.startViewTransition, 'prerendering' in xml].join(), 'XMLDocument,XMLDocument,true,false,function,function,true');
+
+var made = xml.implementation.createDocumentType('a', '', '');
+t('document.implementation: one DOMImplementation per document, of that document', [document.implementation === document.implementation, xml.implementation !== document.implementation,
+  document.implementation instanceof DOMImplementation, made.ownerDocument === xml, document.implementation.createDocumentType('b', '', '').ownerDocument === document, document.implementation.hasFeature(),
+  e(function () { return new DOMImplementation(); }), e(function () { return DOMImplementation.prototype.hasFeature.call({}); }), cls(document.implementation.createHTMLDocument('x'))].join(),
+  'true,true,true,true,true,true,TypeError,TypeError,HTMLDocument');
+var host = document.createElement('div');
+host.setAttribute('data-some-name', 'v');
+document.body.appendChild(host);
+var ds = host.dataset, rects = host.getClientRects(), seen = [];
+for (var r of rects) seen.push(r === rects[0]);
+t('dataset is a DOMStringMap, the same one, and still maps the attributes', [ds === host.dataset, Object.getPrototypeOf(ds) === DOMStringMap.prototype, ds.someName, (ds.other = 'w', host.getAttribute('data-other')),
+  Object.keys(ds).join(' '), 'constructor' in ds, Object.prototype.hasOwnProperty.call(ds, 'constructor')].join(), 'true,true,v,w,someName other,true,false');
+t('getClientRects() gives a DOMRectList', [rects instanceof DOMRectList, Array.isArray(rects), rects.length, rects.item(0) === rects[0], rects.item(1), seen.join(), typeof rects.forEach,
+  document.createRange().getClientRects() instanceof DOMRectList, e(function () { return new DOMRectList(); })].join(), 'true,false,1,true,,true,undefined,true,TypeError');
+host.remove();
+
+var props = Object.getPrototypeOf(Window.prototype);
+t('the window: Window, over WindowProperties, over EventTarget', [cls(window), String(window), window.constructor === Window, Object.getPrototypeOf(window) === Window.prototype, Window.prototype.constructor === Window,
+  cls(props), Object.getPrototypeOf(props) === EventTarget.prototype, tagOf(Window.prototype), e(function () { return new Window(); })].join(),
+  'Window,[object Window],true,true,true,WindowProperties,true,Window false false true false,TypeError');
+
+var bytes = crypto.getRandomValues(new Uint8Array(4));
+t('crypto is a Crypto, with what it has on the prototype', [cls(crypto), crypto instanceof Crypto, Object.getOwnPropertyNames(crypto).length, Object.keys(Crypto.prototype).sort().join(' '),
+  typeof Object.getOwnPropertyDescriptor(Crypto.prototype, 'subtle').get, crypto.subtle === crypto.subtle, cls(crypto.subtle), bytes.length, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID()),
+  e(function () { return new Crypto(); })].join(), 'Crypto,true,0,getRandomValues randomUUID subtle,function,true,SubtleCrypto,4,true,TypeError');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Class strings test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>
