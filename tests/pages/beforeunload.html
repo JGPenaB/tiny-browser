@@ -1,0 +1,90 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>beforeunload test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:60px;height:40px}</style></head>
+<body><div id="results"></div>
+<script>
+// beforeunload (HTML 7.4.?, checking if unloading is canceled): before a document goes it gets a BeforeUnloadEvent at
+// its window (the target: no legacy target override), cancelable and not bubbling, before pagehide. Its returnValue
+// is a string, '' at first; an event handler's value given back (not null or undefined) cancels it and becomes its
+// returnValue. Canceled or with a returnValue it asks the user to confirm leaving, but only with the window's sticky
+// user activation (none here: so each navigation goes ahead). While it runs window.open gives null and the
+// navigations it asks for are not done. A removed frame is destroyed without it. Also the legacy Event.returnValue
+// (DOM 2.2), BeforeUnloadEvent with no constructor, and navigator.userActivation (HTML 6.4.3) without activation.
+// Where Chrome departs from it: its beforeunload has the document as its target, so its first case fails. (A removed
+// frame's pagehide, which Chrome fires, is left to pagelifecycle.html.)
+var q = location.search.slice(1);
+if (q && q !== 'after') {
+  var log = window.top.unloadLog;
+  if (q === 'ret-msg') onbeforeunload = function () { return 'msg'; };
+  if (q === 'ret-undef') onbeforeunload = function () {};
+  if (q === 'ret-false') onbeforeunload = function () { return false; };
+  addEventListener('beforeunload', function (ev) {
+    if (q === 'set') ev.returnValue = 5;
+    if (q === 'prevent') ev.preventDefault();
+    if (q === 'nav') {
+      window.top.openedInBeforeUnload = window.open('about:blank');
+      location.href = '?hijacked';
+      history.back();
+    }
+    log.push(q + ' ' + [ev instanceof BeforeUnloadEvent, ev.cancelable, ev.bubbles, ev.target === window, ev.currentTarget === window, ev.eventPhase,
+      JSON.stringify(ev.returnValue), ev.defaultPrevented, document.visibilityState].join(' '));
+  });
+  addEventListener('pagehide', function () { log.push(q + ' pagehide'); });
+} else if (!q) {
+  var pass = 0, fail = 0;
+  var t = function (name, got, want) {
+    var ok = String(got) === String(want);
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+    document.getElementById('results').appendChild(row);
+    console.log(row.textContent);
+  };
+  var e = function (f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } };
+  var wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var loaded = function (f) { return new Promise(function (r) { f.onload = function () { f.onload = null; r(); }; }); };
+  var unloadLog = [], openedInBeforeUnload = 'not run';
+  addEventListener('load', async function () {
+    var f = document.createElement('iframe');
+    f.src = '?first';
+    document.body.appendChild(f);
+    await loaded(f);
+    var chain = ['ret-msg', 'ret-undef', 'ret-false', 'set', 'prevent', 'nav', 'after'];
+    for (var i = 0; i < chain.length; i++) {
+      f.src = '?' + chain[i];
+      await loaded(f);
+    }
+    await wait(200);
+    t('a frame navigated: beforeunload, then pagehide', unloadLog.join(' | '),
+      'first true true false true true 2 "" false visible | first pagehide | ' +
+      'ret-msg true true false true true 2 "msg" true visible | ret-msg pagehide | ' +
+      'ret-undef true true false true true 2 "" false visible | ret-undef pagehide | ' +
+      'ret-false true true false true true 2 "false" true visible | ret-false pagehide | ' +
+      'set true true false true true 2 "5" false visible | set pagehide | ' +
+      'prevent true true false true true 2 "" true visible | prevent pagehide | ' +
+      'nav true true false true true 2 "" false visible | nav pagehide');
+    t('while it runs: window.open gives null, navigations are not done', [openedInBeforeUnload, f.contentWindow.location.search].join(), ',?after');
+    unloadLog.length = 0;
+    f.src = '?removed';
+    await loaded(f);
+    f.remove();
+    await wait(100);
+    t('a frame removed: no beforeunload', unloadLog.filter(function (l) { return !/ pagehide$/.test(l); }).join(' | '), '');
+    var c = new Event('x', { cancelable: true }), n = new Event('y');
+    var legacy = [c.returnValue];
+    c.returnValue = false;
+    legacy.push(c.defaultPrevented, c.returnValue);
+    n.returnValue = false;
+    legacy.push(n.defaultPrevented, n.returnValue);
+    t('Event.returnValue', legacy.join(), 'true,true,false,false,true');
+    t('BeforeUnloadEvent has no constructor', [e(function () { return new BeforeUnloadEvent('beforeunload'); }), Object.getPrototypeOf(BeforeUnloadEvent.prototype) === Event.prototype,
+      typeof Object.getOwnPropertyDescriptor(BeforeUnloadEvent.prototype, 'returnValue').set, BeforeUnloadEvent.prototype.constructor === BeforeUnloadEvent].join(), 'TypeError,true,function,true');
+    var ua = navigator.userActivation;
+    t('navigator.userActivation, no activation yet', [ua instanceof UserActivation, ua === navigator.userActivation, ua.hasBeenActive, ua.isActive,
+      e(function () { return new UserActivation(); }), Object.prototype.toString.call(ua)].join(), 'true,true,false,false,TypeError,[object UserActivation]');
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+    document.title = 'beforeunload test: ' + pass + ' passed, ' + fail + ' failed';
+  });
+}
+</script></body></html>

@@ -15,6 +15,7 @@
 #include <deque>
 #include <unordered_set>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -413,7 +414,8 @@ struct Tab {
         std::string url, origin;
     };
     std::vector<StorageNote> storageNotes;
-    double activatedAt = -1e9;   // its window's last activation timestamp (HTML 6.4.1), in now_ms() time
+    // its window's last activation timestamp (HTML 6.4.1), in now_ms() time: +infinity never, -infinity consumed
+    double activatedAt = std::numeric_limits<double>::infinity();
     int openerId = 0;            // (top-level) the window whose script or link opened it, 0 when none or let go
     bool scriptOpened = false;   // opened by window.open or a link's target: its scripts may close it
 };
@@ -947,10 +949,13 @@ public:
 
     void closeTab(int i) {
         if (i < 0 || i >= (int)tabs.size()) return;
-        {  // closing it unloads its documents (HTML 7.3.1.?, definitely close a top-level traversable)
+        {  // closing it asks its documents (beforeunload), then unloads them (HTML 7.3.1.?, close a top-level traversable)
             int id = tabs[i]->id;
             double start, end;
-            unloadDocuments(*tabs[i], start, end);
+            bool leave = unloadAllowed(*tabs[i]);
+            Tab* t = findTab(id);
+            if (!leave || !t) return;
+            unloadDocuments(*t, start, end);
             i = -1;
             for (int j = 0; j < (int)tabs.size(); ++j)
                 if (tabs[j]->id == id) i = j;
@@ -1000,18 +1005,19 @@ public:
     // `source` is the URL of the document that started it when that is not t's own (a link, form or script of another
     // window): the request is that document's (HTML 7.4.2.2, the navigation's sourceDocument), for its referrer and
     // origin.
-    void navigate(Tab& t, const std::string& input, bool push = true, const FetchOpts* req = nullptr, bool fromPage = false,
+    // (false: the document there asked to stay, and the user chose to: beforeunload)
+    bool navigate(Tab& t, const std::string& input, bool push = true, const FetchOpts* req = nullptr, bool fromPage = false,
                   bool userInitiated = false, const std::string* source = nullptr) {
         std::string url = input;
         if (istarts(url, "javascript:")) {  // run in the document there when a page asked for it, never from the address bar
             if (fromPage) runJavascriptUrl(t, url);
-            return;
+            return true;
         }
         if (fromPage && !req && t.page && t.page->script) {  // the page's navigate event may cancel or intercept it
             int decision = t.page->script->beforeNavigate(url, push ? "push" : "replace", userInitiated);
             if (decision != 0) {
                 afterScript(t);
-                return;
+                return true;
             }
         }
         // What the links of the internal pages do. Only a link on an internal page may ask for it: other pages
@@ -1047,10 +1053,20 @@ public:
                 t.page->script->fragmentNavigated(url, push);
                 afterScript(t);
             }
-            return;
+            return true;
+        }
+        if (t.page) {  // (a document there: its beforeunload first)
+            int id = t.id;
+            bool leave = unloadAllowed(t);
+            if (findTab(id) != &t) return false;
+            if (!leave) {
+                t.nextNavType = 0;
+                return false;
+            }
         }
         if (push) pushEntry(t, url, 0);
         startLoad(t, url, req, fromPage, source);
+        return true;
     }
     // A new session history entry after the current one. What lay ahead of it is gone.
     void pushEntry(Tab& t, const std::string& url, int doc) {
@@ -1067,10 +1083,11 @@ public:
         if (delta == 0 || t.hi < 0 || to < 0 || to >= (int)t.hist.size()) return;
         t.hist[t.hi].scroll = t.scroll;
         bool sameDocument = t.page && !t.loading && t.hist[to].doc != 0 && t.hist[to].doc == t.hist[t.hi].doc;
+        int from = t.hi;
         t.hi = to;
         if (!sameDocument) {
             t.nextNavType = 2;
-            navigate(t, t.hist[to].url, false);
+            if (!navigate(t, t.hist[to].url, false)) t.hi = from;  // (the document asked to stay: no traversal)
             return;
         }
         int first = to;  // the document's own entries lie next to each other: its scripts count them from the first
@@ -1174,7 +1191,7 @@ public:
     }
     void reload() {
         Tab* t = cur();
-        if (t && t->hi >= 0) {
+        if (t && t->hi >= 0 && unloadAllowed(*t) && (t = cur()) && t->hi >= 0) {
             t->nextNavType = 1;
             startLoad(*t, t->hist[t->hi].url);
         }
@@ -1193,6 +1210,7 @@ public:
         // the document before goes (HTML 7.4.?, unload a document and its descendants), and the times of its unload
         // event are the new one's when they are of the same origin (HTML 7.4.?, unload, step 22)
         t.unloadStartMs = t.unloadEndMs = -1;
+        t.activatedAt = std::numeric_limits<double>::infinity();  // (a new window: no user activation yet)
         if (t.page) {
             std::string before = originOf(t);
             std::string after = (r->sandbox & SB_Origin)                    ? std::string("null:")
@@ -1282,18 +1300,55 @@ public:
                 unloadDocuments(*f, s, e);
             }
         start = end = -1;
+        if (Tab* x = findTab(id); x && x->page && x->page->script) withoutNavigations(*x, [&](ScriptHost& s) { s.unload(start, end); });
+    }
+    // A script of t's document run while it unloads (its unload counter above zero): the navigations, traversals
+    // and form submissions it asks for are not done
+    void withoutNavigations(Tab& t, const std::function<void(ScriptHost&)>& run) {
+        int id = t.id;
+        bool navPending = t.navPending, navReplace = t.navReplace;
+        std::string navRequest = t.navRequest, navSource = t.navSource;
+        std::vector<std::string> jsUrls = t.jsUrls;
+        Node *submitForm = t.submitForm, *submitBy = t.submitBy;
+        int traverseBy = t.traverseBy;
+        run(*t.page->script);
         Tab* x = findTab(id);
-        if (!x || !x->page || !x->page->script) return;
-        bool navPending = x->navPending, navReplace = x->navReplace;
-        std::string navRequest = x->navRequest, navSource = x->navSource;
-        std::vector<std::string> jsUrls = x->jsUrls;
-        Node *submitForm = x->submitForm, *submitBy = x->submitBy;
-        x->page->script->unload(start, end);
-        if (!(x = findTab(id))) return;
+        if (!x) return;
         x->navPending = navPending, x->navReplace = navReplace;
         x->navRequest = navRequest, x->navSource = navSource;
         x->jsUrls = jsUrls;
         x->submitForm = submitForm, x->submitBy = submitBy;
+        x->traverseBy = traverseBy;
+    }
+    // Checking if unloading is canceled (HTML 7.4.?): beforeunload in t's document and those of its frames. The first
+    // that asks (it canceled the event or set its returnValue) and may (its window has had a user's activation, and it
+    // is not sandboxed without allow-modals) has the user asked whether to leave. False: they chose to stay.
+    bool unloadAllowed(Tab& t) {
+        std::vector<int> ids;
+        eachTab(t, [&](Tab& x) { ids.push_back(x.id); });
+        bool shown = false, leave = true;
+        for (int id : ids) {
+            Tab* x = findTab(id);
+            if (!x || !x->page || !x->page->script) continue;
+            bool asks = false;
+            withoutNavigations(*x, [&](ScriptHost& s) { asks = s.beforeUnload(); });
+            if (!(x = findTab(id)) || !x->page || shown || !asks || (x->page->sandbox & SB_Modals) || !hasStickyActivation(*x)) continue;
+            shown = true;
+            leave = askToLeave(*x);
+        }
+        return leave;
+    }
+    // The question (HTML 7.4.?: may ask the user to confirm): a scripted run gives the answer its leave: step named,
+    // else leaving, and logs it
+    int leaveAnswer = -1;  // (a scripted run: 0 stay, 1 leave, -1 not set: leave)
+    bool askToLeave(Tab& t) {
+        if (headless) {
+            bool leave = leaveAnswer != 0;
+            leaveAnswer = -1;
+            conAdd(1, L"LEAVE PAGE? " + widen(t.page->url) + (leave ? L": left" : L": stayed"));
+            return leave;
+        }
+        return MessageBoxW(hwnd, L"Changes that you made may not be saved.", L"Leave site?", MB_OKCANCEL | MB_ICONWARNING) == IDOK;
     }
 
     // The frame of an iframe of t's page: made when first asked for (HTML 4.8.5: when it is inserted), and loading
@@ -1403,6 +1458,7 @@ public:
         void navigate(const std::string& url, bool replace, const std::string& source) override { app.requestNavigation(tab, url, replace, source); }
         bool documentVisible() override { return app.tabShown(tab); }
         bool documentHasFocus() override { return app.hasFocusIn(tab); }
+        bool userActivation(bool sticky) override { return sticky ? hasStickyActivation(tab) : hasTransientActivation(tab); }
         uint32_t sandboxFlags() override { return tab.page ? tab.page->sandbox : 0; }
         std::string documentOrigin() override {
             const Tab* t = &tab;
@@ -1843,11 +1899,18 @@ public:
         return (attr ? parse_sandbox(*attr) : 0) | (t.parent->page ? t.parent->page->sandbox : 0);
     }
     // Activation notification (HTML 6.4.1): the user pressed a key or the mouse in t's document, which gives its
-    // window and its ancestors transient activation for a while (implementation-defined: 5 seconds, as in others)
+    // window, its ancestors and its descendants of its origin transient activation for a while (implementation-
+    // defined: 5 seconds, as in others)
     void notifyActivation(Tab& t) {
-        for (Tab* x = &t; x; x = x->parent) x->activatedAt = now_ms();
+        double now = now_ms();
+        for (Tab* x = &t; x; x = x->parent) x->activatedAt = now;
+        std::string origin = originOf(t);
+        for (auto& [node, f] : t.frames) eachTab(*f, [&](Tab& x) {
+            if (originOf(x) == origin) x.activatedAt = now;
+        });
     }
-    static bool hasTransientActivation(const Tab& t) { return now_ms() - t.activatedAt < 5000; }
+    static bool hasTransientActivation(const Tab& t) { return t.activatedAt <= now_ms() && now_ms() < t.activatedAt + 5000; }
+    static bool hasStickyActivation(const Tab& t) { return t.activatedAt != std::numeric_limits<double>::infinity(); }
     // Whether window a's document may navigate window b (HTML 7.4.2.1, allowed by sandboxing to navigate): a
     // sandboxed document only its own window and its descendants, and its top-level window only with
     // allow-top-navigation (or allow-top-navigation-by-user-activation, when the user activated it)
@@ -1930,7 +1993,9 @@ public:
             conAdd(2, L"Blocked a popup: opening '" + widen(url) + L"' in a new window needs a click or a key press first.");
             return false;
         }
-        for (Tab* x = &t; x; x = x->parent) x->activatedAt = -1e9;  // (consume user activation, HTML 6.4.1)
+        eachTab(const_cast<Tab&>(topOf(t)), [](Tab& x) {  // (consume user activation, HTML 6.4.1: of all the windows of its tab)
+            if (hasStickyActivation(x)) x.activatedAt = -std::numeric_limits<double>::infinity();
+        });
         return true;
     }
     // A navigation that a script asked for, done once that script has returned (afterScript): javascript: URLs each in
@@ -6994,6 +7059,13 @@ public:
             case WM_APP_SCRIPT:
                 if (Tab* t = findTab((int)wp)) runScriptTimers(*t);
                 return 0;
+            case WM_CLOSE: {  // (each tab's documents may ask to stay: beforeunload)
+                std::vector<int> ids;
+                for (auto& t : tabs) ids.push_back(t->id);
+                for (int id : ids)
+                    if (Tab* t = findTab(id); t && !unloadAllowed(*t)) return 0;
+                break;
+            }
             case WM_DESTROY: {
                 std::vector<int> ids;  // (the window closing closes its tabs: their documents unload)
                 for (auto& t : tabs) ids.push_back(t->id);
@@ -7109,6 +7181,8 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
         } else if (op == L"color") {  // color:#rrggbb, what the next colour picker gives (none: cancelled)
             app.pendingColor = arg;
             app.pendingColorSet = true;
+        } else if (op == L"leave") {  // leave:no, what the next question whether to leave a page answers (else yes)
+            app.leaveAnswer = arg == L"no" ? 0 : 1;
         } else if (op == L"files") {  // files:path|path, what the next file picker gives (none: cancelled)
             app.pendingFiles.clear();
             for (size_t s = 0; s < arg.size();) {

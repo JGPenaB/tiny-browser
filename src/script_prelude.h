@@ -5997,6 +5997,41 @@ supportedTypes = Object.freeze(['mark', 'measure', 'navigation']);
 });
 )JS"
 R"JS(
+// ---- User activation (HTML 6.4.3): navigator.userActivation tells whether the window has had a user's activation
+// (hasBeenActive: sticky) and has one now (isActive: transient)
+var activationNative = G.__userActivation;
+delete G.__userActivation;
+var activationKey = {};
+class UserActivation {
+  constructor(key) { if (key !== activationKey) throw new TypeError('Illegal constructor'); }
+  get hasBeenActive() { return activationNative(true); }
+  get isActive() { return activationNative(false); }
+}
+Object.defineProperty(UserActivation.prototype, Symbol.toStringTag, { value: 'UserActivation', configurable: true });
+Object.defineProperty(G, 'UserActivation', { value: UserActivation, writable: true, configurable: true });
+var userActivationObject = new UserActivation(activationKey);
+Object.defineProperty(navigator, 'userActivation', { get: function () { return userActivationObject; }, enumerable: true, configurable: true });
+// The legacy returnValue of an event (DOM 2.2): true until it is canceled, and set to false it cancels it. A
+// BeforeUnloadEvent's (HTML 7.4.?) is a string instead, '' at first: any other asks the user to confirm leaving the
+// page. BeforeUnloadEvent has no constructor.
+Object.defineProperty(Event.prototype, 'returnValue', {
+  get: function () { return !this.defaultPrevented; },
+  set: function (v) { if (!v) this.preventDefault(); },
+  enumerable: true, configurable: true
+});
+var unloadReturns = new WeakMap(), beforeUnloadProto = G.BeforeUnloadEvent.prototype;
+var BeforeUnloadEventCtor = function BeforeUnloadEvent() { throw new TypeError("Failed to construct 'BeforeUnloadEvent': Illegal constructor"); };
+Object.setPrototypeOf(BeforeUnloadEventCtor, Event);
+Object.defineProperty(BeforeUnloadEventCtor, 'prototype', { value: beforeUnloadProto, writable: false, enumerable: false, configurable: false });
+Object.defineProperty(beforeUnloadProto, 'constructor', { value: BeforeUnloadEventCtor, writable: true, configurable: true });
+Object.defineProperty(beforeUnloadProto, 'returnValue', {
+  get: function () { return unloadReturns.has(this) ? unloadReturns.get(this) : ''; },
+  set: function (v) { unloadReturns.set(this, String(v)); },
+  enumerable: true, configurable: true
+});
+Object.defineProperty(G, 'BeforeUnloadEvent', { value: BeforeUnloadEventCtor, writable: true, configurable: true });
+)JS"
+R"JS(
 // ---- CompressionStream and DecompressionStream (WHATWG Compression): transform streams of bytes in the deflate,
 // deflate-raw and gzip formats. What comes in is gathered and handed on at the end of the stream (__compression).
 var compressionNative = G.__compression;

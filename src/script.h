@@ -39,6 +39,8 @@ public:
         virtual void navigate(const std::string& url, bool replace, const std::string& source = {}) = 0;
         virtual bool documentVisible() { return true; }  // its tab is in front, in a window that is not minimized
         virtual bool documentHasFocus() { return true; }  // HTML 6.6.? has focus steps
+        // Whether the window has had a user's activation (sticky) or has one now (transient: HTML 6.4.1)
+        virtual bool userActivation(bool sticky) { return false; }
         virtual void submitForm(Node* form, Node* submitter) = 0;  // carried out after the script returns
         virtual void wake(double delayMs) = 0;  // call pump() after this long
         virtual std::function<void()> threadWake() = 0;  // callable from any thread: asks for a pump() soon
@@ -209,6 +211,9 @@ public:
     // showing, its visibility hidden, then the unload event. start and end: when the unload event began and ended
     // (now_ms()), for the next document's Navigation Timing.
     void unload(double& start, double& end);
+    // Firing beforeunload (HTML 7.4.?, checking if unloading is canceled): true when the page asks that the user
+    // confirm leaving it (it canceled the event or set its returnValue)
+    bool beforeUnload();
     // The object a blob: URL of this window's stands for, when it is a Blob (File API 8.3): its bytes and type
     bool objectURL(const std::string& url, std::string& bytes, std::string& type);
     bool loadOutstanding() const;  // its scripts ran and its window's load event is still to come

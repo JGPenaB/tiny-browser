@@ -1,0 +1,59 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>beforeunload prompt test</title>
+<style>body{font:14px sans-serif;margin:20px;min-height:600px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:60px;height:40px}</style></head>
+<body><div id="results"></div>
+<script>
+// The question whether to leave a page (HTML 7.4.?, checking if unloading is canceled): asked only when the document
+// asks (here its beforeunload is canceled) and may (its window has sticky activation, and it is not sandboxed without
+// allow-modals). A click in this document gives its windows of its origin, frames too, user activation (HTML 6.4.1).
+// Needs the scripted run's steps (it is not for a reference browser, whose question would stay open): a click, and
+// "leave:no", which answers the next question "stay" (the one after it is answered "leave"). So a frame that does not
+// ask, and a sandboxed one that asks, navigate while that answer waits; the next one that asks stays; and asked again
+// it goes.
+var q = location.search.slice(1);
+if (q === 'quiet' || q === 'ask') {
+  if (q === 'ask') addEventListener('beforeunload', function (ev) { window.top.asked++; ev.preventDefault(); });
+} else if (!q) {
+  var pass = 0, fail = 0;
+  var t = function (name, got, want) {
+    var ok = String(got) === String(want);
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+    document.getElementById('results').appendChild(row);
+    console.log(row.textContent);
+  };
+  var wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var loaded = function (f) { return new Promise(function (r) { f.onload = function () { f.onload = null; r(); }; }); };
+  var frame = function (src, sandbox) {
+    var f = document.createElement('iframe');
+    if (sandbox) f.setAttribute('sandbox', sandbox);
+    f.src = src;
+    document.body.appendChild(f);
+    return f;
+  };
+  var asked = 0;
+  addEventListener('load', async function () {
+    var a = frame('?quiet'), b = frame('?ask', 'allow-scripts allow-same-origin'), c = frame('?ask');
+    await Promise.all([loaded(a), loaded(b), loaded(c)]);
+    var before = [navigator.userActivation.hasBeenActive, c.contentWindow.navigator.userActivation.hasBeenActive].join();
+    while (!navigator.userActivation.hasBeenActive) await wait(50);  // (the run's click)
+    t('a click: activation here and in the frames of this origin', [before, navigator.userActivation.isActive, a.contentWindow.navigator.userActivation.hasBeenActive,
+      b.contentWindow.navigator.userActivation.hasBeenActive, c.contentWindow.navigator.userActivation.hasBeenActive].join(), 'false,false,true,true,true,true');
+    a.src = '?gone';
+    await loaded(a);
+    b.src = '?gone';
+    await loaded(b);
+    t('not asked: a frame that does not ask, and one sandboxed without allow-modals', [a.contentWindow.location.search, b.contentWindow.location.search, asked].join(), '?gone,?gone,1');
+    c.src = '?gone';
+    await wait(500);
+    t('asked, and the answer is to stay', [c.contentWindow.location.search, asked, c.contentWindow.navigator.userActivation.hasBeenActive].join(), '?ask,2,true');
+    c.src = '?gone-again';
+    await loaded(c);
+    t('asked again, and the answer is to leave', [c.contentWindow.location.search, asked, c.contentWindow.navigator.userActivation.hasBeenActive].join(), '?gone-again,3,false');
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+    document.title = 'beforeunload prompt test: ' + pass + ' passed, ' + fail + ' failed';
+  });
+}
+</script></body></html>

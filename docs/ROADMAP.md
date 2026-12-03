@@ -362,6 +362,15 @@ and the new pages pass in a reference browser too.
   the document as their target; while a document unloads `window.open` gives null and its navigations are dropped.
   A removed frame's document is destroyed without unloading. `pagelifecycle.html`; Chrome unloads a document before
   its frames' documents, and unloads a removed frame's.
+- **beforeunload** (HTML 7.4.?, checking if unloading is canceled): before a navigation, reload, traversal to another
+  document or closing a tab or the window, the documents there get a `BeforeUnloadEvent` (a string `returnValue`; an
+  event handler's value given back cancels it and becomes it; no constructor). When one cancels it or sets its
+  `returnValue`, has had a user's activation and is not sandboxed without `allow-modals`, the user is asked whether to
+  leave ("Leave site?"), and staying cancels the navigation; a scripted run answers what its `leave:` step says. User
+  activation (HTML 6.4.1) now reaches the frames of the document's origin, is consumed in the whole tab, starts anew
+  with each document and stays sticky, which `navigator.userActivation` tells (`hasBeenActive`, `isActive`); events
+  have the legacy `returnValue`. `beforeunload.html` (Chrome targets the document, not the window) and
+  `beforeunloadprompt.html` (scripted run only).
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,
@@ -823,8 +832,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   (a system `font`, the `-webkit-` ones) are kept as given, and not split into longhands. A font family named by
   identifiers is serialized as written (CSSOM 6.7.2 makes every family name a string; Chrome quotes those with
   spaces).
-- **Page lifecycle.** `beforeunload` is not fired (nothing asks before leaving a page), and no document is kept in
-  a back/forward cache (`persisted` is always false).
+- **Page lifecycle.** No document is kept in a back/forward cache (`persisted` is always false).
 - **APIs not there yet.** Service and shared workers, Web Audio's HRTF panning
   (it pans as "equalpower"), `MediaElementAudioSourceNode`, `ScriptProcessorNode` and `AudioWorklet`, `OffscreenCanvas` in
   workers, the Reporting API.

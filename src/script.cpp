@@ -1320,6 +1320,12 @@ struct ScriptHost::Impl {
         return f;
     }
     Value handlerFor(const void* key, Value, const std::string& type) { return handlerValue(key, "on" + type); }
+    bool isBeforeUnloadEvent(JSObject* e) {
+        auto it = eventProtos.find("BeforeUnloadEvent");
+        for (JSObject* p = e->proto; p && it != eventProtos.end(); p = p->proto)
+            if (p == it->second) return true;
+        return false;
+    }
     // (documentTarget: an event at the window with the legacy target override flag, DOM 2.9: its target is the document)
     bool fire(Node* target, Value ev, bool documentTarget = false) {
         JSHost* e = (JSHost*)ev.asObject();
@@ -1366,7 +1372,14 @@ struct ScriptHost::Impl {
                 if (vm.isCallable(h)) {
                     try {
                         Value r = vm.call(h, cur, &ev, 1);
-                        if (r.isBool() && !r.isTrue()) e->flagC = true;
+                        if (type == "beforeunload" && isBeforeUnloadEvent(e)) {
+                            // (HTML 8.1.8.1, the event handler processing algorithm: a value given back, but null
+                            // or undefined, cancels it and is its returnValue when that is still empty)
+                            if (!r.isUndef() && !r.isNull()) {
+                                e->flagC = true;
+                                if (vm.toStr16(vm.get(ev, "returnValue")).empty()) vm.set(ev, "returnValue", V(vm.toString(r)));
+                            }
+                        } else if (r.isBool() && !r.isTrue()) e->flagC = true;
                     } catch (JSThrow&) {
                         reportError();
                     }
@@ -4011,6 +4024,7 @@ JSFN(performanceNow) { return Value::dbl(now_ms() - I(ci.vm).startMs); }
 // __navTimes(): [fetch ms, type, redirects, domInteractive, domContentLoadedEventStart, End, domComplete,
 // loadEventStart, End, unloadEventStart, End] (the times from the time origin, -1 for what has not happened; the
 // unload times are those of the document before, when of this origin)
+JSFN(userActivationFn) { return Value::boolean(I(ci.vm).client.userActivation(ci.vm.toBool(ci.arg(0)))); }  // (arg: sticky)
 JSFN(navTimesFn) {
     Impl& im = I(ci.vm);
     auto info = im.client.navigationInfo();
@@ -7441,6 +7455,7 @@ void ScriptHost::Impl::setup() {
         vm.def(perf, "timeOrigin", Value::num(epoch - (now_ms() - startMs)), PF_ALL);
     }
     vm.defFn(G, "__navTimes", navTimesFn, 0);
+    vm.defFn(G, "__userActivation", userActivationFn, 1);
     for (const char* n : {"mark", "measure", "clearMarks", "clearMeasures"}) method(perf, n, noopFn, 1);
     for (const char* n : {"getEntries", "getEntriesByName", "getEntriesByType"}) method(perf, n, emptyArrayFn, 1);
 
@@ -7868,6 +7883,23 @@ void ScriptHost::unload(double& start, double& end) {
     windowEvent(im, "unload", false);
     end = now_ms();
     im.terminating--;
+}
+bool ScriptHost::beforeUnload() {
+    Impl& im = *impl_;
+    if (im.dead) return false;
+    Entry entry(im);
+    Vm& vm = im.vm;
+    im.terminating++;
+    Value ev = im.makeEvent("beforeunload", false, true);  // (at the window, its target: no legacy target override)
+    bool asks = false;
+    try {
+        bool canceled = !im.fire(nullptr, ev);
+        asks = canceled || !vm.toStr16(vm.get(ev, "returnValue")).empty();
+    } catch (JSThrow&) {
+        im.reportError();
+    }
+    im.terminating--;
+    return asks;
 }
 
 bool ScriptHost::dispatch(Node* target, const std::string& type, bool bubbles, bool cancelable) {
