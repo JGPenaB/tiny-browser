@@ -215,6 +215,20 @@
     dsd.shadowRoot.adoptedStyleSheets.length + ':' + document.adoptedStyleSheets.includes(docSheet), '700:3px:italic:1:true');
   sheet.replaceSync('.made { font-weight: 400; }');
   eq('sheets made by script: replaced', cs(dsd.shadowRoot.querySelector('.made'), 'fontWeight') + ':' + cs(dsd, 'borderLeftWidth'), '400:0px');
+  // one sheet adopted by several shadow roots, and twice by one, comes in each tree where that tree's list puts it
+  // (CSSOM 6.1: the adopted sheets after the tree's own, in the order of the list; the later of equal rules wins)
+  var shared = new CSSStyleSheet(), other = new CSSStyleSheet();
+  shared.replaceSync('.sh { color: rgb(0, 128, 0) }');
+  other.replaceSync('.sh { color: rgb(255, 0, 0) }');
+  var sharedColors = [[other, shared], [shared, other], [shared, other, shared]].map(function (list) {
+    var host = document.createElement('div');
+    document.body.appendChild(host);
+    var root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = '<span class="sh">shared</span>';
+    root.adoptedStyleSheets = list;
+    return host;
+  }).map(function (host) { var c = cs(host.shadowRoot.firstChild, 'color'); host.remove(); return c; });
+  eq('a sheet adopted by several shadow roots, and twice by one', sharedColors.join(' | '), 'rgb(0, 128, 0) | rgb(255, 0, 0) | rgb(0, 128, 0)');
   var watched = [], mo = new MutationObserver(function (records) { records.forEach(function (r) { if (r.target.id !== 'results' && r.target !== document.body) watched.push(r.target.id || r.target.nodeName); }); });
   mo.observe(document.body, { childList: true, subtree: true });
   dsd.shadowRoot.appendChild(document.createElement('hr')); dsd.appendChild(document.createElement('hr'));

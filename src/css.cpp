@@ -5899,7 +5899,8 @@ void StyleEngine::build(float vw, float vh) {
     for (auto& a : sheets_)
         for (auto& [name, kf] : a.sheet->keyframes) keyframes_[name] = kf;
     all_.clear();
-    buckets_.clear();
+    sheetBuckets_.clear();
+    scopes_.clear();
     needsFull_ = false;
     userActions_ = 0;
     hasMedia_ = false;
@@ -5936,11 +5937,22 @@ void StyleEngine::build(float vw, float vh) {
         tree[id].rank = (uint8_t)std::min(next++, 255);
     };
     rankFrom(0);
-    uint32_t order = 1;
+    // each sheet indexed once for what decides its rules (the sheet, its origin, layer, media gate and owner), and listed
+    // for each tree it styles, its first rule's order there following the rules of the sheets before it there
+    std::map<std::tuple<const Sheet*, bool, std::string, const MediaQuery*, const Node*>, uint32_t> indexed;
+    std::unordered_map<const Node*, uint32_t> nextOrder;
     for (auto& [sh, ua, scope, layer, gate, owner] : sheets_) {
         bool gated = gate != nullptr;  // an import for media that never match (print) has no alternatives
         if (gated) hasMedia_ = true;
         if (gated && !media_matches(gate->text, env)) continue;
+        const Node* styled = ua ? uaScope() : scope;
+        uint32_t& next = nextOrder.try_emplace(styled, 1).first->second;
+        auto [at, fresh] = indexed.try_emplace({sh, ua, layer, gate, owner}, (uint32_t)sheetBuckets_.size());
+        scopes_[styled].push_back({at->second, next});
+        next += (uint32_t)sh->rules.size();
+        if (!fresh) continue;
+        sheetBuckets_.emplace_back();
+        uint32_t order = 0;
         for (auto& r : sh->rules) {
             ++order;
             if (r.media >= 0) {
@@ -5949,13 +5961,13 @@ void StyleEngine::build(float vw, float vh) {
             }
             uint8_t rank = 0;
             if (!ua) rank = tree[layerOf(fullName(layer, r.layer >= 0 ? sh->layers[r.layer] : std::string()))].rank;
-            all_.push_back({&r, order, ua, scope, rank, owner});
+            all_.push_back({&r, order, ua, rank, owner});
             uint32_t idx = (uint32_t)all_.size() - 1;
             const Compound& last = r.sel.parts.back();
             if (last.never) continue;
             userActions_ |= user_actions(r.sel);
             bool gen = last.pseudoElement != 0;
-            Buckets& b = buckets_[ua ? uaScope() : scope];
+            Buckets& b = sheetBuckets_.back();
             if (!needsFull_) {
                 std::function<bool(const Selector&)> hasHas = [&](const Selector& sel) {
                     for (auto& c : sel.parts)
@@ -5989,6 +6001,14 @@ void StyleEngine::build(float vw, float vh) {
                 }
             }
         }
+    }
+}
+
+// A new candidate stamp: the rules tried so far may be tried again
+void StyleEngine::nextStamp() {
+    if (++stamp_ == 0) {
+        std::fill(seen_.begin(), seen_.end(), 0);
+        stamp_ = 1;
     }
 }
 
@@ -6304,18 +6324,17 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     const Node* own = g_shadowRoots ? shadow_root_of(e) : nullptr;
     const Node* asHost = e->shadow.get();
     const Node* asSlotted = e->parent && e->parent->shadow ? e->parent->shadow.get() : nullptr;
-    // the rules that may match, from the buckets of those trees; their order does not matter, as the cascade sorts
+    // the rules that may match, from the buckets of the sheets of those trees; their order does not matter, as the
+    // cascade sorts. A sheet in two of those trees, or twice in one, gives its rules for each place it has.
     cand_.clear();
     if (seen_.size() < all_.size()) seen_.resize(all_.size(), 0);
-    if (++stamp_ == 0) {
-        std::fill(seen_.begin(), seen_.end(), 0);
-        stamp_ = 1;
-    }
+    uint32_t base = 0;
+    uint8_t from = 0;
     auto addList = [&](const std::vector<uint32_t>& list) {
         for (uint32_t i : list)
             if (seen_[i] != stamp_) {
                 seen_[i] = stamp_;
-                cand_.push_back(i);
+                cand_.push_back({i, base, from});
             }
     };
     auto addAll = [&](const std::unordered_map<std::string, std::vector<uint32_t>>& m, const std::string& k) {
@@ -6323,28 +6342,41 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         if (it != m.end()) addList(it->second);
     };
     const Node* reach[4] = {uaScope(), own, asHost, asSlotted};
-    for (int r = 0; r < 4; ++r) {
-        if (r >= 2 && !reach[r]) continue;
-        auto found = buckets_.find(reach[r]);
-        if (found == buckets_.end()) continue;
-        const Buckets& b = found->second;
+    // each sheet that styles one of those trees, with the tree it reaches the element from (pseudo: its rules for
+    // pseudo-elements)
+    auto eachSheet = [&](bool pseudo, auto&& add) {
+        for (int r = 0; r < 4; ++r) {
+            if (r >= 2 && !reach[r]) continue;
+            auto found = scopes_.find(reach[r]);
+            if (found == scopes_.end()) continue;
+            for (const ScopeSheet& in : found->second) {
+                const Buckets& b = sheetBuckets_[in.sheet];
+                if (pseudo && !b.anyPseudo) continue;
+                nextStamp();
+                base = in.base;
+                from = (uint8_t)r;
+                add(b);
+            }
+        }
+    };
+    eachSheet(false, [&](const Buckets& b) {
         if (!e->id.empty()) addAll(b.byId, e->id);
         for (auto& c : e->classes) addAll(b.byClass, c);
         addAll(b.byTag, e->name);
         for (auto& [name, value] : e->attrs) addAll(b.byAttr, name);
         if (e->parent && e->parent->type == Node::T::Document) addList(b.root);
         addList(b.uni);
-    }
+    });
 
     std::vector<std::pair<uint64_t, const Decl*>> L;
     std::vector<Decl> H;
     hints(e, H);
     for (auto& d : H) L.push_back({key(1, 0, 0), &d});
-    for (uint32_t idx : cand_) {
-        const IR& ir = all_[idx];
-        int role = ir.ua || ir.scope == own ? 0 : asHost && ir.scope == asHost ? 1 : asSlotted && ir.scope == asSlotted ? 2 : -1;
-        if (role < 0) continue;
-        g_selectorScope = ir.ua ? own : ir.scope;
+    for (const Candidate& c : cand_) {
+        const IR& ir = all_[c.rule];
+        int role = c.reach <= 1 ? 0 : c.reach - 1;  // (own tree or user agent: 0, as host: 1, as slotted: 2)
+        uint32_t order = c.base + ir.order;
+        g_selectorScope = c.reach == 0 ? own : reach[c.reach];
         g_scopeRole = role;
         int hops = -1;
         bool hit = (ir.r->scope ? scoped_rule_matches(*ir.r, e, ir.owner, hops) : match_at(ir.r->sel, (int)ir.r->sel.parts.size() - 1, e)) &&
@@ -6355,7 +6387,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         for (const Decl& d : *ir.r->decls) {
             int lvl = d.important ? (ir.ua ? 5 : 3) : (ir.ua ? 0 : 1);
             // rules that reach out of a shadow tree give way to the outer tree's own rules for the element (CSS Scoping 3.4)
-            L.push_back({key(lvl, role ? 0 : ir.r->sel.spec, role ? 0 : ir.order, role ? 0 : ir.layerRank, role ? -1 : hops), &d});
+            L.push_back({key(lvl, role ? 0 : ir.r->sel.spec, role ? 0 : order, role ? 0 : ir.layerRank, role ? -1 : hops), &d});
         }
     }
     std::vector<Decl> IL;
@@ -6474,25 +6506,17 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     std::vector<std::pair<std::string, Cascade>> highlightRules;  // (::highlight(name), by name)
     if (!rendered && !topLayer) return;
     cand_.clear();
-    if (++stamp_ == 0) {
-        std::fill(seen_.begin(), seen_.end(), 0);
-        stamp_ = 1;
-    }
-    for (int r = 0; r < 4; ++r) {
-        if (r >= 2 && !reach[r]) continue;
-        auto found = buckets_.find(reach[r]);
-        if (found == buckets_.end() || !found->second.anyPseudo) continue;
-        const Buckets& b = found->second;
+    eachSheet(true, [&](const Buckets& b) {
         if (!e->id.empty()) addAll(b.pseudoById, e->id);
         for (auto& c : e->classes) addAll(b.pseudoByClass, c);
         addAll(b.pseudoByTag, e->name);
         addList(b.pseudoUni);
-    }
-    for (uint32_t idx : cand_) {
-        const IR& ir = all_[idx];
-        int role = ir.ua || ir.scope == own ? 0 : asHost && ir.scope == asHost ? 1 : asSlotted && ir.scope == asSlotted ? 2 : -1;
-        if (role < 0) continue;
-        g_selectorScope = ir.ua ? own : ir.scope;
+    });
+    for (const Candidate& c : cand_) {
+        const IR& ir = all_[c.rule];
+        int role = c.reach <= 1 ? 0 : c.reach - 1;  // (own tree or user agent: 0, as host: 1, as slotted: 2)
+        uint32_t order = c.base + ir.order;
+        g_selectorScope = c.reach == 0 ? own : reach[c.reach];
         g_scopeRole = role;
         int hops = -1;
         bool hit = (ir.r->scope ? scoped_rule_matches(*ir.r, e, ir.owner, hops) : match_at(ir.r->sel, (int)ir.r->sel.parts.size() - 1, e)) &&
@@ -6509,7 +6533,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         }
         for (const Decl& d : *ir.r->decls) {
             int lvl = d.important ? (ir.ua ? 5 : 3) : (ir.ua ? 0 : 1);
-            into->push_back({key(lvl, role ? 0 : ir.r->sel.spec, role ? 0 : ir.order, role ? 0 : ir.layerRank, role ? -1 : hops), &d});
+            into->push_back({key(lvl, role ? 0 : ir.r->sel.spec, role ? 0 : order, role ? 0 : ir.layerRank, role ? -1 : hops), &d});
         }
     }
     if (listItem) makeMarker(e, P[5]);

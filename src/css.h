@@ -649,9 +649,8 @@ private:
     std::unordered_map<const Node*, std::pair<float, float>> containersUsed_;
     struct IR {
         const Rule* r;
-        uint32_t order;
+        uint32_t order;  // its place in its sheet (ScopeSheet::base gives the sheet's place in a tree)
         bool ua;
-        const Node* scope;
         uint8_t layerRank;  // where the rule's layer comes in the layer order; unlayered rules last
         const Node* owner;  // its sheet's owner element (Added::owner)
     };
@@ -706,9 +705,10 @@ private:
     std::vector<std::tuple<uint64_t, bool, const Node*, std::string, std::string, const Node*>> builtFrom_;
     float builtW_ = -1, builtH_ = -1;
     std::vector<IR> all_;
-    // The rules by what their last compound needs (an id, its first class, a tag, an attribute), kept apart for the
-    // tree whose sheets they come from, the user agent's on their own: an element looks only in the buckets of the
-    // trees whose rules can reach it, which on a page of web components is a small part of all the rules
+    // The rules of each sheet by what their last compound needs (an id, its first class, a tag, an attribute). A sheet
+    // is indexed once however many trees it styles (a page of web components adopts the same few sheets in each of
+    // hundreds of shadow roots), and each tree lists the sheets that style it, the user agent's on their own: an
+    // element looks only in the sheets of the trees whose rules can reach it.
     struct Buckets {
         std::unordered_map<std::string, std::vector<uint32_t>> byId, byClass, byTag, byAttr;
         std::vector<uint32_t> uni, root;  // the rules every element is tried against; those only the root is
@@ -717,10 +717,22 @@ private:
         std::vector<uint32_t> pseudoUni;
         bool anyPseudo = false;
     };
-    std::unordered_map<const Node*, Buckets> buckets_;  // by the shadow root a sheet styles: null for the document
-    std::vector<uint32_t> cand_;
+    std::vector<Buckets> sheetBuckets_;
+    struct ScopeSheet {
+        uint32_t sheet;  // in sheetBuckets_
+        uint32_t base;   // the order of appearance its first rule has in the tree
+    };
+    // by tree, the sheets that style it in order: null for the document, uaScope() for the user agent's
+    std::unordered_map<const Node*, std::vector<ScopeSheet>> scopes_;
+    struct Candidate {
+        uint32_t rule;  // in all_
+        uint32_t base;  // its sheet's ScopeSheet::base
+        uint8_t reach;  // the tree it reaches the element from (computeElem: user agent, own, as host, as slotted)
+    };
+    std::vector<Candidate> cand_;
     std::vector<uint32_t> seen_;  // the candidate stamp each rule last had, so that one in several buckets is tried once
     uint32_t stamp_ = 0;
+    void nextStamp();
     bool hasMedia_ = false;
     uint8_t userActions_ = 0;
 };
