@@ -1721,7 +1721,7 @@ JSFN(collectionCtor) {
             } catch (JSThrow&) {
                 vm.pending = Value::undef();
             }
-            vm.throwValue(error);
+            vm.rethrow(error);
         }
     }
     return self;

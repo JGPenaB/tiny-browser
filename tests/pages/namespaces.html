@@ -27,6 +27,14 @@ t('validate and extract', [e(function () { document.createElementNS(null, 'p:x')
   e(function () { document.createElementNS(XMLNS, 'x'); }), e(function () { document.createElementNS('urn:x', '1x'); }), e(function () { document.createElementNS('urn:x', 'a b'); }),
   e(function () { document.createElementNS('urn:x', ':x'); }), e(function () { document.createElementNS('urn:x', 'x:'); }), document.createElementNS(XML, 'xml:x').prefix, document.createElementNS(XMLNS, 'xmlns:x').prefix].join(),
   'NamespaceError,NamespaceError,NamespaceError,NamespaceError,InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,xml,xmlns');
+// a valid element local name: an ASCII letter first and then anything but whitespace, NULL, "/" and ">"; else ":",
+// "_" or a character beyond ASCII first, and then only letters, digits, "-", ".", ":", "_" and such characters
+t('createElement and createElementNS check the local name', [e(function () { document.createElement('1'); }), e(function () { document.createElement('a b'); }),
+  e(function () { document.createElement(''); }), e(function () { document.createElement('-x'); }), document.createElement('_x').localName, document.createElement(':x').localName,
+  document.createElement('x:y').localName, document.createElement('é-ü').localName, e(function () { document.createElement('_a b'); }), e(function () { document.createElement('_a!'); }),
+  document.createElement('a!').localName, e(function () { document.createElementNS('urn:x', 'p:_a!'); }), document.createElementNS('urn:x', 'p:_a.b').localName,
+  e(function () { document.createElementNS('urn:x', 'p:1'); })].join(),
+  'InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,_x,:x,x:y,é-ü,InvalidCharacterError,InvalidCharacterError,a!,InvalidCharacterError,_a.b,InvalidCharacterError');
 var el = document.createElement('div');
 el.setAttributeNS(XL, 'xlink:href', 'a'); el.setAttributeNS('urn:x', 'p:href', 'b'); el.setAttributeNS(null, 'href', 'c'); el.setAttributeNS(XL, 'other:href', 'd');
 t('the namespaced attribute methods', [el.getAttributeNS(XL, 'href'), el.getAttributeNS('urn:x', 'href'), el.getAttributeNS(null, 'href'), el.getAttributeNS('', 'href'), el.getAttribute('xlink:href'),

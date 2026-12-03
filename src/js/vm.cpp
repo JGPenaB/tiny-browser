@@ -537,6 +537,7 @@ void Vm::markRoots(Gc& g) {
         g.mark(f.gen);
     }
     g.mark(pending);
+    g.mark(throwSite.value);
     markRealm(g, *this);
     for (size_t i = 0; i < realms.size(); ++i)
         if (i != currentRealm) markRealm(g, *realms[i]);  // the running realm's own place holds nothing meaningful
@@ -591,7 +592,28 @@ JSObject* Vm::newError(Err type, const std::u16string& msg) {
 }
 void Vm::throwValue(Value v) {
     pending = v;
+    throwSiteDue = true;
     throw JSThrow{};
+}
+void Vm::rethrow(Value v) {
+    pending = v;
+    if (!(v == throwSite.value)) throwSiteDue = true;  // (another exception came in between: this one is placed here)
+    throw JSThrow{};
+}
+// Code the engine or the browser brings ("<builtins>", "browser:prelude"), which an exception's place skips: the page
+// sees what it called throw, as a built-in function of another engine would
+static bool engineFile(const std::string& f) { return f.empty() || f[0] == '<' || f.rfind("browser:", 0) == 0; }
+bool Vm::pageSite(const Ins* pc, std::string& file, uint32_t& line) const {
+    for (size_t i = frames.size(); i-- > 0;) {
+        const Frame& f = frames[i];
+        if (engineFile(f.code->file)) continue;
+        size_t at = (i + 1 == frames.size() && pc ? pc : f.pc) - f.code->code.data();
+        if (at > 0) --at;  // (the instruction before the one it goes on with)
+        file = f.code->file;
+        line = at < f.code->lines.size() ? f.code->lines[at] : 0;
+        return true;
+    }
+    return false;
 }
 void Vm::throwError(Err type, const std::u16string& msg) {
     JSObject* e = newError(type, msg);
@@ -1876,9 +1898,9 @@ Value Vm::construct(Value fn, const Value* args, int argc, Value newTarget) {
     return construct(b->target, all.data(), (int)all.size(), newTarget == fn ? b->target : newTarget);
 }
 
-Value Vm::eval(std::u16string_view src, const std::string& file) {
+Value Vm::eval(std::u16string_view src, const std::string& file, uint32_t firstLine) {
     auto sp = std::make_shared<const std::u16string>(src);
-    FuncProto* p = compileScript(*this, sp, file, false, nullptr);
+    FuncProto* p = compileScript(*this, sp, file, false, nullptr, nullptr, firstLine);
     JSFunction* f = makeClosure(p, nullptr, nullptr);
     return callFunction(f, Value::cell(global), nullptr, 0, Value::undef(), false);
 }
@@ -2400,12 +2422,12 @@ void Vm::runJob(const Job& j) {
             try {
                 call(cap->elems[ok ? 0 : 1], Value::undef(), &x, 1);
             } catch (JSThrow&) {
-                Value e = pending;
-                pending = Value::undef();
-                if (onConsole) onConsole(3, u"Uncaught " + describeError(e));
+                reportUncaught();
             }
-        } else if (threw && onConsole)
-            onConsole(3, describeError(x));
+        } else if (threw) {
+            pending = x;
+            reportUncaught();
+        }
     } else if (j.kind == 2) {
         Value fns[2];
         makeResolvingFunctions(*this, (JSPromise*)j.a.asCell(), fns);
@@ -2420,11 +2442,20 @@ void Vm::runJob(const Job& j) {
         try {
             call(j.a, Value::undef(), &j.b, 1);
         } catch (JSThrow&) {
-            Value e = pending;
-            pending = Value::undef();
-            if (onConsole) onConsole(3, u"Uncaught " + describeError(e));
+            reportUncaught();
         }
     }
+}
+// An exception a job threw that nothing caught, in `pending`: the embedder reports it, else the console has it
+void Vm::reportUncaught() {
+    if (onUncaught) {
+        onUncaught();
+        pending = Value::undef();
+        return;
+    }
+    Value e = pending;
+    pending = Value::undef();
+    if (onConsole) onConsole(3, u"Uncaught " + describeError(e));
 }
 
 void Vm::runMicrotasks() {
@@ -2899,9 +2930,13 @@ Value Vm::runFrames(size_t base) {
                         if (!R(i.a).isEmpty()) {
                             fr->pc = pc;
                             freshError = nullptr;
-                            throwValue(R(i.a));
+                            rethrow(R(i.a));
                         }
                         break;
+                    case OP_Rethrow:
+                        fr->pc = pc;
+                        freshError = nullptr;
+                        rethrow(R(i.a));
                     case OP_JmpEmpty:
                         if (R(i.a).isEmpty()) pc = code + i.bx;
                         break;
@@ -3982,6 +4017,17 @@ Value Vm::runFrames(size_t base) {
                 }
             }
         } catch (JSThrow&) {
+            if (throwSiteDue) {  // the first frame to see a new exception notes where it was thrown
+                throwSiteDue = false;
+                // (the engine's own code throwing on what the page threw keeps the page's place)
+                if (!(pending == throwSite.value && engineFile(frames.back().code->file)) || throwSite.line == 0) {
+                    throwSite.value = pending;
+                    if (!pageSite(pc, throwSite.file, throwSite.line)) {
+                        throwSite.file.clear();
+                        throwSite.line = 0;
+                    }
+                }
+            }
             // Find a handler in the frames this invocation owns; otherwise let the C++ caller see the exception.
             if (freshError && pending.isObject() && pending.asObject() == freshError) {
                 frames.back().pc = pc;

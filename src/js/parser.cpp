@@ -530,6 +530,7 @@ private:
 class Parser {
 public:
     Parser(Vm& v, Ast& a) : vm(v), ast(a), s(*a.src), lx(v, *a.src) {
+        lx.line = a.firstLine;
         const char* names[] = {"var", "let", "const", "function", "class", "if", "else", "for", "while", "do", "return", "break",
                                "continue", "throw", "try", "catch", "finally", "switch", "case", "default", "new", "delete", "typeof",
                                "void", "in", "instanceof", "this", "super", "null", "true", "false", "async", "await", "yield", "of",

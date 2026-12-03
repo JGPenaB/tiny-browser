@@ -75,7 +75,18 @@ fetched before pictures (`tests/pages/late.html`, served by `tests/server.py`), 
 real. ResizeObserver follows Resize Observer 1: at each update of the rendering, after the frame's other steps, the
 observations whose box (border, content, or content in device pixels) changed are broadcast, deeper and deeper in the
 flat tree, and what had to wait for the next update is reported as a loop error, an ErrorEvent at the window whose
-`onerror` takes five arguments (`tests/pages/resizeobserver.html`). The Navigation API (`window.navigation`: entries, keys and ids, its own state,
+`onerror` takes five arguments (`tests/pages/resizeobserver.html`). An exception nothing catches is reported as HTML
+8.1.4.6 says (`tests/pages/errorevents.html`, which a reference browser passes too): an ErrorEvent at the window, or
+a worker's global, before the console has it, with Chromium's message ("Uncaught " and the value, described without
+running the page's code), the address and line where it was thrown in the page's own code (a browser API that throws
+is placed where the page called it, a script inside a page counts its lines from the top of the page, and an
+exception a `finally` block held back keeps its place) and the exception itself. `onerror` is given five arguments
+and cancels it by giving back true; an exception in an error listener is not reported to it again; exceptions in
+callbacks, jobs and listeners are reported too, and `reportError()` reports where it was called. A script from
+another origin fetched without CORS gives away nothing of its errors ("Script error.", HTML 8.1.3.2); its
+`crossorigin` attribute makes its request a CORS one. A worker's goes to its global, then its Worker object, then
+the window. An event handler is called in its place among the target's listeners, where it was first set
+(`tests/pages/dom.html`). The Navigation API (`window.navigation`: entries, keys and ids, its own state,
 `navigate()`, `reload()`, `traverseTo()`, `back()`, `forward()`, `updateCurrentEntry()`, the navigate event with
 `intercept()` for links, location changes, `pushState` and fragments, `currententrychange`, `navigatesuccess`,
 `navigateerror`; `tests/pages/navigation.html`, served by `tests/server.py`) lists this document's entries only.
@@ -120,7 +131,7 @@ Dedicated workers (HTML 10.2, `tests/pages/workers.html`, which a reference brow
 workers from same-origin, blob: and data: URLs, each in a script environment of its own (no window or document;
 `postMessage`, `close`, `importScripts`, `name`, timers, fetch and the rest of the non-DOM APIs), messages in both
 directions as structured clones serialized between the two (ArrayBuffers can be transferred), `terminate()`, and
-uncaught errors as error events at the Worker. A worker's messages wait until its script, or module graph, has run.
+uncaught errors as error events at the worker's global, then at the Worker, then at the window. A worker's messages wait until its script, or module graph, has run.
 Not there yet: workers run on the page's thread (one busy worker slows its page), shared and service workers, and
 MessagePorts sent to a worker.
 Streams (WHATWG Streams, `tests/pages/streams.html`): readable streams with default and byte controllers, BYOB
@@ -864,7 +875,8 @@ and the new pages pass in a reference browser too.
   standard defines it, where Chrome ignores it; and a spot light's cone is smoothed across its edge (light reaches
   about half a degree past it), where Chrome smooths inside it.
 - **Namespaces** (DOM 1.5, 4.9): `createElementNS` in any namespace keeps the prefix and the name's case (another
-  namespace's element is an `Element`), with validate and extract's errors; `getAttributeNS`, `setAttributeNS`,
+  namespace's element is an `Element`), with validate and extract's errors (`createElement` checks the name the same
+  way: a valid element local name); `getAttributeNS`, `setAttributeNS`,
   `hasAttributeNS` and `removeAttributeNS` go by namespace and local name (they ignored it), Attr objects have theirs,
   and an SVG element's parsed `xlink:`, `xml:` and `xmlns` attributes are in their namespaces.
 - **Transitions of the other properties** (CSS Transitions 1): colours, lengths (widths and heights, margins, padding,
@@ -1021,9 +1033,11 @@ What the audit found still missing or approximate, roughly by how often pages me
   3.2), so it is reported again at the next update; Chromium keeps the observation when the box is the same, and
   reports nothing. Animation frame callbacks run as timers rather than in the update of the rendering, so they are
   not sure to come before the resize observer steps of the same frame.
-- **Errors.** An uncaught exception is printed in the console, but not fired as an error event at the window first
-  (HTML 8.1.4.6, report an exception), so `window.onerror` sees only the ResizeObserver loop error and events a
-  script fires.
+- **Errors.** An error event has no column (`colno` is 0): the engine keeps the line of each instruction, not its
+  column. A SyntaxError's message is this engine's, with its place in brackets, not V8's. An exception in a handler
+  from an attribute is placed in a file named after the handler (`onclick`), at a line of the handler's own text, and
+  one in code from `eval()` in the caller's file at a line of the evaluated text. A promise rejection that nothing
+  handles is printed, but there are no `unhandledrejection` and `rejectionhandled` events yet.
 - **Shadow DOM.** What is assigned to a slot inherits from the element round the slot rather than from the slot
   itself (CSS Scoping 1, 3.3: the slot is its parent in the flat tree), so a style on a `<slot>` does not reach it.
 - **Rendering.** SVG text has no `textPath`, per-character positions or stroke, and of its DOM methods only

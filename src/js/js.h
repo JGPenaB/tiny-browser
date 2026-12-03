@@ -617,13 +617,32 @@ public:
     ~Vm();
 
     // ---- embedding API
-    Value eval(std::u16string_view src, const std::string& file);  // throws JSThrow; the value is in `pending`
+    // throws JSThrow; the value is in `pending`. `firstLine`: the line of the file the text starts on (a script inside
+    // a page), which line numbers count from
+    Value eval(std::u16string_view src, const std::string& file, uint32_t firstLine = 1);
     bool run(std::u16string_view src, const std::string& file, std::u16string* result, std::u16string* error);
     void runMicrotasks();
     std::u16string describeError(Value err);
     std::u16string inspect(Value v, int depth = 2, bool quoteStrings = true);
     std::function<void(int level, const std::u16string& text)> onConsole;  // level: 0 log, 1 info, 2 warn, 3 error
+    // An exception that a job (a promise reaction, a microtask) threw and nothing caught, in `pending`, for the
+    // embedder to report (HTML 8.1.4.6); without it the console has it
+    std::function<void()> onUncaught;
+    void reportUncaught();
     Value pending;  // the value being thrown
+    // Where the last exception was thrown, for reporting it when nothing catches it: the innermost frame of a page's
+    // own code (not the engine's builtins or the browser's prelude), as a frame first sees the exception. A rethrow
+    // that only carries an exception on (leaving a finally block, closing an iterator) keeps the place it had.
+    struct ThrowSite {
+        Value value;
+        std::string file;
+        uint32_t line = 0;  // 0: unknown
+    };
+    ThrowSite throwSite;
+    bool throwSiteDue = false;  // an exception was thrown that no frame has seen yet
+    // The innermost frame of a page's own code: its file and the line it is at (`pc`: where the top frame is, which
+    // the frame itself may not hold yet). False when no such code is running.
+    bool pageSite(const Ins* pc, std::string& file, uint32_t& line) const;
 
     // ---- realms: the engine starts with realm 0, and a function always runs in the realm it was made in
     std::vector<std::unique_ptr<RealmFields>> realms;  // realms[i]: the fields of realm i while it is not the running one
@@ -659,6 +678,8 @@ public:
 
     // ---- errors
     [[noreturn]] void throwValue(Value v);
+    // Carries on an exception thrown before: its place stays the one noted, when that was this exception's
+    [[noreturn]] void rethrow(Value v);
     [[noreturn]] void throwError(Err type, const char* fmt, ...);
     [[noreturn]] void throwError(Err type, const std::u16string& msg);
 
@@ -932,7 +953,7 @@ struct ModuleInfo {
     bool hasTopLevelAwait = false;
 };
 FuncProto* compileScript(Vm& vm, std::shared_ptr<const std::u16string> src, const std::string& file, bool functionBody,
-                         const std::u16string* params, ModuleInfo* module = nullptr);
+                         const std::u16string* params, ModuleInfo* module = nullptr, uint32_t firstLine = 1);
 void moduleInit(Vm& vm, Value ns, Context* ctx);
 FuncProto* compileEval(Vm& vm, std::shared_ptr<const std::u16string> src, const EvalSite& site, const std::string& callerFile);
 FuncProto* compileDynamicFunction(Vm& vm, std::shared_ptr<const std::u16string> src, const std::u16string& params, int kind, const std::string& file,

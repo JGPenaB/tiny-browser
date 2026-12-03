@@ -26,6 +26,7 @@
   <form id="form" action="/nowhere"><input name="q" value="x"><button id="submit">Submit</button></form>
 </div>
 <div id="box" style="width: 120px; height: 40px; background: #dde6f7">box</div>
+<span id="markupHandler" onclick="window.handlerOrder.push('markup')"></span>
 <!-- DOM 4.2.10 and HTML 2.6.2: live collections; HTML 3.1.6, 4.10.3 and 7.2.2.3: named access -->
 <form name="named" id="namedForm"><input name="who" value="me"><input id="byId" value="x"><input type="radio" name="pick" value="a"><input type="radio" name="pick" value="b" checked>
 <input name="submit" value="shadows submit()"><fieldset id="fs"><select name="sel"><option>1</option><optgroup><option>2</option></optgroup></select></fieldset></form>
@@ -241,6 +242,30 @@
     var cleared = d.onclick;
     eq('event handlers: null at first, compiled once from the attribute, set by script, replaced by the attribute again',
        [before, compiled, window.__handlerRan, calls.join(), cleared].join('|'), ',,true,true,false|true|11|set|');
+  })();
+  // HTML 8.1.8.1: a handler is called in the place among the listeners where it was first set; it keeps that place
+  // when set again and leaves it when set to null. One in the page's markup was set before any listener was added.
+  (function () {
+    var d = document.createElement('div'), order = window.handlerOrder = [];
+    d.addEventListener('click', function () { order.push('a'); });
+    d.onclick = function () { order.push('h1'); };
+    d.addEventListener('click', function () { order.push('b'); });
+    d.click();
+    d.onclick = function () { order.push('h2'); };
+    d.click();
+    d.onclick = null;
+    d.onclick = function () { order.push('h3'); };
+    d.click();
+    var d2 = document.createElement('div');
+    d2.addEventListener('click', function () { order.push('c'); });
+    d2.setAttribute('onclick', "window.handlerOrder.push('attr')");
+    d2.click();
+    var m = document.getElementById('markupHandler');
+    m.addEventListener('click', function () { order.push('d'); });
+    m.click();
+    m.onclick = function () { order.push('m2'); };
+    m.click();
+    eq('an event handler is called in its place among the listeners', order.join(' '), 'a h1 b a h2 b a b h3 c attr markup d m2 d');
   })();
   // WebIDL 3.7: each interface's members are on its own prototype, which inherits from its parent's, and so do
   // the interface objects (pages build on this: they look up what a native Element has by its prototype's names)

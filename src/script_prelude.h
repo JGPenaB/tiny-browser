@@ -97,7 +97,8 @@ function invokeListeners(target, e, phase) {
       } catch (err) { listenerThrew.add(e); reportException(err); }
     }
 }
-function reportException(err) { if (typeof G.reportError === 'function') G.reportError(err); else console.error(err); }
+// (DOM 2.9, inner invoke: report the exception; the browser's own report, which no page's reportError replaces)
+function reportException(err) { if (typeof reportError === 'function') reportError(err); else console.error(err); }
 // An event handler IDL attribute (HTML 8.1.8.1) of an interface made here: its listener joins the target's list when
 // the handler is first set and leaves it when the handler is null, so it runs in that place among the listeners
 var handlerValues = new WeakMap();
@@ -704,8 +705,8 @@ R"JS(
 // ---- editing (HTML 6.8, Input Events 2): typing, deleting, new paragraphs and line breaks where the selection is in an
 // editable region, each a beforeinput (which can cancel it) and an input event at its editing host; and moving the
 // caret left and right (by lines and to a line's ends the browser moves it, which knows where the lines are)
-var trustedEvent = G.__trustedEvent, designModeNative = G.__designMode;
-delete G.__trustedEvent; delete G.__designMode;
+var trustedEvent = G.__trustedEvent, designModeNative = G.__designMode, trustedErrorEvent = G.__errorEvent;
+delete G.__trustedEvent; delete G.__designMode; delete G.__errorEvent;
 function editingHost(node) {  // the topmost editable element round a point, or null
   var el = node && (node.nodeType === 1 ? node : node.parentElement);
   if (!el || !el.isContentEditable) return null;
@@ -12202,8 +12203,8 @@ function xmlOuter(el, markup) {
 R"JS(
 // ---- module scripts: how specifiers become URLs (import maps), how module text is fetched, and the order in
 // which a page's deferred scripts and modules run
-var modules = G.__modules, reportError = G.__reportError;
-delete G.__modules; delete G.__reportError;
+var modules = G.__modules, reportError = G.__reportError, printError = G.__printError;
+delete G.__modules; delete G.__reportError; delete G.__printError;
 var importMap = { imports: [], scopes: [] }, inlineModules = 0;
 var JS_TYPE = /^(application|text)\/(x-)?(javascript|ecmascript)$|^text\/(javascript1\.[0-5]|jscript|livescript)$/;
 function urlLike(specifier, base) {
@@ -13456,7 +13457,7 @@ class IntersectionObserver {
 // changed, in the same update, and so on; what changed no deeper is left for the next update, and reported as a loop
 // error (3.4). __boxSizes(element) gives [the depth, the border box's inline and block size, the content box's, the
 // content box's in device pixels, and contentRect's x, y, width and height].
-var boxSizesOf = G.__boxSizes, setResizeHook = G.__resizeHook, errorEventProto = ErrorEvent.prototype;
+var boxSizesOf = G.__boxSizes, setResizeHook = G.__resizeHook;
 delete G.__boxSizes; delete G.__resizeHook;
 var resizeObserverState = new WeakMap(), resizeEntryState = new WeakMap(), resizeSizeState = new WeakMap();
 var resizeObservers = [], resizeObserversMade = 0;  // (those that observe something, in the order they were made)
@@ -13536,12 +13537,8 @@ function resizeObserverSteps() {
     called = true;
   }
   if (!hasResizeObservations('skipped')) return called;
-  var message = 'ResizeObserver loop completed with undelivered notifications.', event = trustedEvent('error', false, true);
-  Object.setPrototypeOf(event, errorEventProto);
-  [['message', message], ['filename', document.URL], ['lineno', 0], ['colno', 0], ['error', null]].forEach(function (p) {
-    Object.defineProperty(event, p[0], { value: p[1], enumerable: true });
-  });
-  if (dispatchTo.call(G, event)) reportError(message);
+  var message = 'ResizeObserver loop completed with undelivered notifications.';
+  if (dispatchTo.call(G, trustedErrorEvent(message, document.URL, 0, null))) printError(message);
   return true;
 }
 class ResizeObserver {
@@ -15090,7 +15087,12 @@ if (G.__workers) (function () {
   native.hooks(function (id, kind, data) {
     var w = workerObjects.get(id);
     if (!w) return;
-    if (kind === 1) { w.dispatchEvent(new ErrorEvent('error', { message: data, filename: '', lineno: 0, colno: 0, cancelable: true })); return; }
+    if (kind === 1) {  // an exception the worker did not handle: at the Worker object, then at the window (HTML 8.1.4.6)
+      var at = data.indexOf('\n'), at2 = data.indexOf('\n', at + 1);
+      var report = [data.slice(at2 + 1), data.slice(0, at), +data.slice(at + 1, at2), null];
+      if (dispatchTo.call(w, trustedErrorEvent.apply(null, report))) dispatchTo.call(G, trustedErrorEvent.apply(null, report));
+      return;
+    }
     var got;
     try { got = wireDecodeFull(data); } catch (e) { w.dispatchEvent(new MessageEvent('messageerror')); return; }
     w.dispatchEvent(new MessageEvent('message', { data: got.value, ports: got.ports }));

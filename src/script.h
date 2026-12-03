@@ -21,6 +21,8 @@ struct ScriptSource {
     bool external = false;  // has a src attribute
     bool deferred = false;  // runs once the document is parsed, in document order: defer scripts and modules
     bool async = false;     // runs as soon as it is ready
+    uint32_t line = 1;      // the line of `url` its text starts on (one in the page)
+    bool muted = false;     // its errors are reported as "Script error." (HTML 8.1.3.2: from another origin, without CORS)
 };
 
 // A Web Storage area (HTML 12.2.1): its key and value pairs, in the order they were first set

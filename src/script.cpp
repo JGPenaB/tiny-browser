@@ -38,6 +38,9 @@ struct Listener {
     std::string type;
     Value fn;
     bool capture = false, once = false;
+    // the place of the target's event handler for this type (HTML 8.1.8.1: it joins the list when it is first set,
+    // and leaves it when it is set to null), where fn is undefined
+    bool handler = false;
 };
 struct Timer {
     int id = 0;
@@ -434,14 +437,102 @@ struct ScriptHost::Impl {
             doc.restyleAll = true;
         client.domChanged();
     }
+    // ---- exceptions nothing caught (HTML 8.1.4.6, report an exception)
+    std::unordered_set<std::string> mutedScripts;  // the files of scripts whose errors are muted (HTML 8.1.3.2)
+    bool reportingError = false;                   // the global object is in error reporting mode
+    // The exception in vm.pending: an ErrorEvent at the global object, then, unless that was canceled, the console,
+    // and from a worker, its Worker object in the page. The message is Chromium's; the place is where it was thrown in
+    // the page's own code, else the page's code running now (window.reportError()), with no column (0). A script from
+    // another origin fetched without CORS tells nothing of its errors: "Script error.", no place and no exception.
     void reportError() {
         Value e = vm.pending;
         vm.pending = Value::undef();
         if (vm.terminated) return;
+        std::vector<Value> keep{e};
+        RootScope keepThrown(vm, keep);
+        std::u16string message = u"Uncaught " + thrownText(e);
+        std::string file;
+        uint32_t line = 0;
+        if (!vm.throwSiteDue && vm.throwSite.value == e) {
+            file = vm.throwSite.file;
+            line = vm.throwSite.line;
+        } else
+            vm.pageSite(nullptr, file, line);
+        Value error = e;
+        if (mutedScripts.count(file)) {
+            message = u"Script error.";
+            file.clear();
+            line = 0;
+            error = Value::null();
+        }
+        if (!reportingError && !dead) {  // (an exception in an error listener is not reported to it again)
+            reportingError = true;
+            bool notHandled = true;
+            try {
+                notHandled = fire(nullptr, errorEvent(message, file, line, error));
+            } catch (JSThrow&) {
+                vm.pending = Value::undef();
+            }
+            reportingError = false;
+            if (!notHandled) return;
+        }
+        printUncaught(e);
+        if (workerParent) postToPage(1, file + '\n' + std::to_string(line) + '\n' + utf16to8(message));
+    }
+    void printUncaught(Value e) {
         std::u16string text = vm.describeError(e);
         if (text.rfind(u"Uncaught", 0) != 0) text = u"Uncaught " + text;
         client.consoleMessage(3, std::wstring(text.begin(), text.end()));
-        if (workerParent) postToPage(1, utf16to8(text));
+    }
+    // An ErrorEvent for an exception (HTML 8.1.4.6): trusted and cancelable, and it does not bubble
+    Value errorEvent(const std::u16string& message, const std::string& file, uint32_t line, Value error) {
+        Value ev = makeEvent("error", false, true);
+        JSObject* e = ev.asObject();
+        if (auto it = eventProtos.find("ErrorEvent"); it != eventProtos.end()) e->proto = it->second;
+        vm.def(e, "message", vm.strv(message), PF_ALL);
+        vm.def(e, "filename", val8(file), PF_ALL);
+        vm.def(e, "lineno", Value::num(line), PF_ALL);
+        vm.def(e, "colno", Value::i32(0), PF_ALL);
+        vm.def(e, "error", error, PF_ALL);
+        return ev;
+    }
+    // A thrown value as Chromium's message says it (V8's NoSideEffectsToString): an error's name and message,
+    // "#<Constructor>" for another object of Object.prototype.toString, else "[object Tag]", a primitive as a string.
+    // It reads data properties only, so that no getter, proxy trap or toString of the page's runs.
+    std::u16string thrownText(Value v) {
+        if (v.isSymbol()) {
+            Symbol* sym = (Symbol*)v.asCell();
+            return u"Symbol(" + (sym->desc ? sym->desc->s : std::u16string()) + u")";
+        }
+        if (!v.isObject()) return vm.toStr16(v);
+        auto data = [&](JSObject* o, PropKey key) {
+            PropDesc d;
+            for (; o && o->cls != Cls::Proxy; o = o->proto)
+                if (vm.getOwnDesc(o, key, d)) return d.hasValue ? d.value : Value::undef();
+            return Value::undef();
+        };
+        auto text = [](Value x) { return x.isString() ? x.asString()->s : std::u16string(); };
+        try {
+            JSObject* o = v.asObject();
+            PropKey toStringKey = PropKey::of(vm.atom("toString"));
+            Value toString = data(o, toStringKey);
+            auto builtin = [&](JSObject* proto) { return toString.isObject() && proto && toString == data(proto, toStringKey); };
+            if (o->cls == Cls::Error || builtin(vm.errorProtos[0])) {
+                std::u16string name = text(data(o, PropKey::of(vm.a.name))), msg = text(data(o, PropKey::of(vm.a.message)));
+                return name.empty() ? msg : msg.empty() ? name : name + u": " + msg;
+            }
+            if (builtin(vm.objectProto)) {
+                Value ctor = data(o, PropKey::of(vm.atom("constructor")));
+                std::u16string name = ctor.isObject() && vm.isCallable(ctor) ? text(data(ctor.asObject(), PropKey::of(vm.a.name))) : u"";
+                if (!name.empty()) return u"#<" + name + u">";
+            }
+            Value tag = data(o, PropKey::of(vm.symToStringTag));
+            std::u16string kind = tag.isString() ? tag.asString()->s : o->cls == Cls::Array ? u"Array" : vm.isCallable(v) ? u"Function" : u"Object";
+            return u"[object " + kind + u"]";
+        } catch (JSThrow&) {
+            vm.pending = Value::undef();
+            return u"exception";
+        }
     }
     void postToPage(int kind, std::string data) {  // (in a worker) a message or an error for the page's Worker object
         workerParent->fromWorkers.push_back({workerId, kind, std::move(data)});
@@ -939,23 +1030,25 @@ struct ScriptHost::Impl {
     void attrChanged(Node* n, const std::string& name, const std::string* old = nullptr) {
         changed(n);
         if (name.size() > 2 && name[0] == 'o' && name[1] == 'n') {  // the content attribute replaces the handler
-            if (auto it = handlers.find(n); it != handlers.end()) it->second.erase(name);
-            if (n == doc.body && windowForwarded(name))
-                if (auto it = handlers.find(this); it != handlers.end()) it->second.erase(name);
+            const void* key = n == doc.body && windowForwarded(name) ? (const void*)this : n;
+            if (auto it = handlers.find(key); it != handlers.end()) it->second.erase(name);
+            placeHandler(key, name, n->attr(name) != nullptr);
         }
         record("attributes", n, nullptr, nullptr, &name, nullptr, nullptr, old);
         if (name == "src" && n->name == "script" && connected(n)) startScript(n);
     }
 
     // ---- scripts added after the page loaded, and network requests made by script
-    void runCode(Node* script, const std::string& code, const std::string& file) {
+    // A classic script: `line` is the one of `file` its text starts on; `muted`, its errors are muted (HTML 8.1.3.2)
+    void runCode(Node* script, const std::string& code, const std::string& file, uint32_t line = 1, bool muted = false) {
         // (a script runs in its document's realm, as the entry and incumbent one, whoever inserted it: HTML 8.1.4.4,
         // prepare to run script)
         RealmScope entry(vm, realm, true);
         Value prev = currentScript;
         currentScript = wrap(script);
+        if (muted) mutedScripts.insert(file);  // (whatever else runs from the same address: muting more is safe)
         try {
-            vm.eval(utf8to16(code), file);
+            vm.eval(utf8to16(code), file, line);
         } catch (JSThrow&) {
             reportError();
         }
@@ -1117,13 +1210,16 @@ struct ScriptHost::Impl {
             o.purpose = FetchOpts::For::Other;
             o.referrer = url;
             o.firstPartySite = firstParty();
-            startFetch(u, o, [this, sc, u](FetchResult& r) {
+            Url page = Url::parse(url);
+            std::string origin = page.valid && page.special && !(sandbox & SB_Origin) ? page.origin() : "null";
+            script_request(o, sc, origin);
+            startFetch(u, o, [this, sc, u, origin](FetchResult& r) {
                 if (!r.error.empty() || r.status >= 400) {
                     client.consoleMessage(2, L"Could not load script " + widen(u));
                     fireSimple(sc, "error");
                     return;
                 }
-                runCode(sc, bytes_to_utf8(r.body, r.contentType), u);
+                runCode(sc, bytes_to_utf8(r.body, r.contentType), u, 1, script_errors_muted(sc, u, r.finalUrl, origin));
                 fireSimple(sc, "load");
             }, "script");
         } else if (!src) {
@@ -1442,7 +1538,7 @@ struct ScriptHost::Impl {
             }
             vm.set(ev, "currentTarget", cur);
             vm.set(ev, "eventPhase", Value::i32(phase));
-            if (phase != 1) {
+            auto callHandler = [&] {
                 Value h = handlerFor(key, cur, type);
                 if (vm.isCallable(h)) {
                     try {
@@ -1470,8 +1566,10 @@ struct ScriptHost::Impl {
                         reportError();
                     }
                 }
-            }
+            };
             auto it = listeners.find(key);
+            bool placed = it != listeners.end() && std::any_of(it->second.begin(), it->second.end(), [&](const Listener& l) { return l.handler && l.type == type; });
+            if (phase != 1 && !placed) callHandler();  // (one from the page's markup, there before any listener)
             if (it == listeners.end()) return;
             std::vector<Value> fns;
             RootScope keep(vm, fns);
@@ -1479,8 +1577,11 @@ struct ScriptHost::Impl {
             for (auto& l : snapshot) fns.push_back(l.fn);
             for (auto& l : snapshot) {
                 if (l.type != type || (phase == 1 && !l.capture) || (phase == 3 && l.capture)) continue;
-                if (l.once) removeListener(key, l.type, l.fn, l.capture);
-                callListener(l.fn, cur, ev);
+                if (l.handler) callHandler();
+                else {
+                    if (l.once) removeListener(key, l.type, l.fn, l.capture);
+                    callListener(l.fn, cur, ev);
+                }
                 if (e->flagB) break;
             }
         };
@@ -1500,10 +1601,25 @@ struct ScriptHost::Impl {
         if (it == listeners.end()) return;
         auto& v = it->second;
         for (size_t i = 0; i < v.size(); ++i)
-            if (v[i].type == type && v[i].fn == fn && v[i].capture == capture) {
+            if (v[i].type == type && v[i].fn == fn && v[i].capture == capture && !v[i].handler) {
                 v.erase(v.begin() + i);
                 return;
             }
+    }
+    // An event handler set or set to null (`on`): its place among the target's listeners (HTML 8.1.8.1, activate an
+    // event handler, deactivate an event handler). `name` is the handler's, "onclick"; `first`: it was set before any
+    // listener was added (by the page's markup, which gives a handler no place of its own here).
+    void placeHandler(const void* key, const std::string& name, bool on, bool first = false) {
+        std::string type = name.substr(2);
+        auto& v = listeners[key];
+        auto at = std::find_if(v.begin(), v.end(), [&](const Listener& l) { return l.handler && l.type == type; });
+        if (on && at == v.end()) {
+            Listener l;
+            l.type = type;
+            l.handler = true;
+            v.insert(first ? v.begin() : v.end(), l);
+        } else if (!on && at != v.end())
+            v.erase(at);
     }
 
     void setup();
@@ -2502,6 +2618,15 @@ void noteAttrNamespace(Node* e, const std::string& qname, const std::string& ns)
     std::erase_if(list, [&](const auto& a) { return a.first == qname; });
     list.push_back({qname, ns});
 }
+// A valid element local name (DOM 1.5): one that starts with an ASCII letter and has no ASCII whitespace, NULL, "/"
+// or ">"; or one that starts with ":", "_" or a character beyond ASCII and goes on with ASCII letters and digits, "-",
+// ".", ":", "_" and characters beyond ASCII (UTF-8 bytes from 0x80 up)
+bool validElementLocalName(const std::string& s) {
+    if (s.empty()) return false;
+    if (isalpha_(s[0])) return s.find_first_of(std::string(" \t\n\f\r/>\0", 8)) == std::string::npos;
+    auto other = [](unsigned char c) { return c >= 0x80 || c == ':' || c == '_'; };
+    return other(s[0]) && std::all_of(s.begin() + 1, s.end(), [&](unsigned char c) { return other(c) || isalnum_(c) || c == '-' || c == '.'; });
+}
 // validate and extract (DOM 1.5): the prefix and local name of a qualified name in a namespace, or the error
 void validateAndExtract(Impl& im, const std::string& ns, const std::string& qname, bool element, std::string& prefix, std::string& local) {
     auto bad = [](const std::string& s, bool forbidEquals) {
@@ -2510,7 +2635,7 @@ void validateAndExtract(Impl& im, const std::string& ns, const std::string& qnam
     size_t colon = qname.find(':');
     prefix = colon == std::string::npos ? std::string() : qname.substr(0, colon);
     local = colon == std::string::npos ? qname : qname.substr(colon + 1);
-    if ((colon != std::string::npos && bad(prefix, false)) || bad(local, !element) || (element && !isalpha_(local[0]) && (unsigned char)local[0] < 0x80))
+    if ((colon != std::string::npos && bad(prefix, false)) || (element ? !validElementLocalName(local) : bad(local, true)))
         throwDom(im, "InvalidCharacterError", ("The qualified name provided ('" + qname + "') contains the invalid name-start character.").c_str());
     if (!prefix.empty() && ns.empty()) throwDom(im, "NamespaceError", "A prefix needs a namespace.");
     if (prefix == "xml" && ns != kXmlNs) throwDom(im, "NamespaceError", "The xml prefix is the XML namespace's.");
@@ -3097,8 +3222,14 @@ bool isSubmitButton(const Node* n) {
     std::string type = n->attr("type") ? lower(*n->attr("type")) : "";
     return (n->name == "button" && (type.empty() || type == "submit")) || (n->name == "input" && (type == "submit" || type == "image"));
 }
-JSFN(reportErrorFn) {  // prints an error the way an uncaught exception is printed
+// __reportError(e): reports an exception nothing caught (HTML 8.1.4.6, with an error event); data 1, __printError(e):
+// only prints it the way such an exception is printed
+JSFN(reportErrorFn) {
     Impl& im = I(ci.vm);
+    if (ci.callee->data.isInt() && ci.callee->data.asInt() == 1) {
+        im.printUncaught(ci.arg(0));
+        return Value::undef();
+    }
     ci.vm.pending = ci.arg(0);
     im.reportError();
     return Value::undef();
@@ -3106,7 +3237,10 @@ JSFN(reportErrorFn) {  // prints an error the way an uncaught exception is print
 JSFN(deferredRun) {  // runs one deferred classic script; the callee's data is its index
     Impl& im = I(ci.vm);
     size_t i = (size_t)ci.callee->data.asInt();
-    if (i < im.deferred.size() && !im.dead) im.runCode(im.deferred[i].node, im.deferred[i].code, im.deferred[i].url);
+    if (i < im.deferred.size() && !im.dead) {
+        const ScriptSource& s = im.deferred[i];
+        im.runCode(s.node, s.code, s.url, s.line, s.muted);
+    }
     return Value::undef();
 }
 JSFN(deferredDone) {  // every deferred script has run
@@ -4831,9 +4965,13 @@ JSFN(handlerGet) {
     return I(ci.vm).handlerValue(handlerOwner(ci, name), name);
 }
 JSFN(handlerSet) {
+    Impl& im = I(ci.vm);
     std::string name = handlerName(ci);
     Value v = ci.arg(0);
-    I(ci.vm).handlers[handlerOwner(ci, name)][name] = Impl::Handler{v.isObject() ? v : Value::null(), "", false};
+    const void* key = handlerOwner(ci, name);
+    im.handlers[key][name] = Impl::Handler{v.isObject() ? v : Value::null(), "", false};
+    const Node* owner = key == (const void*)&im ? (Impl::windowForwarded(name) ? im.doc.body : nullptr) : (const Node*)key;
+    im.placeHandler(key, name, v.isObject(), owner && owner->type == Node::T::Element && owner->attr(name));
     return Value::undef();
 }
 JSFN(scrollToFn) {
@@ -5517,7 +5655,8 @@ JSFN(createElement) {  // data 1: createElementNS(namespace, qualifiedName), who
         validateAndExtract(im, uri, name, true, prefix, local);
         space = uri == kHtmlNs ? 0 : uri == kSvgNs ? 1 : uri == kMathNs ? 2 : 3;
         name = local;
-    }
+    } else if (!validElementLocalName(name))
+        throwDom(im, "InvalidCharacterError", ("Failed to execute 'createElement' on 'Document': The tag name provided ('" + name + "') is not a valid name.").c_str());
     Node* e = im.newElement(name);
     e->ns = space;
     if (ns && (space == 0 || space == 3)) e->name = name;
@@ -6308,6 +6447,10 @@ JSFN(editHookSet) {  // __editHook(fn)
     I(ci.vm).editHook = ci.arg(0);
     return Value::undef();
 }
+JSFN(errorEventFn) {  // __errorEvent(message, filename, lineno, error): an ErrorEvent as reporting an exception makes it
+    Impl& im = I(ci.vm);
+    return im.errorEvent(ci.vm.toStr16(ci.arg(0)), str8(ci.vm, ci.arg(1)), (uint32_t)ci.vm.toUint32(ci.arg(2)), ci.arg(3));
+}
 JSFN(trustedEventFn) {  // __trustedEvent(type, bubbles, cancelable): an event as the browser makes it (isTrusted)
     return I(ci.vm).makeEvent(str8(ci.vm, ci.arg(0)), ci.vm.toBool(ci.arg(1)), ci.vm.toBool(ci.arg(2)));
 }
@@ -6839,6 +6982,7 @@ void ScriptHost::Impl::setup() {
     if (ownedVm) {
         vm.traceThrows = getenv("TB_TRACE_THROWS") != nullptr;
         vm.onConsole = [this](int level, const std::u16string& s) { client.consoleMessage(level, std::wstring(s.begin(), s.end())); };
+        vm.onUncaught = [this] { I(vm).reportError(); };  // (at the global of the realm that is running: a frame's)
     }
     tracerIndex = vm.rootTracers.size();
     vm.rootTracers.push_back([this](Gc& g) {
@@ -7787,6 +7931,8 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__url", urlParse, 2);
     vm.defFn(G, "__urlSet", urlSet, 3);
     vm.defFn(G, "__reportError", reportErrorFn, 1);
+    vm.defFn(G, "__printError", reportErrorFn, 1)->data = Value::i32(1);
+    vm.defFn(G, "__errorEvent", errorEventFn, 4);
     vm.defFn(G, "__ceHook", ceHookSet, 1);
     vm.defFn(G, "__ceState", ceStateFn, 2);
     vm.defFn(G, "__ceObserved", ceObservedFn, 2);
@@ -7971,13 +8117,7 @@ void ScriptHost::runScripts(const std::vector<ScriptSource>& scripts) {
             im.registerImportMap(s.code);
             continue;
         }
-        im.currentScript = im.wrap(s.node);
-        try {
-            im.vm.eval(utf8to16(s.code), s.url);
-        } catch (JSThrow&) {
-            im.reportError();
-        }
-        im.currentScript = Value::null();
+        im.runCode(s.node, s.code, s.url, s.line, s.muted);
     }
     im.readyState = "interactive";  // the document is parsed; deferred scripts see this state
     im.timeNow(0);

@@ -1847,7 +1847,7 @@ private:
                 int e = newReg();
                 emit(OP_Catch, e);
                 emit(OP_IterCloseAbrupt, it, e);
-                emit(OP_Throw, e);
+                emit(OP_Rethrow, e);
                 patch(over);
                 f->p->handlers.push_back({(uint32_t)start, (uint32_t)end, (uint32_t)handler, (uint16_t)f->ctxDepth, 1});
                 break;
@@ -2001,7 +2001,7 @@ private:
         int e = newReg();
         emit(OP_Catch, e);
         disposeCode(list, e, usingKind == 2);
-        emit(OP_Throw, e);
+        emit(OP_Rethrow, e);
         f->nextReg--;
         patch(after);
         f->p->handlers.push_back({(uint32_t)start, (uint32_t)end, (uint32_t)handler, (uint16_t)depth, 1});
@@ -2151,7 +2151,7 @@ private:
             int e = newReg();
             emit(OP_Catch, e);
             emitIterClose(state, isAwait, true);
-            emit(OP_Throw, e);
+            emit(OP_Rethrow, e);
             f->p->handlers.push_back({(uint32_t)bodyStart, (uint32_t)bodyEnd, (uint32_t)handler, (uint16_t)depth, 1});
         }
         // a `break` must not run IterClose twice, so breaks land after the normal exit
@@ -2206,7 +2206,7 @@ private:
             int e = newReg();
             emit(OP_Catch, e);
             finallyBlock(n->d);
-            emit(OP_Throw, e);
+            emit(OP_Rethrow, e);
             f->nextReg--;
             patch(after);
             protect(start, endAll, handler, depth, 1, finDepth, true);
@@ -2463,9 +2463,10 @@ FuncProto* compileDynamicFunction(Vm& vm, std::shared_ptr<const std::u16string> 
 }
 
 FuncProto* compileScript(Vm& vm, std::shared_ptr<const std::u16string> src, const std::string& file, bool functionBody,
-                         const std::u16string* params, ModuleInfo* module) {
+                         const std::u16string* params, ModuleInfo* module, uint32_t firstLine) {
     Ast ast;
     ast.src = std::move(src);
+    ast.firstLine = firstLine;
     (void)functionBody;
     try {
         parseScript(vm, ast, module != nullptr, params);
@@ -2484,7 +2485,11 @@ FuncProto* compileScript(Vm& vm, std::shared_ptr<const std::u16string> src, cons
         return p;
     } catch (const SyntaxErr& e) {
         std::string m = e.msg + " (" + file + ":" + std::to_string(e.line) + ")";
-        vm.throwError(Err::SyntaxError, utf8to16(m));
+        // (no frame runs the script yet, so the error's place is the one in the text)
+        JSObject* err = vm.newError(Err::SyntaxError, utf8to16(m));
+        vm.throwSite = {Value::cell(err), file, e.line};
+        vm.throwSiteDue = false;
+        vm.rethrow(Value::cell(err));
     }
 }
 

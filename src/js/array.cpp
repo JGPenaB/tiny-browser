@@ -785,7 +785,7 @@ JSFN(from) {
                 } catch (JSThrow&) {
                 }
                 vm.pending = Value::undef();
-                vm.throwValue(e);
+                vm.rethrow(e);
             }
             k += 1;
         }

@@ -113,6 +113,13 @@ struct NetEntry {
 NetEntry net_entry(const std::string& url, const FetchResult& f, const std::string& type, const char* initiator,
                    const std::string& docOrigin, bool cors);
 
+// A classic script's request (HTML 4.12.1.1, prepare the script element): with a crossorigin attribute, a CORS
+// request from `origin`, which sends credentials to another origin only for "use-credentials"; else one without CORS.
+void script_request(FetchOpts& o, const Node* script, const std::string& origin);
+// Whether the errors of a classic script so fetched are muted (HTML 8.1.3.2): its response came from another origin
+// without CORS (an opaque one), from `url` or, after redirects, from `finalUrl`
+bool script_errors_muted(const Node* script, const std::string& url, const std::string& finalUrl, const std::string& origin);
+
 // What the page's own elements ask to be loaded. Both give "" when there is nothing to load.
 // An <img>'s picture as the HTML Standard selects it (4.8.4.3): the first <source> of its <picture> whose media
 // and type fit, else its own srcset, the candidate whose density best fits one device pixel per CSS pixel, else its

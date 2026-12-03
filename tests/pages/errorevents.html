@@ -1,0 +1,185 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Error events test</title>
+<style>body{font:14px sans-serif;margin:8px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style>
+<script>
+// Uncaught exceptions as error events (HTML 8.1.4.6, report an exception): an ErrorEvent at the global object, which
+// can cancel it, before the console has it; with the message, the script's address and line where the exception was
+// thrown, and the exception, except for a script from another origin fetched without CORS, whose errors are muted
+// ("Script error."); window.onerror given five arguments (8.1.8.1); an exception in the error handler itself not
+// reported to it again; a worker's error at its own global, then at its Worker object, then at the window. The
+// expected values are Chromium's; the line of each throw is found in this page's own text, by the mark after it.
+// Columns are not compared: this browser gives 0 (docs/ROADMAP.md).
+var seen = [], events = [];  // what the window's error listener was given, in order: described, and the events
+var describe = function (e) {
+  var error = e.error instanceof Error || e.error instanceof DOMException ? e.error.name + ':' + e.error.message : String(e.error);
+  var where = e.filename === location.href ? 'page' : e.filename.replace(/^https?:\/\/([^/]+).*\/([^/]*)$/, '$1/$2');
+  return [e.constructor.name, e.isTrusted, e.cancelable, e.bubbles, e.message, where, e.lineno, typeof e.colno, error, e.defaultPrevented].join();
+};
+addEventListener('error', function (e) { if (e.target === window) { seen.push(describe(e)); events.push(e); } });
+</script>
+<script>
+throw new Error('in a script');  // mark:inline
+</script>
+<script>
+var afterInline = seen.slice();
+</script>
+<script>
+var oops = ;  // mark:syntax
+</script>
+<script>
+var afterSyntax = events.slice(afterInline.length);
+</script>
+</head>
+<body><div id="results"></div>
+<script>
+var pass = 0, fail = 0;
+var t = function (name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+};
+var steps = [], step = function (wait, f) { steps.push([wait, f]); };
+var next = function () { var s = steps.shift(); if (s) setTimeout(function () { s[1](); next(); }, s[0]); else done(); };
+var lines = {};  // mark -> its line in this page's text
+var given = [], canceled = [], places = [];
+var ev = function (message, where, mark, error, canceled) {
+  return ['ErrorEvent', true, true, false, message, where, mark === null ? 0 : lines[mark], 'number', error, !!canceled].join();
+};
+
+step(0, function () {
+  t('a script that throws: an ErrorEvent at the window before the next script runs, with the page\'s address and line',
+    afterInline.join(' | '), ev('Uncaught Error: in a script', 'page', 'inline', 'Error:in a script'));
+  var se = afterSyntax[0] || {};
+  t('a script that does not compile: a SyntaxError at the window, at the line of the mistake',
+    [afterSyntax.length, /^Uncaught SyntaxError: ./.test(se.message), se.filename === location.href, se.lineno === lines.syntax, se.error instanceof SyntaxError, typeof oops].join(),
+    '1,true,true,true,true,undefined');
+  seen.length = 0;
+  // what the message says of each kind of value thrown
+  class CustomError extends Error { constructor(m) { super(m); this.name = 'CustomError'; } }
+  [function () { throw 'a string'; },  // mark:string
+   function () { throw 42; },  // mark:number
+   function () { throw null; },  // mark:null
+   function () { throw undefined; },  // mark:undefined
+   function () { throw new TypeError(''); },  // mark:empty
+   function () { throw new CustomError('custom'); },  // mark:custom
+   function () { throw new DOMException('not here', 'NotFoundError'); }  // mark:dom
+  ].forEach(function (f) { setTimeout(f, 0); });
+});
+step(100, function () {
+  t('what the message says of each value thrown', seen.join(' | '), [
+    ev('Uncaught a string', 'page', 'string', 'a string'), ev('Uncaught 42', 'page', 'number', '42'), ev('Uncaught null', 'page', 'null', 'null'),
+    ev('Uncaught undefined', 'page', 'undefined', 'undefined'), ev('Uncaught TypeError', 'page', 'empty', 'TypeError:'),
+    ev('Uncaught CustomError: custom', 'page', 'custom', 'CustomError:custom'), ev('Uncaught NotFoundError: not here', 'page', 'dom', 'NotFoundError:not here')].join(' | '));
+  seen.length = 0;
+  // a listener that throws: the error is reported then and there, and the next listener is still called
+  var order = [], target = new EventTarget();
+  target.addEventListener('x', function () { order.push('first'); throw new Error('in a listener'); });  // mark:listener
+  target.addEventListener('x', function () { order.push('second ' + seen.length); });
+  target.dispatchEvent(new Event('x'));
+  t('a listener that throws is reported before the next listener is called', order.join(' | ') + ' | ' + seen.join(' | '),
+    'first | second 1 | ' + ev('Uncaught Error: in a listener', 'page', 'listener', 'Error:in a listener'));
+  seen.length = 0;
+  // window.onerror: five arguments, true cancels; an exception in it is not reported to it
+  window.onerror = function (message, filename, lineno, colno, error) {
+    given.push([arguments.length, message, filename === location.href, lineno === lines.handled, typeof colno, error && error.message].join());
+    if (error && error.message === 'again') throw new Error('in onerror');
+    return true;
+  };
+  addEventListener('error', function after(e) { canceled.push(e.defaultPrevented); if (canceled.length === 2) removeEventListener('error', after); });
+  queueMicrotask(function () { throw new Error('handled'); });  // mark:handled
+  setTimeout(function () { throw new Error('again'); }, 0);
+});
+step(100, function () {
+  t('window.onerror is given five arguments, and true cancels the event (an onerror that throws gives nothing back)', given[0] + ' | ' + seen[0] + ' | ' + canceled,
+    '5,Uncaught Error: handled,true,true,number,handled | ' + ev('Uncaught Error: handled', 'page', 'handled', 'Error:handled') + ' | true,false');
+  t('an exception in onerror is not reported to it again', given.length + ' ' + seen.length, '2 2');
+  window.onerror = null;
+  seen.length = 0;
+  // promises that are rejected are not error events (they are unhandled rejections)
+  Promise.reject(new Error('rejected'));
+  new Promise(function () { throw new Error('thrown in an executor'); });
+  Promise.resolve().then(function () { throw new Error('thrown in a reaction'); });
+});
+step(100, function () {
+  t('a rejected promise is not an error event', seen.length, 0);
+  // where exceptions are placed: what the browser's own code throws, where the page called it; what a finally block
+  // held back, where it was thrown; window.reportError(), where it was called
+  addEventListener('error', function placed(e) {
+    places.push([e.error && e.error.name, e.filename === location.href, e.lineno].join());
+    if (places.length === 4) removeEventListener('error', placed);
+  });
+  [function () { new URL('http://['); },  // mark:url
+   function () { document.createElement('1'); },  // mark:native
+   function () {
+     try {
+       throw new Error('kept');  // mark:kept
+     } finally {
+       places.length += 0;
+     }
+   },
+   function () { reportError(new Error('reported')); }  // mark:reported
+  ].forEach(function (f) { setTimeout(f, 0); });
+});
+step(100, function () {
+  t('the place of an exception the browser threw, one a finally block held back, and one given to reportError()', places.join(' | '),
+    [['TypeError', true, lines.url], ['InvalidCharacterError', true, lines.native], ['Error', true, lines.kept], ['Error', true, lines.reported]].join(' | '));
+  t('reportError() reports as an exception is', seen[3], ev('Uncaught Error: reported', 'page', 'reported', 'Error:reported'));
+  seen.length = 0;
+  // scripts from files: from this origin, from another without CORS (muted), and from another with CORS
+  var other = location.href.replace('//localhost:', '//127.0.0.1:').replace(/[^/]*$/, 'errors/throws.js');
+  var urls = ['errors/throws.js', other, other + '?cors=1'], loaded = 0;
+  urls.forEach(function (url, i) {
+    var s = document.createElement('script');
+    if (i === 2) s.crossOrigin = 'anonymous';
+    s.src = url;
+    s.onload = function () { loaded++; };
+    document.body.appendChild(s);
+  });
+});
+step(500, function () {
+  var muted = ['ErrorEvent', true, true, false, 'Script error.', '', 0, 'number', 'null', false].join();
+  var host = location.host, otherHost = host.replace('localhost', '127.0.0.1');
+  t('errors of scripts from files; those of another origin fetched without CORS are muted', seen.slice().sort().join(' | '), [
+    ['ErrorEvent', true, true, false, 'Uncaught Error: from a script file', host + '/throws.js', 3, 'number', 'Error:from a script file', false].join(),
+    ['ErrorEvent', true, true, false, 'Uncaught Error: from a script file', otherHost + '/throws.js?cors=1', 3, 'number', 'Error:from a script file', false].join(),
+    muted].sort().join(' | '));
+  seen.length = 0;
+  // a worker's error: at its own global first, then at the Worker object, then at the window
+  var w = new Worker('errors/worker.js'), fromWorker = [];
+  w.onmessage = function (m) { fromWorker.push('worker: ' + m.data); };
+  w.onerror = function (e) { fromWorker.push('Worker object: ' + describe(e)); };
+  var handled = new Worker('errors/worker.js#handled');
+  handled.onmessage = function (m) { fromWorker.push('handled worker: ' + m.data); };
+  handled.onerror = function (e) { fromWorker.push('handled Worker object: ' + describe(e)); };
+  step(500, function () {
+    t('a worker\'s error at its global, its Worker object and the window', fromWorker.sort().join(' | ') + ' | window: ' + seen.join(' | '), [
+      'Worker object: ' + ['ErrorEvent', true, true, false, 'Uncaught Error: in a worker', location.host + '/worker.js', 7, 'number', 'null', false].join(),
+      'handled worker: 5,Uncaught Error: in a worker,worker.js#handled,7,number,in a worker',
+      'worker: 5,Uncaught Error: in a worker,worker.js,7,number,in a worker'].join(' | ') + ' | window: ' +
+      ['ErrorEvent', true, true, false, 'Uncaught Error: in a worker', location.host + '/worker.js', 7, 'number', 'null', false].join());
+  });
+});
+
+var reported = false;
+function done() {
+  if (reported) return;
+  reported = true;
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Error events test: ' + pass + ' passed, ' + fail + ' failed';
+}
+// the line of each mark in this page's text
+var xhr = new XMLHttpRequest();
+xhr.open('GET', location.href);
+xhr.onload = function () {
+  xhr.responseText.split('\n').forEach(function (line, i) {
+    var m = /\/\/ mark:(\w+)$/.exec(line);
+    if (m) lines[m[1]] = i + 1;
+  });
+  next();
+};
+xhr.send();
+</script></body></html>

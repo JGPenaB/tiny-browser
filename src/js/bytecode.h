@@ -115,6 +115,7 @@ enum Op : uint16_t {
     OP_RequireObj,  // TypeError unless a can have properties (not undefined or null); consts[bx]: the key, for the message
     OP_SetFnName,   // the anonymous function a is named after the property key b; c: 1 a getter, 2 a setter
     OP_Debugger,
+    OP_Rethrow,  // throw a again, an exception caught to run code on the way out (a finally block, closing an iterator)
     OP__Count
 };
 

@@ -921,6 +921,23 @@ FetchResult fetch(const std::string& url, const FetchOpts& opts) {
 
 std::string file_content_type(const std::string& path) { return content_type_for(path); }
 
+void script_request(FetchOpts& o, const Node* script, const std::string& origin) {
+    const std::string* mode = script->attr("crossorigin");
+    if (!mode || origin.empty()) return;
+    o.corsOrigin = origin;
+    o.mode = FetchOpts::Mode::Cors;
+    o.credentials = lower(*mode) == "use-credentials" ? FetchOpts::Credentials::Include : FetchOpts::Credentials::SameOrigin;
+}
+
+bool script_errors_muted(const Node* script, const std::string& url, const std::string& finalUrl, const std::string& origin) {
+    if (script->attr("crossorigin") && !origin.empty()) return false;  // (CORS let it through, or it was not run)
+    auto other = [&](const std::string& u) {
+        Url p = Url::parse(u);
+        return (p.scheme == "http" || p.scheme == "https") && p.origin() != origin;
+    };
+    return other(url) || (!finalUrl.empty() && other(finalUrl));
+}
+
 NetEntry net_entry(const std::string& url, const FetchResult& f, const std::string& type, const char* initiator,
                    const std::string& docOrigin, bool cors) {
     NetEntry e{url, f.contentType.empty() ? type : f.contentType, f.error, f.status, f.body.size(), f.ms};
@@ -1520,7 +1537,7 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
     size_t nCss = cssJobs.size(), nImg = imgUrls.size(), nScript = scriptJobs.size();
     std::vector<std::string> scriptCode(nScript);
     std::vector<NetEntry> scriptNet(nScript);
-    std::vector<char> scriptOk(nScript, 0);
+    std::vector<char> scriptOk(nScript, 0), scriptMuted(nScript, 0);
     std::vector<Sheet> sheets(nCss);
     std::vector<std::string> cssTexts(nCss);
     std::vector<NetEntry> cssNet(nCss);
@@ -1539,12 +1556,15 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
                 scriptOk[k] = 1;
                 return;
             }
-            FetchResult f = fetch(j.text, subOther);
-            scriptNet[k] = net_entry(j.text, f, "text/javascript", "script", docOrigin, false);
+            FetchOpts o = subOther;
+            script_request(o, j.node, docOrigin);
+            FetchResult f = fetch(j.text, o);
+            scriptNet[k] = net_entry(j.text, f, "text/javascript", "script", docOrigin, !o.corsOrigin.empty());
             scriptNet[k].renderBlocking = j.kind == ScriptSource::Classic && inHead(j.node) && !j.node->attr("async") && !j.node->attr("defer");
             if (f.error.empty() && f.status < 400 && f.body.size() < 12u * 1024 * 1024) {
                 scriptCode[k] = bytes_to_utf8(f.body, f.contentType);
                 scriptOk[k] = 1;
+                scriptMuted[k] = script_errors_muted(j.node, j.text, f.finalUrl, docOrigin);
             }
         } else if (i < nCss) {
             Job& j = cssJobs[i];
@@ -1589,6 +1609,8 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
         if (!scriptOk[k]) continue;
         ScriptSource src{j.node, std::move(scriptCode[k]), j.isInline ? R->url : j.text, j.kind};
         src.external = !j.isInline;
+        src.muted = scriptMuted[k];
+        if (auto it = R->doc->scriptLines.find(j.node); j.isInline && it != R->doc->scriptLines.end()) src.line = it->second;
         src.async = j.node->attr("async") != nullptr;
         src.deferred = j.kind == ScriptSource::Module || (j.kind == ScriptSource::Classic && src.external && !src.async && j.node->attr("defer"));
         R->scripts.push_back(std::move(src));

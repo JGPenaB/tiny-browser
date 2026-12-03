@@ -112,6 +112,12 @@ public:
     std::string lastStartTag;
     bool allowCData = false;  // the tree builder's adjusted current node is not in the HTML namespace
 
+    // The line of the input the tokenizer has reached, counted as it goes: where a script's text starts
+    uint32_t line() {
+        for (size_t end = std::min(i_, in_.size()); lineAt_ < end; ++lineAt_) line_ += in_[lineAt_] == '\n';
+        return line_;
+    }
+
     // The next token; character tokens come as runs. Returns an Eof token at the end.
     Token next() {
         while (out_.empty()) step();
@@ -123,6 +129,8 @@ public:
 private:
     std::string in_;
     size_t i_ = 0;
+    size_t lineAt_ = 0;  // (line(): how far lines are counted, and how many there were)
+    uint32_t line_ = 1;
     std::deque<Token> out_;
     std::string chars_;  // character data not emitted yet
     Token cur_;
@@ -1636,6 +1644,7 @@ private:
         }
         if (isStart(t, {"script"})) {
             genericText(t, Tokenizer::ScriptData);
+            doc_.scriptLines[current()] = tok_.line();  // (the start tag has just been read: its text starts here)
             return false;
         }
         if (isEnd(t, {"head"})) {

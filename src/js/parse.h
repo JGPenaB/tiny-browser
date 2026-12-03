@@ -131,6 +131,7 @@ struct Ast {
     std::deque<FunctionInfo> fns;
     FunctionInfo* top = nullptr;
     std::shared_ptr<const std::u16string> src;
+    uint32_t firstLine = 1;  // the line of its file the text starts on (a script inside a page)
     // ES module being compiled (moduleFn is null for scripts). ECMA-262 16.2.1.7: the fields below are the
     // module record's [[RequestedModules]], import entries and local/indirect/star export entries.
     struct Export {
