@@ -932,38 +932,7 @@ install(Array, {
   }
 });
 
-// ---- strings: well-formed UTF-16 (22.1.3.10, 22.1.3.31), RegExp.escape (22.2.5.1), Error.isError
-function coerceString(self, name) {
-  if (self === undefined || self === null) throw new $TypeError('String.prototype.' + name + ' called on null or undefined');
-  return natives.toString(self);
-}
-install($String.prototype, {
-  isWellFormed() {
-    var s = coerceString(this, 'isWellFormed');
-    for (var i = 0; i < s.length; i++) {
-      var c = charCodeAt(s, i);
-      if (c >= 0xD800 && c <= 0xDBFF) {
-        var d = i + 1 < s.length ? charCodeAt(s, i + 1) : 0;
-        if (d < 0xDC00 || d > 0xDFFF) return false;
-        i++;
-      } else if (c >= 0xDC00 && c <= 0xDFFF) return false;
-    }
-    return true;
-  },
-  toWellFormed() {
-    var s = coerceString(this, 'toWellFormed'), out = '', from = 0;
-    for (var i = 0; i < s.length; i++) {
-      var c = charCodeAt(s, i), lone = false;
-      if (c >= 0xD800 && c <= 0xDBFF) {
-        var d = i + 1 < s.length ? charCodeAt(s, i + 1) : 0;
-        if (d < 0xDC00 || d > 0xDFFF) lone = true;
-        else i++;
-      } else if (c >= 0xDC00 && c <= 0xDFFF) lone = true;
-      if (lone) { out += strSlice(s, from, i) + '�'; from = i + 1; }
-    }
-    return out + strSlice(s, from);
-  }
-});
+// ---- strings: RegExp.escape (22.2.5.1), Error.isError
 function hex(c, width) { var h = numToString(c, 16); while (h.length < width) h = '0' + h; return h; }
 install(RegExp, {
   escape(S) {

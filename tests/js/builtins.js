@@ -34,6 +34,11 @@ test("String", function () {
   eq("aXbXc".replace("X", "-"), "a-bXc"); eq("aXbXc".replaceAll("X", "-"), "a-b-c"); eq("abc".replace("b", m => m.toUpperCase()), "aBc"); eq("abc".replace("b", "[$&$$]"), "a[b$]c");
   eq("a".localeCompare("b"), -1); eq("a".concat("b", 1), "ab1"); eq("abc".codePointAt(1), 98); eq(String.fromCharCode(72, 105), "Hi"); eq(String.fromCodePoint(128512).length, 2);
   eq("😀".codePointAt(0), 128512); eq([..."😀"].length, 1); eq("ÀÉ".toLowerCase(), "àé");
+  // isWellFormed and toWellFormed (22.1.3.10, 22.1.3.31): a lone surrogate, leading or trailing, anywhere, becomes U+FFFD
+  eq(["ab".isWellFormed(), "a\uD83D\uDE00".isWellFormed(), "a\uD83D".isWellFormed(), "\uDE00a".isWellFormed(), "".isWellFormed()], [true, true, false, false, true]);
+  eq(["\uDE00a\uD83D\uDE00b\uD83Dc\uD83D".toWellFormed(), "ok".toWellFormed(), "\uDE00\uD83D".toWellFormed()], ["\uFFFDa\uD83D\uDE00b\uFFFDc\uFFFD", "ok", "\uFFFD\uFFFD"]);
+  eq([String.prototype.toWellFormed.length, String.prototype.isWellFormed.call(12), String.prototype.toWellFormed.call({ toString() { return "\uD800"; } })], [0, true, "\uFFFD"]);
+  throws(() => String.prototype.toWellFormed.call(null), TypeError); throws(() => String.prototype.isWellFormed.call(undefined), TypeError);
   eq("abc" < "abd", true); eq("a" + 1 + 2, "a12"); eq(1 + 2 + "a", "3a"); eq("x".concat(), "x"); eq(String(null), "null"); eq(String([1, 2]), "1,2"); eq(String({}), "[object Object]");
   eq(typeof new String("x"), "object"); eq(new String("ab").length, 2); eq(new String("ab") + "c", "abc"); eq(Object("s") instanceof String, true);
   eq(escape("äö"), "%E4%F6"); eq(unescape("%u0041"), "A"); eq(encodeURIComponent("a b&c/é"), "a%20b%26c%2F%C3%A9"); eq(decodeURIComponent("%C3%A9%20x"), "é x"); eq(encodeURI("http://x/a b?q=é"), "http://x/a%20b?q=%C3%A9");

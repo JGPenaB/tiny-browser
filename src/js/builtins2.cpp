@@ -104,6 +104,40 @@ JSFN(strCodePointAt) {
         return Value::i32(0x10000 + ((c - 0xD800) << 10) + (s->s[i + 1] - 0xDC00));
     return Value::i32(c);
 }
+// isWellFormed and toWellFormed (22.1.3.10, 22.1.3.31): whether the string has a lone surrogate, and the string with
+// each one replaced by U+FFFD
+static bool loneSurrogateAt(const std::u16string& s, size_t& i) {  // (i steps over a pair)
+    char16_t c = s[i];
+    if (c >= 0xD800 && c <= 0xDBFF) {
+        if (i + 1 < s.size() && s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF) {
+            ++i;
+            return false;
+        }
+        return true;
+    }
+    return c >= 0xDC00 && c <= 0xDFFF;
+}
+JSFN(strIsWellFormed) {
+    const std::u16string& s = thisStr(ci, "isWellFormed")->s;
+    for (size_t i = 0; i < s.size(); ++i)
+        if (loneSurrogateAt(s, i)) return Value::boolean(false);
+    return Value::boolean(true);
+}
+JSFN(strToWellFormed) {
+    JSString* str = thisStr(ci, "toWellFormed");
+    const std::u16string& s = str->s;
+    std::u16string out;
+    size_t from = 0;
+    for (size_t i = 0; i < s.size(); ++i)
+        if (size_t at = i; loneSurrogateAt(s, i)) {
+            out.append(s, from, at - from);
+            out += u'\uFFFD';
+            from = at + 1;
+        }
+    if (from == 0) return V(str);
+    out.append(s, from, std::u16string::npos);
+    return ci.vm.strv(std::move(out));
+}
 JSFN(strAt) {
     JSString* s = thisStr(ci, "at");
     double len = (double)s->s.size(), i = ci.vm.toInteger(ci.arg(0));
@@ -572,7 +606,7 @@ void setupString(Vm& vm) {
         {"trim", strTrim, 0}, {"trimStart", strTrimStart, 0}, {"trimEnd", strTrimEnd, 0}, {"padStart", strPadStart, 1}, {"padEnd", strPadEnd, 1}, {"repeat", strRepeat, 1},
         {"concat", strConcat, 1}, {"split", strSplit, 2}, {"replace", strReplace, 2}, {"replaceAll", strReplaceAll, 2},
         {"match", strMatch, 1}, {"matchAll", strMatchAll, 1}, {"search", strSearch, 1}, {"localeCompare", strLocaleCompare, 1},
-        {"normalize", strNormalize, 0},
+        {"normalize", strNormalize, 0}, {"isWellFormed", strIsWellFormed, 0}, {"toWellFormed", strToWellFormed, 0},
     };
     for (auto& f : fns) vm.defFn(vm.stringProto, f.name, f.fn, f.len);
     // B.2.2.15 and B.2.2.16: trimLeft and trimRight are the very functions trimStart and trimEnd
