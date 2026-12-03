@@ -323,6 +323,8 @@ struct Page {
     int webFontsLoaded = 0;
     int fontScope = 0;  // what tells this page's font names from another's
     std::vector<Node*> animatedNodes;  // the elements with animations or transitions, from the last styling
+    double animStyledAt = -1;          // the animation clock when they were last styled again for it
+    std::deque<MediaQuery> mediaAttrs;  // the media attributes of the sheets the style engine has: it points into them
     bool animEventsPending = false;    // some of them have events still to come
     std::unordered_set<std::string> fontRequested;
     std::unordered_map<std::string, std::vector<Node*>> waiting;  // the elements to tell when a late resource arrives
@@ -2897,6 +2899,15 @@ public:
     void restyle(Page& p, float vw, float vh) {
         double t0 = now_ms();
         userState(p, true);
+        collectSheets(p);
+        ts.setWebFamilies(&p.webFamilies, ((uint64_t)p.fontScope << 32) | (uint32_t)p.webFontsLoaded);
+        p.styles.compute(*p.doc, vw, vh);
+        ts.setWebFamilies(nullptr, 0);
+        p.doc->restyleAll = p.doc->restyleSome = p.doc->sheetsMoved = false;
+        afterRestyle(p, t0);
+    }
+    // Gives the style engine the page's sheets: the user agent's, then each tree's in order
+    void collectSheets(Page& p) {
         StyleEngine& se = p.styles;
         se.clearSheets();
         se.add(&ua_sheet(), true);
@@ -2925,7 +2936,8 @@ public:
             };
         // The page's sheets, in tree order: every <style>, and every linked sheet that has arrived, wherever it is
         // now. One inside a shadow tree styles that tree only.
-        std::deque<MediaQuery> mediaAttrs;  // kept until the styles are computed: the engine points into it
+        std::deque<MediaQuery>& mediaAttrs = p.mediaAttrs;
+        mediaAttrs.clear();
         std::unordered_set<Node*> linksNow;
         std::vector<Node*> st{p.doc->root.get()};
         while (!st.empty()) {
@@ -2981,11 +2993,6 @@ public:
                 if (!known.second) known = {css, sheetFromText(p, *css)};
                 addSheet(known.second, scope, {}, nullptr, 0, nullptr);
             }
-        ts.setWebFamilies(&p.webFamilies, ((uint64_t)p.fontScope << 32) | (uint32_t)p.webFontsLoaded);
-        se.compute(*p.doc, vw, vh);
-        ts.setWebFamilies(nullptr, 0);
-        p.doc->restyleAll = p.doc->restyleSome = false;
-        afterRestyle(p, t0);
     }
     // What styling leaves to note: the animated elements, what the rules look at, and the marks of change it has
     // dealt with (on nodes styling does not visit as well)
@@ -3009,7 +3016,7 @@ public:
     // rule index of the last full restyle. False when it has to be the whole page (the style engine says when).
     bool restyleChanged(Page& p) {
         double t0 = now_ms();
-        std::vector<Node*> roots;
+        std::vector<Node*> roots, changed;
         bool rootTouched = false;
         for (std::vector<Node*> st{p.doc->root.get()}; !st.empty();) {
             Node* n = st.back();
@@ -3017,6 +3024,7 @@ public:
             if (n->styleDirty) {
                 Node* e = n->type == Node::T::Element ? n : n->parent;  // a text node's change is its element's
                 Node* r = e && e->type == Node::T::Element ? flat_parent(e) : nullptr;
+                if (r) changed.push_back(e);
                 // a changed <style> or <link> changes the rules themselves
                 bool sheet = e && e->type == Node::T::Element && e->ns == 0 && (e->name == "style" || e->name == "link");
                 if (!r || r->type != Node::T::Element || r == p.doc->html || sheet) rootTouched = true;
@@ -3026,6 +3034,18 @@ public:
             if (n->shadow) st.push_back(n->shadow.get());
         }
         if (rootTouched) return false;
+        if (p.doc->sheetsMoved) {  // (the shadow roots that adopted them are among those marked)
+            collectSheets(p);
+            if (!p.styles.reindex(*p.doc)) return false;
+            p.doc->sheetsMoved = false;
+        }
+        userState(p, true);
+        // an element whose :has() matches changed with them is styled again, with its subtree and later siblings
+        for (Node* a : p.styles.hasAnchorsChanged(changed)) {
+            Node* r = flat_parent(a);
+            if (!r || r->type != Node::T::Element || r == p.doc->html) return false;
+            roots.push_back(r);
+        }
         // the outermost ones only: styling a subtree styles what is inside it
         std::unordered_set<const Node*> marked(roots.begin(), roots.end());
         std::vector<Node*> outer;
@@ -3036,7 +3056,6 @@ public:
         }
         std::sort(outer.begin(), outer.end());
         outer.erase(std::unique(outer.begin(), outer.end()), outer.end());
-        userState(p, true);
         ts.setWebFamilies(&p.webFamilies, ((uint64_t)p.fontScope << 32) | (uint32_t)p.webFontsLoaded);
         bool done = p.styles.computeSubtrees(*p.doc, outer);
         ts.setWebFamilies(nullptr, 0);
@@ -3065,12 +3084,16 @@ public:
             else p.layoutW = -1;
         }
         // transitions of properties painting does not run (all but opacity and transform) style their elements again
-        // each frame while they run
-        for (Node* n : p.animatedNodes)
-            if (n->anim && n->anim->generic) {
-                n->styleDirty = true;
-                p.doc->restyleSome = true;
-            }
+        // each frame while they run: when the animation clock has moved on since they were styled (it stays put through
+        // a task, so a script reading layout again and again does not style them again and again)
+        if (double clock = animation_now(); clock != p.animStyledAt) {
+            p.animStyledAt = clock;
+            for (Node* n : p.animatedNodes)
+                if (n->anim && n->anim->generic) {
+                    n->styleDirty = true;
+                    p.doc->restyleSome = true;
+                }
+        }
         bool widthChanged = std::fabs(p.layoutW - vw) >= 0.5f;
         if (!widthChanged && !p.scrollDirty && !p.doc->restyleAll && !p.doc->restyleSome) return;
         if (p.layoutW < 0 || p.doc->restyleAll || (p.hasMedia && widthChanged)) restyle(p, vw, viewH(t));

@@ -634,8 +634,23 @@ public:
     void clearSheets() { sheets_.clear(); }  // for the next compute, which keeps the rule index if they come back the same
     // Styles the subtrees of `roots` again, each under its parent's style as it is, with the rule index of the last
     // compute, then numbers the document's list items again. False, with nothing done, where that cannot give what
-    // compute would: rules with :has(), which looks down and across, or generated content that shows counters.
+    // compute would: generated content that shows counters.
     bool computeSubtrees(Document& d, const std::vector<Node*>& roots);
+    // The rule index brought up to date with the sheets added since clearSheets(), for computeSubtrees, at the viewport
+    // of the last compute. False where the sheets that came or went change more than the subtrees styled again show:
+    // the registered custom properties or the keyframes.
+    bool reindex(Document& d);
+    // :has() looks down and across: the elements whose :has() matches have changed since styling tried them, among
+    // those that a change at one of the `changed` elements can reach (it and its ancestors, the earlier siblings of
+    // those and its children when a rule looks across siblings). Their subtrees and later siblings must be styled again.
+    std::vector<Node*> hasAnchorsChanged(const std::vector<Node*>& changed);
+    // A :has() match styling tried on an element: the rule's tree as matching saw it (g_selectorScope, g_scopeRole)
+    struct HasTried {
+        const Pseudo* has;
+        const Node* scope;
+        int role;
+        bool matched;
+    };
     bool hasMedia() const { return hasMedia_; }
     size_t ruleCount() const { return all_.size(); }
     // Which kinds of UserState the rules in force look at, so that the shell restyles only when one of them changes
@@ -663,6 +678,7 @@ private:
         const Node* owner;
     };
     void build(float vw, float vh);
+    void index(Document& d, float vw, float vh);  // built again if the sheets or the viewport changed; registered properties
     static const Node* uaScope() {  // the bucket of user-agent rules: an address no node has, never followed
         static const char tag = 0;
         return reinterpret_cast<const Node*>(&tag);
@@ -694,6 +710,9 @@ private:
     void applyCounters(Style& s, bool listItem, int depth);
     void renumber(Node* e);  // the counters of e's subtree applied again in tree order, list markers updated
     bool needsFull_ = false;  // a rule that computeSubtrees cannot honour (see there)
+    std::unordered_map<const Node*, std::vector<HasTried>> hasTried_;  // by the element tried
+    // whether a :has() in the rules looks at later siblings
+    bool hasLooksAcross_ = false;
     bool generatedText(Node* e, const Style& s, std::string& out);
     std::vector<Counter> counters_;
     int depth_ = 0;

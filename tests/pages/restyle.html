@@ -1,0 +1,111 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Styles after changes test</title>
+<style>body{font:14px sans-serif;margin:8px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+.box:has(.hot) { color: rgb(200, 0, 0); }
+.wrap:has(.flag) .item { color: rgb(0, 0, 200); }
+.a:has(+ .b) { color: rgb(0, 150, 0); }
+.s:has(~ .x .y) { color: rgb(150, 0, 150); }
+.inner:has(> i) span { color: rgb(0, 100, 100); }
+body:has(.modal) .probe { color: rgb(10, 20, 30); }
+#host { padding-left: 7px; }
+</style></head>
+<body><div id="results"></div>
+<div class="box" id="box"><p><span id="deep">deep</span></p></div>
+<div class="wrap"><div><b id="flagHere">x</b></div><div><em class="item" id="item">item</em></div></div>
+<div id="sibs"><span class="a" id="a">a</span><span id="after">c</span></div>
+<div id="far"><span class="s" id="s">s</span><span>t</span><div class="x"><b id="y">y</b></div></div>
+<div class="inner" id="inner"><span id="innerSpan">span</span></div>
+<p class="probe" id="probe">probe</p>
+<div id="host"></div><div id="host2"></div><div id="host3"></div>
+<script>
+// Styles after a script's changes, as a full restyle would give them, where only part of the page is styled again:
+// :has() matches that change with what an element holds or with the siblings after it, at the anchor itself, in the
+// middle of a selector, and at <body>; the top of a shadow tree, which inherits from its host (CSS Scoping 3.3); and a
+// shadow root that adopts sheets (CSSOM 6.1), and those sheets changing. Each check styles the page first, so that the
+// change is the only one to style again.
+var pass = 0, fail = 0;
+var t = function (name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+};
+var $ = function (id) { return document.getElementById(id); };
+var color = function (el) { return getComputedStyle(el).color; };
+var black = 'rgb(0, 0, 0)';
+
+var seen = [color($('box'))];
+$('deep').className = 'hot';
+seen.push(color($('box')));
+$('deep').className = '';
+seen.push(color($('box')));
+t(':has() at the anchor, as a descendant gains and loses a class', seen.join(' | '), [black, 'rgb(200, 0, 0)', black].join(' | '));
+
+seen = [color($('item'))];
+$('flagHere').classList.add('flag');
+seen.push(color($('item')));
+$('flagHere').remove();
+seen.push(color($('item')));
+t(':has() in the middle of a selector: a flag in another branch, then gone', seen.join(' | '), [black, 'rgb(0, 0, 200)', black].join(' | '));
+
+seen = [color($('a'))];
+var b = document.createElement('span');
+b.className = 'b';
+$('sibs').insertBefore(b, $('after'));
+seen.push(color($('a')));
+b.className = '';
+seen.push(color($('a')));
+t(':has(+ ...): the next sibling inserted, then changed', seen.join(' | '), [black, 'rgb(0, 150, 0)', black].join(' | '));
+
+seen = [color($('s'))];
+$('y').className = 'y';
+seen.push(color($('s')));
+t(':has(~ ...): a descendant of a later sibling gains a class', seen.join(' | '), [black, 'rgb(150, 0, 150)'].join(' | '));
+
+seen = [color($('innerSpan'))];
+$('inner').appendChild(document.createElement('i'));
+seen.push(color($('innerSpan')));
+$('inner').lastChild.remove();
+seen.push(color($('innerSpan')));
+t(':has(> ...): a child appended and removed changes a sibling subtree', seen.join(' | '), [black, 'rgb(0, 100, 100)', black].join(' | '));
+
+seen = [color($('probe'))];
+var modal = document.createElement('div');
+modal.className = 'modal';
+document.body.appendChild(modal);
+seen.push(color($('probe')));
+modal.remove();
+seen.push(color($('probe')));
+t(':has() at <body>', seen.join(' | '), [black, 'rgb(10, 20, 30)', black].join(' | '));
+
+var root = $('host').attachShadow({ mode: 'open' });
+root.innerHTML = '<style>.top.on { padding-left: inherit; } .top { color: rgb(1, 1, 1); } .top.on { color: inherit; }</style><div class="top" id="top">top</div>';
+var topEl = root.getElementById('top');
+seen = [getComputedStyle(topEl).paddingLeft + ' ' + color(topEl)];
+topEl.classList.add('on');
+seen.push(getComputedStyle(topEl).paddingLeft + ' ' + color(topEl));
+t('the top of a shadow tree, changed, inherits from the host', seen.join(' | '), ['0px rgb(1, 1, 1)', '7px ' + black].join(' | '));
+
+var r2 = $('host2').attachShadow({ mode: 'open' }), r3 = $('host3').attachShadow({ mode: 'open' });
+r2.innerHTML = r3.innerHTML = '<p>shadow</p>';
+var p2 = r2.firstChild, p3 = r3.firstChild;
+seen = [color(p2) + ' ' + getComputedStyle($('host2')).marginLeft];
+var sheet = new CSSStyleSheet();
+sheet.replaceSync(':host { margin-left: 3px; } p { color: rgb(1, 2, 3); }');
+r2.adoptedStyleSheets = [sheet];
+seen.push(color(p2) + ' ' + getComputedStyle($('host2')).marginLeft + ' ' + color(p3));
+r3.adoptedStyleSheets = [sheet];
+seen.push(color(p3));
+sheet.replaceSync('p { color: rgb(4, 5, 6); }');
+seen.push(color(p2) + ' ' + getComputedStyle($('host2')).marginLeft + ' ' + color(p3));
+r2.adoptedStyleSheets = [];
+seen.push(color(p2) + ' ' + color(p3));
+t('a shadow root adopts a sheet, another one too, the sheet changes, and the first lets it go',
+  seen.join(' | '), [black + ' 0px', 'rgb(1, 2, 3) 3px ' + black, 'rgb(1, 2, 3)', 'rgb(4, 5, 6) 0px rgb(4, 5, 6)', black + ' rgb(4, 5, 6)'].join(' | '));
+
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Styles after changes test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

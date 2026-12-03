@@ -2232,7 +2232,11 @@ JSFN(adoptFn) {  // __adopt(document or shadow root, [css text...]): the sheets 
         if (!shared) known = shared = std::make_shared<const std::string>(std::move(text));
         list.push_back(std::move(shared));
     }
-    im.changed();
+    if (root->isShadowRoot()) {  // its host and what it holds are styled again, with the rules gathered again
+        im.doc.sheetsMoved = true;
+        im.changed(root);
+    } else
+        im.changed();
     return Value::undef();
 }
 JSFN(shadowHost) { return I(ci.vm).wrap(thisShadow(ci)->parent); }

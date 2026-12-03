@@ -179,8 +179,8 @@ struct Document {
     Node* fullscreen = nullptr;  // the fullscreen element (WHATWG Fullscreen): the page shows it alone
     std::vector<Node*> topLayer;  // the top layer (CSS Position 4, 5): modal dialogs and popovers, last on top
     // what the next restyle has to do: everything (a change no element stands for), or the subtrees of the elements
-    // marked styleDirty
-    bool restyleAll = false, restyleSome = false;
+    // marked styleDirty; sheetsMoved: a shadow root adopted other sheets (and is marked), so the rules are gathered again
+    bool restyleAll = false, restyleSome = false, sheetsMoved = false;
 };
 
 std::string text_content(const Node* n);

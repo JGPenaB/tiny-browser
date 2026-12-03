@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <unordered_set>
 
 namespace tb {
 
@@ -3031,7 +3032,22 @@ bool text_input(const Node* e) {
 // :has() (Selectors 4, 4.5): an element matches one of the relative selectors, anchored at e. Only elements after e
 // in tree order can: its descendants, or for '+' and '~' its later siblings and what they hold.
 const Node* g_hasAnchor = nullptr;
+// where styling notes the :has() matches it tries (StyleEngine::hasTried_); null outside styling
+std::unordered_map<const Node*, std::vector<StyleEngine::HasTried>>* g_hasLog = nullptr;
+bool has_relative_now(const Pseudo& p, const Node* e);
 bool has_relative(const Pseudo& p, const Node* e) {
+    bool found = has_relative_now(p, e);
+    if (g_hasLog) {
+        auto& tried = (*g_hasLog)[e];
+        auto same = std::find_if(tried.begin(), tried.end(), [&](const StyleEngine::HasTried& t) {
+            return t.has == &p && t.scope == g_selectorScope && t.role == g_scopeRole;
+        });
+        if (same != tried.end()) same->matched = found;
+        else tried.push_back({&p, g_selectorScope, g_scopeRole, found});
+    }
+    return found;
+}
+bool has_relative_now(const Pseudo& p, const Node* e) {
     const Node* saved = g_hasAnchor;
     g_hasAnchor = e;
     bool found = false;
@@ -5902,6 +5918,7 @@ void StyleEngine::build(float vw, float vh) {
     sheetBuckets_.clear();
     scopes_.clear();
     needsFull_ = false;
+    hasLooksAcross_ = false;
     userActions_ = 0;
     hasMedia_ = false;
     // The layer order (CSS Cascade 5, 6.4.3): layers in the order their names first appear, each after the layers
@@ -5969,18 +5986,18 @@ void StyleEngine::build(float vw, float vh) {
             bool gen = last.pseudoElement != 0;
             Buckets& b = sheetBuckets_.back();
             if (!needsFull_) {
-                std::function<bool(const Selector&)> hasHas = [&](const Selector& sel) {
+                for (const Decl& d : *r.decls) needsFull_ = needsFull_ || (d.prop == "content" && d.val.find("counter") != std::string::npos);
+            }
+            if (!hasLooksAcross_) {
+                std::function<bool(const Selector&)> looksAcross = [&](const Selector& sel) {
                     for (auto& c : sel.parts)
-                        for (auto& p : c.pseudos) {
-                            if (p.k == Pseudo::Has) return true;
+                        for (auto& p : c.pseudos)
                             if (p.list)
                                 for (auto& one : *p.list)
-                                    if (hasHas(one)) return true;
-                        }
+                                    if ((p.k == Pseudo::Has && (one.combs[0] == '+' || one.combs[0] == '~')) || looksAcross(one)) return true;
                     return false;
                 };
-                needsFull_ = hasHas(r.sel);
-                for (const Decl& d : *r.decls) needsFull_ = needsFull_ || (d.prop == "content" && d.val.find("counter") != std::string::npos);
+                hasLooksAcross_ = looksAcross(r.sel);
             }
             b.anyPseudo = b.anyPseudo || gen;
             std::vector<RuleKey> keys;
@@ -6012,11 +6029,7 @@ void StyleEngine::nextStamp() {
     }
 }
 
-void StyleEngine::compute(Document& d, float vw, float vh) {
-    containersUsed_.clear();
-    g_vw = vw;
-    g_vh = vh;
-    g_rootFont = 16;
+void StyleEngine::index(Document& d, float vw, float vh) {
     std::vector<std::tuple<uint64_t, bool, const Node*, std::string, std::string, const Node*>> from;
     from.reserve(sheets_.size());
     for (auto& a : sheets_) from.emplace_back(a.sheet->serial, a.ua, a.scope, a.layer, a.media ? a.media->text : std::string(), a.owner);
@@ -6031,6 +6044,28 @@ void StyleEngine::compute(Document& d, float vw, float vh) {
     for (auto& a : sheets_)
         for (const PropertyRegistration& r : a.sheet->properties) d.properties[r.name] = r;
     for (const PropertyRegistration& r : d.scriptProperties) d.properties[r.name] = r;
+}
+
+bool StyleEngine::reindex(Document& d) {
+    if (builtW_ < 0) return false;
+    auto keyframes = keyframes_;
+    auto registered = [&] {
+        std::vector<std::tuple<std::string, std::string, bool, std::string>> out;
+        for (auto& [name, r] : d.properties) out.emplace_back(name, r.syntax, r.inherits, r.initial);
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    auto properties = registered();
+    index(d, builtW_, builtH_);
+    return keyframes_ == keyframes && registered() == properties;
+}
+
+void StyleEngine::compute(Document& d, float vw, float vh) {
+    containersUsed_.clear();
+    g_vw = vw;
+    g_vh = vh;
+    g_rootFont = 16;
+    index(d, vw, vh);
     g_properties = &d.properties;
     Style root;
     root.family = resolve_family("serif");
@@ -6038,7 +6073,10 @@ void StyleEngine::compute(Document& d, float vw, float vh) {
     depth_ = 0;
     ++pass_;
     letterRules_.clear();
+    hasTried_.clear();
+    g_hasLog = &hasTried_;
     if (d.html) computeTree(d.html, root);
+    g_hasLog = nullptr;
     g_cqFrom = nullptr;  // (lengths parsed outside styling have no container)
     g_cqUsed = nullptr;
     g_properties = nullptr;
@@ -6047,11 +6085,20 @@ void StyleEngine::compute(Document& d, float vw, float vh) {
 bool StyleEngine::computeSubtrees(Document& d, const std::vector<Node*>& roots) {
     if (needsFull_ || builtW_ < 0 || !d.html || !d.html->style) return false;
     g_properties = &d.properties;
+    g_hasLog = &hasTried_;
     struct Done {
-        ~Done() { g_properties = nullptr; }
+        ~Done() {
+            g_properties = nullptr;
+            g_hasLog = nullptr;
+        }
     } done;
+    // the element whose style a root inherits: its parent in the flat tree, or for a shadow root or a child of one, the host
+    auto styleParent = [](Node* r) {
+        Node* p = flat_parent(r);
+        return p && p->isShadowRoot() ? p->parent : p;
+    };
     for (Node* r : roots) {
-        Node* parent = flat_parent(r);
+        Node* parent = styleParent(r);
         if (!parent || parent->type != Node::T::Element || !parent->style) return false;
     }
     g_vw = builtW_;
@@ -6060,13 +6107,17 @@ bool StyleEngine::computeSubtrees(Document& d, const std::vector<Node*>& roots) 
     ++pass_;
     letterRules_.clear();
     for (Node* r : roots) {
-        Node* parent = flat_parent(r);
+        Node* parent = styleParent(r);
         noneDepth_ = 0;  // inside a display: none element there are no counters or generated content
         for (Node* a = parent; a && a->type == Node::T::Element && !noneDepth_; a = flat_parent(a))
             if (a->style && a->style->display == Display::None) noneDepth_ = 1;
         counters_.clear();
         depth_ = 0;
-        computeTree(r, *parent->style);
+        if (r->isShadowRoot()) {  // (which has no style of its own: what it holds is styled under the host's)
+            for (Node* k : FlatKids(r))
+                if (k->type == Node::T::Element) computeTree(k, *parent->style);
+        } else
+            computeTree(r, *parent->style);
         noneDepth_ = 0;
     }
     counters_.clear();
@@ -6075,6 +6126,42 @@ bool StyleEngine::computeSubtrees(Document& d, const std::vector<Node*>& roots) 
     g_cqFrom = nullptr;
     g_cqUsed = nullptr;
     return true;
+}
+
+std::vector<Node*> StyleEngine::hasAnchorsChanged(const std::vector<Node*>& changed) {
+    std::vector<Node*> anchors;
+    if (hasTried_.empty()) return anchors;
+    std::unordered_set<const Node*> checked;
+    auto check = [&](Node* a) {
+        if (a->type != Node::T::Element || !checked.insert(a).second) return;
+        auto it = hasTried_.find(a);
+        if (it == hasTried_.end()) return;
+        bool moved = false;
+        for (HasTried& t : it->second) {
+            g_selectorScope = t.scope;
+            g_scopeRole = t.role;
+            bool now = has_relative_now(*t.has, a);
+            moved = moved || now != t.matched;
+            t.matched = now;
+        }
+        if (moved) anchors.push_back(a);
+    };
+    // :has() looks at an element's descendants, or at its later siblings and theirs, in its own tree
+    for (Node* e : changed) {
+        if (hasLooksAcross_)  // (a change of e's children: their earlier siblings)
+            for (auto& k : e->kids) check(k.get());
+        for (Node* a = e; a && a->type == Node::T::Element; a = a->parent) {
+            check(a);
+            if (hasLooksAcross_ && a->parent)
+                for (auto& sibling : a->parent->kids) {
+                    if (sibling.get() == a) break;
+                    check(sibling.get());
+                }
+        }
+    }
+    g_selectorScope = nullptr;
+    g_scopeRole = 0;
+    return anchors;
 }
 
 void StyleEngine::renumber(Node* e) {
