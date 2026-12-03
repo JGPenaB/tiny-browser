@@ -244,6 +244,7 @@ struct ScriptHost::Impl {
     // Pointer capture (Pointer Events 3, 10): the mouse's capture target and its pending override (wrappers, or
     // undefined), and the buttons it last had pressed
     Value captureNow, capturePending, captureHover;  // (captureHover: what the pointer went over meanwhile)
+    float lastMove[2][2] = {{NAN, NAN}, {NAN, NAN}};  // the screen point of the last pointermove and mousemove (movementX/Y)
     int pointerButtons = 0;
     Value validityHook;  // the prelude's: interactively validates a form's controls (HTML 4.10.20.2), true when all are valid
     Value overlayHooks;  // the prelude's dialogs and popovers: {closeRequest(), activated(button), closeDialog(dialog, result)}
@@ -7894,12 +7895,19 @@ bool ScriptHost::pointerEventAt(Node* target, const std::string& type, const Poi
     bool crossing = type == "pointerenter" || type == "pointerleave" || type == "mouseenter" || type == "mouseleave";
     Value ev = im.makeEvent(type, !crossing, !crossing);
     JSObject* e = ev.asObject();
+    // movementX and movementY (Pointer Lock 2, 5.?): of a move event, how far it is on the screen from the last one
+    double movement[2] = {0, 0};
+    if (type == "pointermove" || type == "mousemove") {
+        float* last = im.lastMove[type == "mousemove"];
+        if (!std::isnan(last[0])) movement[0] = p.screenX - last[0], movement[1] = p.screenY - last[1];
+        last[0] = p.screenX, last[1] = p.screenY;
+    }
     struct {
         const char* name;
         double v;
     } nums[] = {{"clientX", p.clientX}, {"clientY", p.clientY}, {"x", p.clientX}, {"y", p.clientY}, {"pageX", p.pageX}, {"pageY", p.pageY},
-                {"screenX", p.clientX}, {"screenY", p.clientY}, {"offsetX", p.offsetX}, {"offsetY", p.offsetY}, {"movementX", 0},
-                {"movementY", 0}, {"button", (double)p.button}, {"buttons", (double)p.buttons}, {"detail", (double)p.detail}};
+                {"screenX", p.screenX}, {"screenY", p.screenY}, {"offsetX", p.offsetX}, {"offsetY", p.offsetY}, {"movementX", movement[0]},
+                {"movementY", movement[1]}, {"button", (double)p.button}, {"buttons", (double)p.buttons}, {"detail", (double)p.detail}};
     for (auto& n : nums) vm.def(e, n.name, Value::num(n.v), PF_ALL);
     struct {
         const char* name;

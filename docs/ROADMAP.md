@@ -330,7 +330,9 @@ and the new pages pass in a reference browser too.
   gotpointercapture and lostpointercapture; other elements' boundary events are held back and go out once the capture
   is let go after the release's mouseup; an unknown pointer is a NotFoundError, an element out of the document an
   InvalidStateError, and with no button pressed nothing is done. `pointercapture.html` passes in Chrome too, the
-  same drag made there.
+  same drag made there. Pointer and mouse events' `screenX` and `screenY` are on the screen (they were the client
+  point) and a move's `movementX` and `movementY` are how far it is from the last one of its kind (they were 0);
+  `pointermovement.html` passes in Chrome too.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,

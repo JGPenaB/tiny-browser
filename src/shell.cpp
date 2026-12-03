@@ -2041,6 +2041,10 @@ public:
         info.pageY = info.clientY + t.scroll;
         info.offsetX = info.pageX - target->bx;
         info.offsetY = info.pageY - target->by;
+        POINT sp{(LONG)x, (LONG)y};  // (the window's client point on the screen; headless, the window is at 0, 0)
+        if (hwnd) ClientToScreen(hwnd, &sp);
+        info.screenX = (float)sp.x;
+        info.screenY = (float)sp.y;
         info.button = button;
         info.buttons = buttons;
         info.detail = std::string(type).find("click") != std::string::npos || std::string(type).find("down") != std::string::npos ||

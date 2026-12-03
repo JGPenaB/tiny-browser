@@ -1,0 +1,35 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Pointer movement test</title>
+<style>body{font:14px sans-serif;margin:0;height:600px}.ok{color:#080}.bad{color:#c00;font-weight:bold}#results{margin:200px 10px 0}</style></head>
+<body><div id="results"></div>
+<script>
+// screenX and screenY are on the screen (the window's place added to the client point, the same for every event),
+// and a move event's movementX and movementY (Pointer Lock 2, UI Events) are how far it is from the last one of its
+// kind, so a pointermove and the mousemove after it say the same. The run moves the pointer three times.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var moves = { pointermove: [], mousemove: [] };
+['pointermove', 'mousemove'].forEach(function (type) {
+  document.addEventListener(type, function (e) {
+    moves[type].push([e.screenX, e.screenY, e.clientX, e.clientY, e.movementX, e.movementY]);
+    if (moves.pointermove.length >= 3 && moves.mousemove.length >= 3 && !pass && !fail) report();
+  });
+});
+function report() {
+  var p = moves.pointermove, m = moves.mousemove, offsets = new Set(), steps = [];
+  p.concat(m).forEach(function (v) { offsets.add((v[0] - v[2]) + ',' + (v[1] - v[3])); });
+  for (var i = 1; i < 3; i++) steps.push(p[i][4] === p[i][0] - p[i - 1][0] && p[i][5] === p[i][1] - p[i - 1][1] && p[i][4] === m[i][4] && p[i][5] === m[i][5]);
+  t('the screen point is the client point and one offset', offsets.size, 1);
+  t('movement: from the last move of its kind, the same for the pointer and the mouse', steps.join() + ' ' + (p[1][4] !== 0 || p[1][5] !== 0), 'true,true true');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Pointer movement test: ' + pass + ' passed, ' + fail + ' failed';
+}
+</script></body></html>

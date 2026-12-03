@@ -190,6 +190,7 @@ public:
     // (client) and document (page) coordinates and from the target's box, the buttons and the keys held
     struct PointerInfo {
         float clientX = 0, clientY = 0, pageX = 0, pageY = 0, offsetX = 0, offsetY = 0;
+        float screenX = 0, screenY = 0;  // on the screen (the window's place added)
         int button = 0, buttons = 0, detail = 0;
         bool ctrl = false, shift = false, alt = false, meta = false;
         Node* related = nullptr;  // relatedTarget: for over and out, where the pointer came from or went to
