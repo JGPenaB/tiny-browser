@@ -1,0 +1,58 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>User Timing test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><div id="results"></div>
+<script>
+// User Timing 3 and the performance timeline (Performance Timeline 2): performance.mark() and measure() make
+// PerformanceMark and PerformanceMeasure entries (a measure between marks by name, times, or an options dictionary
+// with start, end, duration and detail), read back by start time, by type and by name, cleared by name; their
+// errors; and PerformanceObserver told of new entries in a task (buffered ones too, when asked), its list's entries by
+// start time too (filter buffer by name and type). (Chrome has entry types that are not here, and a navigationId.)
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function e(f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } }
+(async function () {
+  var early = performance.mark('early', { startTime: 5, detail: { n: 1 } });
+  var buffered = [];
+  new PerformanceObserver(function (list) { buffered = buffered.concat(list.getEntries().map(function (x) { return x.name; })); }).observe({ type: 'mark', buffered: true });
+  var a = performance.mark('a', { startTime: 1000000 }), b = performance.mark('b', { startTime: 1000020 });
+  t('marks', [a instanceof PerformanceMark, a instanceof PerformanceEntry, String(a), a.entryType, a.startTime, a.duration, early.detail.n, JSON.stringify(early.toJSON()).replace(/,"navigationId":\d+/, ''),
+    a.detail, typeof performance.mark('now').startTime].join(' | '),
+    'true | true | [object PerformanceMark] | mark | 1000000 | 0 | 1 | {"name":"early","entryType":"mark","startTime":5,"duration":0} |  | number');
+  var m1 = performance.measure('ab', 'a', 'b'), m2 = performance.measure('opts', { start: 'a', duration: 7, detail: 'x' }), m3 = performance.measure('end', { end: 'b', duration: 4 }),
+      m4 = performance.measure('times', { start: 2, end: 9 }), m5 = performance.measure('fromNav', 'navigationStart', 'a');
+  t('measures', [m1 instanceof PerformanceMeasure, m1.entryType, m1.startTime, m1.duration, m2.startTime, m2.duration, m2.detail, m3.startTime, m3.duration,
+    m4.startTime, m4.duration, m5.startTime, m5.duration].join(), 'true,measure,1000000,20,1000000,7,x,1000016,4,2,7,0,1000000');
+  t('read back by time, type and name', [performance.getEntriesByType('mark').filter(function (x) { return x.name !== 'now'; }).map(function (x) { return x.name; }).join(' '),
+    performance.getEntriesByName('ab').length, performance.getEntriesByName('a', 'measure').length, performance.getEntries().filter(function (x) { return /^(mark|measure)$/.test(x.entryType); }).slice(0, 4).map(function (x) { return x.name; }).join(' ')].join(' | '),
+    'early a b | 1 | 0 | fromNav times early now');
+  t('the errors', [e(function () { performance.mark('navigationStart'); }), e(function () { performance.mark('x', { startTime: -1 }); }), e(function () { performance.measure('m', 'nomark'); }),
+    e(function () { performance.measure('m', { start: 1 }, 'b'); }), e(function () { performance.measure('m', { detail: 1 }); }), e(function () { performance.measure('m', { start: 1, end: 2, duration: 1 }); }),
+    e(function () { new PerformanceMeasure(); }), e(function () { new PerformanceObserver(5); }), e(function () { new PerformanceObserver(function () {}).observe({}); }),
+    e(function () { new PerformanceObserver(function () {}).observe({ entryTypes: ['mark'], type: 'mark' }); }), new PerformanceMark('made').entryType, performance.getEntriesByName('made').length].join(),
+    'SyntaxError,TypeError,SyntaxError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,mark,0');
+  var seen = [], po = new PerformanceObserver(function (list, obs) { seen.push(list.getEntries().map(function (x) { return x.entryType + ':' + x.name; }).join(' ') + (obs === po)); });
+  po.observe({ entryTypes: ['mark', 'measure', 'paint-nothing'] });
+  performance.mark('o2', { startTime: 50 });
+  performance.mark('o1', { startTime: 40 });
+  performance.measure('om', { start: 45, end: 46 });
+  var sync = seen.length;
+  await new Promise(function (r) { setTimeout(r, 50); });
+  var types = PerformanceObserver.supportedEntryTypes;
+  t('observers, in a task', [sync, seen.join(' / '), buffered.sort().join(' '), types.indexOf('mark') >= 0 && types.indexOf('measure') >= 0, Object.isFrozen(types), types === PerformanceObserver.supportedEntryTypes].join(' | '),
+    '0 | mark:o1 measure:om mark:o2true | a b early now o1 o2 | true | true | true');
+  performance.clearMarks('a');
+  performance.clearMeasures();
+  t('cleared', [performance.getEntriesByName('a').length, performance.getEntriesByType('measure').length, performance.getEntriesByName('b').length].join(), '0,0,1');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'User Timing test: ' + pass + ' passed, ' + fail + ' failed';
+})();
+</script></body></html>

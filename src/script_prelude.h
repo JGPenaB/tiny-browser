@@ -5766,6 +5766,145 @@ function ecdhBits(alg, key, length) {
 
 )JS"
 R"JS(
+// ---- User Timing (User Timing 3) and the performance timeline of its entries (Performance Timeline 2): marks and
+// measures kept in the order made, read back by start time, and PerformanceObservers told of them in a task
+var entryKey = {}, entryState = new WeakMap(), perfEntries = [], perfObservers = [], perfTaskQueued = false;
+var timingNames = ['navigationStart', 'unloadEventStart', 'unloadEventEnd', 'redirectStart', 'redirectEnd', 'fetchStart', 'domainLookupStart',
+  'domainLookupEnd', 'connectStart', 'connectEnd', 'secureConnectionStart', 'requestStart', 'responseStart', 'responseEnd', 'domLoading',
+  'domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd'];
+class PerformanceEntry {
+  constructor(key) { if (key !== entryKey) throw new TypeError('Illegal constructor'); }
+  get name() { return entryState.get(this).name; }
+  get entryType() { return entryState.get(this).type; }
+  get startTime() { return entryState.get(this).start; }
+  get duration() { return entryState.get(this).duration; }
+  toJSON() { return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration }; }  // (WebIDL's default: this interface's)
+}
+function entryTime(v, what) {  // (a DOMHighResTimeStamp: not negative)
+  v = Number(v);
+  if (!(v >= 0)) throw new TypeError("Failed to execute '" + what + "': '" + v + "' is a negative time stamp.");
+  return v;
+}
+class PerformanceMark extends PerformanceEntry {
+  constructor(name, options) {
+    super(entryKey);
+    if (arguments.length < 1) throw new TypeError("Failed to construct 'PerformanceMark': 1 argument required, but only 0 present.");
+    name = String(name);
+    if (timingNames.indexOf(name) >= 0) throw new DOMException("Failed to construct 'PerformanceMark': '" + name + "' is part of the PerformanceTiming interface, and cannot be used as a mark name.", 'SyntaxError');
+    options = options || {};
+    var start = options.startTime === undefined ? performance.now() : entryTime(options.startTime, 'mark');
+    entryState.set(this, { name: name, type: 'mark', start: start, duration: 0, detail: structuredClone(options.detail === undefined ? null : options.detail) });
+  }
+  get detail() { return entryState.get(this).detail; }
+}
+class PerformanceMeasure extends PerformanceEntry {
+  constructor(key) { if (key !== entryKey) throw new TypeError('Illegal constructor'); super(entryKey); }
+  get detail() { return entryState.get(this).detail; }
+}
+function markTime(v) {  // (convert a mark to a timestamp: a mark's name, the last one made of it, or a time)
+  if (typeof v === 'string') {
+    if (v === 'navigationStart') return 0;
+    if (timingNames.indexOf(v) >= 0) throw new DOMException("Failed to execute 'measure' on 'Performance': '" + v + "' is not available here (no Navigation Timing).", 'InvalidAccessError');
+    for (var i = perfEntries.length - 1; i >= 0; i--) { var s = entryState.get(perfEntries[i]); if (s.type === 'mark' && s.name === v) return s.start; }
+    throw new DOMException("Failed to execute 'measure' on 'Performance': The mark '" + v + "' does not exist.", 'SyntaxError');
+  }
+  return entryTime(v, 'measure');
+}
+function queueEntry(e) {
+  perfEntries.push(e);
+  var type = entryState.get(e).type, told = false;
+  perfObservers.forEach(function (o) { var s = entryState.get(o); if (s.types.indexOf(type) >= 0) { s.buffer.push(e); told = true; } });
+  if (told && !perfTaskQueued) { perfTaskQueued = true; setTimeout(deliverPerformance, 0); }
+}
+function deliverPerformance() {
+  perfTaskQueued = false;
+  perfObservers.slice().forEach(function (o) {
+    var s = entryState.get(o);
+    if (!s.buffer.length) return;
+    var list = s.buffer;
+    s.buffer = [];
+    try { s.callback.call(o, new PerformanceObserverEntryList(entryKey, list), o); } catch (x) { reportException(x); }
+  });
+}
+function byTime(list) { return list.slice().sort(function (a, b) { return a.startTime - b.startTime; }); }
+function entriesOf(list, name, type) { return byTime(list).filter(function (e) { return (name === undefined || e.name === String(name)) && (type === undefined || e.entryType === String(type)); }); }
+performance.mark = function mark(name, options) {
+  if (arguments.length < 1) throw new TypeError("Failed to execute 'mark' on 'Performance': 1 argument required, but only 0 present.");
+  var m = new PerformanceMark(name, options);
+  queueEntry(m);
+  return m;
+};
+performance.measure = function measure(name, startOrOptions, endMark) {
+  if (arguments.length < 1) throw new TypeError("Failed to execute 'measure' on 'Performance': 1 argument required, but only 0 present.");
+  name = String(name);
+  var o = startOrOptions !== null && typeof startOrOptions === 'object' && ['start', 'end', 'duration', 'detail'].some(function (k) { return startOrOptions[k] !== undefined; }) ? startOrOptions : null;
+  if (o) {
+    if (endMark !== undefined) throw new TypeError("Failed to execute 'measure' on 'Performance': If a non-empty PerformanceMeasureOptions object was passed, |end_mark| must not be passed.");
+    if (o.start === undefined && o.end === undefined) throw new TypeError("Failed to execute 'measure' on 'Performance': If a non-empty PerformanceMeasureOptions object was passed, at least one of its 'start' or 'end' properties must be present.");
+    if (o.start !== undefined && o.end !== undefined && o.duration !== undefined) throw new TypeError("Failed to execute 'measure' on 'Performance': If a non-empty PerformanceMeasureOptions object was passed, it must not have all of its 'start', 'duration', and 'end' properties defined");
+  }
+  var end = endMark !== undefined ? markTime(endMark)
+          : o && o.end !== undefined ? markTime(o.end)
+          : o && o.start !== undefined && o.duration !== undefined ? markTime(o.start) + entryTime(o.duration, 'measure')
+          : performance.now();
+  var start = o && o.start !== undefined ? markTime(o.start)
+            : o && o.duration !== undefined && o.end !== undefined ? end - entryTime(o.duration, 'measure')
+            : !o && startOrOptions !== undefined && startOrOptions !== null && typeof startOrOptions !== 'object' ? markTime(String(startOrOptions))
+            : 0;
+  var m = new PerformanceMeasure(entryKey);
+  entryState.set(m, { name: name, type: 'measure', start: start, duration: end - start, detail: structuredClone(o && o.detail !== undefined ? o.detail : null) });
+  queueEntry(m);
+  return m;
+};
+performance.getEntries = function getEntries() { return byTime(perfEntries); };
+performance.getEntriesByType = function getEntriesByType(type) { return entriesOf(perfEntries, undefined, type); };
+performance.getEntriesByName = function getEntriesByName(name, type) { return entriesOf(perfEntries, name, type); };
+function clearEntries(type) {
+  return function (name) { perfEntries = perfEntries.filter(function (e) { var s = entryState.get(e); return s.type !== type || (name !== undefined && s.name !== String(name)); }); };
+}
+performance.clearMarks = clearEntries('mark');
+performance.clearMeasures = clearEntries('measure');
+class PerformanceObserverEntryList {
+  constructor(key, list) { if (key !== entryKey) throw new TypeError('Illegal constructor'); entryState.set(this, list); }
+  getEntries() { return byTime(entryState.get(this)); }
+  getEntriesByType(type) { return entriesOf(entryState.get(this), undefined, type); }
+  getEntriesByName(name, type) { return entriesOf(entryState.get(this), name, type); }
+}
+var supportedTypes = Object.freeze(['mark', 'measure']);
+class PerformanceObserver {
+  constructor(callback) {
+    if (typeof callback !== 'function') throw new TypeError("Failed to construct 'PerformanceObserver': The callback provided as parameter 1 is not a function.");
+    entryState.set(this, { callback: callback, types: [], buffer: [], mode: null });
+  }
+  observe(options) {
+    var s = entryState.get(this), fail = function (m) { throw new TypeError("Failed to execute 'observe' on 'PerformanceObserver': " + m); };
+    options = options || {};
+    var multiple = options.entryTypes !== undefined, single = options.type !== undefined;
+    if (!multiple && !single) fail("either an 'entryTypes' or 'type' member must be present.");
+    if (multiple && (single || options.buffered !== undefined)) fail("An observe() call must not include both entryTypes and type arguments.");
+    var mode = multiple ? 'multiple' : 'single';
+    if (s.mode && s.mode !== mode) throw new DOMException("Failed to execute 'observe' on 'PerformanceObserver': This observer has already been registered with a different type of observation.", 'InvalidModificationError');
+    s.mode = mode;
+    var types = multiple ? Array.from(options.entryTypes, String).filter(function (t) { return supportedTypes.indexOf(t) >= 0; }) : [String(options.type)].filter(function (t) { return supportedTypes.indexOf(t) >= 0; });
+    if (!types.length) return;
+    s.types = multiple ? types : s.types.concat(types.filter(function (t) { return s.types.indexOf(t) < 0; }));
+    if (perfObservers.indexOf(this) < 0) perfObservers.push(this);
+    if (single && options.buffered) {
+      var had = perfEntries.filter(function (e) { return entryState.get(e).type === types[0]; });
+      if (had.length) { s.buffer = s.buffer.concat(had); if (!perfTaskQueued) { perfTaskQueued = true; setTimeout(deliverPerformance, 0); } }
+    }
+  }
+  disconnect() { var s = entryState.get(this); s.buffer = []; s.types = []; s.mode = null; perfObservers = perfObservers.filter(function (o) { return o !== this; }, this); }
+  takeRecords() { var s = entryState.get(this), r = s.buffer; s.buffer = []; return r; }
+  static get supportedEntryTypes() { return supportedTypes; }
+}
+[['PerformanceEntry', PerformanceEntry], ['PerformanceMark', PerformanceMark], ['PerformanceMeasure', PerformanceMeasure], ['PerformanceObserver', PerformanceObserver],
+ ['PerformanceObserverEntryList', PerformanceObserverEntryList]].forEach(function (c) {
+  Object.defineProperty(c[1].prototype, Symbol.toStringTag, { value: c[0], configurable: true });
+  Object.defineProperty(G, c[0], { value: c[1], writable: true, configurable: true });
+});
+)JS"
+R"JS(
 // ---- CompressionStream and DecompressionStream (WHATWG Compression): transform streams of bytes in the deflate,
 // deflate-raw and gzip formats. What comes in is gathered and handed on at the end of the stream (__compression).
 var compressionNative = G.__compression;

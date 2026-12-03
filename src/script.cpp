@@ -7486,7 +7486,6 @@ void ScriptHost::Impl::setup() {
         if (m.on & OnCharData) vm.defineOwnDesc(charDataProto, key, d);
         vm.del(nodeProto, key);
     }
-    vm.def(vm.get(V(G), "PerformanceObserver").asObject(), "supportedEntryTypes", V(vm.newArray()), PF_E);
 
     net->wake = client.threadWake();
     vm.defFn(G, "__net", netStart, 6);

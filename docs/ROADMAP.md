@@ -333,6 +333,12 @@ and the new pages pass in a reference browser too.
   same drag made there. Pointer and mouse events' `screenX` and `screenY` are on the screen (they were the client
   point) and a move's `movementX` and `movementY` are how far it is from the last one of its kind (they were 0);
   `pointermovement.html` passes in Chrome too.
+- **User Timing** (User Timing 3, Performance Timeline 2): `performance.mark()` and `measure()` make
+  `PerformanceMark` and `PerformanceMeasure` entries (between marks by name, times, or start, end, duration and
+  detail), read back by start time, type and name and cleared by name, with their errors; `PerformanceObserver` is
+  told of them in a task, buffered ones too, and lists `mark` and `measure` as its supported types (they were no-ops,
+  and `getEntries()` always empty). There are no Navigation, Resource or Paint Timing entries yet.
+  `usertiming.html` passes in Chrome too.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,
