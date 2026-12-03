@@ -5878,6 +5878,8 @@ public:
         if (t->page.get() != &p) return;
         if (press.mouseEvents) firePointer(*t, target, "mouseup", x, y, 0, 0, press.ctrl);
         if (t->page.get() != &p) return;
+        firePointer(*t, target, "#release", x, y, 0, 0, press.ctrl);  // (pointer capture let go, after the mouseup)
+        if (t->page.get() != &p) return;
         bool same = false;
         for (Node* n = target; n && !same; n = flat_parent(n)) same = n == press.target;
         if (same) clickAt(*t, p, x, y, dx, dy, false, press.ctrl);

@@ -1,0 +1,43 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Pointer capture test</title>
+<style>body{font:14px sans-serif;margin:0}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#pad,#other{position:absolute;top:10px;width:200px;height:60px}#pad{left:10px;background:#cde}#other{left:300px;background:#edc}#results{margin-top:90px;padding:10px}</style></head>
+<body><div id="pad"></div><div id="other"></div><div id="results"></div>
+<script>
+// Pointer capture (Pointer Events 3, 10): setPointerCapture() in a pointerdown makes the element the target of the
+// pointer's events until pointerup (then released by itself), with gotpointercapture and lostpointercapture; the
+// boundary events of other elements do not go out meanwhile, and the compatibility mouse events follow the pointer
+// events; once it is released, the boundary events held back go out (the pointer is over #other). Its errors: an id of no active pointer (NotFoundError), an element out of the document (InvalidStateError);
+// with no button pressed it does nothing. The run presses on #pad, moves over #other and lets go there.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function e(f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } }
+var pad = document.getElementById('pad'), other = document.getElementById('other'), log = [], during = null, pressed = false;
+pad.addEventListener('pointerdown', function () { pressed = true; }, true);
+t('the errors, and nothing done with no button pressed', [e(function () { pad.setPointerCapture(7); }), e(function () { document.createElement('div').setPointerCapture(1); }),
+  e(function () { pad.releasePointerCapture(7); }), e(function () { pad.setPointerCapture(1); }), pad.hasPointerCapture(1)].join(), 'NotFoundError,InvalidStateError,NotFoundError,ok,false');
+['pointerdown', 'pointermove', 'pointerup', 'gotpointercapture', 'lostpointercapture', 'pointerover', 'pointerenter', 'mouseup'].forEach(function (type) {
+  var note = function (who) { return function () { if (pressed && (type !== 'pointermove' || log[log.length - 1] !== who + ' ' + type)) log.push(who + ' ' + type); }; };  // (from the press on)
+  pad.addEventListener(type, note('pad'), true);
+  other.addEventListener(type, note('other'), true);
+});
+pad.addEventListener('pointerdown', function (ev) { pad.setPointerCapture(ev.pointerId); during = pad.hasPointerCapture(ev.pointerId); });
+other.addEventListener('pointermove', function () { during = 'moved over other while captured'; });
+pad.addEventListener('lostpointercapture', function () {
+  setTimeout(function () {
+    var seen = log;
+    t('captured from the press to the release', [during, seen.join(', '), pad.hasPointerCapture(1)].join(' | '),
+      'true | pad pointerdown, pad gotpointercapture, pad pointermove, pad pointerup, pad mouseup, pad lostpointercapture, other pointerover, other pointerenter | false');
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+    document.title = 'Pointer capture test: ' + pass + ' passed, ' + fail + ' failed';
+  }, 50);
+});
+</script></body></html>

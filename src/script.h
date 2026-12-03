@@ -195,6 +195,7 @@ public:
         Node* related = nullptr;  // relatedTarget: for over and out, where the pointer came from or went to
     };
     bool pointerEvent(Node* target, const std::string& type, const PointerInfo& info);  // false when cancelled
+    bool pointerEventAt(Node* target, const std::string& type, const PointerInfo& p);  // (dispatched as it is, no capture)
     // An AnimationEvent or TransitionEvent (CSS Animations 1, 4.1; CSS Transitions 1, 6.1): animationName or
     // propertyName, and elapsedTime in seconds
     void animationEvent(Node* target, const std::string& type, const std::string& name, double elapsed);

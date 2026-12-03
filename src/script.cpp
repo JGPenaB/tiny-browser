@@ -241,6 +241,10 @@ struct ScriptHost::Impl {
     Value detailsHook;  // the prelude's: called with a details element and whether it was open, when that changes
     Value attrHook;     // the prelude's: an element that has Attr nodes lost an attribute (element, namespace, local name, value)
     Value blobHook;     // the prelude's: a blob: URL's Blob as [bytes, type], or null
+    // Pointer capture (Pointer Events 3, 10): the mouse's capture target and its pending override (wrappers, or
+    // undefined), and the buttons it last had pressed
+    Value captureNow, capturePending, captureHover;  // (captureHover: what the pointer went over meanwhile)
+    int pointerButtons = 0;
     Value validityHook;  // the prelude's: interactively validates a form's controls (HTML 4.10.20.2), true when all are valid
     Value overlayHooks;  // the prelude's dialogs and popovers: {closeRequest(), activated(button), closeDialog(dialog, result)}
     Value entryListHook;  // the prelude's construct-the-entry-list: (form, submitter) -> [[name, value], ...] or null
@@ -6566,6 +6570,7 @@ void drainNet(Impl& im) {
 }  // namespace
 
 // ---------------------------------------------------------------------------- setup
+static Value pointerCaptureFn(CallInfo& ci);  // (below, with the pointer events)
 void ScriptHost::Impl::setup() {
     profiler_start();
     if (!ownedVm) realm = vm.createRealm();  // a frame's window beside its parent's
@@ -6605,6 +6610,9 @@ void ScriptHost::Impl::setup() {
         g.mark(detailsHook);
         g.mark(attrHook);
         g.mark(blobHook);
+        g.mark(captureNow);
+        g.mark(capturePending);
+        g.mark(captureHover);
         g.mark(validityHook);
         g.mark(overlayHooks);
         g.mark(entryListHook);
@@ -6737,6 +6745,14 @@ void ScriptHost::Impl::setup() {
     method(elementProto, "getAttributeNames", getAttributeNames, 0);
     vm.defFn(G, "__attrInfo", attrInfoFn, 2);
     vm.defFn(G, "__attrHook", attrHookSet, 1);
+    {
+        const char* names[] = {"setPointerCapture", "releasePointerCapture", "hasPointerCapture"};
+        for (int i = 0; i < 3; ++i) {
+            JSNative* fn = vm.newNative(pointerCaptureFn, names[i], 1);
+            fn->data = Value::i32(i);
+            vm.def(elementProto, names[i], V(fn), PF_W | PF_C);
+        }
+    }
     vm.defFn(G, "__blobHook", blobHookSet, 1);
     vm.defFn(G, "__xmlDocument", xmlDocumentFn, 1);
     getter(elementProto, "innerHTML", innerHTMLGet, ce<innerHTMLSet>);
@@ -7798,7 +7814,77 @@ bool ScriptHost::keyEvent(Node* target, const std::string& type, const KeyInfo& 
     }
 }
 
+// A pointer event with pointer capture (Pointer Events 3, 10): the pending capture target becomes the target, with
+// gotpointercapture and lostpointercapture, before each pointer event; while there is one, pointer and compatibility
+// mouse events go to it and the boundary events of other elements do not go out; after pointerup (and its mouseup:
+// "#release") it is released, and the boundary events held back meanwhile go out
 bool ScriptHost::pointerEvent(Node* target, const std::string& type, const PointerInfo& p) {
+    Impl& im = *impl_;
+    if (im.dead || !target) return true;
+    RealmScope realmScope(im.vm, im.realm, true);
+    bool pointer = type.rfind("pointer", 0) == 0, mouse = type.rfind("mouse", 0) == 0;
+    auto process = [&]() {
+        Node* pending = im.capturePending.isObject() ? toNode(im.capturePending) : nullptr;
+        if (pending && !im.connected(pending)) im.capturePending = Value::undef(), pending = nullptr;
+        Node* now = im.captureNow.isObject() ? toNode(im.captureNow) : nullptr;
+        if (pending == now) return;
+        if (now) {
+            im.captureNow = Value::undef();
+            pointerEventAt(im.connected(now) ? now : im.doc.root.get(), "lostpointercapture", p);
+        }
+        if (pending) {
+            im.captureNow = im.capturePending;
+            pointerEventAt(pending, "gotpointercapture", p);
+        }
+    };
+    if (pointer) {
+        im.pointerButtons = p.buttons;
+        process();
+    }
+    Node* cap = im.captureNow.isObject() ? toNode(im.captureNow) : nullptr;
+    if (type == "#release" || type == "pointercancel") {  // (implicit release: Pointer Events 3, 10.3)
+        bool go = type == "#release" || pointerEventAt(cap ? cap : target, type, p);
+        im.capturePending = Value::undef();
+        process();
+        Node* hovered = im.captureHover.isObject() ? toNode(im.captureHover) : nullptr;
+        im.captureHover = Value::undef();
+        if (cap && hovered && hovered != cap && im.connected(hovered)) {
+            for (const char* t : {"pointerout", "pointerleave"}) pointerEventAt(cap, t, p);
+            for (const char* t : {"pointerover", "pointerenter"}) pointerEventAt(hovered, t, p);
+            for (const char* t : {"mouseout", "mouseleave"}) pointerEventAt(cap, t, p);
+            for (const char* t : {"mouseover", "mouseenter"}) pointerEventAt(hovered, t, p);
+        }
+        return go;
+    }
+    if (cap && (pointer || mouse)) {
+        bool boundary = type.find("over") != std::string::npos || type.find("out") != std::string::npos ||
+                        type.find("enter") != std::string::npos || type.find("leave") != std::string::npos;
+        if (boundary && target != cap) {
+            if (type == "pointerover") im.captureHover = im.wrap(target);
+            return true;
+        }
+        if (boundary && type == "pointerover") im.captureHover = Value::undef();
+        target = cap;
+    }
+    return pointerEventAt(target, type, p);
+}
+JSFN(pointerCaptureFn) {  // data: 0 setPointerCapture, 1 releasePointerCapture, 2 hasPointerCapture (Pointer Events 3, 10.1)
+    Impl& im = I(ci.vm);
+    Node* el = thisElem(ci);
+    int op = ci.callee->data.asInt();
+    bool known = ci.vm.toInt32(ci.arg(0)) == 1 && ci.arg(0).isNumber();  // (the mouse, the one pointer here)
+    if (op == 2) return Value::boolean(known && im.capturePending.isObject() && toNode(im.capturePending) == el);
+    const char* name = op == 0 ? "setPointerCapture" : "releasePointerCapture";
+    if (!known) throwDom(im, "NotFoundError", ("Failed to execute '" + std::string(name) + "' on 'Element': No active pointer with the given id is found.").c_str());
+    if (op == 0) {
+        if (!im.connected(el)) throwDom(im, "InvalidStateError", "Failed to execute 'setPointerCapture' on 'Element': InvalidStateError");
+        if (im.pointerButtons) im.capturePending = im.wrap(el);  // (only while a button is pressed)
+    } else if (im.capturePending.isObject() && toNode(im.capturePending) == el) {
+        im.capturePending = Value::undef();
+    }
+    return Value::undef();
+}
+bool ScriptHost::pointerEventAt(Node* target, const std::string& type, const PointerInfo& p) {
     Impl& im = *impl_;
     RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead || !target) return true;

@@ -325,6 +325,12 @@ and the new pages pass in a reference browser too.
   is run here only). `HTMLImageElement.decode()` resolves once the picture is all there and rejects (EncodingError)
   when it is broken, has no source or its source changes first (it resolved at once); `imagedecode.html` passes
   in Chrome too.
+- **Pointer capture** (Pointer Events 3, 10): `setPointerCapture`, `releasePointerCapture` and `hasPointerCapture`
+  (they did nothing): the capturing element gets the pointer's events and their compatibility mouse events, with
+  gotpointercapture and lostpointercapture; other elements' boundary events are held back and go out once the capture
+  is let go after the release's mouseup; an unknown pointer is a NotFoundError, an element out of the document an
+  InvalidStateError, and with no button pressed nothing is done. `pointercapture.html` passes in Chrome too, the
+  same drag made there.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,

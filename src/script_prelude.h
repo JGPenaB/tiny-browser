@@ -2107,7 +2107,6 @@ function createDocumentType(name, publicId, systemId) {
 Object.defineProperty(Document.prototype, 'implementation', { get: function () { return { hasFeature: function () { return true; }, createHTMLDocument: createHTMLDocument, createDocument: createDocument, createDocumentType: createDocumentType }; }, configurable: true });
 Object.defineProperty(Document.prototype, 'scrollingElement', { get: function () { return document.documentElement; }, configurable: true });
 Element.prototype.animate = function () { return { cancel: function () {}, finish: function () {}, play: function () {}, pause: function () {}, finished: Promise.resolve(), addEventListener: function () {}, removeEventListener: function () {} }; };
-Element.prototype.setPointerCapture = Element.prototype.releasePointerCapture = function () {};
 )JS"
 R"JS(
 function prop(ctor, name, get, set) { Object.defineProperty(ctor.prototype, name, { get: get, set: set, configurable: true, enumerable: true }); }
