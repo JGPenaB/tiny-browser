@@ -318,6 +318,11 @@ and the new pages pass in a reference browser too.
   names its encoding (iso-8859-9 is windows-1254). A `blob:` URL's Blob can be navigated to, in a frame or a
   window, with its maker's origin (it could not be loaded). `navigator.sendBeacon` POSTs its data with keepalive
   (it sent nothing) and `hardwareConcurrency` is the real count. `documentstate.html` passes in Chrome too.
+  `document.hasFocus()` is true when the window has the system focus, the tab is in front and the focused element
+  is in the document or a frame inside it (it was always true); `visibilityState` and `hidden` follow whether the
+  tab is in front in a window that is not minimized, with `visibilitychange` when that changes (it was always
+  visible). Documents of their own are hidden, without focus. `focusstate.html` passes in Chrome too (its tab switch
+  is run here only).
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,

@@ -5239,6 +5239,11 @@ JSFN(docCharacterSet) {  // (DOM 4.5; charset and inputEncoding are the same, le
     Impl& im = I(ci.vm);
     return val8(ci.vm, thisNode(ci) == im.doc.root.get() ? im.doc.characterSet : std::string("UTF-8"));
 }
+// (a document of its own, DOMParser's and the like, has no window: hidden, without focus)
+bool docShown(CallInfo& ci) { Impl& im = I(ci.vm); return thisNode(ci) == im.doc.root.get() && im.client.documentVisible(); }
+JSFN(docVisibilityState) { return ci.vm.strv(docShown(ci) ? "visible" : "hidden"); }
+JSFN(docHidden) { return Value::boolean(!docShown(ci)); }
+JSFN(docHasFocus) { Impl& im = I(ci.vm); return Value::boolean(thisNode(ci) == im.doc.root.get() && im.client.documentHasFocus()); }
 JSFN(docReferrer) {  // (a document of its own, DOMParser's and the like, has none)
     Impl& im = I(ci.vm);
     return val8(ci.vm, thisNode(ci) == im.doc.root.get() ? im.doc.referrer : std::string());
@@ -6887,12 +6892,12 @@ void ScriptHost::Impl::setup() {
     method(documentProto, "getElementsByName", getElementsByName, 1);
     method(documentProto, "write", ce<docWrite>, 1);
     method(documentProto, "writeln", docWrite, 1);
-    method(documentProto, "hasFocus", trueFn, 0);
+    method(documentProto, "hasFocus", docHasFocus, 0);
     for (const char* name : {"characterSet", "charset", "inputEncoding"}) getter(documentProto, name, docCharacterSet);
     getter(documentProto, "compatMode", docCompatMode);
     getter(documentProto, "contentType", docContentType);
-    vm.def(documentProto, "visibilityState", vm.strv("visible"), PF_ALL);
-    vm.def(documentProto, "hidden", Value::boolean(false), PF_ALL);
+    getter(documentProto, "visibilityState", docVisibilityState);
+    getter(documentProto, "hidden", docHidden);
     getter(documentProto, "defaultView", docDefaultView);
 
     // ---- Event
@@ -7516,6 +7521,10 @@ ScriptHost::ScriptHost(Document& doc, const std::string& url, Client& client, co
     impl_->setup();
 }
 bool ScriptHost::scriptsPending() const { return impl_->loadPending; }
+void ScriptHost::visibilityChanged() {
+    if (impl_->dead) return;
+    dispatch(impl_->docNode(), "visibilitychange", true, false);
+}
 bool ScriptHost::objectURL(const std::string& url, std::string& bytes, std::string& type) {
     Impl& im = *impl_;
     if (im.dead || !im.vm.isCallable(im.blobHook)) return false;

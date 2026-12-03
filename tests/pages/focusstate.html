@@ -1,0 +1,43 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Focus and visibility test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:80px;height:40px}</style></head>
+<body><input id="top"><div id="results"></div>
+<script>
+// document.hasFocus() (HTML 6.6.?, the has focus steps) and visibilityState and hidden (HTML 7.2.?, page
+// visibility). A document has the focus when its window has the system's (here as it may, so the checks are of how
+// documents compare) and the focused element is in it or in a frame inside it: with the focus in this page, its
+// frame does not; with it in the frame, both do. A document of its own (DOMParser's, createHTMLDocument's) is hidden
+// and without focus. With ?switch=1 the run switches to another tab and back (Ctrl+T, then Ctrl+Tab): the page is
+// hidden meanwhile, and told so by visibilitychange events (not something a reference browser can be driven to do).
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var seen = [];
+document.addEventListener('visibilitychange', function (e) { seen.push(document.visibilityState + (e.bubbles ? '^' : '')); });
+var f = document.createElement('iframe');
+f.srcdoc = '<input id="inner">';
+f.onload = async function () {
+  var fd = f.contentDocument, d = new DOMParser().parseFromString('<p>', 'text/html'), made = document.implementation.createHTMLDocument('');
+  t('this page is shown', [document.visibilityState, document.hidden, fd.visibilityState, fd.hidden].join(), 'visible,false,visible,false');
+  t('a document of its own', [d.visibilityState, d.hidden, d.hasFocus(), made.visibilityState, made.hasFocus()].join(), 'hidden,true,false,hidden,false');
+  document.getElementById('top').focus();
+  var top1 = document.hasFocus(), frame1 = fd.hasFocus();
+  fd.getElementById('inner').focus();
+  var top2 = document.hasFocus(), frame2 = fd.hasFocus();
+  t('the focus in this page: the frame has none; in the frame: both as this page', [frame1, frame2 === top2, top1 === top2].join(), 'false,true,true');
+  if (/[?&]switch=1/.test(location.search)) {
+    await new Promise(function (r) { var n = 0, i = setInterval(function () { if (seen.length >= 2 || ++n > 100) { clearInterval(i); r(); } }, 50); });
+    t('another tab in front and back', [seen.join(' '), document.visibilityState].join(' | '), 'hidden^ visible^ | visible');
+  }
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Focus and visibility test: ' + pass + ' passed, ' + fail + ' failed';
+};
+document.body.appendChild(f);
+</script></body></html>

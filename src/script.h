@@ -32,6 +32,8 @@ public:
         virtual void consoleMessage(int level, const std::wstring& text) = 0;
         // (source: the URL of the document whose script asked, when it is another window's: HTML 7.4.2.2 sourceDocument)
         virtual void navigate(const std::string& url, bool replace, const std::string& source = {}) = 0;
+        virtual bool documentVisible() { return true; }  // its tab is in front, in a window that is not minimized
+        virtual bool documentHasFocus() { return true; }  // HTML 6.6.? has focus steps
         virtual void submitForm(Node* form, Node* submitter) = 0;  // carried out after the script returns
         virtual void wake(double delayMs) = 0;  // call pump() after this long
         virtual std::function<void()> threadWake() = 0;  // callable from any thread: asks for a pump() soon
@@ -173,6 +175,7 @@ public:
     ScriptHost(Document& doc, const std::string& url, Client& client, const WorkerLink& worker);
     void workerMessage(const std::string& data);  // a message the page posted to this worker (serialized)
     bool scriptsPending() const;  // deferred scripts and modules have not all run yet
+    void visibilityChanged();  // the page was shown or hidden: a visibilitychange event (HTML 7.2.? update the visibility state)
     // The object a blob: URL of this window's stands for, when it is a Blob (File API 8.3): its bytes and type
     bool objectURL(const std::string& url, std::string& bytes, std::string& type);
     bool loadOutstanding() const;  // its scripts ran and its window's load event is still to come

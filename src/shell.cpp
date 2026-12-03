@@ -387,6 +387,7 @@ struct Tab {
     Node* submitBy = nullptr;
     std::string navRequest;  // navigation asked for by script; done once the script has returned
     std::string navSource;   // the URL of the document that asked for it, when that was another window's
+    bool shownSeen = true;   // whether its document was last told it is shown (visibilitychange)
     std::vector<std::string> jsUrls;  // javascript: URLs navigated to by script, to run in turn when it has returned
     // A nested browsing context (HTML 7.3.1): the tab of an iframe's document. It is not among the window's tabs but
     // belongs to its parent's page, and is laid out in the iframe's content box.
@@ -524,6 +525,7 @@ public:
     PasswordVault vault{app_data_dir() + L"\\passwords.dat"};
     std::vector<std::unique_ptr<Tab>> tabs;
     int active = 0, nextId = 1;
+    bool windowActive = true, minimized = false;  // the window has the system focus; it is minimized
     float W = 1280, H = 860, scale = 1;
 
     bool addrFocus = false, addrSel = false;
@@ -809,9 +811,51 @@ public:
         if (activate) {
             active = (int)tabs.size() - 1;
             resetHover();
+            noteVisibility();
         }
         if (!url.empty()) navigate(tab, url);
         return tab;
+    }
+
+    // Whether a tab's document is shown: its tab in front, in a window that is not minimized (HTML 7.2.? visibility)
+    bool tabShown(const Tab& t) {
+        const Tab* top = &t;
+        while (top->parent) top = top->parent;
+        return !minimized && active >= 0 && active < (int)tabs.size() && tabs[active].get() == top;
+    }
+    // The has focus steps (HTML 6.6.?): the window has the system focus, its tab is in front, and the document is
+    // the one the focused element is in, or one holding the frame it is in; with nothing focused, the top one
+    bool hasFocusIn(const Tab& t) {
+        if (!windowActive || !tabShown(t)) return false;
+        const Tab* top = &t;
+        while (top->parent) top = top->parent;
+        const Tab* holder = top;
+        if (focus) {
+            const Node* root = focus;
+            while (root->parent) root = root->parent;
+            eachTab(*const_cast<Tab*>(top), [&](Tab& x) {
+                if (x.page && x.page->doc && x.page->doc->root.get() == root) holder = &x;
+            });
+        }
+        for (const Tab* x = holder; x; x = x->parent)
+            if (x == &t) return true;
+        return false;
+    }
+    // After a tab is switched, opened or closed, or the window minimized or restored: the documents shown or hidden
+    // since are told (a visibilitychange event)
+    void noteVisibility() {
+        std::vector<int> ids;
+        for (auto& top : tabs) eachTab(*top, [&](Tab& x) { ids.push_back(x.id); });
+        for (int id : ids)
+            if (Tab* x = findTab(id)) {
+                bool shown = tabShown(*x);
+                if (x->shownSeen == shown) continue;
+                x->shownSeen = shown;
+                if (x->page && x->page->script) {
+                    x->page->script->visibilityChanged();
+                    if ((x = findTab(id))) afterScript(*x);
+                }
+            }
     }
 
     void closeTab(int i) {
@@ -825,6 +869,7 @@ public:
         addrFocus = false;
         updateTitle();
         invalidate();
+        noteVisibility();
     }
 
     void activate(int i) {
@@ -834,6 +879,7 @@ public:
         resetHover();
         updateTitle();
         invalidate();
+        noteVisibility();
     }
 
     static std::string fixup(const std::wstring& in) {
@@ -1072,6 +1118,7 @@ public:
             p->doc->baseUrl = t.parent->page->doc->baseUrl;
         t.page = std::move(p);
         t.loading = false;
+        t.shownSeen = tabShown(t);  // (a new document starts as it is: no event)
         t.scroll = t.scrollSeen = 0;
         t.viewSeenW = viewW(t), t.viewSeenH = viewH(t);  // (the size the document is loaded at)
         t.scriptDue = -1;
@@ -1207,6 +1254,8 @@ public:
         }
         void consoleMessage(int level, const std::wstring& text) override { app.conAdd(level, text); }
         void navigate(const std::string& url, bool replace, const std::string& source) override { app.requestNavigation(tab, url, replace, source); }
+        bool documentVisible() override { return app.tabShown(tab); }
+        bool documentHasFocus() override { return app.hasFocusIn(tab); }
         uint32_t sandboxFlags() override { return tab.page ? tab.page->sandbox : 0; }
         std::string documentOrigin() override {
             const Tab* t = &tab;
@@ -6660,7 +6709,14 @@ public:
                 ValidateRect(hwnd, nullptr);
                 return 0;
             case WM_ERASEBKGND: return 1;
+            case WM_ACTIVATE:
+                windowActive = LOWORD(wp) != WA_INACTIVE;
+                break;
             case WM_SIZE:
+                if (minimized != (wp == SIZE_MINIMIZED)) {
+                    minimized = wp == SIZE_MINIMIZED;
+                    noteVisibility();
+                }
                 if (wp == SIZE_MINIMIZED) return 0;
                 updateSize();
                 gpu.resize();
