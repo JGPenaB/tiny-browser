@@ -3187,55 +3187,648 @@ HTMLCanvasElement.prototype.getContext = function getContext(type, attributes) {
   };
   Object.defineProperty(HTMLCanvasElement.prototype, name, d);
 });
-// DOMMatrix (Geometry Interfaces 1, 6), the 2D part a canvas uses: a b c d e f, also named m11 m12 m21 m22 m41 m42
+)JS"
+R"JS(
+// ---- Geometry Interfaces 1: points, rectangles, quadrilaterals and 4x4 matrices. Their values are internal
+// (geometryState: the kind, whether it is one of the writable interfaces, and the values); DOMPoint, DOMRect and
+// DOMMatrix extend the read-only interfaces with setters.
+var geometryState = new WeakMap();
+var typedArrayLength = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Int8Array.prototype), 'length').get;
+var typedArrayBuffer = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Int8Array.prototype), 'buffer').get;
+function geometryOf(o, kind, writable) {  // (an interface's brand check: the object's state, or a TypeError)
+  var st = geometryState.get(o);
+  if (!st || st.kind !== kind || (writable && !st.writable)) throw new TypeError('Illegal invocation');
+  return st;
+}
+function geometryObject(cls, state) { var o = Object.create(cls.prototype); geometryState.set(o, state); return o; }
+// WebIDL dictionaries: undefined and null are empty ones, another value that is no object a TypeError
+function dictionaryOf(v, type, fail) {
+  if (v === undefined || v === null) return {};
+  if (typeof v !== 'object' && typeof v !== 'function') throw new TypeError(fail + "The provided value is not of type '" + type + "'.");
+  return v;
+}
+function doubleMember(d, name, fallback) { var v = d[name]; return v === undefined ? fallback : +v; }  // (an unrestricted double)
+function pointInit(v, fail) {  // DOMPointInit, its members read in order (w, x, y, z): a DOMPoint's state
+  var d = dictionaryOf(v, 'DOMPointInit', fail);
+  var w = doubleMember(d, 'w', 1), x = doubleMember(d, 'x', 0), y = doubleMember(d, 'y', 0), z = doubleMember(d, 'z', 0);
+  return { kind: 'point', writable: true, x: x, y: y, z: z, w: w };
+}
+function rectInit(v, fail) {  // DOMRectInit (height, width, x, y): a DOMRect's state
+  var d = dictionaryOf(v, 'DOMRectInit', fail);
+  var height = doubleMember(d, 'height', 0), width = doubleMember(d, 'width', 0), x = doubleMember(d, 'x', 0), y = doubleMember(d, 'y', 0);
+  return { kind: 'rect', writable: true, x: x, y: y, width: width, height: height };
+}
+function makePoint(x, y, z, w, readOnly) { return geometryObject(readOnly ? DOMPointReadOnly : DOMPoint, { kind: 'point', writable: !readOnly, x: x, y: y, z: z, w: w }); }
+function makeRect(x, y, width, height, readOnly) { return geometryObject(readOnly ? DOMRectReadOnly : DOMRect, { kind: 'rect', writable: !readOnly, x: x, y: y, width: width, height: height }); }
+function nanSafe(f, values) { return values.some(function (v) { return v !== v; }) ? NaN : f.apply(Math, values); }
+// the attributes of a read-only interface (getters) and of the writable one that extends it (getters and setters)
+function geometryAttributes(readOnly, writable, kind, names) {
+  names.forEach(function (name) {
+    var ro = { get [name]() { return geometryOf(this, kind)[name]; } };
+    var rw = { get [name]() { return geometryOf(this, kind, true)[name]; }, set [name](v) { geometryOf(this, kind, true)[name] = +v; } };
+    Object.defineProperty(readOnly.prototype, name, Object.assign(Object.getOwnPropertyDescriptor(ro, name), { enumerable: true }));
+    Object.defineProperty(writable.prototype, name, Object.assign(Object.getOwnPropertyDescriptor(rw, name), { enumerable: true }));
+  });
+}
+function geometryInterfaces(classes) {  // (WebIDL: their operations, attributes and static operations are enumerable)
+  classes.forEach(function (cls) {
+    enumerableMembers(cls);
+    Object.getOwnPropertyNames(cls).forEach(function (name) {
+      var d = Object.getOwnPropertyDescriptor(cls, name);
+      if (typeof d.value === 'function') Object.defineProperty(cls, name, Object.assign(d, { enumerable: true }));
+    });
+  });
+}
+
+// -- DOMPointReadOnly and DOMPoint (Geometry 1, 2)
+class DOMPointReadOnly {
+  constructor(x = 0, y = 0, z = 0, w = 1) { geometryState.set(this, { kind: 'point', writable: false, x: +x, y: +y, z: +z, w: +w }); }
+  static fromPoint(other = {}) { var st = pointInit(other, "Failed to execute 'fromPoint' on 'DOMPointReadOnly': "); st.writable = false; return geometryObject(DOMPointReadOnly, st); }
+  matrixTransform(matrix = {}) {
+    var st = geometryOf(this, 'point');
+    return transformPoint(st, matrixInit(matrix, "Failed to execute 'matrixTransform' on 'DOMPointReadOnly': "));
+  }
+  toJSON() { var st = geometryOf(this, 'point'); return { x: st.x, y: st.y, z: st.z, w: st.w }; }
+}
+class DOMPoint extends DOMPointReadOnly {
+  constructor(x = 0, y = 0, z = 0, w = 1) { super(x, y, z, w); geometryState.get(this).writable = true; }
+  static fromPoint(other = {}) { return geometryObject(DOMPoint, pointInit(other, "Failed to execute 'fromPoint' on 'DOMPoint': ")); }
+}
+geometryAttributes(DOMPointReadOnly, DOMPoint, 'point', ['x', 'y', 'z', 'w']);
+
+// -- DOMRectReadOnly and DOMRect (Geometry 1, 3): a width or height may be negative
+function rectEdges(st) {
+  return { top: nanSafe(Math.min, [st.y, st.y + st.height]), right: nanSafe(Math.max, [st.x, st.x + st.width]),
+           bottom: nanSafe(Math.max, [st.y, st.y + st.height]), left: nanSafe(Math.min, [st.x, st.x + st.width]) };
+}
+class DOMRectReadOnly {
+  constructor(x = 0, y = 0, width = 0, height = 0) { geometryState.set(this, { kind: 'rect', writable: false, x: +x, y: +y, width: +width, height: +height }); }
+  static fromRect(other = {}) { var st = rectInit(other, "Failed to execute 'fromRect' on 'DOMRectReadOnly': "); st.writable = false; return geometryObject(DOMRectReadOnly, st); }
+  get top() { return rectEdges(geometryOf(this, 'rect')).top; }
+  get right() { return rectEdges(geometryOf(this, 'rect')).right; }
+  get bottom() { return rectEdges(geometryOf(this, 'rect')).bottom; }
+  get left() { return rectEdges(geometryOf(this, 'rect')).left; }
+  toJSON() {
+    var st = geometryOf(this, 'rect'), e = rectEdges(st);
+    return { x: st.x, y: st.y, width: st.width, height: st.height, top: e.top, right: e.right, bottom: e.bottom, left: e.left };
+  }
+}
+class DOMRect extends DOMRectReadOnly {
+  constructor(x = 0, y = 0, width = 0, height = 0) { super(x, y, width, height); geometryState.get(this).writable = true; }
+  static fromRect(other = {}) { return geometryObject(DOMRect, rectInit(other, "Failed to execute 'fromRect' on 'DOMRect': ")); }
+}
+geometryAttributes(DOMRectReadOnly, DOMRect, 'rect', ['x', 'y', 'width', 'height']);
+
+// -- DOMQuad (Geometry 1, 5): four DOMPoints, which may be changed
+class DOMQuad {
+  constructor(p1 = {}, p2 = {}, p3 = {}, p4 = {}) {
+    var fail = "Failed to construct 'DOMQuad': ", points = [pointInit(p1, fail), pointInit(p2, fail), pointInit(p3, fail), pointInit(p4, fail)];
+    geometryState.set(this, { kind: 'quad', points: points.map(function (st) { return geometryObject(DOMPoint, st); }) });
+  }
+  static fromRect(other = {}) {
+    var r = rectInit(other, "Failed to execute 'fromRect' on 'DOMQuad': "), x = r.x, y = r.y, w = r.width, h = r.height;
+    return makeQuad([makePoint(x, y, 0, 1), makePoint(x + w, y, 0, 1), makePoint(x + w, y + h, 0, 1), makePoint(x, y + h, 0, 1)]);
+  }
+  static fromQuad(other = {}) {
+    var fail = "Failed to execute 'fromQuad' on 'DOMQuad': ", d = dictionaryOf(other, 'DOMQuadInit', fail);
+    return makeQuad(['p1', 'p2', 'p3', 'p4'].map(function (n) { return geometryObject(DOMPoint, pointInit(d[n], fail)); }));
+  }
+  get p1() { return geometryOf(this, 'quad').points[0]; }
+  get p2() { return geometryOf(this, 'quad').points[1]; }
+  get p3() { return geometryOf(this, 'quad').points[2]; }
+  get p4() { return geometryOf(this, 'quad').points[3]; }
+  getBounds() {
+    var points = geometryOf(this, 'quad').points.map(function (p) { return geometryState.get(p); });
+    var xs = points.map(function (p) { return p.x; }), ys = points.map(function (p) { return p.y; });
+    var left = nanSafe(Math.min, xs), top = nanSafe(Math.min, ys), right = nanSafe(Math.max, xs), bottom = nanSafe(Math.max, ys);
+    return makeRect(left, top, right - left, bottom - top);
+  }
+  toJSON() { var p = geometryOf(this, 'quad').points; return { p1: p[0], p2: p[1], p3: p[2], p4: p[3] }; }
+}
+function makeQuad(points) { return geometryObject(DOMQuad, { kind: 'quad', points: points }); }
+// The serialization steps (2, 3, 6) keep a point's or rectangle's values and a matrix's 6 or 16 by "is 2D"; the
+// deserialization steps make an object of the same interface (a quad's points are serialized on their own).
+function geometryValues(st) {
+  return st.kind === 'point' ? [st.x, st.y, st.z, st.w] : st.kind === 'rect' ? [st.x, st.y, st.width, st.height]
+    : st.is2D ? [st.m[0], st.m[1], st.m[4], st.m[5], st.m[12], st.m[13]] : st.m.slice();
+}
+function geometryFromValues(kind, writable, v) {
+  if (kind === 'point') return makePoint(v[0], v[1], v[2], v[3], !writable);
+  if (kind === 'rect') return makeRect(v[0], v[1], v[2], v[3], !writable);
+  return makeMatrix(writable ? DOMMatrix : DOMMatrixReadOnly, v.length === 6 ? matrix2d(v) : v, v.length === 6);
+}
+)JS"
+R"JS(
+// -- DOMMatrixReadOnly and DOMMatrix (Geometry 1, 6), their 16 elements in column-major order (m11, m12, m13,
+// m14, m21, ...) and "is 2D"
+var matrixNames = ['m11', 'm12', 'm13', 'm14', 'm21', 'm22', 'm23', 'm24', 'm31', 'm32', 'm33', 'm34', 'm41', 'm42', 'm43', 'm44'];
+function identityElements() { return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]; }
+function matrix2d(six) { var m = identityElements(); m[0] = six[0]; m[1] = six[1]; m[4] = six[2]; m[5] = six[3]; m[12] = six[4]; m[13] = six[5]; return m; }
+function makeMatrix(cls, m, is2D) { return geometryObject(cls, { kind: 'matrix', writable: cls === DOMMatrix, m: m, is2D: is2D }); }
+function sameValueZero(a, b) { return a === b || (a !== a && b !== b); }
+// A DOMMatrixInit dictionary converted, validated and fixed up (6.1): its elements and is2D
+function matrixInit(v, fail) {
+  var d = dictionaryOf(v, 'DOMMatrixInit', fail), o = {}, x;
+  ['a', 'b', 'c', 'd', 'e', 'f', 'm11', 'm12', 'm21', 'm22', 'm41', 'm42'].forEach(function (k) { if ((x = d[k]) !== undefined) o[k] = +x; });
+  if ((x = d.is2D) !== undefined) o.is2D = !!x;
+  ['m13', 'm14', 'm23', 'm24', 'm31', 'm32', 'm33', 'm34', 'm43', 'm44'].forEach(function (k) { o[k] = doubleMember(d, k, k === 'm33' || k === 'm44' ? 1 : 0); });
+  [['a', 'm11', 1], ['b', 'm12', 0], ['c', 'm21', 0], ['d', 'm22', 1], ['e', 'm41', 0], ['f', 'm42', 0]].forEach(function (p) {
+    if (o[p[0]] !== undefined && o[p[1]] !== undefined && !sameValueZero(o[p[0]], o[p[1]]))
+      throw new TypeError(fail + "The '" + p[0] + "' and '" + p[1] + "' members differ.");
+    if (o[p[1]] === undefined) o[p[1]] = o[p[0]] === undefined ? p[2] : o[p[0]];
+  });
+  var third = o.m13 !== 0 || o.m14 !== 0 || o.m23 !== 0 || o.m24 !== 0 || o.m31 !== 0 || o.m32 !== 0 || o.m34 !== 0 || o.m43 !== 0 || o.m33 !== 1 || o.m44 !== 1;
+  if (o.is2D === true && third) throw new TypeError(fail + "The 'is2D' member is true, but the matrix is a 3D one.");
+  if (o.is2D === undefined) o.is2D = !third;
+  return o.is2D ? { m: matrix2d([o.m11, o.m12, o.m21, o.m22, o.m41, o.m42]), is2D: true } : { m: matrixNames.map(function (n) { return o[n]; }), is2D: false };
+}
+function multiplyElements(a, b) {  // a times b
+  var out = new Array(16);
+  for (var c = 0; c < 4; c++)
+    for (var r = 0; r < 4; r++) out[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+  return out;
+}
+function postMultiply(st, m) { st.m = multiplyElements(st.m, m); }
+function transformPoint(p, matrix) {  // (2.1: the point as a column vector, pre-multiplied by the matrix)
+  var m = matrix.m, v = [p.x, p.y, p.z, p.w];
+  var out = [0, 1, 2, 3].map(function (r) { return m[r] * v[0] + m[4 + r] * v[1] + m[8 + r] * v[2] + m[12 + r] * v[3]; });
+  return makePoint(out[0], out[1], out[2], out[3]);
+}
+// the matrices of CSS Transforms 2, 12 (angles in degrees)
+function translation(tx, ty, tz) { var m = identityElements(); m[12] = tx; m[13] = ty; m[14] = tz; return m; }
+function scaling(sx, sy, sz) { var m = identityElements(); m[0] = sx; m[5] = sy; m[10] = sz; return m; }
+function sinCosDegrees(degrees) {  // [sin, cos], exact at multiples of 90 degrees
+  if (degrees % 90 === 0) return [[0, 1], [1, 0], [0, -1], [-1, 0]][((degrees / 90) % 4 + 4) % 4];
+  var rad = degrees * Math.PI / 180;
+  return [Math.sin(rad), Math.cos(rad)];
+}
+function rotation(x, y, z, degrees) {  // about the vector [x, y, z], normalized (none when it cannot be)
+  var m = identityElements(), length = Math.sqrt(x * x + y * y + z * z), sc = sinCosDegrees(degrees), s = sc[0], c = sc[1];
+  if (length === 0) return m;
+  x /= length; y /= length; z /= length;
+  if (x === 0 && y === 0 && z === 1) { m[0] = c; m[1] = s; m[4] = -s; m[5] = c; return m; }
+  if (x === 1 && y === 0 && z === 0) { m[5] = c; m[6] = s; m[9] = -s; m[10] = c; return m; }
+  if (x === 0 && y === 1 && z === 0) { m[0] = c; m[2] = -s; m[8] = s; m[10] = c; return m; }
+  var t = 1 - c;  // (the same matrix as the specification's, written with the whole angle's sine and cosine)
+  m[0] = c + x * x * t; m[1] = x * y * t + z * s; m[2] = x * z * t - y * s;
+  m[4] = x * y * t - z * s; m[5] = c + y * y * t; m[6] = y * z * t + x * s;
+  m[8] = x * z * t + y * s; m[9] = y * z * t - x * s; m[10] = c + z * z * t;
+  return m;
+}
+function skewing(ax, ay) { var m = identityElements(); m[4] = Math.tan(ax * Math.PI / 180); m[1] = Math.tan(ay * Math.PI / 180); return m; }
+function perspective(d) { var m = identityElements(); m[11] = -1 / d; return m; }
+function invert(st) {  // (a matrix that cannot be inverted becomes NaN throughout, and 3D)
+  var a = st.m, inv, det;
+  if (st.is2D) {
+    det = a[0] * a[5] - a[1] * a[4];
+    var r = 1 / det;
+    inv = matrix2d([a[5] * r, -a[1] * r, -a[4] * r, a[0] * r, (a[4] * a[13] - a[5] * a[12]) * r, (a[1] * a[12] - a[0] * a[13]) * r]);
+  } else {  // the adjugate over the determinant
+    var c = new Array(16);
+    c[0] = a[5] * a[10] * a[15] - a[5] * a[11] * a[14] - a[9] * a[6] * a[15] + a[9] * a[7] * a[14] + a[13] * a[6] * a[11] - a[13] * a[7] * a[10];
+    c[4] = -a[4] * a[10] * a[15] + a[4] * a[11] * a[14] + a[8] * a[6] * a[15] - a[8] * a[7] * a[14] - a[12] * a[6] * a[11] + a[12] * a[7] * a[10];
+    c[8] = a[4] * a[9] * a[15] - a[4] * a[11] * a[13] - a[8] * a[5] * a[15] + a[8] * a[7] * a[13] + a[12] * a[5] * a[11] - a[12] * a[7] * a[9];
+    c[12] = -a[4] * a[9] * a[14] + a[4] * a[10] * a[13] + a[8] * a[5] * a[14] - a[8] * a[6] * a[13] - a[12] * a[5] * a[10] + a[12] * a[6] * a[9];
+    c[1] = -a[1] * a[10] * a[15] + a[1] * a[11] * a[14] + a[9] * a[2] * a[15] - a[9] * a[3] * a[14] - a[13] * a[2] * a[11] + a[13] * a[3] * a[10];
+    c[5] = a[0] * a[10] * a[15] - a[0] * a[11] * a[14] - a[8] * a[2] * a[15] + a[8] * a[3] * a[14] + a[12] * a[2] * a[11] - a[12] * a[3] * a[10];
+    c[9] = -a[0] * a[9] * a[15] + a[0] * a[11] * a[13] + a[8] * a[1] * a[15] - a[8] * a[3] * a[13] - a[12] * a[1] * a[11] + a[12] * a[3] * a[9];
+    c[13] = a[0] * a[9] * a[14] - a[0] * a[10] * a[13] - a[8] * a[1] * a[14] + a[8] * a[2] * a[13] + a[12] * a[1] * a[10] - a[12] * a[2] * a[9];
+    c[2] = a[1] * a[6] * a[15] - a[1] * a[7] * a[14] - a[5] * a[2] * a[15] + a[5] * a[3] * a[14] + a[13] * a[2] * a[7] - a[13] * a[3] * a[6];
+    c[6] = -a[0] * a[6] * a[15] + a[0] * a[7] * a[14] + a[4] * a[2] * a[15] - a[4] * a[3] * a[14] - a[12] * a[2] * a[7] + a[12] * a[3] * a[6];
+    c[10] = a[0] * a[5] * a[15] - a[0] * a[7] * a[13] - a[4] * a[1] * a[15] + a[4] * a[3] * a[13] + a[12] * a[1] * a[7] - a[12] * a[3] * a[5];
+    c[14] = -a[0] * a[5] * a[14] + a[0] * a[6] * a[13] + a[4] * a[1] * a[14] - a[4] * a[2] * a[13] - a[12] * a[1] * a[6] + a[12] * a[2] * a[5];
+    c[3] = -a[1] * a[6] * a[11] + a[1] * a[7] * a[10] + a[5] * a[2] * a[11] - a[5] * a[3] * a[10] - a[9] * a[2] * a[7] + a[9] * a[3] * a[6];
+    c[7] = a[0] * a[6] * a[11] - a[0] * a[7] * a[10] - a[4] * a[2] * a[11] + a[4] * a[3] * a[10] + a[8] * a[2] * a[7] - a[8] * a[3] * a[6];
+    c[11] = -a[0] * a[5] * a[11] + a[0] * a[7] * a[9] + a[4] * a[1] * a[11] - a[4] * a[3] * a[9] - a[8] * a[1] * a[7] + a[8] * a[3] * a[5];
+    c[15] = a[0] * a[5] * a[10] - a[0] * a[6] * a[9] - a[4] * a[1] * a[10] + a[4] * a[2] * a[9] + a[8] * a[1] * a[6] - a[8] * a[2] * a[5];
+    det = a[0] * c[0] + a[1] * c[4] + a[2] * c[8] + a[3] * c[12];
+    var r4 = 1 / det;
+    inv = c.map(function (v) { return v * r4; });
+  }
+  if (det === 0 || !isFinite(det)) { st.m = matrixNames.map(function () { return NaN; }); st.is2D = false; }
+  else st.m = inv;
+}
+// the mutable transformation methods (6.6), on a matrix's state
+var matrixMethods = {
+  translate: function (st, tx, ty, tz) { postMultiply(st, translation(tx, ty, tz)); if (tz !== 0) st.is2D = false; },
+  scale: function (st, sx, sy, sz, ox, oy, oz) {
+    matrixMethods.translate(st, ox, oy, oz);
+    postMultiply(st, scaling(sx, sy, sz));
+    matrixMethods.translate(st, -ox, -oy, -oz);
+    if (sz !== 1) st.is2D = false;
+  },
+  scale3d: function (st, s, ox, oy, oz) {
+    matrixMethods.translate(st, ox, oy, oz);
+    postMultiply(st, scaling(s, s, s));
+    matrixMethods.translate(st, -ox, -oy, -oz);
+    if (s !== 1) st.is2D = false;
+  },
+  rotate: function (st, rotX, rotY, rotZ) {
+    if (rotY === undefined && rotZ === undefined) { rotZ = rotX; rotX = 0; rotY = 0; }
+    if (rotY === undefined) rotY = 0;
+    if (rotZ === undefined) rotZ = 0;
+    if (rotX !== 0 || rotY !== 0) st.is2D = false;
+    postMultiply(st, rotation(0, 0, 1, rotZ));
+    postMultiply(st, rotation(0, 1, 0, rotY));
+    postMultiply(st, rotation(1, 0, 0, rotX));
+  },
+  rotateFromVector: function (st, x, y) { postMultiply(st, rotation(0, 0, 1, x === 0 && y === 0 ? 0 : Math.atan2(y, x) * 180 / Math.PI)); },
+  rotateAxisAngle: function (st, x, y, z, angle) { postMultiply(st, rotation(x, y, z, angle)); if (x !== 0 || y !== 0) st.is2D = false; },
+  skewX: function (st, sx) { postMultiply(st, skewing(sx, 0)); },
+  skewY: function (st, sy) { postMultiply(st, skewing(0, sy)); },
+  multiply: function (st, other, pre) { st.m = pre ? multiplyElements(other.m, st.m) : multiplyElements(st.m, other.m); if (!other.is2D) st.is2D = false; }
+};
+function isIdentity(m) { return m.every(function (v, i) { return v === (i % 5 === 0 ? 1 : 0); }); }
+function optionalDouble(v) { return v === undefined ? undefined : +v; }
+function copyOf(o) { var st = geometryOf(o, 'matrix'); return { kind: 'matrix', writable: true, m: st.m.slice(), is2D: st.is2D }; }
+)JS"
+R"JS(
 class DOMMatrixReadOnly {
-  constructor(init) {
-    var v = [1, 0, 0, 1, 0, 0];
-    if (typeof init === 'string') {
-      var m = /matrix\(([^)]*)\)/.exec(init);
-      if (m) v = m[1].split(',').map(Number);
-    } else if (init && init.length === 6) v = Array.prototype.map.call(init, Number);
-    else if (init && init.length === 16) v = [init[0], init[1], init[4], init[5], init[12], init[13]].map(Number);
-    else if (init !== undefined) throw new TypeError("Failed to construct 'DOMMatrix': The sequence must contain 6 or 16 elements.");
-    this.a = v[0]; this.b = v[1]; this.c = v[2]; this.d = v[3]; this.e = v[4]; this.f = v[5];
+  constructor(init = undefined) {
+    var fail = "Failed to construct '" + (this instanceof DOMMatrix ? 'DOMMatrix' : 'DOMMatrixReadOnly') + "': ", m;
+    if (init === undefined) m = { m: identityElements(), is2D: true };
+    else {
+      // (DOMString or sequence<unrestricted double>): an object with an iterator is a sequence, anything else a string
+      var method = init !== null && (typeof init === 'object' || typeof init === 'function') ? init[Symbol.iterator] : undefined;
+      if (method !== undefined && method !== null) {
+        if (typeof method !== 'function') throw new TypeError(fail + 'The object must have a callable @@iterator property.');
+        var seq = sequenceFrom(init, method, function (x) { return +x; });
+        if (seq.length === 6) m = { m: matrix2d(seq), is2D: true };
+        else if (seq.length === 16) m = { m: seq, is2D: false };
+        else throw new TypeError(fail + 'The sequence must contain 6 elements for a 2D matrix or 16 elements for a 3D matrix.');
+      } else {
+        var text = domString(init);
+        if (!windowGlobal) throw new TypeError(fail + 'A string can only be parsed in a window.');
+        m = parseTransformList(text);
+        if (!m) throw new DOMException(fail + "Failed to parse '" + text + "'.", 'SyntaxError');
+      }
+    }
+    geometryState.set(this, { kind: 'matrix', writable: false, m: m.m, is2D: m.is2D });
   }
-  get m11() { return this.a; } get m12() { return this.b; } get m21() { return this.c; } get m22() { return this.d; }
-  get m41() { return this.e; } get m42() { return this.f; }
-  get m13() { return 0; } get m14() { return 0; } get m23() { return 0; } get m24() { return 0; } get m31() { return 0; } get m32() { return 0; }
-  get m33() { return 1; } get m34() { return 0; } get m43() { return 0; } get m44() { return 1; }
-  get is2D() { return true; }
-  get isIdentity() { return this.a === 1 && this.b === 0 && this.c === 0 && this.d === 1 && this.e === 0 && this.f === 0; }
-  multiply(o) {
-    var m = new DOMMatrix([o.a, o.b, o.c, o.d, o.e, o.f]);
-    return new DOMMatrix([this.a * m.a + this.c * m.b, this.b * m.a + this.d * m.b, this.a * m.c + this.c * m.d, this.b * m.c + this.d * m.d,
-                          this.a * m.e + this.c * m.f + this.e, this.b * m.e + this.d * m.f + this.f]);
+  static fromMatrix(other = {}) { var o = matrixInit(other, "Failed to execute 'fromMatrix' on 'DOMMatrixReadOnly': "); return makeMatrix(DOMMatrixReadOnly, o.m, o.is2D); }
+  static fromFloat32Array(array32) { return matrixFromArray(DOMMatrixReadOnly, arguments, 'Float32Array'); }
+  static fromFloat64Array(array64) { return matrixFromArray(DOMMatrixReadOnly, arguments, 'Float64Array'); }
+  get is2D() { return geometryOf(this, 'matrix').is2D; }
+  get isIdentity() { return isIdentity(geometryOf(this, 'matrix').m); }
+  translate(tx = 0, ty = 0, tz = 0) { var st = copyOf(this); matrixMethods.translate(st, +tx, +ty, +tz); return geometryObject(DOMMatrix, st); }
+  scale(scaleX = 1, scaleY = undefined, scaleZ = 1, originX = 0, originY = 0, originZ = 0) {
+    var st = copyOf(this), sx = +scaleX, sy = optionalDouble(scaleY);
+    matrixMethods.scale(st, sx, sy === undefined ? sx : sy, +scaleZ, +originX, +originY, +originZ);
+    return geometryObject(DOMMatrix, st);
   }
-  translate(x, y) { return this.multiply({ a: 1, b: 0, c: 0, d: 1, e: x || 0, f: y || 0 }); }
-  scale(x, y) { if (y === undefined) y = x === undefined ? 1 : x; return this.multiply({ a: x === undefined ? 1 : x, b: 0, c: 0, d: y, e: 0, f: 0 }); }
-  rotate(deg) { var r = (deg || 0) * Math.PI / 180, cs = Math.cos(r), sn = Math.sin(r); return this.multiply({ a: cs, b: sn, c: -sn, d: cs, e: 0, f: 0 }); }
-  inverse() {
-    var det = this.a * this.d - this.b * this.c;
-    if (!det) return new DOMMatrix([NaN, NaN, NaN, NaN, NaN, NaN]);
-    return new DOMMatrix([this.d / det, -this.b / det, -this.c / det, this.a / det, (this.c * this.f - this.d * this.e) / det, (this.b * this.e - this.a * this.f) / det]);
+  scaleNonUniform(scaleX = 1, scaleY = 1) { var st = copyOf(this); matrixMethods.scale(st, +scaleX, +scaleY, 1, 0, 0, 0); return geometryObject(DOMMatrix, st); }
+  scale3d(scale = 1, originX = 0, originY = 0, originZ = 0) { var st = copyOf(this); matrixMethods.scale3d(st, +scale, +originX, +originY, +originZ); return geometryObject(DOMMatrix, st); }
+  rotate(rotX = 0, rotY = undefined, rotZ = undefined) {
+    var st = copyOf(this);
+    matrixMethods.rotate(st, +rotX, optionalDouble(rotY), optionalDouble(rotZ));
+    return geometryObject(DOMMatrix, st);
   }
-  transformPoint(p) { p = p || {}; var x = p.x || 0, y = p.y || 0; return new DOMPoint(this.a * x + this.c * y + this.e, this.b * x + this.d * y + this.f, p.z || 0, p.w === undefined ? 1 : p.w); }
-  toFloat32Array() { return new Float32Array([this.a, this.b, 0, 0, this.c, this.d, 0, 0, 0, 0, 1, 0, this.e, this.f, 0, 1]); }
-  toFloat64Array() { return new Float64Array([this.a, this.b, 0, 0, this.c, this.d, 0, 0, 0, 0, 1, 0, this.e, this.f, 0, 1]); }
-  toString() { return 'matrix(' + [this.a, this.b, this.c, this.d, this.e, this.f].join(', ') + ')'; }
-  toJSON() { return { a: this.a, b: this.b, c: this.c, d: this.d, e: this.e, f: this.f, is2D: true, isIdentity: this.isIdentity }; }
-  static fromMatrix(o) { o = o || {}; return new this([o.a === undefined ? (o.m11 === undefined ? 1 : o.m11) : o.a, o.b === undefined ? (o.m12 || 0) : o.b, o.c === undefined ? (o.m21 || 0) : o.c,
-                                                       o.d === undefined ? (o.m22 === undefined ? 1 : o.m22) : o.d, o.e === undefined ? (o.m41 || 0) : o.e, o.f === undefined ? (o.m42 || 0) : o.f]); }
+  rotateFromVector(x = 0, y = 0) { var st = copyOf(this); matrixMethods.rotateFromVector(st, +x, +y); return geometryObject(DOMMatrix, st); }
+  rotateAxisAngle(x = 0, y = 0, z = 0, angle = 0) { var st = copyOf(this); matrixMethods.rotateAxisAngle(st, +x, +y, +z, +angle); return geometryObject(DOMMatrix, st); }
+  skewX(sx = 0) { var st = copyOf(this); matrixMethods.skewX(st, +sx); return geometryObject(DOMMatrix, st); }
+  skewY(sy = 0) { var st = copyOf(this); matrixMethods.skewY(st, +sy); return geometryObject(DOMMatrix, st); }
+  multiply(other = {}) {
+    var st = copyOf(this);
+    matrixMethods.multiply(st, matrixInit(other, "Failed to execute 'multiply' on 'DOMMatrixReadOnly': "));
+    return geometryObject(DOMMatrix, st);
+  }
+  flipX() { var st = copyOf(this); postMultiply(st, matrix2d([-1, 0, 0, 1, 0, 0])); return geometryObject(DOMMatrix, st); }
+  flipY() { var st = copyOf(this); postMultiply(st, matrix2d([1, 0, 0, -1, 0, 0])); return geometryObject(DOMMatrix, st); }
+  inverse() { var st = copyOf(this); invert(st); return geometryObject(DOMMatrix, st); }
+  transformPoint(point = {}) {
+    var st = geometryOf(this, 'matrix');
+    return transformPoint(pointInit(point, "Failed to execute 'transformPoint' on 'DOMMatrixReadOnly': "), st);
+  }
+  toFloat32Array() { return new Float32Array(geometryOf(this, 'matrix').m); }
+  toFloat64Array() { return new Float64Array(geometryOf(this, 'matrix').m); }
+  toJSON() {
+    var st = geometryOf(this, 'matrix'), m = st.m, j = { a: m[0], b: m[1], c: m[4], d: m[5], e: m[12], f: m[13] };
+    matrixNames.forEach(function (n, i) { j[n] = m[i]; });
+    j.is2D = st.is2D;
+    j.isIdentity = isIdentity(m);
+    return j;
+  }
+}
+function matrixFromArray(cls, args, type) {  // fromFloat32Array() and fromFloat64Array()
+  var fail = "Failed to execute 'from" + type + "' on '" + cls.name + "': ", a = args[0], m = [];
+  argsNeeded(args, 1, fail);
+  if (taTag.call(a) !== type) throw new TypeError(fail + "parameter 1 is not of type '" + type + "'.");
+  if (typedArrayBuffer.call(a).resizable) throw new TypeError(fail + 'The provided ArrayBufferView value must not be resizable.');
+  for (var i = 0, n = typedArrayLength.call(a); i < n; i++) m.push(a[i]);
+  if (n === 6) return makeMatrix(cls, matrix2d(m), true);
+  if (n === 16) return makeMatrix(cls, m, false);
+  throw new TypeError(fail + 'The array must contain 6 elements for a 2D matrix or 16 elements for a 3D matrix.');
 }
 class DOMMatrix extends DOMMatrixReadOnly {
-  multiplySelf(o) { var m = this.multiply(o); this.a = m.a; this.b = m.b; this.c = m.c; this.d = m.d; this.e = m.e; this.f = m.f; return this; }
-  translateSelf(x, y) { return this.multiplySelf({ a: 1, b: 0, c: 0, d: 1, e: x || 0, f: y || 0 }); }
-  scaleSelf(x, y) { var m = this.scale(x, y); return this.multiplySelf({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }), Object.assign(this, { a: m.a, b: m.b, c: m.c, d: m.d, e: m.e, f: m.f }); }
-  rotateSelf(deg) { var m = this.rotate(deg); return Object.assign(this, { a: m.a, b: m.b, c: m.c, d: m.d, e: m.e, f: m.f }); }
-  invertSelf() { var m = this.inverse(); return Object.assign(this, { a: m.a, b: m.b, c: m.c, d: m.d, e: m.e, f: m.f }); }
+  constructor(init = undefined) { super(init); geometryState.get(this).writable = true; }
+  static fromMatrix(other = {}) { var o = matrixInit(other, "Failed to execute 'fromMatrix' on 'DOMMatrix': "); return makeMatrix(DOMMatrix, o.m, o.is2D); }
+  static fromFloat32Array(array32) { return matrixFromArray(DOMMatrix, arguments, 'Float32Array'); }
+  static fromFloat64Array(array64) { return matrixFromArray(DOMMatrix, arguments, 'Float64Array'); }
+  multiplySelf(other = {}) {
+    var st = geometryOf(this, 'matrix', true);
+    matrixMethods.multiply(st, matrixInit(other, "Failed to execute 'multiplySelf' on 'DOMMatrix': "));
+    return this;
+  }
+  preMultiplySelf(other = {}) {
+    var st = geometryOf(this, 'matrix', true);
+    matrixMethods.multiply(st, matrixInit(other, "Failed to execute 'preMultiplySelf' on 'DOMMatrix': "), true);
+    return this;
+  }
+  translateSelf(tx = 0, ty = 0, tz = 0) { matrixMethods.translate(geometryOf(this, 'matrix', true), +tx, +ty, +tz); return this; }
+  scaleSelf(scaleX = 1, scaleY = undefined, scaleZ = 1, originX = 0, originY = 0, originZ = 0) {
+    var st = geometryOf(this, 'matrix', true), sx = +scaleX, sy = optionalDouble(scaleY);
+    matrixMethods.scale(st, sx, sy === undefined ? sx : sy, +scaleZ, +originX, +originY, +originZ);
+    return this;
+  }
+  scale3dSelf(scale = 1, originX = 0, originY = 0, originZ = 0) { matrixMethods.scale3d(geometryOf(this, 'matrix', true), +scale, +originX, +originY, +originZ); return this; }
+  rotateSelf(rotX = 0, rotY = undefined, rotZ = undefined) {
+    var st = geometryOf(this, 'matrix', true);
+    matrixMethods.rotate(st, +rotX, optionalDouble(rotY), optionalDouble(rotZ));
+    return this;
+  }
+  rotateFromVectorSelf(x = 0, y = 0) { matrixMethods.rotateFromVector(geometryOf(this, 'matrix', true), +x, +y); return this; }
+  rotateAxisAngleSelf(x = 0, y = 0, z = 0, angle = 0) { matrixMethods.rotateAxisAngle(geometryOf(this, 'matrix', true), +x, +y, +z, +angle); return this; }
+  skewXSelf(sx = 0) { matrixMethods.skewX(geometryOf(this, 'matrix', true), +sx); return this; }
+  skewYSelf(sy = 0) { matrixMethods.skewY(geometryOf(this, 'matrix', true), +sy); return this; }
+  invertSelf() { invert(geometryOf(this, 'matrix', true)); return this; }
 }
-[['DOMMatrix', DOMMatrix], ['DOMMatrixReadOnly', DOMMatrixReadOnly], ['WebKitCSSMatrix', DOMMatrix]].forEach(function (e) {
-  Object.defineProperty(G, e[0], { value: e[1], writable: true, configurable: true });
+// m11 to m44 and their 2D aliases a to f. On a DOMMatrix, setting an element outside the 2D part to anything but its
+// identity value makes the matrix 3D.
+var matrixAttributes = { a: 0, b: 1, c: 4, d: 5, e: 12, f: 13 };
+matrixNames.forEach(function (name, i) { matrixAttributes[name] = i; });
+Object.keys(matrixAttributes).forEach(function (name) {
+  var i = matrixAttributes[name], twoD = [0, 1, 4, 5, 12, 13].indexOf(i) >= 0, identity = i % 5 === 0 ? 1 : 0;
+  var ro = { get [name]() { return geometryOf(this, 'matrix').m[i]; } };
+  var rw = {
+    get [name]() { return geometryOf(this, 'matrix', true).m[i]; },
+    set [name](v) { var st = geometryOf(this, 'matrix', true); st.m[i] = +v; if (!twoD && st.m[i] !== identity) st.is2D = false; }
+  };
+  Object.defineProperty(DOMMatrixReadOnly.prototype, name, Object.assign(Object.getOwnPropertyDescriptor(ro, name), { enumerable: true }));
+  Object.defineProperty(DOMMatrix.prototype, name, Object.assign(Object.getOwnPropertyDescriptor(rw, name), { enumerable: true }));
 });
+geometryInterfaces([DOMPointReadOnly, DOMPoint, DOMRectReadOnly, DOMRect, DOMQuad, DOMMatrixReadOnly, DOMMatrix]);
+if (windowGlobal) {
+  // ([Exposed=Window]) the stringifier, setMatrixValue(), and the legacy window aliases
+  Object.defineProperty(DOMMatrixReadOnly.prototype, 'toString', { value: {
+    toString() {
+      var st = geometryOf(this, 'matrix'), m = st.m;
+      if (!m.every(isFinite)) throw new DOMException("Failed to execute 'toString' on 'DOMMatrixReadOnly': DOMMatrix cannot be serialized with NaN or Infinity values.", 'InvalidStateError');
+      return st.is2D ? 'matrix(' + [m[0], m[1], m[4], m[5], m[12], m[13]].join(', ') + ')' : 'matrix3d(' + m.join(', ') + ')';
+    } }.toString, writable: true, enumerable: true, configurable: true });
+  Object.defineProperty(DOMMatrix.prototype, 'setMatrixValue', { value: {
+    setMatrixValue(transformList) {
+      var st = geometryOf(this, 'matrix', true), fail = "Failed to execute 'setMatrixValue' on 'DOMMatrix': ";
+      argsNeeded(arguments, 1, fail);
+      var text = domString(transformList), m = parseTransformList(text);
+      if (!m) throw new DOMException(fail + "Failed to parse '" + text + "'.", 'SyntaxError');
+      st.m = m.m;
+      st.is2D = m.is2D;
+      return this;
+    } }.setMatrixValue, writable: true, enumerable: true, configurable: true });
+}
+[['DOMPointReadOnly', DOMPointReadOnly], ['DOMPoint', DOMPoint], ['DOMRectReadOnly', DOMRectReadOnly], ['DOMRect', DOMRect], ['DOMQuad', DOMQuad],
+ ['DOMMatrixReadOnly', DOMMatrixReadOnly], ['DOMMatrix', DOMMatrix]].concat(windowGlobal ? [['SVGPoint', DOMPoint], ['SVGRect', DOMRect], ['SVGMatrix', DOMMatrix], ['WebKitCSSMatrix', DOMMatrix]] : [])
+  .forEach(function (e) { Object.defineProperty(G, e[0], { value: e[1], writable: true, configurable: true }); });
+)JS"
+R"JS(
+// -- Parsing a string into an abstract matrix (6.2): the CSS transform property's grammar (CSS Transforms 1 and 2)
+// read from CSS Syntax 3 tokens, its lengths in absolute units only and its angles in degrees, with the math functions
+// of CSS Values 4 (10) worked out. Null when the string does not parse.
+var transformLengths = { px: 1, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, in: 96, pc: 16, pt: 4 / 3 };
+var transformAngles = { deg: 1, grad: 0.9, rad: 180 / Math.PI, turn: 360 };
+function transformTokens(s) {  // [{t: 'num' (v, unit), 'fn' (name), 'ident' (name), '(', ')', ',' or 'delim' (v), sp: after whitespace}]
+  var out = [], i = 0, space = false, numberRe = /[+-]?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?/y;
+  var white = function (c) { return c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f'; };
+  var digit = function (c) { return c >= '0' && c <= '9'; };
+  var nameStart = function (c) { return c !== undefined && (/[A-Za-z_]/.test(c) || c.charCodeAt(0) >= 0x80); };
+  var escape = function (j) { return s[j] === '\\' && s[j + 1] !== '\n' && s[j + 1] !== '\r' && s[j + 1] !== '\f'; };
+  var startsName = function (j) { return s[j] === '-' ? nameStart(s[j + 1]) || s[j + 1] === '-' || escape(j + 1) : nameStart(s[j]) || escape(j); };
+  var startsNumber = function (j) { if (s[j] === '+' || s[j] === '-') j++; return digit(s[j]) || (s[j] === '.' && digit(s[j + 1])); };
+  var name = function () {  // (an ident sequence, its escapes undone)
+    for (var r = ''; ;) {
+      if (nameStart(s[i]) || digit(s[i]) || s[i] === '-') r += s[i++];
+      else if (!escape(i)) return r;
+      else {
+        var hex = /[0-9A-Fa-f]{1,6}/y;
+        hex.lastIndex = ++i;
+        var h = hex.exec(s);
+        if (h) {
+          i += h[0].length;
+          if (s[i] === '\r' && s[i + 1] === '\n') i += 2; else if (white(s[i])) i++;
+          var cp = parseInt(h[0], 16);
+          r += cp === 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) ? '\uFFFD' : String.fromCodePoint(cp);
+        } else if (i >= s.length) r += '\uFFFD';
+        else { var ch = String.fromCodePoint(s.codePointAt(i)); r += ch; i += ch.length; }
+      }
+    }
+  };
+  while (i < s.length) {
+    var c = s[i];
+    if (white(c)) { i++; space = true; continue; }
+    if (c === '/' && s[i + 1] === '*') { var end = s.indexOf('*/', i + 2); i = end < 0 ? s.length : end + 2; continue; }
+    var tok = { sp: space };
+    space = false;
+    if (startsNumber(i)) {
+      numberRe.lastIndex = i;
+      var n = numberRe.exec(s)[0];
+      i += n.length;
+      tok.t = 'num';
+      tok.v = Number(n) + 0;  // (CSS has no negative zero)
+      tok.unit = startsName(i) ? asciiLower(name()) : s[i] === '%' ? (i++, '%') : '';
+    } else if (startsName(i)) {
+      tok.name = asciiLower(name());
+      if (s[i] === '(') { i++; tok.t = 'fn'; } else tok.t = 'ident';
+    } else {
+      tok.t = c === '(' || c === ')' || c === ',' ? c : 'delim';
+      tok.v = c;
+      i++;
+    }
+    out.push(tok);
+  }
+  return out;
+}
+// The transform functions: their arguments' types (n a number, p a number or percentage, l a length, a an angle,
+// d perspective's length or none), how many may be left out at the end, whether the function is a 3D one, and its matrix.
+var transformFunctions = {
+  matrix: ['nnnnnn', 0, false, function (v) { return matrix2d(v); }],
+  translate: ['ll', 1, false, function (v) { return translation(v[0], v.length > 1 ? v[1] : 0, 0); }],
+  translatex: ['l', 0, false, function (v) { return translation(v[0], 0, 0); }],
+  translatey: ['l', 0, false, function (v) { return translation(0, v[0], 0); }],
+  scale: ['pp', 1, false, function (v) { return scaling(v[0], v.length > 1 ? v[1] : v[0], 1); }],
+  scalex: ['p', 0, false, function (v) { return scaling(v[0], 1, 1); }],
+  scaley: ['p', 0, false, function (v) { return scaling(1, v[0], 1); }],
+  rotate: ['a', 0, false, function (v) { return rotation(0, 0, 1, v[0]); }],
+  skew: ['aa', 1, false, function (v) { return skewing(v[0], v.length > 1 ? v[1] : 0); }],
+  skewx: ['a', 0, false, function (v) { return skewing(v[0], 0); }],
+  skewy: ['a', 0, false, function (v) { return skewing(0, v[0]); }],
+  matrix3d: ['nnnnnnnnnnnnnnnn', 0, true, function (v) { return v; }],
+  translate3d: ['lll', 0, true, function (v) { return translation(v[0], v[1], v[2]); }],
+  translatez: ['l', 0, true, function (v) { return translation(0, 0, v[0]); }],
+  scale3d: ['ppp', 0, true, function (v) { return scaling(v[0], v[1], v[2]); }],
+  scalez: ['p', 0, true, function (v) { return scaling(1, 1, v[0]); }],
+  rotate3d: ['nnna', 0, true, function (v) { return rotation(v[0], v[1], v[2], v[3]); }],
+  rotatex: ['a', 0, true, function (v) { return rotation(1, 0, 0, v[0]); }],
+  rotatey: ['a', 0, true, function (v) { return rotation(0, 1, 0, v[0]); }],
+  rotatez: ['a', 0, true, function (v) { return rotation(0, 0, 1, v[0]); }],
+  // (none is no perspective; a depth below 1px counts as 1px)
+  perspective: ['d', 0, true, function (v) { return v[0] === 'none' ? identityElements() : perspective(Math.max(v[0], 1)); }]
+};
+var mathConstants = { e: Math.E, pi: Math.PI, infinity: Infinity, '-infinity': -Infinity, nan: NaN };
+)JS"
+R"JS(
+function parseTransformList(text) {
+  var tokens = transformTokens(text === '' ? 'matrix(1, 0, 0, 1, 0, 0)' : text), pos = 0;
+  var at = function (t, v) { var k = tokens[pos]; return k !== undefined && k.t === t && (v === undefined || k.v === v || k.name === v); };
+  var closed = function () { if (pos >= tokens.length) return true; if (!at(')')) return false; pos++; return true; };  // (the end closes)
+  // a calculation (CSS Values 4, 10.1): {type, v} with the type 'number', 'percentage', 'length' (px) or 'angle'
+  // (degrees), or null when it is invalid
+  var sum = function () {
+    var a = product();
+    while (a && (at('delim', '+') || at('delim', '-'))) {
+      var op = tokens[pos++];
+      if (!op.sp || !tokens[pos] || !tokens[pos].sp) return null;  // (whitespace on both sides)
+      var b = product();
+      if (!b || b.type !== a.type) return null;
+      a = { type: a.type, v: op.v === '+' ? a.v + b.v : a.v - b.v };
+    }
+    return a;
+  };
+  var product = function () {
+    var a = operand();
+    while (a && (at('delim', '*') || at('delim', '/'))) {
+      var op = tokens[pos++].v, b = operand();
+      if (!b) return null;
+      if (op === '*' && a.type !== 'number' && b.type !== 'number') return null;
+      if (op === '/' && b.type !== 'number' && b.type !== a.type) return null;
+      a = op === '*' ? { type: a.type === 'number' ? b.type : a.type, v: a.v * b.v } : { type: b.type === 'number' ? a.type : 'number', v: a.v / b.v };
+    }
+    return a;
+  };
+  var operand = function () {
+    var k = tokens[pos++];
+    if (!k) return null;
+    if (k.t === 'num') return dimension(k);
+    if (k.t === '(') { var r = sum(); return r && closed() ? r : null; }
+    if (k.t === 'ident' && mathConstants.hasOwnProperty(k.name)) return { type: 'number', v: mathConstants[k.name] };
+    if (k.t === 'fn') return mathFunction(k.name);
+    return null;
+  };
+  var dimension = function (k) {
+    if (k.unit === '') return { type: 'number', v: k.v };
+    if (k.unit === '%') return { type: 'percentage', v: k.v };
+    if (transformLengths.hasOwnProperty(k.unit)) return { type: 'length', v: k.v * transformLengths[k.unit] };
+    if (transformAngles.hasOwnProperty(k.unit)) return { type: 'angle', v: k.v * transformAngles[k.unit] };
+    return null;  // (a relative length, or no length at all)
+  };
+  var mathFunction = function (name) {
+    var args = [], strategy = 'nearest';
+    if (!mathFunctions.hasOwnProperty(name)) return null;
+    if (name === 'round' && at('ident') && ['nearest', 'up', 'down', 'to-zero'].indexOf(tokens[pos].name) >= 0) {
+      strategy = tokens[pos++].name;
+      if (!at(',')) return null;
+      pos++;
+    }
+    for (;;) {
+      var a = name === 'clamp' && (args.length === 0 || args.length === 2) && at('ident', 'none') && (tokens[pos + 1] === undefined || tokens[pos + 1].t === ',' || tokens[pos + 1].t === ')')
+        ? (pos++, 'none') : sum();
+      if (!a) return null;
+      args.push(a);
+      if (!at(',')) break;
+      pos++;
+    }
+    return closed() ? mathFunctions[name](args, strategy) : null;
+  };
+  // a transform function's argument: a literal (a 0 stands for a length or an angle), a math function (its result
+  // censored: NaN is 0, an infinity the largest finite value), or none
+  var argument = function (type) {
+    var k = tokens[pos];
+    if (!k) return null;
+    if (type === 'd' && at('ident', 'none')) { pos++; return 'none'; }
+    var literal = k.t === 'num', r = k.t === 'fn' ? (pos++, mathFunction(k.name)) : literal ? (pos++, dimension(k)) : null;
+    if (!r) return null;
+    if (literal && r.type === 'number' && r.v === 0 && (type === 'l' || type === 'a' || type === 'd')) return 0;
+    var v = r.v !== r.v ? 0 : Math.max(-Number.MAX_VALUE, Math.min(Number.MAX_VALUE, r.v)) + 0;
+    if (type === 'n' && r.type === 'number') return v;
+    if (type === 'p' && (r.type === 'number' || r.type === 'percentage')) return r.type === 'percentage' ? v / 100 : v;
+    if ((type === 'l' || type === 'd') && r.type === 'length') return type === 'd' && v < 0 ? (literal ? null : 0) : v;
+    if (type === 'a' && r.type === 'angle') return v;
+    return null;
+  };
+  if (tokens.length === 1 && at('ident', 'none')) return { m: identityElements(), is2D: true };
+  var m = identityElements(), twoD = true;
+  if (!tokens.length) return null;
+  while (pos < tokens.length) {
+    var f = tokens[pos++], def = f.t === 'fn' && transformFunctions.hasOwnProperty(f.name) ? transformFunctions[f.name] : null, args = [];
+    if (!def) return null;
+    for (var k = 0; k < def[0].length; k++) {
+      if (k > 0) {
+        if (k >= def[0].length - def[1] && (pos >= tokens.length || at(')'))) break;  // (an optional argument left out)
+        if (!at(',')) return null;
+        pos++;
+      }
+      var a = argument(def[0][k]);
+      if (a === null) return null;
+      args.push(a);
+    }
+    if (!closed()) return null;
+    m = multiplyElements(m, def[3](args));
+    if (def[2]) twoD = false;
+  }
+  return { m: m, is2D: twoD };
+}
+// The math functions (CSS Values 4, 10.2 to 10.7), on calculations of one type where they take several
+var mathFunctions = (function () {
+  var same = function (args) { return args.every(function (a) { return a === 'none' || a.type === args[1 % args.length].type; }); };
+  var numbers = function (args) { return args.every(function (a) { return a.type === 'number'; }); };
+  var number = function (v) { return { type: 'number', v: v }; }, angle = function (rad) { return { type: 'angle', v: rad * 180 / Math.PI }; };
+  var radians = function (a) { return a.type === 'angle' ? a.v * Math.PI / 180 : a.v; };
+  var trig = function (f) { return function (args) { return args.length === 1 && (args[0].type === 'number' || args[0].type === 'angle') ? number(f(radians(args[0]))) : null; }; };
+  var arc = function (f) { return function (args) { return args.length === 1 && numbers(args) ? angle(f(args[0].v)) : null; }; };
+  var stepped = function (f) { return function (args, strategy) { return args.length === 2 && same(args) ? { type: args[0].type, v: f(args[0].v, args[1].v, strategy) } : null; }; };
+  return {
+    calc: function (args) { return args.length === 1 ? args[0] : null; },
+    min: function (args) { return same(args) ? { type: args[0].type, v: nanSafe(Math.min, args.map(function (a) { return a.v; })) } : null; },
+    max: function (args) { return same(args) ? { type: args[0].type, v: nanSafe(Math.max, args.map(function (a) { return a.v; })) } : null; },
+    clamp: function (args) {
+      if (args.length !== 3 || args[1] === 'none' || !same(args)) return null;
+      var lo = args[0] === 'none' ? -Infinity : args[0].v, hi = args[2] === 'none' ? Infinity : args[2].v;
+      return { type: args[1].type, v: nanSafe(Math.max, [lo, nanSafe(Math.min, [args[1].v, hi])]) };
+    },
+    round: function (args, strategy) {
+      if (args.length === 1 && args[0].type === 'number') args = [args[0], number(1)];
+      return stepped(function (a, b) {
+        if (b === 0 || (!isFinite(a) && !isFinite(b)) || a !== a || b !== b) return NaN;
+        if (!isFinite(a)) return a;
+        if (!isFinite(b)) {
+          var positive = a > 0 || Object.is(a, 0);
+          return strategy === 'up' ? (a > 0 ? Infinity : positive ? 0 : -0) : strategy === 'down' ? (a < 0 ? -Infinity : positive ? 0 : -0) : positive ? 0 : -0;
+        }
+        var step = Math.abs(b), lower = Math.floor(a / step) * step, upper = lower + step;  // (the multiples of B around A)
+        if (a === lower) return a;
+        var pick = strategy === 'up' ? upper : strategy === 'down' ? lower : strategy === 'to-zero' ? (Math.abs(lower) < Math.abs(upper) ? lower : upper)
+          : (a - lower < upper - a ? lower : upper);
+        return pick === 0 ? (lower === pick ? 0 : -0) : pick;
+      })(args, strategy);
+    },
+    mod: stepped(function (a, b) {
+      if (b === 0 || !isFinite(a) || a !== a || b !== b) return NaN;
+      if (!isFinite(b)) return (a > 0 || Object.is(a, 0)) === b > 0 ? a : NaN;
+      var r = a - Math.floor(a / b) * b;
+      return r === 0 ? (b < 0 ? -0 : 0) : r;
+    }),
+    rem: stepped(function (a, b) { return b === 0 || !isFinite(a) || a !== a || b !== b ? NaN : !isFinite(b) ? a : a % b; }),
+    abs: function (args) { return args.length === 1 ? { type: args[0].type, v: Math.abs(args[0].v) } : null; },
+    sign: function (args) { return args.length === 1 ? number(Math.sign(args[0].v)) : null; },
+    sin: trig(Math.sin), cos: trig(Math.cos), tan: trig(Math.tan),
+    asin: arc(Math.asin), acos: arc(Math.acos), atan: arc(Math.atan),
+    atan2: function (args) { return args.length === 2 && same(args) ? angle(Math.atan2(args[0].v, args[1].v)) : null; },
+    pow: function (args) { return args.length === 2 && numbers(args) ? number(Math.pow(args[0].v, args[1].v)) : null; },
+    sqrt: function (args) { return args.length === 1 && numbers(args) ? number(Math.sqrt(args[0].v)) : null; },
+    hypot: function (args) { return same(args) ? { type: args[0].type, v: Math.hypot.apply(Math, args.map(function (a) { return a.v; })) } : null; },
+    log: function (args) { return (args.length === 1 || args.length === 2) && numbers(args) ? number(Math.log(args[0].v) / (args.length > 1 ? Math.log(args[1].v) : 1)) : null; },
+    exp: function (args) { return args.length === 1 && numbers(args) ? number(Math.exp(args[0].v)) : null; }
+  };
+})();
 )JS"
 R"JS(
 // ---- media elements (HTML 4.8.11) and Media Source Extensions, on the engine's Media Foundation players
@@ -7866,12 +8459,6 @@ class ImageData {
   get data() { return this.#data; }
   get colorSpace() { return 'srgb'; }
 }
-class DOMRect {
-  constructor(x, y, w, h) { this.x = x || 0; this.y = y || 0; this.width = w || 0; this.height = h || 0; }
-  get left() { return this.x; } get top() { return this.y; } get right() { return this.x + this.width; } get bottom() { return this.y + this.height; }
-  toJSON() { return { x: this.x, y: this.y, width: this.width, height: this.height, top: this.top, left: this.left, right: this.right, bottom: this.bottom }; }
-  static fromRect(r) { r = r || {}; return new DOMRect(r.x, r.y, r.width, r.height); }
-}
 // DOMRectList (Geometry 1, 5): what getClientRects() gives, its rectangles by index (and length and item())
 var rectListKey = {}, rectListLengths = new WeakMap();
 class DOMRectList {
@@ -7881,15 +8468,21 @@ class DOMRectList {
     rectListLengths.set(this, rects.length);
   }
   get length() { var n = rectListLengths.get(this); if (n === undefined) throw new TypeError('Illegal invocation'); return n; }
-  item(index) { var i = index >>> 0; return i < this.length ? this[i] : null; }
+  item(index) { argsNeeded(arguments, 1, "Failed to execute 'item' on 'DOMRectList': "); var i = index >>> 0; return i < this.length ? this[i] : null; }
 }
 Object.defineProperty(DOMRectList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+// (the engine gives each box's x, y, width and height; CSSOM View 6 and SVG 2's getBBox() give DOMRects)
+function rectOfBox(box) { return makeRect(box.x, box.y, box.width, box.height); }
 [Element.prototype, Range.prototype].forEach(function (proto) {
   var rects = proto.getClientRects;
-  Object.defineProperty(proto, 'getClientRects', { value: { getClientRects() { return new DOMRectList(rectListKey, rects.call(this)); } }.getClientRects, writable: true, enumerable: true, configurable: true });
+  Object.defineProperty(proto, 'getClientRects', { value: { getClientRects() { return new DOMRectList(rectListKey, Array.prototype.map.call(rects.call(this), rectOfBox)); } }.getClientRects, writable: true, enumerable: true, configurable: true });
 });
-G.DOMRectList = DOMRectList;
-class DOMPoint { constructor(x, y, z, w) { this.x = x || 0; this.y = y || 0; this.z = z || 0; this.w = w === undefined ? 1 : w; } }
+[[Element.prototype, 'getBoundingClientRect'], [SVGElement.prototype, 'getBBox']].forEach(function (e) {
+  var d = Object.getOwnPropertyDescriptor(e[0], e[1]), box = d.value;
+  d.value = { [e[1]]() { return rectOfBox(box.call(this)); } }[e[1]];
+  Object.defineProperty(e[0], e[1], d);
+});
+if (windowGlobal) Object.defineProperty(G, 'DOMRectList', { value: DOMRectList, writable: true, configurable: true });  // ([Exposed=Window])
 )JS"
 R"JS(
 // FileReader (File API 6.2): a read takes the Blob's stream chunk by chunk, its events each in a task of its own
@@ -8019,7 +8612,7 @@ WebSocket.CONNECTING = 0; WebSocket.OPEN = 1; WebSocket.CLOSING = 2; WebSocket.C
 class Notification { constructor() { throw new TypeError('Notifications are not supported'); } static requestPermission() { return Promise.resolve('denied'); } }
 Notification.permission = 'denied';
 var more = { ImageData: ImageData, ImageBitmap: ImageBitmap, createImageBitmap: createImageBitmap, OffscreenCanvas: OffscreenCanvas,
-             OffscreenCanvasRenderingContext2D: OffscreenCanvasRenderingContext2D, DOMRect: DOMRect, DOMRectReadOnly: DOMRect, DOMPoint: DOMPoint, FileReader: FileReader, WebSocket: WebSocket, Notification: Notification };
+             OffscreenCanvasRenderingContext2D: OffscreenCanvasRenderingContext2D, FileReader: FileReader, WebSocket: WebSocket, Notification: Notification };
 if (!windowGlobal) more.FileReaderSync = FileReaderSync;  // ([Exposed=(DedicatedWorker,SharedWorker)])
 for (var key of Object.keys(more)) Object.defineProperty(G, key, { value: more[key], writable: true, configurable: true });
 
@@ -9690,9 +10283,10 @@ function structuredCopy(value, transfer) {
       out = makeBlob(blobBytes(v), bs.type, bs.name === undefined ? null : { name: bs.name, lastModified: bs.lastModified });
     }
     else if (v instanceof ImageData) out = new ImageData(new Uint8ClampedArray(v.data), v.width, v.height);
-    else if (v instanceof DOMMatrixReadOnly) out = new (v instanceof DOMMatrix ? DOMMatrix : DOMMatrixReadOnly)([v.a, v.b, v.c, v.d, v.e, v.f]);
-    else if (v instanceof DOMPoint) out = new DOMPoint(v.x, v.y, v.z, v.w);
-    else if (v instanceof DOMRect) out = new DOMRect(v.x, v.y, v.width, v.height);
+    else if (geometryState.has(v)) {  // (Geometry 1: a quad's points are sub-serialized, so they keep their identity)
+      var gs = geometryState.get(v);
+      out = gs.kind === 'quad' ? makeQuad(gs.points.map(function (point) { return copy(point); })) : geometryFromValues(gs.kind, gs.writable, geometryValues(gs));
+    }
     else if (v === G || (typeof Node === 'function' && v instanceof Node) || v instanceof EventTarget || v instanceof Event || v instanceof Promise ||
              brand(WeakMap.prototype.has, v) || brand(WeakSet.prototype.has, v) || (typeof WeakRef === 'function' && brand(WeakRef.prototype.deref, v)) ||
              v instanceof MessagePort) throw cloneError(Object.prototype.toString.call(v));
@@ -12788,10 +13382,7 @@ function unwatch(w) {
   watchers.delete(w);
   if (!watchers.size) { clearIntervalOwn(watchTimer); watchTimer = 0; }
 }
-function rectOf(left, top, width, height) {
-  return { x: left, y: top, left: left, top: top, width: width, height: height, right: left + width, bottom: top + height,
-    toJSON: function () { return { x: left, y: top, width: width, height: height, top: top, left: left, right: left + width, bottom: top + height }; } };
-}
+function rectOf(left, top, width, height) { return makeRect(left, top, width, height, true); }  // (a DOMRectReadOnly)
 function hidden(object, name, value) { Object.defineProperty(object, name, { value: value, writable: true }); }
 function IntersectionObserverEntry() { throw new TypeError('Illegal constructor'); }
 function ResizeObserverEntry() { throw new TypeError('Illegal constructor'); }
@@ -14316,6 +14907,10 @@ function wireEncode(value, transfer) {
     if (brand(Set.prototype.has, v)) return { St: Array.from(Set.prototype.values.call(v), enc) };
     if (v instanceof Error) return { E: errorNames.indexOf(v.name) >= 0 ? v.name : 'Error', m: Object.prototype.hasOwnProperty.call(v, 'message') ? String(v.message) : undefined, s: typeof v.stack === 'string' ? v.stack : undefined };
     if (blobState.has(v)) { var bs = blobOf(v); return { BL: bytesToBase64(blobBytes(v)), t: bs.type, n: bs.name, lm: bs.lastModified }; }
+    if (geometryState.has(v)) {
+      var gs = geometryState.get(v);
+      return gs.kind === 'quad' ? { GQ: gs.points.map(function (point) { return enc(point); }) } : { GK: gs.kind, w: gs.writable, v: geometryValues(gs).map(function (n) { return enc(n); }) };
+    }
     if (v instanceof ImageData) return { ID: bytesToBase64(new Uint8Array(v.data.buffer, v.data.byteOffset, v.data.byteLength)), w: v.width, h: v.height };
     if (Array.isArray(v)) return { A: v.length, p: entries(Object.keys(v), function (k) { return v[k]; }) };
     return { O: entries(Object.keys(v), function (k) { return v[k]; }) };
@@ -14350,6 +14945,8 @@ function wireDecode(text) {
     else if ('St' in x) { out = objs[id] = new Set(); for (var s of x.St) out.add(dec(s)); return out; }
     else if ('E' in x) { out = x.m === undefined ? new G[x.E]() : new G[x.E](x.m); if (x.s !== undefined) Object.defineProperty(out, 'stack', { value: x.s, writable: true, configurable: true }); }
     else if ('BL' in x) out = makeBlob(base64ToBytes(x.BL), x.t, x.n === undefined ? null : { name: x.n, lastModified: x.lm });
+    else if ('GQ' in x) out = makeQuad(x.GQ.map(function (point) { return dec(point); }));
+    else if ('GK' in x) out = geometryFromValues(x.GK, x.w, x.v.map(function (n) { return dec(n); }));
     else if ('ID' in x) out = new ImageData(new Uint8ClampedArray(base64ToBytes(x.ID).buffer), x.w, x.h);
     else if ('A' in x) { out = objs[id] = new Array(x.A); return fill(out, x.p); }
     else { out = objs[id] = {}; return fill(out, x.O); }

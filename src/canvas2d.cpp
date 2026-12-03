@@ -721,24 +721,33 @@ JSFN(transform) {
     if (finite(ci, 0, 6, a)) multiply(ctxOf(ci), Mat((float)a[0], (float)a[1], (float)a[2], (float)a[3], (float)a[4], (float)a[5]));
     return Value::undef();
 }
-// A DOMMatrix2DInit (Geometry Interfaces 1, 6.2): a..f or m11..m42, identity where missing
+// A DOMMatrix2DInit made a matrix (Geometry Interfaces 1, 6.1): its members read in order, a and m11 (b and m12, and
+// so on) a TypeError when both are there and differ, identity where missing. False when an element is not finite.
 bool matrixInit(CallInfo& ci, Value v, Mat& out) {
     Vm& vm = ci.vm;
     out = Mat::Identity();
     if (v.isNullish()) return true;
     if (!v.isObject()) vm.throwError(Err::TypeError, "The provided value is not of type 'DOMMatrix2DInit'");
-    const char* names[6][2] = {{"a", "m11"}, {"b", "m12"}, {"c", "m21"}, {"d", "m22"}, {"e", "m41"}, {"f", "m42"}};
-    float* f[6] = {&out._11, &out._12, &out._21, &out._22, &out._31, &out._32};
-    for (int i = 0; i < 6; ++i) {
-        Value x = vm.get(v, names[i][0]), y = vm.get(v, names[i][1]);
-        Value use = x.isUndef() ? y : x;
-        if (!use.isUndef()) {
-            double d = vm.toNumber(use);
-            if (!std::isfinite(d)) return false;
-            *f[i] = (float)d;
-        }
+    const char* names[12] = {"a", "b", "c", "d", "e", "f", "m11", "m12", "m21", "m22", "m41", "m42"};
+    double values[12];
+    bool present[12];
+    for (int i = 0; i < 12; ++i) {
+        Value x = vm.get(v, names[i]);
+        present[i] = !x.isUndef();
+        values[i] = present[i] ? vm.toNumber(x) : 0;
     }
-    return true;
+    const double identity[6] = {1, 0, 0, 1, 0, 0};
+    float* f[6] = {&out._11, &out._12, &out._21, &out._22, &out._31, &out._32};
+    bool finite = true;
+    for (int i = 0; i < 6; ++i) {
+        double alias = values[i], element = values[i + 6];
+        if (present[i] && present[i + 6] && alias != element && !(std::isnan(alias) && std::isnan(element)))
+            vm.throwError(Err::TypeError, "The '%s' and '%s' members differ.", names[i], names[i + 6]);
+        double d = present[i + 6] ? element : present[i] ? alias : identity[i];
+        finite = finite && std::isfinite(d);
+        *f[i] = (float)d;
+    }
+    return finite;
 }
 JSFN(setTransform) {
     Ctx2D& c = ctxOf(ci);

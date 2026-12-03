@@ -1,0 +1,345 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Geometry Interfaces test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#box{position:absolute;left:10px;top:20px;width:30px;height:40px;padding:3px 4px;border:1px solid #888}
+#svg{position:absolute;left:0;top:200px}</style></head>
+<body><p id="words">Geometry Interfaces</p><div id="results"></div>
+<div id="box"></div><div id="hidden" style="display:none"></div>
+<svg id="svg" width="100" height="100"><rect id="shape" x="5" y="6" width="7" height="8"/></svg>
+<script>
+// The Geometry Interfaces (W3C Geometry Interfaces Module Level 1): DOMPoint, DOMRect and DOMMatrix with their
+// read-only forms, DOMQuad, matrices parsed from strings in windows, their serialization, and the DOMRects elements
+// give. The expectations are the specification's (and CSS Transforms 2's for strings). Chromium fails some, each a
+// known difference (docs/ROADMAP.md):
+// - SVGPoint, SVGRect and SVGMatrix are interfaces of their own, not window aliases of DOMPoint, DOMRect and DOMMatrix;
+// - an optional argument given as undefined is NaN, not missing: scale(2, undefined), rotate(undefined, undefined, 30);
+// - rotateFromVector(-0, -0) turns by 180 degrees, not 0;
+// - rotateZ() in a string makes a 2D matrix, though CSS Transforms 2 lists it among the 3D transform functions;
+// - lengths in a string are single precision (translate(1cm) moves 37.7952766418457px);
+// - a math function that makes a percentage, scale(calc(200% / 2)), is a SyntaxError (scale() takes percentages);
+// - a DOMQuad's points lose their identity when the quad is serialized;
+// - getBBox() gives an SVGRect, not a DOMRect;
+// - a canvas's setTransform() reads a whole DOMMatrixInit (is2D and m13 to m44 too), not a DOMMatrix2DInit;
+// - perspective(none) in a string hangs the page, so at #nohang that check is left out.
+var pass = 0, fail = 0;
+var t = function (name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+};
+var e = function (f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } };
+var desc = function (o, k) { var d = Object.getOwnPropertyDescriptor(o, k); return d ? ['value' in d ? typeof d.value : 'get:' + typeof d.get + ' set:' + typeof d.set, d.writable, d.enumerable, d.configurable].join(' ') : 'none'; };
+var tag = function (o) { return Object.prototype.toString.call(o); };
+var elements = function (m) { return [m.m11, m.m12, m.m13, m.m14, m.m21, m.m22, m.m23, m.m24, m.m31, m.m32, m.m33, m.m34, m.m41, m.m42, m.m43, m.m44]; };
+// a matrix's 16 elements in column-major order, and whether it is 2D
+var J = function (m) { return elements(m).join(',') + (m.is2D ? ' 2D' : ' 3D'); };
+// the same when each element is within 1e-15 of what is wanted (for angles that are not multiples of 90 degrees,
+// where how sines and cosines round is up to the implementation)
+var near = function (m, want) {
+  var w = want.split(' '), values = w[0].split(',').map(Number);
+  return elements(m).every(function (v, i) { return Math.abs(v - values[i]) <= 1e-15; }) && (m.is2D ? '2D' : '3D') === w[1] ? want : J(m);
+};
+var P = function (p) { return [p.x, p.y, p.z, p.w].join(','); };
+var R = function (r) { return [r.x, r.y, r.width, r.height, r.top, r.right, r.bottom, r.left].join(','); };
+// a dictionary that records which members are read, in order (p1 to p4 are points that record theirs too)
+var recorder = function (log, prefix) {
+  return new Proxy({}, { get: function (target, key) {
+    if (typeof key === 'symbol') return undefined;
+    log.push(prefix + key);
+    return prefix === '' && /^p[1-4]$/.test(key) ? recorder(log, key + '.') : undefined;
+  } });
+};
+var readOrder = function (f) { var log = []; f(recorder(log, '')); return log.join(','); };
+var classes = [DOMPointReadOnly, DOMPoint, DOMRectReadOnly, DOMRect, DOMQuad, DOMMatrixReadOnly, DOMMatrix];
+
+// ---- the interfaces
+t('the interfaces', [classes.map(function (c) { return typeof c + c.length; }).join(' '), Object.getPrototypeOf(DOMPoint.prototype) === DOMPointReadOnly.prototype,
+  Object.getPrototypeOf(DOMRect.prototype) === DOMRectReadOnly.prototype, Object.getPrototypeOf(DOMMatrix.prototype) === DOMMatrixReadOnly.prototype,
+  Object.getPrototypeOf(DOMQuad.prototype) === Object.prototype, classes.map(function (c) { return e(function () { c(); }); }).join(' '),
+  [new DOMPointReadOnly(), new DOMPoint(), new DOMRectReadOnly(), new DOMRect(), new DOMQuad(), new DOMMatrixReadOnly(), new DOMMatrix(), document.body.getClientRects()].map(tag).join(' '),
+  Object.getOwnPropertyNames(new DOMPoint()).length + Object.getOwnPropertyNames(new DOMMatrix()).length + Object.getOwnPropertyNames(new DOMQuad()).length].join(),
+  'function0 function0 function0 function0 function0 function0 function0,true,true,true,true,TypeError TypeError TypeError TypeError TypeError TypeError TypeError,' +
+  '[object DOMPointReadOnly] [object DOMPoint] [object DOMRectReadOnly] [object DOMRect] [object DOMQuad] [object DOMMatrixReadOnly] [object DOMMatrix] [object DOMRectList],0');
+t('the globals, and the legacy window aliases', [desc(window, 'DOMPoint'), desc(window, 'DOMMatrixReadOnly'), desc(window, 'DOMRectList'), window.SVGPoint === DOMPoint, window.SVGRect === DOMRect,
+  window.SVGMatrix === DOMMatrix, window.WebKitCSSMatrix === DOMMatrix, desc(window, 'SVGMatrix'), desc(window, 'WebKitCSSMatrix')].join(),
+  'function true false true,function true false true,function true false true,true,true,true,true,function true false true,function true false true');
+t('their members', [desc(DOMPointReadOnly.prototype, 'x'), desc(DOMPoint.prototype, 'w'), desc(DOMRectReadOnly.prototype, 'top'), desc(DOMRect.prototype, 'top'), desc(DOMRect.prototype, 'height'),
+  desc(DOMQuad.prototype, 'p1'), desc(DOMMatrixReadOnly.prototype, 'm11'), desc(DOMMatrix.prototype, 'f'), desc(DOMMatrixReadOnly.prototype, 'is2D'), desc(DOMMatrix.prototype, 'is2D'),
+  desc(DOMMatrixReadOnly.prototype, 'translate'), desc(DOMMatrix.prototype, 'translateSelf'), desc(DOMMatrixReadOnly.prototype, 'toString'), desc(DOMMatrix.prototype, 'setMatrixValue'),
+  desc(DOMPointReadOnly, 'fromPoint'), desc(DOMPoint, 'fromPoint'), desc(DOMQuad, 'fromQuad'), desc(DOMMatrixReadOnly, 'fromFloat64Array'), desc(DOMPointReadOnly.prototype, 'toJSON')].join(),
+  'get:function set:undefined  true true,get:function set:function  true true,get:function set:undefined  true true,none,get:function set:function  true true,' +
+  'get:function set:undefined  true true,get:function set:undefined  true true,get:function set:function  true true,get:function set:undefined  true true,none,' +
+  'function true true true,function true true true,function true true true,function true true true,function true true true,function true true true,function true true true,' +
+  'function true true true,function true true true');
+t('their operations\' lengths', [DOMPoint.fromPoint, DOMRect.fromRect, DOMQuad.fromRect, DOMQuad.fromQuad, DOMMatrix.fromMatrix, DOMMatrix.fromFloat32Array, DOMMatrixReadOnly.fromFloat64Array,
+  DOMPoint.prototype.matrixTransform, DOMQuad.prototype.getBounds, DOMMatrix.prototype.translate, DOMMatrix.prototype.scale, DOMMatrix.prototype.rotate, DOMMatrix.prototype.multiply,
+  DOMMatrix.prototype.transformPoint, DOMMatrix.prototype.setMatrixValue, DOMMatrix.prototype.rotateAxisAngleSelf].map(function (f) { return f.length; }).join(''), '0000011000000010');
+t('brand checks', [e(function () { return Object.getOwnPropertyDescriptor(DOMPoint.prototype, 'x').get.call(new DOMPointReadOnly(1)); }),
+  e(function () { return Object.getOwnPropertyDescriptor(DOMPointReadOnly.prototype, 'x').get.call(new DOMPoint(1)); }),
+  e(function () { Object.getOwnPropertyDescriptor(DOMPointReadOnly.prototype, 'x').get.call({}); }), e(function () { Object.getOwnPropertyDescriptor(DOMRectReadOnly.prototype, 'top').get.call(new DOMPoint()); }),
+  e(function () { DOMMatrix.prototype.translateSelf.call(new DOMMatrixReadOnly()); }), e(function () { DOMMatrixReadOnly.prototype.translate.call(new DOMPoint()); }),
+  e(function () { Object.getOwnPropertyDescriptor(DOMQuad.prototype, 'p1').get.call(new DOMRect()); }), e(function () { DOMRectReadOnly.prototype.toJSON.call({}); }),
+  e(function () { Object.getOwnPropertyDescriptor(DOMMatrix.prototype, 'm13').set.call(new DOMMatrixReadOnly(), 1); })].join(),
+  'TypeError,1,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError');
+
+// ---- DOMPoint (2)
+var point = new DOMPoint(1, 2), ro = new DOMPointReadOnly(1, 2, 3, 4);
+point.x = '3'; point.w = undefined;
+ro.x = 9;  // (no setter: nothing happens)
+t('DOMPoint: its arguments and attributes are unrestricted doubles', [P(new DOMPoint()), P(new DOMPoint(undefined, '2', null, true)), P(new DOMPoint(NaN, Infinity, -0)),
+  Object.is(new DOMPoint(-0).x, -0), e(function () { new DOMPoint(1n); }), e(function () { new DOMPoint(Symbol()); }), P(point), P(ro), JSON.stringify(ro)].join(' '),
+  '0,0,0,1 0,2,0,1 NaN,Infinity,0,1 true TypeError TypeError 3,2,0,NaN 1,2,3,4 {"x":1,"y":2,"z":3,"w":4}');
+t('DOMPoint: fromPoint() reads a DOMPointInit', [P(DOMPoint.fromPoint({ x: 1, y: '2' })), DOMPoint.fromPoint().constructor.name, DOMPointReadOnly.fromPoint({ z: 5 }).constructor.name,
+  P(DOMPointReadOnly.fromPoint({ z: 5 })), P(DOMPoint.fromPoint(null)), DOMPoint.fromPoint(point) !== point, P(DOMPoint.fromPoint(ro)), e(function () { DOMPoint.fromPoint(5); }),
+  e(function () { DOMPoint.fromPoint('x'); }), e(function () { DOMPoint.fromPoint({ x: 1n }); }), readOrder(function (d) { DOMPoint.fromPoint(d); })].join(' '),
+  '1,2,0,1 DOMPoint DOMPointReadOnly 0,0,5,1 0,0,0,1 true 1,2,3,4 TypeError TypeError TypeError w,x,y,z');
+var moved = new DOMPointReadOnly(5, 4);
+t('DOMPoint: matrixTransform() gives a new DOMPoint', [P(moved.matrixTransform({ a: 2, d: 2, e: 10, f: 10 })), moved.matrixTransform().constructor.name, P(moved),
+  P(new DOMPoint(1, 2, 3).matrixTransform({ m33: 2, m43: 5 })), P(new DOMPoint(0, 0, 10).matrixTransform({ m34: -0.1 })), P(new DOMPoint(1, 1).matrixTransform(new DOMMatrix('rotate(90deg)'))),
+  e(function () { moved.matrixTransform({ a: 1, m11: 2 }); }), e(function () { moved.matrixTransform(7); })].join(' '),
+  '20,18,0,1 DOMPoint 5,4,0,1 1,2,11,1 0,0,10,0 -1,1,0,1 TypeError TypeError');
+
+// ---- DOMRect (3)
+var rect = new DOMRect(1, 2, -3, 4), roRect = new DOMRectReadOnly(1, 2, 3, 4);
+t('DOMRect: its edges, with a negative width or height', [R(rect), R(new DOMRect(NaN, 1, 2, 3)), R(new DOMRect(1, 2, 3, NaN)), R(new DOMRect()), JSON.stringify(rect)].join(' '),
+  '1,2,-3,4,2,1,6,-2 NaN,1,2,3,1,NaN,4,NaN 1,2,3,NaN,NaN,4,NaN,1 0,0,0,0,0,0,0,0 {"x":1,"y":2,"width":-3,"height":4,"top":2,"right":1,"bottom":6,"left":-2}');
+rect.width = '10'; roRect.width = 10;
+t('DOMRect: its setters, and fromRect()', [R(rect), R(roRect), R(DOMRect.fromRect({ x: 1, width: -1, height: -2 })), DOMRect.fromRect().constructor.name, DOMRectReadOnly.fromRect(rect).constructor.name,
+  e(function () { DOMRect.fromRect(1); }), readOrder(function (d) { DOMRect.fromRect(d); })].join(' '),
+  '1,2,10,4,2,11,6,1 1,2,3,4,2,4,6,1 1,0,-1,-2,-2,1,0,0 DOMRect DOMRectReadOnly TypeError height,width,x,y');
+
+// ---- DOMQuad (4)
+var quad = new DOMQuad({ x: 10, y: 50 }, { x: 210, y: 8 }, { x: 150, y: 180 }, { x: 60, y: 100 });
+var bounds = quad.getBounds();
+t('DOMQuad: four DOMPoints, the same objects each time', [P(quad.p1), P(quad.p2), P(quad.p3), P(quad.p4), quad.p1 === quad.p1, quad.p1 instanceof DOMPoint, R(bounds), bounds.constructor.name,
+  P(new DOMQuad().p4), readOrder(function (d) { new DOMQuad(d, d); }), e(function () { new DOMQuad(5); })].join(' '),
+  '10,50,0,1 210,8,0,1 150,180,0,1 60,100,0,1 true true 10,8,200,172,8,210,180,10 DOMRect 0,0,0,1 w,x,y,z,w,x,y,z TypeError');
+quad.p2.x = 300;
+t('DOMQuad: its points can be changed', [R(quad.getBounds()), R(new DOMQuad({ x: NaN }, { y: 1 }).getBounds())].join(' '), '10,8,290,172,8,300,180,10 NaN,0,NaN,1,0,NaN,1,NaN');
+t('DOMQuad: fromRect() and fromQuad()', [[1, 2, 3, 4].map(function (i) { return P(DOMQuad.fromRect({ x: 1, y: 2, width: 3, height: 4 })['p' + i]); }).join(' '),
+  P(DOMQuad.fromQuad({ p1: { x: 1 }, p3: { y: 5 } }).p3), DOMQuad.fromQuad({ p1: quad.p1 }).p1 !== quad.p1, e(function () { DOMQuad.fromQuad(5); }), e(function () { DOMQuad.fromRect('r'); }),
+  readOrder(function (d) { DOMQuad.fromQuad(d); }), readOrder(function (d) { DOMQuad.fromRect(d); })].join(' '),
+  '1,2,0,1 4,2,0,1 4,6,0,1 1,6,0,1 0,5,0,1 true TypeError TypeError p1,p1.w,p1.x,p1.y,p1.z,p2,p2.w,p2.x,p2.y,p2.z,p3,p3.w,p3.x,p3.y,p3.z,p4,p4.w,p4.x,p4.y,p4.z height,width,x,y');
+t('DOMQuad: toJSON() gives its points', [quad.toJSON().p1 === quad.p1, JSON.stringify(DOMQuad.fromRect({ width: 1 }))].join(' '),
+  'true {"p1":{"x":0,"y":0,"z":0,"w":1},"p2":{"x":1,"y":0,"z":0,"w":1},"p3":{"x":1,"y":0,"z":0,"w":1},"p4":{"x":0,"y":0,"z":0,"w":1}}');
+
+// ---- DOMMatrix: making one (6.1, 6.2, 6.4)
+var identity2D = '1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 2D', identity3D = '1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 3D';
+t('DOMMatrix: from nothing or a sequence of 6 or 16 numbers', [J(new DOMMatrix()), J(new DOMMatrix(undefined)), J(new DOMMatrixReadOnly([1, 2, 3, 4, 5, 6])),
+  J(new DOMMatrix([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])), J(new DOMMatrix(new Set([1, 2, 3, 4, '5', 'x']))), J(new DOMMatrix(new Float64Array(16))),
+  e(function () { new DOMMatrix([1, 2, 3, 4, 5]); }), e(function () { new DOMMatrix({ [Symbol.iterator]: 5 }); }), e(function () { new DOMMatrix([1, 2, 3, 4, 5, 1n]); }),
+  new DOMMatrix() instanceof DOMMatrixReadOnly, new DOMMatrixReadOnly() instanceof DOMMatrix].join(' | '),
+  identity2D + ' | ' + identity2D + ' | 1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1 2D | ' + identity3D + ' | 1,2,0,0,3,4,0,0,0,0,1,0,5,NaN,0,1 2D | 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 3D | TypeError | TypeError | TypeError | true | false');
+var parsed = function (s) { return e(function () { return J(new DOMMatrix(s)); }); };
+t('DOMMatrix: a string, parsed as the transform property', ['', ' none ', 'MATRIX(1, 2, 3, 4, 5, 6)', 'translate(1px, 2px) rotate(90deg)', 'scale(50%)', 'translate(1in, 2pc)', 'translate(0)',
+  'rotate(0)', 'translate(+1px, -.5PX)', 'translateX(1e1px)', 'matrix(1.1, 0, 0, 1, 0, 0)', 'tr\\61nslate(1px)', '/*x*/translate(1px)/*y*/scale(2)', 'scale(2) /* unclosed', 'translate(1px',
+  'rotate(0.25turn)', 'rotate(100grad)'].map(parsed).join(' | '),
+  [identity2D, identity2D, '1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1 2D', '0,1,0,0,-1,0,0,0,0,0,1,0,1,2,0,1 2D', '0.5,0,0,0,0,0.5,0,0,0,0,1,0,0,0,0,1 2D', '1,0,0,0,0,1,0,0,0,0,1,0,96,32,0,1 2D', identity2D,
+   identity2D, '1,0,0,0,0,1,0,0,0,0,1,0,1,-0.5,0,1 2D', '1,0,0,0,0,1,0,0,0,0,1,0,10,0,0,1 2D', '1.1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 2D', '1,0,0,0,0,1,0,0,0,0,1,0,1,0,0,1 2D',
+   '2,0,0,0,0,2,0,0,0,0,1,0,1,0,0,1 2D', '2,0,0,0,0,2,0,0,0,0,1,0,0,0,0,1 2D', '1,0,0,0,0,1,0,0,0,0,1,0,1,0,0,1 2D', '0,1,0,0,-1,0,0,0,0,0,1,0,0,0,0,1 2D',
+   '0,1,0,0,-1,0,0,0,0,0,1,0,0,0,0,1 2D'].join(' | '));
+t('DOMMatrix: strings that do not parse are a SyntaxError', ['   ', 'inherit', 'none none', 'none translate(1px)', 'translate(10%)', 'translate(1em)', 'translate(1)', 'rotate(1)',
+  'translate(1px,)', 'translate (1px)', 'translate(1px 2px)', 'translate(1px), scale(2)', 'skew(1deg, 2deg, 3deg)', 'scale(5.)', 'perspective(-1px)', 'translate(var(--x))', 'scale(1px)',
+  'scale(calc(50% + 0.5))', 'translate(calc(1px+2px))', 'foo(1)'].map(parsed).join(' ') + ' ' + [null, {}].map(parsed).join(' '),
+  'SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError ' +
+  'SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError');
+t('DOMMatrix: math functions in a string', ['translate(calc(1px + 2px))', 'translate(min(1px, 2px), max(3px, 4px))', 'rotate(calc(45deg * 2))', 'scale(calc(sin(90deg) * 2))',
+  'matrix(calc(1 + 1), 0, 0, 1, 0, 0)', 'translateX(clamp(1px, 5px, 3px))', 'scale(calc(200% / 2))', 'translateX(calc(10px / 4 * 2))', 'translate(calc(2px * pi / pi))',
+  'scale(calc(1px / 1px))', 'scale(round(2.5))', 'scale(abs(-2))', 'translateX(calc((1px + 2px) * 3))'].map(parsed).join(' | '),
+  ['1,0,0,0,0,1,0,0,0,0,1,0,3,0,0,1 2D', '1,0,0,0,0,1,0,0,0,0,1,0,1,4,0,1 2D', '0,1,0,0,-1,0,0,0,0,0,1,0,0,0,0,1 2D', '2,0,0,0,0,2,0,0,0,0,1,0,0,0,0,1 2D', '2,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 2D',
+   '1,0,0,0,0,1,0,0,0,0,1,0,3,0,0,1 2D', identity2D, '1,0,0,0,0,1,0,0,0,0,1,0,5,0,0,1 2D', '1,0,0,0,0,1,0,0,0,0,1,0,2,0,0,1 2D', identity2D, '3,0,0,0,0,3,0,0,0,0,1,0,0,0,0,1 2D',
+   '2,0,0,0,0,2,0,0,0,0,1,0,0,0,0,1 2D', '1,0,0,0,0,1,0,0,0,0,1,0,9,0,0,1 2D'].join(' | '));
+t('DOMMatrix: a 3D transform function makes a 3D matrix', ['translate3d(0, 0, 0)', 'translateZ(0)', 'scale3d(2, 3, 0.5)', 'scaleZ(1)', 'rotateX(90deg)', 'rotate3d(0, 0, 0, 30deg)',
+  'matrix3d(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)', 'perspective(100px)', 'perspective(0)', 'perspective(0.5px)', 'rotateZ(90deg)'].map(parsed).join(' | '),
+  [identity3D, identity3D, '2,0,0,0,0,3,0,0,0,0,0.5,0,0,0,0,1 3D', identity3D, '1,0,0,0,0,0,1,0,0,-1,0,0,0,0,0,1 3D', identity3D, '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 3D',
+   '1,0,0,0,0,1,0,0,0,0,1,-0.01,0,0,0,1 3D', '1,0,0,0,0,1,0,0,0,0,1,-1,0,0,0,1 3D', '1,0,0,0,0,1,0,0,0,0,1,-1,0,0,0,1 3D', '0,1,0,0,-1,0,0,0,0,0,1,0,0,0,0,1 3D'].join(' | '));
+t('DOMMatrix: perspective(none) is no perspective', location.hash === '#nohang' ? 'left out' : parsed('perspective(none)'), location.hash === '#nohang' ? 'left out' : identity3D);
+t('DOMMatrix: lengths in a string are doubles', [parsed('translate(1cm, 1mm)'), parsed('translate(1Q, 3pt)')].join(' | '),
+  '1,0,0,0,0,1,0,0,0,0,1,0,' + 96 / 2.54 + ',' + 96 / 25.4 + ',0,1 2D | 1,0,0,0,0,1,0,0,0,0,1,0,' + 96 / 101.6 + ',4,0,1 2D');
+t('DOMMatrix: fromMatrix() validates and fixes up a DOMMatrixInit (6.1)', [J(DOMMatrix.fromMatrix()), DOMMatrix.fromMatrix().constructor.name, DOMMatrixReadOnly.fromMatrix({}).constructor.name,
+  J(DOMMatrix.fromMatrix({ a: 2, m22: 3, f: 4 })), e(function () { DOMMatrix.fromMatrix({ a: 1, m11: 2 }); }), J(DOMMatrix.fromMatrix({ a: NaN, m11: NaN })),
+  Object.is(DOMMatrix.fromMatrix({ a: 0, m11: -0 }).m11, -0), e(function () { DOMMatrix.fromMatrix({ is2D: true, m33: 2 }); }), J(DOMMatrix.fromMatrix({ is2D: true, m13: -0 })),
+  J(DOMMatrix.fromMatrix({ m13: -0 })), Object.is(DOMMatrix.fromMatrix({ m13: -0 }).m13, -0), J(DOMMatrix.fromMatrix({ is2D: false })), J(DOMMatrix.fromMatrix({ is2D: 0 })),
+  J(DOMMatrix.fromMatrix({ m33: 2, a: 3 })), J(DOMMatrix.fromMatrix(new DOMMatrix('translateZ(5px)'))), e(function () { DOMMatrix.fromMatrix(5); }),
+  e(function () { DOMMatrix.fromMatrix({ m44: 1n }); })].join(' | '),
+  [identity2D, 'DOMMatrix', 'DOMMatrixReadOnly', '2,0,0,0,0,3,0,0,0,0,1,0,0,4,0,1 2D', 'TypeError', 'NaN,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 2D', 'true', 'TypeError', identity2D, identity2D, 'false',
+   identity3D, identity3D, '3,0,0,0,0,1,0,0,0,0,2,0,0,0,0,1 3D', '1,0,0,0,0,1,0,0,0,0,1,0,0,0,5,1 3D', 'TypeError', 'TypeError'].join(' | '));
+t('DOMMatrix: fromMatrix() reads its members in order', readOrder(function (d) { DOMMatrix.fromMatrix(d); }), 'a,b,c,d,e,f,m11,m12,m21,m22,m41,m42,is2D,m13,m14,m23,m24,m31,m32,m33,m34,m43,m44');
+t('DOMMatrix: fromFloat32Array() and fromFloat64Array()', [J(DOMMatrix.fromFloat32Array(new Float32Array([1.1, 0, 0, 1, 0, 0]))), J(DOMMatrixReadOnly.fromFloat64Array(new Float64Array(16))),
+  DOMMatrixReadOnly.fromFloat64Array(new Float64Array(6)).constructor.name, e(function () { DOMMatrix.fromFloat32Array([1, 0, 0, 1, 0, 0]); }),
+  e(function () { DOMMatrix.fromFloat64Array(new Float32Array(6)); }), e(function () { DOMMatrix.fromFloat32Array(new Float32Array(5)); }), e(function () { DOMMatrix.fromFloat32Array(); })].join(' | '),
+  '1.100000023841858,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 2D | 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 3D | DOMMatrixReadOnly | TypeError | TypeError | TypeError | TypeError');
+
+// ---- DOMMatrix: attributes (6.5)
+var m = new DOMMatrix(), log = [];
+m.a = 2; m.m41 = 5; m.f = '6'; log.push(J(m));
+m.m13 = -0; m.m33 = 1; m.m44 = 1; log.push(m.is2D, Object.is(m.m13, -0));
+m.m33 = 2; log.push(m.is2D);
+m.m33 = 1; log.push(m.is2D);
+var roMatrix = new DOMMatrixReadOnly([1, 2, 3, 4, 5, 6]);
+roMatrix.a = 7; log.push(roMatrix.a, roMatrix.m11);
+t('DOMMatrix: a to f are m11, m12, m21, m22, m41 and m42; only 3D elements other than the identity\'s make it 3D', log.join(' '),
+  '2,0,0,0,0,1,0,0,0,0,1,0,5,6,0,1 2D true true false false 1 1');
+t('DOMMatrix: isIdentity', [new DOMMatrix([1, -0, 0, 1, 0, 0]).isIdentity, new DOMMatrix([1, 0, 0, 1, 0, 1e-300]).isIdentity, new DOMMatrix(identity3D.split(' ')[0].split(',')).isIdentity,
+  new DOMMatrix([NaN, 0, 0, 1, 0, 0]).isIdentity].join(), 'true,false,true,false');
+
+// ---- DOMMatrix: the immutable methods (6.6) give a new DOMMatrix and leave theirs as it was
+var base = new DOMMatrixReadOnly([1, 2, 3, 4, 5, 6]);
+t('DOMMatrix: translate()', [J(new DOMMatrix().translate(1, 2)), J(new DOMMatrix().translate(1, 2, 3)), J(new DOMMatrix().translate(1, 2, -0)), J(base.translate(1, 1)),
+  base.translate().constructor.name, base.translate() !== base, J(base)].join(' | '),
+  '1,0,0,0,0,1,0,0,0,0,1,0,1,2,0,1 2D | 1,0,0,0,0,1,0,0,0,0,1,0,1,2,3,1 3D | 1,0,0,0,0,1,0,0,0,0,1,0,1,2,0,1 2D | 1,2,0,0,3,4,0,0,0,0,1,0,9,12,0,1 2D | DOMMatrix | true | 1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1 2D');
+t('DOMMatrix: scale(), scaleNonUniform() and scale3d()', [J(new DOMMatrix().scale(2)), J(new DOMMatrix().scale(2, undefined)), J(new DOMMatrix().scale(2, 3, 1, 10, 20)),
+  J(new DOMMatrix().scale(2, 2, 1, 0, 0, 5)), J(new DOMMatrix().scale(1, 1, 2)), J(new DOMMatrix().scaleNonUniform(2)), J(new DOMMatrix().scaleNonUniform(2, 3)),
+  J(new DOMMatrix().scale3d(2, 1, 2, 3)), J(new DOMMatrix().scale3d(1))].join(' | '),
+  ['2,0,0,0,0,2,0,0,0,0,1,0,0,0,0,1 2D', '2,0,0,0,0,2,0,0,0,0,1,0,0,0,0,1 2D', '2,0,0,0,0,3,0,0,0,0,1,0,-10,-40,0,1 2D', '2,0,0,0,0,2,0,0,0,0,1,0,0,0,0,1 3D', '1,0,0,0,0,1,0,0,0,0,2,0,0,0,0,1 3D',
+   '2,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1 2D', '2,0,0,0,0,3,0,0,0,0,1,0,0,0,0,1 2D', '2,0,0,0,0,2,0,0,0,0,2,0,-1,-2,-3,1 3D', identity2D].join(' | '));
+var c30 = Math.cos(Math.PI / 6), s30 = Math.sin(Math.PI / 6);
+t('DOMMatrix: rotate()', [J(new DOMMatrix().rotate(90)), J(new DOMMatrix().rotate(-90)), J(new DOMMatrix().rotate(450)), J(new DOMMatrix().rotate(0, 0, 90)),
+  near(new DOMMatrix().rotate(30), [c30, s30, 0, 0, -s30, c30, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] + ' 2D'), near(new DOMMatrix().rotate(undefined, undefined, 30), [c30, s30, 0, 0, -s30, c30, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] + ' 2D'),
+  near(new DOMMatrix().rotate(30, 0), [1, 0, 0, 0, 0, c30, s30, 0, 0, -s30, c30, 0, 0, 0, 0, 1] + ' 3D'), J(new DOMMatrix().rotate(0, 90, 0)),
+  near(new DOMMatrix().rotate(10, 20, 30), '0.8137976813493738,0.46984631039295416,-0.3420201433256687,0,-0.44096961052988237,0.8825641192593856,0.16317591116653482,0,0.37852230636979245,0.01802831123629725,0.9254165783983234,0,0,0,0,1 3D')].join(' | '),
+  ['0,1,0,0,-1,0,0,0,0,0,1,0,0,0,0,1 2D', '0,-1,0,0,1,0,0,0,0,0,1,0,0,0,0,1 2D', '0,1,0,0,-1,0,0,0,0,0,1,0,0,0,0,1 2D', '0,1,0,0,-1,0,0,0,0,0,1,0,0,0,0,1 2D',
+   [c30, s30, 0, 0, -s30, c30, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] + ' 2D', [c30, s30, 0, 0, -s30, c30, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] + ' 2D', [1, 0, 0, 0, 0, c30, s30, 0, 0, -s30, c30, 0, 0, 0, 0, 1] + ' 3D',
+   '0,0,-1,0,0,1,0,0,1,0,0,0,0,0,0,1 3D', '0.8137976813493738,0.46984631039295416,-0.3420201433256687,0,-0.44096961052988237,0.8825641192593856,0.16317591116653482,0,0.37852230636979245,0.01802831123629725,0.9254165783983234,0,0,0,0,1 3D'].join(' | '));
+var r45 = Math.SQRT1_2;
+t('DOMMatrix: rotateFromVector() and rotateAxisAngle()', [near(new DOMMatrix().rotateFromVector(1, 1), [r45, r45, 0, 0, -r45, r45, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] + ' 2D'), J(new DOMMatrix().rotateFromVector(0, 1)),
+  J(new DOMMatrix().rotateFromVector(-0, -0)), J(new DOMMatrix().rotateFromVector()),
+  near(new DOMMatrix().rotateAxisAngle(1, 1, 0, 30), '0.9330127018922193,0.06698729810778063,-0.3535533905932737,0,0.06698729810778063,0.9330127018922193,0.3535533905932737,0,0.3535533905932737,-0.3535533905932737,0.8660254037844387,0,0,0,0,1 3D'),
+  near(new DOMMatrix().rotateAxisAngle(1, 1, 1, 120), '0,1,0,0,0,0,1,0,1,0,0,0,0,0,0,1 3D'), J(new DOMMatrix().rotateAxisAngle(0, 0, 0, 30)),
+  near(new DOMMatrix().rotateAxisAngle(0, 0, 2, 30), [c30, s30, 0, 0, -s30, c30, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] + ' 2D'), J(new DOMMatrix().rotateAxisAngle(1, 0, 0, 90)),
+  J(new DOMMatrix().rotateAxisAngle(NaN, 0, 1, 30))].join(' | '),
+  [[r45, r45, 0, 0, -r45, r45, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] + ' 2D', '0,1,0,0,-1,0,0,0,0,0,1,0,0,0,0,1 2D', identity2D, identity2D,
+   '0.9330127018922193,0.06698729810778063,-0.3535533905932737,0,0.06698729810778063,0.9330127018922193,0.3535533905932737,0,0.3535533905932737,-0.3535533905932737,0.8660254037844387,0,0,0,0,1 3D',
+   '0,1,0,0,0,0,1,0,1,0,0,0,0,0,0,1 3D', identity2D, [c30, s30, 0, 0, -s30, c30, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] + ' 2D', '1,0,0,0,0,0,1,0,0,-1,0,0,0,0,0,1 3D',
+   'NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,0,0,1 3D'].join(' | '));
+t('DOMMatrix: skewX() and skewY()', [near(new DOMMatrix().skewX(45), '1,0,0,0,1,1,0,0,0,0,1,0,0,0,0,1 2D'), near(new DOMMatrix().skewY(30), [1, Math.tan(Math.PI / 6), 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] + ' 2D'),
+  J(new DOMMatrix().skewX())].join(' | '), '1,0,0,0,1,1,0,0,0,0,1,0,0,0,0,1 2D | ' + [1, Math.tan(Math.PI / 6), 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] + ' 2D | ' + identity2D);
+var m16 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+t('DOMMatrix: multiply(), flipX() and flipY()', [J(new DOMMatrix([1, 2, 3, 4, 5, 6]).multiply(new DOMMatrix([7, 8, 9, 10, 11, 12]))), J(new DOMMatrix(m16).multiply(new DOMMatrix(m16.map(function (v) { return v + 16; })))),
+  J(new DOMMatrix().multiply({ m33: 2 })), J(base.multiply()), e(function () { base.multiply({ b: 1, m12: 2 }); }), J(base.flipX()), J(base.flipY())].join(' | '),
+  ['31,46,0,0,39,58,0,0,0,0,1,0,52,76,0,1 2D', '538,612,686,760,650,740,830,920,762,868,974,1080,874,996,1118,1240 3D', '1,0,0,0,0,1,0,0,0,0,2,0,0,0,0,1 3D', '1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1 2D', 'TypeError',
+   '-1,-2,0,0,3,4,0,0,0,0,1,0,5,6,0,1 2D', '1,2,0,0,-3,-4,0,0,0,0,1,0,5,6,0,1 2D'].join(' | '));
+t('DOMMatrix: inverse(); one that cannot be inverted is NaN throughout and 3D', [J(new DOMMatrix([2, 1, 1, 3, 5, 7]).inverse()), J(new DOMMatrix('scale3d(2, 3, 4) translate3d(5px, 6px, 7px)').inverse()),
+  J(new DOMMatrix([2, 1, 0, 0, 1, 3, 1, 0, 0, 1, 4, 1, 1, 0, 1, 5]).inverse()), J(new DOMMatrix([1, 2, 2, 4, 0, 0]).inverse()), J(new DOMMatrix([NaN, 0, 0, 1, 0, 0]).inverse()),
+  J(new DOMMatrix([Infinity, 0, 0, 1, 0, 0]).inverse())].join(' | '),
+  ['0.6000000000000001,-0.2,0,0,-0.2,0.4,0,0,0,0,1,0,-1.6,-1.8,0,1 2D', '0.5,0,0,0,0,0.3333333333333333,0,0,0,0,0.25,0,-5,-6,-7,1 3D',
+   '0.6190476190476191,-0.22619047619047616,0.05952380952380952,-0.011904761904761904,-0.23809523809523808,0.45238095238095233,-0.11904761904761904,0.023809523809523808,0.09523809523809523,-0.13095238095238093,0.2976190476190476,-0.05952380952380952,-0.14285714285714285,0.07142857142857142,-0.07142857142857142,0.21428571428571427 3D',
+   'NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN 3D', 'NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN 3D', 'NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN 3D'].join(' | '));
+var matrixKeys = 'a,b,c,d,e,f,m11,m12,m13,m14,m21,m22,m23,m24,m31,m32,m33,m34,m41,m42,m43,m44,is2D,isIdentity';
+t('DOMMatrix: transformPoint(), the arrays and toJSON()', [P(new DOMMatrix([2, 0, 0, 2, 10, 10]).transformPoint({ x: 5, y: 4 })), new DOMMatrix().transformPoint().constructor.name,
+  P(new DOMMatrix('translateZ(5px)').transformPoint(new DOMPointReadOnly(1, 2, 3, 0))), tag(base.toFloat32Array()), base.toFloat64Array().join(), base.toFloat32Array() !== base.toFloat32Array(),
+  Object.keys(base.toJSON()).join(), JSON.stringify(new DOMMatrix([1, 2, 3, 4, 5, 6]).toJSON()).slice(0, 52)].join(' | '),
+  '20,18,0,1 | DOMPoint | 1,2,3,0 | [object Float32Array] | 1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1 | true | ' + matrixKeys + ' | {"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"m11":1,"m12":2');
+t('DOMMatrix: the stringifier', [String(base), String(new DOMMatrix('translateZ(5px)')), new DOMMatrix([-0, 1e21, 0.1, 1, 0, 0]).toString(), base.toString === DOMMatrix.prototype.toString,
+  e(function () { String(new DOMMatrix([NaN, 0, 0, 1, 0, 0])); }), e(function () { new DOMMatrix([1, 0, 0, 1, Infinity, 0]).toString(); }), e(function () { DOMMatrixReadOnly.prototype.toString.call({}); })].join(' | '),
+  'matrix(1, 2, 3, 4, 5, 6) | matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 5, 1) | matrix(0, 1e+21, 0.1, 1, 0, 0) | true | InvalidStateError | InvalidStateError | TypeError');
+
+// ---- DOMMatrix: the mutable methods (6.7) change it and give it back
+var self = new DOMMatrix(), same = [];
+same.push(self.translateSelf(1, 2) === self, self.scaleSelf(2) === self, self.scale3dSelf(1) === self, self.rotateSelf(90) === self, self.rotateFromVectorSelf(1, 0) === self,
+  self.rotateAxisAngleSelf(0, 0, 1, 0) === self, self.skewXSelf(0) === self, self.skewYSelf(0) === self, self.multiplySelf() === self, self.preMultiplySelf() === self);
+t('DOMMatrix: the mutable methods give the same matrix', [same.join(), J(self), self.invertSelf() === self, J(self.invertSelf()), 'translateSelf' in DOMMatrixReadOnly.prototype].join(' | '),
+  'true,true,true,true,true,true,true,true,true,true | 0,2,0,0,-2,0,0,0,0,0,1,0,1,2,0,1 2D | true | 0,2,0,0,-2,0,0,0,0,0,1,0,1,2,0,1 2D | false');
+t('DOMMatrix: the mutable methods as the immutable ones', [J(new DOMMatrix().scaleSelf(2, undefined, 1, 1)), J(new DOMMatrix().rotateSelf(undefined, undefined, 90)),
+  J(new DOMMatrix([1, 0, 0, 1, 5, 0]).preMultiplySelf({ a: 2 })), J(new DOMMatrix([1, 0, 0, 1, 5, 0]).multiplySelf({ a: 2 })), J(new DOMMatrix([1, 2, 2, 4, 0, 0]).invertSelf()),
+  J(new DOMMatrix().translateSelf(0, 0, 1)), e(function () { new DOMMatrix().multiplySelf({ is2D: true, m44: 2 }); })].join(' | '),
+  ['2,0,0,0,0,2,0,0,0,0,1,0,-1,0,0,1 2D', '0,1,0,0,-1,0,0,0,0,0,1,0,0,0,0,1 2D', '2,0,0,0,0,1,0,0,0,0,1,0,10,0,0,1 2D', '2,0,0,0,0,1,0,0,0,0,1,0,5,0,0,1 2D',
+   'NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN 3D', '1,0,0,0,0,1,0,0,0,0,1,0,0,0,1,1 3D', 'TypeError'].join(' | '));
+var settable = new DOMMatrix('translateZ(1px)'), setLog = [settable.setMatrixValue('translate(2px)') === settable, J(settable)];
+setLog.push(e(function () { settable.setMatrixValue('foo'); }), J(settable), e(function () { settable.setMatrixValue(); }), J(settable.setMatrixValue('')));
+t('DOMMatrix: setMatrixValue()', setLog.join(' | '), 'true | 1,0,0,0,0,1,0,0,0,0,1,0,2,0,0,1 2D | SyntaxError | 1,0,0,0,0,1,0,0,0,0,1,0,2,0,0,1 2D | TypeError | ' + identity2D);
+class Moved extends DOMPoint { get sum() { return this.x + this.y; } }
+class Turned extends DOMMatrix {}
+var moved2 = new Moved(1, 2), turned = new Turned('scale(2)');
+t('subclasses', [moved2 instanceof Moved, moved2.sum, P(moved2), turned.a, Turned.fromMatrix().constructor.name, turned.translate().constructor.name].join(), 'true,3,1,2,0,1,2,DOMMatrix,DOMMatrix');
+
+// ---- the DOMRects of elements (CSSOM View 6, SVG 2)
+var box = document.getElementById('box'), boxRect = box.getBoundingClientRect(), list = box.getClientRects();
+t('getBoundingClientRect() gives a DOMRect', [boxRect instanceof DOMRect, Object.getPrototypeOf(boxRect) === DOMRect.prototype, Object.getOwnPropertyNames(boxRect).length, R(boxRect),
+  box.getBoundingClientRect() !== boxRect, R(document.getElementById('hidden').getBoundingClientRect())].join(' '), 'true true 0 10,20,40,48,20,50,68,10 true 0,0,0,0,0,0,0,0');
+t('getClientRects() gives a DOMRectList of DOMRects', [tag(list), list.length, list[0] instanceof DOMRect, list.item(0) === list[0], R(list[0]), String(list.item(1)), e(function () { list.item(); }),
+  e(function () { new DOMRectList(); }), [...list].length, document.getElementById('hidden').getClientRects().length].join(' '), '[object DOMRectList] 1 true true 10,20,40,48,20,50,68,10 null TypeError TypeError 1 0');
+var range = document.createRange();
+range.selectNodeContents(document.getElementById('words'));
+t('a Range\'s rectangles are DOMRects', [range.getBoundingClientRect() instanceof DOMRect, range.getClientRects() instanceof DOMRectList, range.getClientRects()[0] instanceof DOMRect].join(), 'true,true,true');
+var bbox = document.getElementById('shape').getBBox();
+t('getBBox() gives a DOMRect', [bbox instanceof DOMRect, [bbox.x, bbox.y, bbox.width, bbox.height].join()].join(' '), 'true 5,6,7,8');
+var ctx = document.createElement('canvas').getContext('2d');
+ctx.scale(2, 3);
+var before = ctx.getTransform();
+ctx.setTransform(new DOMMatrix([1, 0, 0, 1, 7, 8]));
+var after = ctx.getTransform();
+ctx.setTransform({ e: NaN, f: 1 });  // (an element that is not finite: nothing happens)
+var setLater = [J(ctx.getTransform()), e(function () { ctx.setTransform({ a: 1, m11: 2 }); }), readOrder(function (d) { ctx.setTransform(d); }), J(ctx.getTransform())];
+t('a canvas\'s transform is a DOMMatrix, and setTransform() takes a DOMMatrix2DInit', [before instanceof DOMMatrix, J(before), J(after), ctx.getTransform() !== ctx.getTransform()].concat(setLater).join(' | '),
+  'true | 2,0,0,0,0,3,0,0,0,0,1,0,0,0,0,1 2D | 1,0,0,0,0,1,0,0,0,0,1,0,7,8,0,1 2D | true | 1,0,0,0,0,1,0,0,0,0,1,0,7,8,0,1 2D | TypeError | a,b,c,d,e,f,m11,m12,m21,m22,m41,m42 | ' + identity2D);
+
+// ---- serialization (2, 3, 5, 6): each keeps its interface; a quad's points are serialized as values of their own
+var twoD = new DOMMatrix([1, 2, 3, 4, 5, 6]);
+twoD.m13 = -0;
+var sent = [quad, quad.p1, new DOMPointReadOnly(-0, NaN), new DOMRectReadOnly(1, 2, 3, 4), new DOMRect(5, 6, 7, 8), new DOMMatrixReadOnly(m16), twoD, new Moved(1, 2)];
+var copies = structuredClone(sent);
+t('structuredClone()', [copies.map(function (c) { return c.constructor.name; }).join(), copies[0] !== quad, copies[0].p1 === copies[1], P(copies[0].p2), Object.is(copies[2].x, -0), P(copies[2]),
+  R(copies[3]), R(copies[4]), J(copies[5]), J(copies[6]), Object.is(copies[6].m13, -0), Object.getPrototypeOf(copies[7]) === DOMPoint.prototype].join(' | '),
+  'DOMQuad,DOMPoint,DOMPointReadOnly,DOMRectReadOnly,DOMRect,DOMMatrixReadOnly,DOMMatrix,DOMPoint | true | true | 300,8,0,1 | true | 0,NaN,0,1 | 1,2,3,4,2,4,6,1 | 5,6,7,8,6,12,14,5 | ' +
+  '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 3D | 1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1 2D | false | true');
+
+var steps = [
+  // ---- the observers' rectangles are DOMRectReadOnly
+  function () {
+    return new Promise(function (resolve) {
+      var seen = [], done = function () { if (seen.length === 2) resolve(seen); };
+      var io = new IntersectionObserver(function (entries) {
+        io.disconnect();
+        var entry = entries[0];
+        seen.push('io ' + [entry.boundingClientRect, entry.intersectionRect, entry.rootBounds].map(function (r) { return r.constructor.name + (r instanceof DOMRect); }).join(' '));
+        done();
+      });
+      var ro = new ResizeObserver(function (entries) {
+        ro.disconnect();
+        seen.push('ro ' + entries[0].contentRect.constructor.name + (entries[0].contentRect instanceof DOMRect));
+        done();
+      });
+      io.observe(box);
+      ro.observe(box);
+    }).then(function (seen) {
+      t('the observers give DOMRectReadOnly objects', seen.sort().join(' | '), 'io DOMRectReadOnlyfalse DOMRectReadOnlyfalse DOMRectReadOnlyfalse | ro DOMRectReadOnlyfalse');
+    });
+  },
+  // ---- in a worker: no strings, no stringifier and no window aliases; messages keep each interface
+  function () {
+    var code = "var e = function (f) { try { f(); return 'ok'; } catch (x) { return x.name; } };\n" +
+      "postMessage([typeof DOMPoint, typeof DOMRect, typeof DOMQuad, typeof DOMMatrixReadOnly, typeof DOMRectList, typeof SVGPoint, typeof SVGMatrix, typeof WebKitCSSMatrix,\n" +
+      "  e(function () { new DOMMatrix('none'); }), e(function () { new DOMMatrix([1, 2, 3, 4, 5, 6]); }), 'setMatrixValue' in DOMMatrix.prototype,\n" +
+      "  Object.prototype.hasOwnProperty.call(DOMMatrixReadOnly.prototype, 'toString'), String(new DOMMatrix()), new DOMMatrix().translate(2).e].join());\n" +
+      "onmessage = function (m) { postMessage(m.data); };";
+    var w = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))), got = [];
+    return new Promise(function (resolve) {
+      w.onmessage = function (m) {
+        got.push(m.data);
+        if (got.length === 1) w.postMessage(sent);
+        else { w.terminate(); resolve(); }
+      };
+    }).then(function () {
+      t('in a worker', got[0], 'function,function,function,function,undefined,undefined,undefined,undefined,TypeError,ok,false,false,[object DOMMatrix],2');
+      var c = got[1];
+      t('posted to a worker and back', [c.map(function (v) { return v.constructor.name; }).join(), c[0].p1 === c[1], P(c[0].p2), Object.is(c[2].x, -0), R(c[4]), J(c[5]), J(c[6])].join(' | '),
+        'DOMQuad,DOMPoint,DOMPointReadOnly,DOMRectReadOnly,DOMRect,DOMMatrixReadOnly,DOMMatrix,DOMPoint | true | 300,8,0,1 | true | 5,6,7,8,6,12,14,5 | ' +
+        '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 3D | 1,2,0,0,3,4,0,0,0,0,1,0,5,6,0,1 2D');
+    });
+  }
+];
+var reported = false;
+function report() {
+  if (reported) return;
+  reported = true;
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Geometry Interfaces test: ' + pass + ' passed, ' + fail + ' failed';
+}
+steps.reduce(function (p, step) { return p.then(step); }, Promise.resolve()).then(report, function (err) { t('the steps ran', err && err.stack || err, 'no error'); report(); });
+setTimeout(function () { if (!reported) { t('every step ended in time', 'no', 'yes'); report(); } }, 10000);
+</script></body></html>

@@ -921,6 +921,27 @@ and the new pages pass in a reference browser too.
 - **Elements by name** (DOM 4.4): `getElementsByTagNameNS` goes by namespace and local name, each may be `*` (it
   ignored the namespace), and `getElementsByTagName` by the whole qualified name, prefix included, in lower case only
   for HTML elements of an HTML document. `tagcollections.html` passes in Chrome too.
+- **Geometry Interfaces** (W3C Geometry Interfaces 1): `DOMPoint`, `DOMRect` and `DOMMatrix` with their read-only
+  forms, and `DOMQuad`, keep their values internal, check what they are called on and convert their arguments as
+  WebIDL says (they were plain objects, and `DOMMatrix` was 2D only). A matrix is 4x4 and knows whether it is 2D:
+  every method of the specification (translate, scale about an origin, scale3d, rotations about the axes, from a
+  vector and about an axis, skews, multiply on either side, flips, and inverse, which is NaN throughout and 3D when
+  there is none), `m11` to `m44` (setting a 3D element to other than the identity's value makes it 3D),
+  `fromMatrix()` with its validation and fix-up, the Float32Array and Float64Array forms and `toJSON()`. In a window
+  a string is parsed as the transform property: CSS tokens, every 2D and 3D transform function in absolute lengths
+  and angles, and math functions (`calc()`, `min()`, `max()`, `clamp()`, `round()`, `mod()`, `rem()`, the
+  trigonometric and exponential ones, `abs()`, `sign()` and the constants); the stringifier gives `matrix()` or
+  `matrix3d()`. A quad's points are DOMPoints that can be changed. Each serializes as its own interface, a quad's points
+  as values of their own, through `structuredClone()` and messages to workers. `getBoundingClientRect()`,
+  `getClientRects()` (a `DOMRectList`, in windows only), a Range's rectangles and `getBBox()` give DOMRects and the
+  observers DOMRectReadOnly; `SVGPoint`, `SVGRect`, `SVGMatrix` and `WebKitCSSMatrix` are the window's legacy aliases. A
+  canvas's `setTransform()`, a pattern's and `addPath()` read a DOMMatrix2DInit in order and throw when `a` and `m11`
+  (and so on) differ. `geometry.html` passes in Chrome too but for where Chrome departs from the standard: SVGPoint,
+  SVGRect and SVGMatrix are interfaces of their own; an optional argument given as undefined is NaN, not missing;
+  `rotateFromVector(-0, -0)` turns by 180 degrees; `rotateZ()` in a string makes a 2D matrix (CSS Transforms 2 lists it
+  among the 3D functions); lengths in a string are single precision; a math function that makes a percentage in
+  `scale()` is a SyntaxError; a quad's points lose their identity when it is serialized; `getBBox()` gives an SVGRect;
+  `setTransform()` reads a whole DOMMatrixInit; and `perspective(none)` in a string hangs the page.
 
 ## Known gaps
 
@@ -975,6 +996,8 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **File API.** Each window and worker has a blob URL store of its own, so a worker cannot fetch its page's `blob:`
   URLs or the page a worker's. A file chosen in a picker that changed on disk since is read as it is now, not failed
   with NotReadableError. `stream()` enqueues all of a Blob's chunks in one task.
+- **ResizeObserver.** It looks at each target's border box, polling, and has no `box` option: `contentRect` (at 0, 0),
+  `contentBoxSize` and `devicePixelContentBoxSize` are that box too.
 - **Rendering.** SVG text has no `textPath`, per-character positions or stroke, and of its DOM methods only
   `getComputedTextLength()`, `getNumberOfChars()` and `getSubStringLength()`.
 
