@@ -1,0 +1,79 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Event trust test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:60px;height:30px}</style></head>
+<body><div id="results"></div><button id="b">b</button>
+<script>
+// isTrusted (DOM 2.2): true for the events the browser fires, false for those a script makes (their constructors,
+// createEvent(), and click(), which fires a synthetic event with the not trusted flag: HTML 6.4.?). It is
+// [LegacyUnforgeable] (WebIDL 3.7.7): an own accessor of each event, enumerable and not configurable, with a getter of
+// its own and no setter, so a script cannot change it. The browser's message events are trusted: postMessage to a
+// window of any origin, a MessagePort, a BroadcastChannel, a worker either way, and server-sent events.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var once = function (target, type) { return new Promise(function (r) { target.addEventListener(type, r, { once: true }); }); };
+var loaded = once(window, 'load');
+(async function () {
+  var a = new Event('a'), d = Object.getOwnPropertyDescriptor(a, 'isTrusted'), d2 = Object.getOwnPropertyDescriptor(new CustomEvent('c'), 'isTrusted');
+  t('an own accessor of each event, with a getter of its own and no setter', [typeof d.get, d.set, d.enumerable, d.configurable, d.get.name, d.get.length, d.get !== d2.get,
+    'isTrusted' in Event.prototype].join(), 'function,,true,false,get isTrusted,0,true,false');
+  t('its getter is for events only', (function () { try { d.get.call({}); return 'no error'; } catch (e) { return e.name; } })(), 'TypeError');
+
+  var forged = [new Event('x', { isTrusted: true }).isTrusted];
+  var e1 = new Event('y');
+  e1.isTrusted = true;
+  forged.push(e1.isTrusted, delete e1.isTrusted, e1.isTrusted);
+  forged.push((function () { try { Object.defineProperty(e1, 'isTrusted', { value: true }); return 'defined'; } catch (e) { return e.name; } })(), e1.isTrusted);
+  forged.push((function () { 'use strict'; try { e1.isTrusted = true; return 'set'; } catch (e) { return e.name; } })());
+  t('a script cannot make an event trusted', forged.join(), 'false,false,false,false,TypeError,false,TypeError');
+  var seen = [];
+  var b = document.getElementById('b');
+  b.addEventListener('click', function (e) { seen.push(e.isTrusted); });
+  b.click();
+  b.dispatchEvent(new MouseEvent('click'));
+  t('nor are the events of its constructors, createEvent() and click()', [new MouseEvent('m').isTrusted, new MessageEvent('message').isTrusted, document.createEvent('Event').isTrusted,
+    document.createEvent('MouseEvents').isTrusted].concat(seen).join(), 'false,false,false,false,false,false');
+
+  var load = await loaded;
+  t('the load event is the browser\'s; a getter reads the event it is called on', [load.isTrusted, d.get.call(load), Object.getOwnPropertyDescriptor(load, 'isTrusted').get.call(a)].join(),
+    'true,true,false');
+
+  var self1 = once(window, 'message');
+  postMessage('to myself', '*');
+  var ch = new MessageChannel(), port = once(ch.port1, 'message');
+  ch.port1.start();
+  ch.port2.postMessage('to a port');
+  var name = 'trust' + Math.random(), bc1 = new BroadcastChannel(name), bc2 = new BroadcastChannel(name), broadcast = once(bc2, 'message');
+  bc1.postMessage('to a channel');
+  var got = [await self1, await port, await broadcast];
+  bc1.close(); bc2.close();
+  t('messages posted to a window, a port and a channel are trusted', got.map(function (e) { return e.data + ' ' + e.isTrusted; }).join(), 'to myself true,to a port true,to a channel true');
+
+  var w = new Worker(URL.createObjectURL(new Blob(['onmessage = function (e) { postMessage(e.isTrusted); };'], { type: 'text/javascript' })));
+  var fromWorker = once(w, 'message');
+  w.postMessage('x');
+  var wm = await fromWorker;
+  w.terminate();
+  t('a worker\'s messages, either way', [wm.isTrusted, wm.data].join(), 'true,true');
+
+  var es = new EventSource('/sse'), sse = await once(es, 'message');
+  es.close();
+  t('server-sent events', [sse.data, sse.isTrusted].join(), 'one,true');
+
+  var other = 'http://127.0.0.1:' + location.port, far = document.createElement('iframe');
+  var told = new Promise(function (r) { addEventListener('message', function f(e) { if (e.source === far.contentWindow) { removeEventListener('message', f); r(e); } }); });
+  far.src = other + '/xhr?type=text/html&body=' + encodeURIComponent('<script>parent.postMessage("from afar", "*")</' + 'script>') + '&t=' + Math.random();
+  document.body.appendChild(far);
+  var fm = await told;
+  t('another origin\'s message', [fm.data, fm.origin === other, fm.isTrusted].join(), 'from afar,true,true');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Event trust test: ' + pass + ' passed, ' + fail + ' failed';
+})();
+</script></body></html>

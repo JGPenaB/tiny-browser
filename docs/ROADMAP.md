@@ -450,6 +450,14 @@ and the new pages pass in a reference browser too.
   (DocumentAndElementEventHandlers), and `onbeforematch`, `oncommand` and `onpointerrawupdate` are there. Against
   Edge the window lacks only the members of APIs not here yet and Chrome's own. `windowmembers.html` passes in
   Chromium too.
+- **Trusted events** (DOM 2.2; WebIDL 3.7.7): `isTrusted` is `[LegacyUnforgeable]`, an own accessor of each event
+  (enumerable, not configurable, a getter of its own, no setter), so a script can no longer make an event trusted
+  by its init dictionary, by assigning it or by `defineProperty`. The browser's message events are trusted:
+  `postMessage` to a window of any origin, a `MessagePort`, a `BroadcastChannel`, a worker either way, and
+  server-sent events; `createEvent()` and `click()` (a synthetic event with the not trusted flag) make untrusted
+  ones. Cloudflare's Turnstile drops a message that is not trusted, so its widget never finished; with its test
+  sitekey it now shows "Success!" and hands the page its token, as in Chrome. `eventtrust.html` passes in Chromium
+  too.
 - **Traversal** (DOM 6): `NodeIterator` and `TreeWalker` follow the spec's algorithms. They cannot be constructed,
   their members are on the prototype, and the filter is a function or an object whose `acceptNode` is looked up
   for each node. The filter's answer is an unsigned short, and a filter that runs its own walker throws
@@ -1042,7 +1050,9 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **DOM.** On an SVG or MathML element, an attribute named in lower case where the SVG name has capitals (`viewbox`) is the same attribute as
   `viewBox` (the standard keeps them apart). Documents of an XML type opened in a window or frame are parsed as HTML.
   The SVG elements other than text share one prototype (`SVGSVGElement`, `SVGGraphicsElement` and `SVGPathElement`
-  are other names for `SVGElement`).
+  are other names for `SVGElement`). An event's attributes but `isTrusted` are own data properties of each event,
+  not accessors on its interface's prototype. Of the events the browser fires, those made in JavaScript with their
+  constructors (media, animation, IndexedDB and request events, among others) are not trusted yet.
 - **Editing.** Of `execCommand` only the commands above (pasting does not take the typing style), copied markup carries no computed styles (Chrome writes them inline) and pasted style sheets
   are dropped, no IME composition.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,

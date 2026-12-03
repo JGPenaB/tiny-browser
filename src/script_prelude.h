@@ -712,7 +712,9 @@ R"JS(
 // editable region, each a beforeinput (which can cancel it) and an input event at its editing host; and moving the
 // caret left and right (by lines and to a line's ends the browser moves it, which knows where the lines are)
 var trustedEvent = G.__trustedEvent, designModeNative = G.__designMode, trustedErrorEvent = G.__errorEvent;
-delete G.__trustedEvent; delete G.__designMode; delete G.__errorEvent;
+// (trustEvent(e): e, made one the browser fires, its isTrusted true: for the events it makes with their constructors)
+var trustEvent = G.__trustEvent;
+delete G.__trustedEvent; delete G.__designMode; delete G.__errorEvent; delete G.__trustEvent;
 function editingHost(node) {  // the topmost editable element round a point, or null
   var el = node && (node.nodeType === 1 ? node : node.parentElement);
   if (!el || !el.isContentEditable) return null;
@@ -2615,7 +2617,7 @@ function esParser(es, origin) {
   function dispatch() {
     es._s.lastId = lastId;
     if (data === '') { type = ''; return; }
-    var event = new MessageEvent(type || 'message', { data: data.slice(0, -1), origin: origin, lastEventId: lastId });
+    var event = trustEvent(new MessageEvent(type || 'message', { data: data.slice(0, -1), origin: origin, lastEventId: lastId }));
     data = ''; type = '';
     if (es._s.state !== 2) es.dispatchEvent(event);
   }
@@ -10476,8 +10478,8 @@ function transferList(arg) {
   var list = arg && typeof arg === 'object' && !(Symbol.iterator in arg) ? arg.transfer : arg;
   return list === undefined || list === null ? [] : Array.from(list);
 }
-function messageEvent(init) {
-  return new MessageEvent('message', Object.assign({ data: null, origin: '', lastEventId: '', source: null, ports: [] }, init));
+function messageEvent(init) {  // (one the browser fires)
+  return trustEvent(new MessageEvent('message', Object.assign({ data: null, origin: '', lastEventId: '', source: null, ports: [] }, init)));
 }
 
 // ---- MessageChannel and MessagePort (HTML 9.4): two entangled ports; a port keeps what it is sent until started
@@ -15128,7 +15130,7 @@ portsNative.hook(function (id, side, text) {
   var p = remotePorts.get(id + ':' + side);
   if (!p) return;
   var got;
-  try { got = wireDecodeFull(text); } catch (e) { p.dispatchEvent(new MessageEvent('messageerror')); return; }
+  try { got = wireDecodeFull(text); } catch (e) { p.dispatchEvent(trustEvent(new MessageEvent('messageerror'))); return; }
   portState.get(p).queue.push({ data: got.value, ports: got.ports });
   deliver(p);
 });
@@ -15255,8 +15257,8 @@ if (G.__workers) (function () {
       return;
     }
     var got;
-    try { got = wireDecodeFull(data); } catch (e) { w.dispatchEvent(new MessageEvent('messageerror')); return; }
-    w.dispatchEvent(new MessageEvent('message', { data: got.value, ports: got.ports }));
+    try { got = wireDecodeFull(data); } catch (e) { w.dispatchEvent(trustEvent(new MessageEvent('messageerror'))); return; }
+    w.dispatchEvent(messageEvent({ data: got.value, ports: got.ports }));
   });
   Object.defineProperty(Worker.prototype, Symbol.toStringTag, { value: 'Worker', configurable: true });
   Object.defineProperty(G, 'Worker', { value: Worker, writable: true, configurable: true });
@@ -15439,7 +15441,7 @@ framesNative.hook({
   },
   message: function (data, origin, source) {
     var got;
-    try { got = wireDecodeFull(data); } catch (e) { G.dispatchEvent(new MessageEvent('messageerror', { origin: origin, source: proxyFor(source) })); return; }
+    try { got = wireDecodeFull(data); } catch (e) { G.dispatchEvent(trustEvent(new MessageEvent('messageerror', { origin: origin, source: proxyFor(source) }))); return; }
     G.dispatchEvent(messageEvent({ data: got.value, origin: origin, source: proxyFor(source), ports: got.ports }));
   }
 });
@@ -15485,8 +15487,8 @@ if (G.__workerScope) (function () {
   G.onmessageerror = null;
   scope.hooks(function (data) {
     var got;
-    try { got = wireDecodeFull(data); } catch (e) { G.dispatchEvent(new MessageEvent('messageerror')); return; }
-    G.dispatchEvent(new MessageEvent('message', { data: got.value, ports: got.ports }));
+    try { got = wireDecodeFull(data); } catch (e) { G.dispatchEvent(trustEvent(new MessageEvent('messageerror'))); return; }
+    G.dispatchEvent(messageEvent({ data: got.value, ports: got.ports }));
   });
 })();
 // WebIDL 3.7.3: an interface prototype object's class string is its interface's name (its @@toStringTag), which

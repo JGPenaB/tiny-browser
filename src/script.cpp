@@ -166,6 +166,7 @@ bool unknownElement(const std::string& name) {
 }  // namespace
 namespace {
 std::string minimized_mime(const std::string& type);
+static Value eventIsTrustedGet(CallInfo& ci);
 }
 struct ScriptHost::Impl {
     Document& doc;
@@ -1457,7 +1458,10 @@ struct ScriptHost::Impl {
         vm.def(e, "bubbles", Value::boolean(bubbles), PF_ALL);
         vm.def(e, "cancelable", Value::boolean(cancelable), PF_ALL);
         vm.def(e, "timeStamp", Value::num(now_ms() - startMs), PF_ALL);
-        vm.def(e, "isTrusted", Value::boolean(true), PF_ALL);
+        // isTrusted, [LegacyUnforgeable] (DOM 2.2; WebIDL 3.7.7): an own accessor that cannot be changed, its getter
+        // made for each event, reading what the event is (flagD; the browser's own events are trusted)
+        e->flagD = true;
+        vm.defineAccessor(e, PropKey::of(vm.atom("isTrusted")), V(vm.newNative(eventIsTrustedGet, "get isTrusted", 0)), Value::undef(), PF_E);
         vm.def(e, "composed", Value::boolean(true), PF_ALL);
         vm.def(e, "eventPhase", Value::i32(0), PF_ALL);
         vm.def(e, "target", Value::null(), PF_ALL);
@@ -3285,6 +3289,7 @@ JSFN(elementClick) {
     Node* n = thisElem(ci);
     if (n->attr("disabled")) return Value::undef();
     Value ev = im.makeEvent("click", true, true);
+    ((JSHost*)ev.asObject())->flagD = false;  // (a synthetic pointer event with the not trusted flag: HTML 6.6.?, click())
     if (!im.fire(n, ev)) return Value::undef();
     for (Node* a = n; a; a = a->parent) {  // a click inside a link follows it; inside a summary, opens or closes its details
         if (a->is("a") && a->attr("href")) {
@@ -4285,10 +4290,15 @@ JSFN(eventCtor) {
     Value ev = im.makeEvent(str8(vm, ci.arg(0)), bubbles, cancelable);
     JSObject* e = ev.asObject();
     e->proto = vm.protoFromNewTarget(ci.newTarget, im.eventProto);
-    vm.def(e, "isTrusted", Value::boolean(false), PF_ALL);
+    ((JSHost*)e)->flagD = false;
     vm.def(e, "composed", Value::boolean(false), PF_ALL);
     vm.def(e, "detail", Value::null(), PF_ALL);
-    if (init.isObject()) vm.copyDataProps(e, init, nullptr);
+    if (init.isObject()) {  // (its init dictionary has no isTrusted: one there is not the event's)
+        std::vector<Value> skip{V(vm.newArray())};
+        RootScope rs(vm, skip);
+        ((JSArray*)skip[0].asObject())->elems.push_back(vm.strv(u"isTrusted"));
+        vm.copyDataProps(e, init, (JSArray*)skip[0].asObject());
+    }
     // PopStateEvent and HashChangeEvent keep their attributes inside the event; the prototype's getters read them.
     auto is = [&](const char* kind) {
         JSObject* wanted = im.eventProtos[kind];
@@ -4331,6 +4341,12 @@ JSFN(eventStopImmediate) {
     return Value::undef();
 }
 JSFN(eventDefaultPrevented) { return Value::boolean(thisHost(ci, HK_Event)->flagC); }
+JSFN(eventIsTrustedGet) { return Value::boolean(thisHost(ci, HK_Event)->flagD); }
+JSFN(trustEventFn) {  // __trustEvent(event): the event, as one the browser fires (isTrusted)
+    Value ev = ci.arg(0);
+    if (ev.isObject() && ev.asObject()->cls == Cls::Host && ((JSHost*)ev.asObject())->hostKind == HK_Event) ((JSHost*)ev.asObject())->flagD = true;
+    return ev;
+}
 JSFN(eventInit) {
     Vm& vm = ci.vm;
     thisHost(ci, HK_Event);
@@ -4354,6 +4370,7 @@ JSFN(eventComposedPath) {  // the nodes the event visits: all the way up when co
 }
 JSFN(createEvent) {
     Value ev = I(ci.vm).makeEvent("", false, false);
+    ((JSHost*)ev.asObject())->flagD = false;  // (a script's event)
     ci.vm.def(ev.asObject(), "detail", Value::null(), PF_ALL);
     return ev;
 }
@@ -7704,6 +7721,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__highlightsChanged", highlightsChangedFn, 1);
     vm.defFn(G, "__featureAllowed", featureAllowedFn, 1);
     vm.defFn(G, "__trustedEvent", trustedEventFn, 3);
+    vm.defFn(G, "__trustEvent", trustEventFn, 1);
     vm.defFn(G, "__designMode", designModeSet, 1);
     vm.defFn(G, "__fileBytes", fileBytesFn, 1);
     vm.defFn(G, "__fileState", fileStateFn, 2);

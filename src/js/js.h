@@ -361,7 +361,7 @@ struct JSHost : JSObject {
     uint8_t hostKind = 0;
     void* ptr = nullptr;  // owned by the embedder
     Value slotA, slotB;
-    bool flagA = false, flagB = false, flagC = false;
+    bool flagA = false, flagB = false, flagC = false, flagD = false;
     JSHost() { cls = Cls::Host; }
     void trace(Gc&) override;
 };
