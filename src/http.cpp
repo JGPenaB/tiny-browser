@@ -506,6 +506,7 @@ FetchResult fetch_data(const std::string& url) {
     r.contentType = meta.empty() ? "text/plain" : meta;
     r.body = b64 ? base64_decode(percent_decode(payload)) : percent_decode(payload);
     r.status = 200;
+    r.rawHeaders = "HTTP/1.1 200 OK\r\nContent-Type: " + r.contentType + "\r\n";  // (as script sees it: Fetch 4.3, scheme fetch)
     return r;
 }
 
@@ -632,7 +633,7 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
             }
         }
         if (o.wantHeaders) r.rawHeaders = std::move(raw);
-        bool redirect = (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && !r.location.empty();
+        bool redirect = (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && !r.location.empty() && o.followRedirects;
         std::string type = lower(r.contentType);
         bool media = istarts(type, "video/") || istarts(type, "audio/");
         // WinHTTP can report EOF without an error on a short Content-Length response. Compare only identity
@@ -655,6 +656,8 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
             head.finalUrl = u.str();
             const std::string& all = o.wantHeaders ? r.rawHeaders : raw;
             head.rawHeaders = o.corsOrigin.empty() ? all : script_response_headers(all, o.sendOrigin, o.credentials == FetchOpts::Credentials::Include);
+            head.redirects = o.redirectsSoFar;
+            head.crossOrigin = o.crossOriginSoFar;
             if (!(o.sendOrigin && !cors_allowed(r, o)) && o.onBody(head, {})) {
                 std::vector<char> buf(1 << 16);
                 uint64_t read = 0;
@@ -847,9 +850,14 @@ FetchResult fetch(const std::string& url, const FetchOpts& opts) {
                 break;
             }
             cors = cors || u.origin() != o.corsOrigin;
+            if (cors && o.mode == FetchOpts::Mode::SameOrigin) {
+                r.error = "Blocked: a same-origin request reached another origin";
+                break;
+            }
             o.wantHeaders = true;
-            o.sendOrigin = cors;
-            if (cors) {
+            o.sendOrigin = cors && o.mode == FetchOpts::Mode::Cors;  // (a no-cors request is not checked with CORS)
+            o.crossOriginSoFar = cors;
+            if (o.sendOrigin) {
                 r.error = cors_preflight(u, o);
                 if (!r.error.empty()) break;
             }
@@ -864,11 +872,11 @@ FetchResult fetch(const std::string& url, const FetchOpts& opts) {
             break;
         }
         r.timingHops.push_back({u.origin(), h.timingAllowOrigin});
-        if (cors && !cors_allowed(h, o)) {
+        if (o.sendOrigin && !cors_allowed(h, o)) {
             r.error = "Blocked by the same-origin policy (CORS)";
             break;
         }
-        bool redirect = (h.status == 301 || h.status == 302 || h.status == 303 || h.status == 307 || h.status == 308) && !h.location.empty();
+        bool redirect = (h.status == 301 || h.status == 302 || h.status == 303 || h.status == 307 || h.status == 308) && !h.location.empty() && o.followRedirects;
         if (redirect) {
             Url next = Url::parse(resolve_url(cur, h.location));
             if (!next.valid) {
@@ -891,7 +899,7 @@ FetchResult fetch(const std::string& url, const FetchOpts& opts) {
             }
             if (!next.hasFragment && u.hasFragment) next.fragment = u.fragment, next.hasFragment = true;
             cur = next.str();
-            r.redirects++;
+            o.redirectsSoFar = ++r.redirects;
             r.redirectEndMs = now_ms();
             if (hop == 19) r.error = "Too many redirects";
             continue;
@@ -902,6 +910,7 @@ FetchResult fetch(const std::string& url, const FetchOpts& opts) {
         r.responseStartMs = h.headersMs;
         r.encodedBytes = h.encodedBytes;
         r.protocol = h.protocol;
+        r.crossOrigin = cors;
         r.rawHeaders = o.corsOrigin.empty() ? std::move(h.rawHeaders) :
                        script_response_headers(h.rawHeaders, cors, o.credentials == FetchOpts::Credentials::Include);
         done = true;

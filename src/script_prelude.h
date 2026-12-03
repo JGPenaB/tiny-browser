@@ -9,8 +9,8 @@ static const char kScriptPrelude[] = R"JS((function () {
 var G = globalThis;
 // (the prelude's own references: a worker's scripts see no window or document, while this code still uses them)
 var document = G.document, window = G.window;
-var net = G.__net, netSync = G.__netSync, netAbort = G.__netAbort, parseUrl = G.__url;
-delete G.__net; delete G.__netSync; delete G.__netAbort; delete G.__url;
+var netSync = G.__netSync, netAbort = G.__netAbort, parseUrl = G.__url;
+delete G.__netSync; delete G.__netAbort; delete G.__url;
 // A document sandboxed without allow-same-origin has an opaque origin of its own (HTML 7.1.5): `self.origin` is
 // "null", whatever its URL's origin (location.origin) is
 var opaqueOrigin = ((G.__sandbox | 0) & 16) !== 0, documentOrigin = G.__origin;
@@ -1722,117 +1722,6 @@ Document.prototype.queryCommandValue = function queryCommandValue(command) {
 };
 )JS"
 R"JS(
-// ---- fetch, Headers, Request, Response, XMLHttpRequest
-class Headers {
-  constructor(init) {
-    this._m = new Map();
-    if (!init) return;
-    if (init instanceof Headers) { var self = this; init.forEach(function (v, k) { self.append(k, v); }); }
-    else if (Array.isArray(init)) for (var p of init) this.append(p[0], p[1]);
-    else for (var k of Object.keys(init)) this.append(k, init[k]);
-  }
-  append(k, v) { k = String(k).toLowerCase(); v = String(v); this._m.set(k, this._m.has(k) ? this._m.get(k) + ', ' + v : v); }
-  set(k, v) { this._m.set(String(k).toLowerCase(), String(v)); }
-  get(k) { var v = this._m.get(String(k).toLowerCase()); return v === undefined ? null : v; }
-  has(k) { return this._m.has(String(k).toLowerCase()); }
-  delete(k) { this._m.delete(String(k).toLowerCase()); }
-  forEach(f, t) { var self = this; this._m.forEach(function (v, k) { f.call(t, v, k, self); }); }
-  keys() { return this._m.keys(); }
-  values() { return this._m.values(); }
-  entries() { return this._m.entries(); }
-  [Symbol.iterator]() { return this._m.entries(); }
-}
-function parseHeaders(raw) {
-  var h = new Headers();
-  for (var line of String(raw || '').split('\r\n')) { var i = line.indexOf(':'); if (i > 0) h.append(line.slice(0, i).trim(), line.slice(i + 1).trim()); }
-  return h;
-}
-// Request body -> [what to send, default Content-Type]
-function bodyOf(b) {
-  if (b == null) return [null, null];
-  if (typeof b === 'string') return [b, 'text/plain;charset=UTF-8'];
-  if (b instanceof URLSearchParams) return [b.toString(), 'application/x-www-form-urlencoded;charset=UTF-8'];
-  if (b instanceof FormData) { var m = multipart(b._l.map(engineEntry)); return [new Uint8Array(m[0]), 'multipart/form-data; boundary=' + m[1]]; }
-  if (b instanceof Blob) return [b._d, b.type || null];
-  if (b instanceof ArrayBuffer || ArrayBuffer.isView(b)) return [b, null];
-  return [String(b), 'text/plain;charset=UTF-8'];
-}
-class Response {
-  constructor(body, init) {
-    init = init || {};
-    this.status = init.status === undefined ? 200 : init.status;
-    this.statusText = init.statusText || '';
-    this.headers = new Headers(init.headers);
-    this.ok = this.status >= 200 && this.status < 300;
-    this.url = init.url || ''; this.redirected = false; this.type = 'basic';
-    this._b = body == null ? null : (body instanceof Blob ? body._d : body);
-  }
-  text() { return this._take().then(function (b) { return typeof b === 'string' ? b : new TextDecoder().decode(b); }); }
-  json() { return this.text().then(JSON.parse); }
-  arrayBuffer() { return this._take().then(function (b) { return typeof b === 'string' ? new TextEncoder().encode(b).buffer : (b instanceof ArrayBuffer ? b : b.slice().buffer); }); }
-  blob() { var type = this.headers.get('content-type') || ''; return this._take().then(function (b) { return new Blob([b], { type: type }); }); }
-  formData() { return this.text().then(function (t) { var f = new FormData(); new URLSearchParams(t).forEach(function (v, k) { f.append(k, v); }); return f; }); }
-  clone() {
-    if (this.bodyUsed) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
-    var b = this._b;
-    if (this._stream || b instanceof ReadableStream) { var two = this.body.tee(); this._stream = two[0]; b = two[1]; }
-    var r = new Response(b, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url });
-    r.redirected = this.redirected; r.type = this.type;
-    return r;
-  }
-  static error() { var r = new Response(null, { status: 0 }); r.type = 'error'; return r; }
-  static json(data, init) { init = init || {}; var h = new Headers(init.headers); if (!h.has('content-type')) h.set('content-type', 'application/json'); return new Response(JSON.stringify(data), { status: init.status, statusText: init.statusText, headers: h }); }
-  static redirect(url, status) { return new Response(null, { status: status || 302, headers: { location: String(url) } }); }
-}
-class Request {
-  constructor(input, init) {
-    init = init || {};
-    if (input instanceof Request) { this.url = input.url; this.method = input.method; this.headers = new Headers(input.headers); this._b = input._b; this.credentials = input.credentials; this.signal = input.signal; }
-    else { this.url = new URL(String(input), document.baseURI).href; this.method = 'GET'; this.headers = new Headers(); this._b = null; this.credentials = 'same-origin'; this.signal = null; }
-    if (init.method) this.method = String(init.method).toUpperCase();
-    if (init.headers) this.headers = new Headers(init.headers);
-    if (init.body !== undefined) this._b = init.body;
-    if (init.credentials) this.credentials = init.credentials;
-    if (init.signal) this.signal = init.signal;
-    this.mode = init.mode || 'cors'; this.cache = init.cache || 'default'; this.redirect = init.redirect || 'follow'; this.referrer = 'about:client';
-  }
-  clone() { return new Request(this); }
-  text() { return this._take().then(function (b) { return typeof b === 'string' ? b : new TextDecoder().decode(bodyBytes(b)); }); }
-  json() { return this.text().then(JSON.parse); }
-  arrayBuffer() { return this.bytes().then(function (b) { return b.buffer; }); }
-  blob() { var type = this.headers.get('content-type') || ''; return this.bytes().then(function (b) { return new Blob([b], { type: type }); }); }
-}
-// The initiatorType of the Resource Timing entry of the next fetch() (as net()'s flags >> 3): 1 fetch, 2 beacon,
-// 3 script (a module, a module worker's script), 4 other (a classic worker's script, a FontFace's font); fetch()
-// takes it and puts back 1
-var fetchInitiator = 1;
-function fetchAs(code, input, init) { fetchInitiator = code; return fetch(input, init); }
-function fetch(input, init) {
-  var initiator = fetchInitiator, req;
-  fetchInitiator = 1;
-  try { req = new Request(input, init); } catch (e) { return Promise.reject(e); }
-  if (req._b instanceof ReadableStream) return readAllBytes(req._b).then(function (bytes) { return fetchAs(initiator, req, { body: bytes }); });
-  if (/^blob:/.test(req.url)) {  // File API 8.3: what the URL was made for, here
-    var made = objectURLs.get(req.url.replace(/#.*$/, ''));
-    if (!(made instanceof Blob) || req.method !== 'GET') return Promise.reject(new TypeError('Failed to fetch'));
-    return Promise.resolve(new Response(made, { status: 200, statusText: 'OK', headers: { 'content-type': made.type, 'content-length': String(made.size) }, url: req.url }));
-  }
-  return new Promise(function (resolve, reject) {
-    var sig = req.signal;
-    if (sig && sig.aborted) { reject(sig.reason); return; }
-    var pair = bodyOf(req._b), hs = [], hasType = false;
-    req.headers.forEach(function (v, k) { hs.push([k, v]); if (k === 'content-type') hasType = true; });
-    if (!hasType && pair[1]) hs.push(['content-type', pair[1]]);
-    var id = net(req.method, req.url, hs, pair[0], (req.credentials === 'omit' ? 4 : req.credentials === 'include' ? 1 : 0) | 2 | initiator << 3, function (err, status, statusText, url, raw, data) {
-      if (sig && sig.aborted) return;
-      if (err) { reject(new TypeError('Failed to fetch: ' + err)); return; }
-      var r = new Response(data, { status: status, statusText: statusText, headers: parseHeaders(raw), url: url });
-      r.redirected = url !== req.url;
-      resolve(r);
-    });
-    if (sig) sig.addEventListener('abort', function () { netAbort(id); reject(sig.reason); });
-  });
-}
 // navigator.sendBeacon (Beacon 3.1): the data POSTed to an http(s) URL with keepalive and credentials, in no-cors
 // mode unless its type is not a CORS-safelisted one; true once it is queued, false when it is more than the
 // keepalive quota of 64 KiB (FormData's length is only known once it is sent: it is not held back)
@@ -2247,13 +2136,8 @@ function requestError(s, event, exception) {  // the request error steps
   fireProgress(s.xhr, 'loadend', 0, 0);
 }
 function responseOf(status, statusText, url, lines, method) {
-  var headers = [];
-  for (var line of String(lines).split('\r\n')) {
-    var colon = line.indexOf(':');
-    if (colon > 0) headers.push([line.slice(0, colon).replace(/[\t ]+$/, ''), line.slice(colon + 1).replace(/^[\t ]+|[\t ]+$/g, '')]);
-  }
   // (a HEAD request's response, or a null body status's, has no body: Fetch 4.6)
-  return { error: false, status: status, statusText: statusText, url: url, headers: headers, bodyNull: method === 'HEAD' || [101, 103, 204, 205, 304].indexOf(status) >= 0 };
+  return { error: false, status: status, statusText: statusText, url: url, headers: headerLines(lines), bodyNull: method === 'HEAD' || isNullBodyStatus(status) };
 }
 function endOfBody(s) {  // handle response end-of-body (once handle errors found none)
   var transmitted = s.received, length = s.length;
@@ -2324,12 +2208,6 @@ function fetchSync(s) {
   } else s.response = networkError;
   if (s.response.error) handleErrors(s);
   else endOfBody(s);
-}
-// The body send() was given, converted (Document or XMLHttpRequestBodyInit)?, as bytes and the type they make
-function requestBytes(v) {
-  if (typeof v === 'string') return new TextEncoder().encode(v);
-  if (v instanceof ArrayBuffer) return new Uint8Array(v.slice(0));
-  return new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
 }
 function documentMarkup(doc) {  // the fragment serializing algorithm steps for a document, given false
   if (xmlDocumentTypes.has(doc)) return new XMLSerializer().serializeToString(doc);
@@ -2425,9 +2303,9 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
       if (given.document) bytes = new TextEncoder().encode(documentMarkup(given.document));
       else if (given.string !== undefined) { bytes = new TextEncoder().encode(given.string); extracted = 'text/plain;charset=UTF-8'; }
       else {
-        var pair = bodyOf(given.value);
-        bytes = requestBytes(pair[0]);
-        extracted = pair[1];
+        var withType = extractBody(given.value, false, fail);
+        bytes = withType.body.bytes;
+        extracted = withType.type;
       }
       if (original !== null) {
         if (given.document || given.string !== undefined || given.value instanceof URLSearchParams) {
@@ -8791,29 +8669,738 @@ function readAllBytes(stream) {
 });
 Blob.prototype.stream = function () { return bytesStream(this._d.slice()); };
 Blob.prototype.bytes = function () { return Promise.resolve(this._d.slice()); };
-// Bodies (Fetch 5): a Response or Request body is a stream, read whole by text(), json() and the rest
-function bodyBytes(b) {
-  if (typeof b === 'string') return new TextEncoder().encode(b);
-  if (b instanceof ArrayBuffer) return new Uint8Array(b.slice(0));
-  if (ArrayBuffer.isView(b)) return new Uint8Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
-  if (b instanceof URLSearchParams) return new TextEncoder().encode(b.toString());
-  return new TextEncoder().encode(String(b));
+)JS"
+R"JS(
+// ---- The Fetch API (Fetch Standard 5): Headers, the Body mixin, Request and Response, and fetch() (5.6), which reads
+// the network's response as it comes (__netStream)
+var signalAny = AbortSignal.any, jsonStringify = JSON.stringify;
+var byteClose = ReadableByteStreamController.prototype.close, byteError = ReadableByteStreamController.prototype.error;
+var defaultError = ReadableStreamDefaultController.prototype.error;
+var headersState = new WeakMap(), headersIterators = new WeakMap(), requestState = new WeakMap(), responseState = new WeakMap();
+function argsNeeded(args, n, fail) {
+  if (args.length < n) throw new TypeError(fail + n + ' argument' + (n > 1 ? 's' : '') + ' required, but only ' + args.length + ' present.');
 }
-[Response, Request].forEach(function (C) {
-  Object.defineProperty(C.prototype, 'body', { get: function () {
-    if (this._stream === undefined) this._stream = this._b == null ? null : this._b instanceof ReadableStream ? this._b : bytesStream(bodyBytes(this._b));
-    return this._stream;
-  }, enumerable: true, configurable: true });
-  Object.defineProperty(C.prototype, 'bodyUsed', { get: function () { var s = this._stream || (this._b instanceof ReadableStream ? this._b : null); return !!this._used || !!(s && s[$].disturbed); }, enumerable: true, configurable: true });
-  C.prototype._take = function () {
-    if (this.bodyUsed) return Promise.reject(new TypeError('Body has already been consumed.'));
-    var s = this._stream || (this._b instanceof ReadableStream ? this._b : null);
-    if (s) { if (s.locked) return Promise.reject(new TypeError('Body stream is locked.')); return readAllBytes(s); }
-    this._used = true;
-    return Promise.resolve(this._b == null ? '' : this._b);
+function internalState(states, o) {  // (an interface's brand check: its internal state, or a TypeError)
+  var st = states.get(o);
+  if (!st) throw new TypeError('Illegal invocation');
+  return st;
+}
+function isNullBodyStatus(s) { return s === 101 || s === 103 || s === 204 || s === 205 || s === 304; }
+function isRedirectStatus(s) { return s === 301 || s === 302 || s === 303 || s === 307 || s === 308; }
+function utf8Encode(s) { return new TextEncoder().encode(s); }
+function unsignedShort(v) {  // WebIDL: ToNumber, then modulo 2^16 (NaN and the infinities are 0)
+  var x = +v;
+  if (!isFinite(x)) return 0;
+  x = Math.trunc(x) % 65536;
+  return x < 0 ? x + 65536 : x + 0;
+}
+function enumValue(v, values, type, fail) {
+  v = domString(v);
+  if (values.indexOf(v) < 0) throw new TypeError(fail + "The provided value '" + v + "' is not a valid enum value of type " + type + '.');
+  return v;
+}
+// WebIDL: a sequence from an iterable, each item converted as it comes
+function sequenceFrom(object, method, convert) {
+  var it = method.call(object), out = [];
+  if (it === null || (typeof it !== 'object' && typeof it !== 'function')) throw new TypeError('The iterator is not an object.');
+  for (var next = it.next; ;) {
+    var r = next.call(it);
+    if (r === null || (typeof r !== 'object' && typeof r !== 'function')) throw new TypeError('The iterator result is not an object.');
+    if (r.done) return out;
+    out.push(convert(r.value));
+  }
+}
+
+// -- header lists (Fetch 2.2.2): [name, value] pairs, a name keeping its case
+function headerListContains(list, name) {
+  var lower = asciiLower(name);
+  return list.some(function (h) { return asciiLower(h[0]) === lower; });
+}
+function headerListAppend(list, name, value) {  // (in the case of a name already there)
+  var lower = asciiLower(name);
+  for (var h of list) if (asciiLower(h[0]) === lower) { name = h[0]; break; }
+  list.push([name, value]);
+}
+function headerListDelete(list, name) {
+  var lower = asciiLower(name);
+  for (var i = list.length - 1; i >= 0; i--) if (asciiLower(list[i][0]) === lower) list.splice(i, 1);
+}
+function sortAndCombine(list) {  // names lowercased and sorted, values combined (but each Set-Cookie's)
+  var names = [], out = [];
+  for (var h of list) { var lower = asciiLower(h[0]); if (names.indexOf(lower) < 0) names.push(lower); }
+  names.sort();
+  for (var name of names) {
+    if (name !== 'set-cookie') out.push([name, headerGet(list, name)]);
+    else for (var c of list) if (asciiLower(c[0]) === name) out.push([name, c[1]]);
+  }
+  return out;
+}
+function headerLines(lines) {  // the header lines the network gave, as a header list
+  var list = [];
+  for (var line of String(lines).split('\r\n')) {
+    var colon = line.indexOf(':');
+    if (colon > 0) list.push([line.slice(0, colon).replace(/[\t ]+$/, ''), line.slice(colon + 1).replace(/^[\t ]+|[\t ]+$/g, '')]);
+  }
+  return list;
+}
+function corsUnsafeBytes(v) { return /[\0-\x08\n-\x1f"():<>?@[\\\]{}\x7f]/.test(v); }
+function corsSafelistedRequestHeader(name, value) {
+  if (value.length > 128) return false;
+  switch (asciiLower(name)) {
+    case 'accept': return !corsUnsafeBytes(value);
+    case 'accept-language': case 'content-language': return /^[0-9A-Za-z *,\-.;=]*$/.test(value);
+    case 'content-type':
+      var mime = !corsUnsafeBytes(value) && parseMime(value);
+      return !!mime && /^(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)$/.test(mimeEssence(mime));
+    case 'range':  // (a single range with its start, the form browsers send)
+      var range = /^bytes=([0-9]+)-([0-9]*)$/.exec(value);
+      return !!range && (range[2] === '' || BigInt(range[1]) <= BigInt(range[2]));
+  }
+  return false;
+}
+function noCorsSafelistedRequestHeader(name, value) {
+  return /^(accept|accept-language|content-language|content-type)$/i.test(name) && corsSafelistedRequestHeader(name, value);
+}
+
+// -- Headers (Fetch 5.1): a header list, maybe a request's or a response's, and a guard on what may change it
+function validateHeader(st, name, value, fail) {  // (false: the guard keeps it out quietly)
+  if (!httpToken.test(name)) throw new TypeError(fail + 'Invalid name');
+  if (/^[\t ]|[\t ]$|[\0\n\r]/.test(value)) throw new TypeError(fail + 'Invalid value');
+  if (st.guard === 'immutable') throw new TypeError(fail + 'Headers are immutable');
+  if (st.guard === 'request' && forbiddenRequestHeader(name, value)) return false;
+  if (st.guard === 'response' && /^set-cookie2?$/i.test(name)) return false;
+  return true;
+}
+function normalizeHeaderValue(v) { return v.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, ''); }
+function appendHeader(st, name, value, fail) {
+  value = normalizeHeaderValue(value);
+  if (!validateHeader(st, name, value, fail)) return;
+  if (st.guard === 'request-no-cors') {
+    var temporary = headerGet(st.list, name);
+    if (!noCorsSafelistedRequestHeader(name, temporary === null ? value : temporary + ', ' + value)) return;
+  }
+  headerListAppend(st.list, name, value);
+  if (st.guard === 'request-no-cors') headerListDelete(st.list, 'Range');  // (the privileged no-CORS request-headers)
+}
+// WebIDL: HeadersInit, (sequence<sequence<ByteString>> or record<ByteString, ByteString>): { pairs } or { record }
+function headersInit(v, fail) {
+  if (v === null || (typeof v !== 'object' && typeof v !== 'function'))
+    throw new TypeError(fail + "The provided value is not of type '(record<ByteString, ByteString> or sequence<sequence<ByteString>>)'.");
+  var method = v[Symbol.iterator];
+  if (method !== undefined && method !== null) {
+    if (typeof method !== 'function') throw new TypeError(fail + 'The object\'s [Symbol.iterator] is not a function.');
+    return { pairs: sequenceFrom(v, method, function (item) {
+      var inner = item !== null && (typeof item === 'object' || typeof item === 'function') ? item[Symbol.iterator] : undefined;
+      if (typeof inner !== 'function') throw new TypeError(fail + 'The provided value cannot be converted to a sequence.');
+      return sequenceFrom(item, inner, function (s) { return byteString(s, fail); });
+    }) };
+  }
+  var record = [];
+  for (var key of Reflect.ownKeys(v)) {
+    var d = Reflect.getOwnPropertyDescriptor(v, key);
+    if (d && d.enumerable) record.push([byteString(key, fail), byteString(v[key], fail)]);
+  }
+  return { record: record };
+}
+function fillHeaders(st, init, fail) {
+  if (init.record) for (var r of init.record) appendHeader(st, r[0], r[1], fail);
+  else for (var h of init.pairs) {
+    if (h.length !== 2) throw new TypeError(fail + 'Invalid value');
+    appendHeader(st, h[0], h[1], fail);
+  }
+}
+function makeHeaders(list, guard) {
+  var headers = Object.create(Headers.prototype);
+  headersState.set(headers, { list: list, guard: guard });
+  return headers;
+}
+class Headers {
+  constructor() {
+    var fail = "Failed to construct 'Headers': ", init = arguments[0], st = { list: [], guard: 'none' };
+    init = init === undefined ? null : headersInit(init, fail);
+    headersState.set(this, st);
+    if (init) fillHeaders(st, init, fail);
+  }
+  append(name, value) {
+    var st = internalState(headersState, this), fail = "Failed to execute 'append' on 'Headers': ";
+    argsNeeded(arguments, 2, fail);
+    appendHeader(st, byteString(name, fail), byteString(value, fail), fail);
+  }
+  delete(name) {
+    var st = internalState(headersState, this), fail = "Failed to execute 'delete' on 'Headers': ";
+    argsNeeded(arguments, 1, fail);
+    name = byteString(name, fail);
+    if (!validateHeader(st, name, '', fail)) return;
+    if (st.guard === 'request-no-cors' && !/^(accept|accept-language|content-language|content-type|range)$/i.test(name)) return;
+    if (!headerListContains(st.list, name)) return;
+    headerListDelete(st.list, name);
+    if (st.guard === 'request-no-cors') headerListDelete(st.list, 'Range');
+  }
+  get(name) {
+    var st = internalState(headersState, this), fail = "Failed to execute 'get' on 'Headers': ";
+    argsNeeded(arguments, 1, fail);
+    name = byteString(name, fail);
+    if (!httpToken.test(name)) throw new TypeError(fail + 'Invalid name');
+    return headerGet(st.list, name);
+  }
+  getSetCookie() {
+    return internalState(headersState, this).list.filter(function (h) { return /^set-cookie$/i.test(h[0]); }).map(function (h) { return h[1]; });
+  }
+  has(name) {
+    var st = internalState(headersState, this), fail = "Failed to execute 'has' on 'Headers': ";
+    argsNeeded(arguments, 1, fail);
+    name = byteString(name, fail);
+    if (!httpToken.test(name)) throw new TypeError(fail + 'Invalid name');
+    return headerListContains(st.list, name);
+  }
+  set(name, value) {
+    var st = internalState(headersState, this), fail = "Failed to execute 'set' on 'Headers': ";
+    argsNeeded(arguments, 2, fail);
+    name = byteString(name, fail);
+    value = normalizeHeaderValue(byteString(value, fail));
+    if (!validateHeader(st, name, value, fail)) return;
+    if (st.guard === 'request-no-cors' && !noCorsSafelistedRequestHeader(name, value)) return;
+    headerSet(st.list, name, value);
+    if (st.guard === 'request-no-cors') headerListDelete(st.list, 'Range');
+  }
+  // iterable<ByteString, ByteString> (WebIDL 3.7.9): over the list sorted and combined, as it is at each step
+  entries() { return headersIterator(this, 'key+value'); }
+  forEach(callback) {
+    var st = internalState(headersState, this), fail = "Failed to execute 'forEach' on 'Headers': ", thisArg = arguments[1];
+    argsNeeded(arguments, 1, fail);
+    if (typeof callback !== 'function') throw new TypeError(fail + "The callback provided as parameter 1 is not a function.");
+    for (var i = 0, pairs = sortAndCombine(st.list); i < pairs.length; i++, pairs = sortAndCombine(st.list))
+      Reflect.apply(callback, thisArg, [pairs[i][1], pairs[i][0], this]);
+  }
+  keys() { return headersIterator(this, 'key'); }
+  values() { return headersIterator(this, 'value'); }
+}
+enumerableMembers(Headers);
+Object.defineProperty(Headers.prototype, Symbol.iterator, { value: Headers.prototype.entries, writable: true, configurable: true });
+var headersIteratorPrototype = Object.create(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())));
+Object.defineProperty(headersIteratorPrototype, 'next', { value: function next() {
+  var it = internalState(headersIterators, this), pairs = sortAndCombine(headersState.get(it.target).list);
+  if (it.index >= pairs.length) return { value: undefined, done: true };
+  var pair = pairs[it.index++];
+  return { value: it.kind === 'key' ? pair[0] : it.kind === 'value' ? pair[1] : [pair[0], pair[1]], done: false };
+}, writable: true, enumerable: true, configurable: true });
+Object.defineProperty(headersIteratorPrototype, Symbol.toStringTag, { value: 'Headers Iterator', configurable: true });
+function headersIterator(target, kind) {
+  internalState(headersState, target);
+  var it = Object.create(headersIteratorPrototype);
+  headersIterators.set(it, { target: target, kind: kind, index: 0 });
+  return it;
+}
+)JS"
+R"JS(
+// -- bodies (Fetch 2.2.9). A body made from bytes keeps them (its source) and makes its stream only when it is
+// wanted; until then `read` stands for the stream being read to its end. A stream's body has no bytes.
+function bytesBody(bytes) { return { stream: null, bytes: bytes, read: false }; }
+function bodyStream(b) {
+  if (!b.stream) {
+    if (!b.read) b.stream = bytesStream(b.bytes);
+    else {  // (read already: a stream that was)
+      var controller;
+      b.stream = new ReadableStream({ type: 'bytes', start: function (c) { controller = c; } });
+      byteClose.call(controller);
+      b.stream[$].disturbed = true;
+    }
+  }
+  return b.stream;
+}
+function bodyUsed(b) { return b !== null && (b.stream ? b.stream[$].disturbed : b.read); }
+function bodyUnusable(b) { return b !== null && (b.stream ? b.stream[$].disturbed || b.stream[$].reader !== undefined : b.read); }
+function cloneBody(b) {  // (a stream is teed, the original keeping one branch)
+  if (b === null) return null;
+  if (!b.stream) return bytesBody(b.bytes);
+  var two = teeStream(b.stream);
+  b.stream = two[0];
+  return { stream: two[1], bytes: b.bytes, read: false };
+}
+function proxyBody(b) {  // (Streams: create a proxy: the body's stream piped into a new one)
+  var identity = new TransformStream();
+  handled(pipe(bodyStream(b), identity.writable, {}));
+  return { stream: identity.readable, bytes: b.bytes, read: false };
+}
+function errorStream(s, e) {
+  if (s[$].state !== 'readable') return;
+  var c = s[$].controller;
+  (c instanceof ReadableByteStreamController ? byteError : defaultError).call(c, e);
+}
+// WebIDL: BodyInit, (ReadableStream or Blob or BufferSource or FormData or URLSearchParams or USVString)
+function bodyInit(v) {
+  if (v instanceof ReadableStream || v instanceof Blob || v instanceof FormData || v instanceof URLSearchParams) return v;
+  if (brand(abLength, v) || ArrayBuffer.isView(v)) {
+    if ((ArrayBuffer.isView(v) ? v.buffer : v).resizable) throw new TypeError('A resizable ArrayBuffer cannot be a body.');
+    return v;
+  }
+  return usv(v);
+}
+function bufferSourceBytes(v) {  // a copy of the bytes it holds (none, once its buffer is detached)
+  var view = ArrayBuffer.isView(v), buffer = view ? v.buffer : v;
+  if (buffer.detached) return new Uint8Array(0);
+  return new Uint8Array(view ? buffer.slice(v.byteOffset, v.byteOffset + v.byteLength) : buffer.slice(0));
+}
+function extractBody(v, keepalive, fail) {  // Fetch 5.2, extract a body with type: { body, type }
+  if (v instanceof ReadableStream) {
+    if (keepalive) throw new TypeError(fail + 'A keepalive request cannot have a ReadableStream body.');
+    if (v[$].disturbed || v[$].reader !== undefined) throw new TypeError(fail + 'The ReadableStream is disturbed or locked.');
+    return { body: { stream: v, bytes: null, read: false }, type: null };
+  }
+  if (v instanceof Blob) return { body: bytesBody(v._d), type: v.type === '' ? null : v.type };
+  if (v instanceof FormData) {
+    var m = multipart(v._l.map(engineEntry));
+    return { body: bytesBody(new Uint8Array(m[0])), type: 'multipart/form-data; boundary=' + m[1] };
+  }
+  if (v instanceof URLSearchParams) {
+    var query = v._l.map(function (p) { return formEncode(p[0]) + '=' + formEncode(p[1]); }).join('&');
+    return { body: bytesBody(utf8Encode(query)), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
+  }
+  if (typeof v !== 'string') return { body: bytesBody(bufferSourceBytes(v)), type: null };
+  return { body: bytesBody(utf8Encode(v)), type: 'text/plain;charset=UTF-8' };
+}
+// multipart/form-data (RFC 7578) for formData(): a part whose Content-Disposition has a filename is a File (of the
+// part's Content-Type, else text/plain), any other UTF-8 text. Names are as written (the %22, %0D and %0A an encoder
+// writes for ", CR and LF stay, as in Chromium). What is not well-formed is a TypeError.
+function multipartEntries(bytes, boundary) {
+  var fail = new TypeError('Failed to parse the body as multipart/form-data.'), text = '', entries = [];
+  for (var i = 0; i < bytes.length; i += 8192) text += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));  // (a code unit a byte)
+  var utf8 = function (b) { return new TextDecoder('utf-8', { ignoreBOM: true }).decode(b); };
+  var decode = function (s) { return utf8(Uint8Array.from(s, function (ch) { return ch.charCodeAt(0); })); };
+  var delimiter = '--' + boundary, at = text.startsWith(delimiter) ? 0 : text.indexOf('\r\n' + delimiter);  // (after any preamble)
+  if (boundary === '' || at < 0) throw fail;
+  at += at === 0 ? delimiter.length : delimiter.length + 2;
+  for (;;) {
+    if (text.startsWith('--', at)) return entries;  // (the close delimiter)
+    while (text[at] === ' ' || text[at] === '\t') at++;
+    if (!text.startsWith('\r\n', at)) throw fail;
+    var headersEnd = text.indexOf('\r\n\r\n', at), name = null, filename = null, type = null;
+    if (headersEnd < 0) throw fail;
+    for (var line of text.slice(at + 2, headersEnd).split('\r\n')) {
+      var colon = line.indexOf(':');
+      if (colon <= 0) throw fail;
+      var field = asciiLower(line.slice(0, colon).trim()), value = line.slice(colon + 1).trim();
+      if (field === 'content-type') type = value;
+      if (field !== 'content-disposition') continue;
+      var parts = value.split(';');
+      if (asciiLower(parts[0].trim()) !== 'form-data') throw fail;
+      for (var p = { i: parts[0].length }; p.i < value.length;) {  // its parameters
+        p.i++;
+        while (value[p.i] === ' ' || value[p.i] === '\t') p.i++;
+        var eq = value.indexOf('=', p.i), semicolon = value.indexOf(';', p.i);
+        if (eq < 0 || (semicolon >= 0 && semicolon < eq)) { p.i = semicolon < 0 ? value.length : semicolon; continue; }  // (one with no value)
+        var key = asciiLower(value.slice(p.i, eq).trim()), v;
+        p.i = eq + 1;
+        if (value[p.i] === '"') { v = quotedString(value, p, true); }
+        else { var end = value.indexOf(';', p.i); v = value.slice(p.i, end < 0 ? value.length : end).trim(); p.i = end < 0 ? value.length : end; }
+        while (p.i < value.length && value[p.i] !== ';') p.i++;
+        if (key === 'name') name = v;
+        else if (key === 'filename') filename = v;
+      }
+    }
+    if (name === null) throw fail;
+    var contentEnd = text.indexOf('\r\n' + delimiter, headersEnd + 4);
+    if (contentEnd < 0) throw fail;
+    var content = bytes.slice(headersEnd + 4, contentEnd);
+    entries.push([decode(name), filename === null ? utf8(content) : new File([content], decode(filename), { type: type === null ? 'text/plain' : type })]);
+    at = contentEnd + 2 + delimiter.length;
+  }
+}
+function consumeBody(b, convert) {  // Fetch 5.3, consume body
+  if (bodyUnusable(b)) return Promise.reject(new TypeError('Body is unusable: Body has already been read'));
+  var bytes;
+  if (b === null) bytes = Promise.resolve(new Uint8Array(0));
+  else if (!b.stream) { b.read = true; bytes = Promise.resolve(b.bytes); }
+  else bytes = readAllBytes(b.stream);
+  return bytes.then(convert);
+}
+// The Body mixin's members on C's prototype: bodyOf(o) is o's body and headersOf(o) its header list, after C's brand check
+function includeBody(C, bodyOf, headersOf) {
+  function consume(o, convert) {
+    var b;
+    try { b = bodyOf(o); } catch (e) { return Promise.reject(e); }
+    return consumeBody(b, function (bytes) { return convert(bytes, headersOf(o)); });
+  }
+  var members = {
+    get body() { var b = bodyOf(this); return b === null ? null : bodyStream(b); },
+    get bodyUsed() { return bodyUsed(bodyOf(this)); },
+    arrayBuffer() { return consume(this, function (bytes) { return bytes.slice().buffer; }); },
+    blob() {
+      return consume(this, function (bytes, headers) {
+        var mime = extractMime(headers);
+        return new Blob([bytes], { type: mime ? serializeMime(mime) : '' });
+      });
+    },
+    bytes() { return consume(this, function (bytes) { return bytes.slice(); }); },
+    formData() {
+      return consume(this, function (bytes, headers) {
+        var mime = extractMime(headers), essence = mime && mimeEssence(mime), data = new FormData();
+        if (essence === 'multipart/form-data' && mime.params.has('boundary')) data._l = multipartEntries(bytes, mime.params.get('boundary'));
+        else if (essence === 'application/x-www-form-urlencoded') data._l = formParse(new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes));
+        else throw new TypeError('Failed to parse the body as FormData: its MIME type is neither multipart/form-data nor application/x-www-form-urlencoded.');
+        return data;
+      });
+    },
+    json() { return consume(this, function (bytes) { return parseJSON(new TextDecoder().decode(bytes)); }); },
+    text() { return consume(this, function (bytes) { return new TextDecoder().decode(bytes); }); },
+    textStream() {
+      var b = bodyOf(this);
+      if (bodyUnusable(b)) throw new TypeError('Body is unusable: Body has already been read');
+      if (b === null) return new ReadableStream({ start: function (c) { c.close(); } });
+      var decoder = new TextDecoderStream();
+      handled(pipe(bodyStream(b), decoder.writable, {}));
+      return decoder.readable;
+    }
   };
-  C.prototype.bytes = function () { return this._take().then(function (b) { return typeof b === 'string' ? new TextEncoder().encode(b) : bodyBytes(b); }); };
-});
+  for (var k of Object.getOwnPropertyNames(members)) {
+    var d = Object.getOwnPropertyDescriptor(members, k);
+    d.enumerable = true;
+    Object.defineProperty(C.prototype, k, d);
+  }
+}
+)JS"
+R"JS(
+// -- Request (Fetch 5.4)
+function newRequest(url) {
+  return { method: 'GET', url: url, headers: [], body: null, mode: 'no-cors', credentials: 'same-origin', cache: 'default', redirect: 'follow',
+           referrer: 'client', referrerPolicy: '', integrity: '', keepalive: false, priority: 'auto', reloadNavigation: false,
+           historyNavigation: false, useCorsPreflight: false };
+}
+function copyRequest(r) {  // (but its body)
+  var c = Object.assign({}, r);
+  c.headers = r.headers.map(function (h) { return [h[0], h[1]]; });
+  c.body = null;
+  return c;
+}
+function makeRequestObject(request, guard, signal) {
+  var o = Object.create(Request.prototype);
+  requestState.set(o, { request: request, headers: makeHeaders(request.headers, guard), signal: signal });
+  return o;
+}
+// WebIDL: the RequestInit dictionary, its members read in order; those not given are not there
+function requestInit(v, fail) {
+  var init = Object.create(null), x;
+  if (v === undefined || v === null) return init;
+  if (typeof v !== 'object' && typeof v !== 'function') throw new TypeError(fail + "The provided value is not of type 'RequestInit'.");
+  if ((x = v.body) !== undefined) init.body = x === null ? null : bodyInit(x);
+  if ((x = v.cache) !== undefined) init.cache = enumValue(x, ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'], 'RequestCache', fail);
+  if ((x = v.credentials) !== undefined) init.credentials = enumValue(x, ['omit', 'same-origin', 'include'], 'RequestCredentials', fail);
+  if ((x = v.duplex) !== undefined) init.duplex = enumValue(x, ['half'], 'RequestDuplex', fail);
+  if ((x = v.headers) !== undefined) init.headers = headersInit(x, fail);
+  if ((x = v.integrity) !== undefined) init.integrity = domString(x);
+  if ((x = v.keepalive) !== undefined) init.keepalive = !!x;
+  if ((x = v.method) !== undefined) init.method = byteString(x, fail);
+  if ((x = v.mode) !== undefined) init.mode = enumValue(x, ['navigate', 'same-origin', 'no-cors', 'cors'], 'RequestMode', fail);
+  if ((x = v.priority) !== undefined) init.priority = enumValue(x, ['high', 'low', 'auto'], 'RequestPriority', fail);
+  if ((x = v.redirect) !== undefined) init.redirect = enumValue(x, ['follow', 'error', 'manual'], 'RequestRedirect', fail);
+  if ((x = v.referrer) !== undefined) init.referrer = usv(x);
+  if ((x = v.referrerPolicy) !== undefined)
+    init.referrerPolicy = enumValue(x, ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin',
+                                        'strict-origin-when-cross-origin', 'unsafe-url'], 'ReferrerPolicy', fail);
+  if ((x = v.signal) !== undefined) {
+    if (x !== null && !(x instanceof AbortSignal)) throw new TypeError(fail + "Failed to read the 'signal' property from 'RequestInit': Failed to convert value to 'AbortSignal'.");
+    init.signal = x;
+  }
+  if ((x = v.window) !== undefined) init.window = x;
+  return init;
+}
+class Request {
+  constructor(input) {
+    var fail = "Failed to construct 'Request': ";
+    argsNeeded(arguments, 1, fail);
+    if (!requestState.has(input)) input = usv(input);  // (RequestInfo: a Request, or a USVString)
+    var init = requestInit(arguments[1], fail), initGiven = Object.keys(init).length > 0;
+    var request, fallbackMode = null, baseURL = document.baseURI, signal = null, inputBody = null;
+    if (typeof input === 'string') {
+      var parsed;
+      try { parsed = new URL(input, baseURL); } catch (e) { throw new TypeError(fail + 'Failed to parse URL from ' + input); }
+      if (parsed.username !== '' || parsed.password !== '') throw new TypeError(fail + 'Request cannot be constructed from a URL that includes credentials: ' + input);
+      request = newRequest(parsed.href);
+      fallbackMode = 'cors';
+    } else {
+      var given = requestState.get(input);
+      request = given.request;
+      signal = given.signal;
+      inputBody = request.body;
+    }
+    if ('window' in init && init.window !== null) throw new TypeError(fail + "'window' can only be null.");
+    request = copyRequest(request);
+    if (initGiven) {
+      if (request.mode === 'navigate') request.mode = 'same-origin';
+      request.reloadNavigation = request.historyNavigation = false;
+      request.referrer = 'client';
+      request.referrerPolicy = '';
+    }
+    if ('referrer' in init) {
+      if (init.referrer === '') request.referrer = 'no-referrer';
+      else {
+        var referrer;
+        try { referrer = new URL(init.referrer, baseURL); } catch (e) { throw new TypeError(fail + "Referrer '" + init.referrer + "' is not a valid URL."); }
+        var client = (referrer.protocol === 'about:' && referrer.pathname === 'client') || documentOrigin === 'null' || referrer.origin !== documentOrigin;
+        request.referrer = client ? 'client' : referrer.href;
+      }
+    }
+    if ('referrerPolicy' in init) request.referrerPolicy = init.referrerPolicy;
+    var mode = 'mode' in init ? init.mode : fallbackMode;
+    if (mode === 'navigate') throw new TypeError(fail + "Cannot construct a Request with a RequestInit whose mode member is set as 'navigate'.");
+    if (mode !== null) request.mode = mode;
+    if ('credentials' in init) request.credentials = init.credentials;
+    if ('cache' in init) request.cache = init.cache;
+    if (request.cache === 'only-if-cached' && request.mode !== 'same-origin') throw new TypeError(fail + "'only-if-cached' can be set only with 'same-origin' mode");
+    if ('redirect' in init) request.redirect = init.redirect;
+    if ('integrity' in init) request.integrity = init.integrity;
+    if ('keepalive' in init) request.keepalive = init.keepalive;
+    if ('method' in init) {
+      if (!httpToken.test(init.method)) throw new TypeError(fail + "'" + init.method + "' is not a valid HTTP method.");
+      if (forbiddenMethod(init.method)) throw new TypeError(fail + "'" + init.method + "' HTTP method is unsupported.");
+      request.method = normalizeMethod(init.method);
+    }
+    if ('signal' in init) signal = init.signal;
+    if ('priority' in init) request.priority = init.priority;
+    var st = { request: request, headers: makeHeaders(request.headers, 'request'), signal: signalAny.call(AbortSignal, signal ? [signal] : []) };
+    var hs = headersState.get(st.headers);
+    requestState.set(this, st);
+    if (request.mode === 'no-cors') {
+      if (!/^(GET|HEAD|POST)$/.test(request.method)) throw new TypeError(fail + "'" + request.method + "' is unsupported in no-cors mode.");
+      hs.guard = 'request-no-cors';
+    }
+    if (initGiven) {  // (the headers again, through the guard)
+      var copy = hs.list.slice();
+      hs.list.length = 0;
+      if ('headers' in init) fillHeaders(hs, init.headers, fail);
+      else for (var h of copy) appendHeader(hs, h[0], h[1], fail);
+    }
+    if (((init.body !== undefined && init.body !== null) || inputBody !== null) && (request.method === 'GET' || request.method === 'HEAD'))
+      throw new TypeError(fail + 'Request with GET/HEAD method cannot have body.');
+    var initBody = null;
+    if (init.body !== undefined && init.body !== null) {
+      var withType = extractBody(init.body, request.keepalive, fail);
+      initBody = withType.body;
+      if (withType.type !== null && !headerListContains(hs.list, 'Content-Type')) appendHeader(hs, 'Content-Type', withType.type, fail);
+    }
+    var inputOrInitBody = initBody !== null ? initBody : inputBody;
+    if (inputOrInitBody !== null && inputOrInitBody.bytes === null) {  // (a stream's)
+      if (initBody !== null && !('duplex' in init)) throw new TypeError(fail + 'The duplex member must be specified for a request with a streaming body.');
+      if (request.mode !== 'same-origin' && request.mode !== 'cors') throw new TypeError(fail + "A request with a streaming body must have mode 'same-origin' or 'cors'.");
+      request.useCorsPreflight = true;
+    }
+    if (initBody === null && inputBody !== null) {
+      if (bodyUnusable(inputBody)) throw new TypeError(fail + 'Cannot construct a Request with a Request object that has already been used.');
+      inputOrInitBody = proxyBody(inputBody);
+    }
+    request.body = inputOrInitBody;
+  }
+  get method() { return internalState(requestState, this).request.method; }
+  get url() { return internalState(requestState, this).request.url; }
+  get headers() { return internalState(requestState, this).headers; }
+  get destination() { internalState(requestState, this); return ''; }
+  get referrer() { var r = internalState(requestState, this).request.referrer; return r === 'no-referrer' ? '' : r === 'client' ? 'about:client' : r; }
+  get referrerPolicy() { return internalState(requestState, this).request.referrerPolicy; }
+  get mode() { return internalState(requestState, this).request.mode; }
+  get credentials() { return internalState(requestState, this).request.credentials; }
+  get cache() { return internalState(requestState, this).request.cache; }
+  get redirect() { return internalState(requestState, this).request.redirect; }
+  get integrity() { return internalState(requestState, this).request.integrity; }
+  get keepalive() { return internalState(requestState, this).request.keepalive; }
+  get isReloadNavigation() { return internalState(requestState, this).request.reloadNavigation; }
+  get isHistoryNavigation() { return internalState(requestState, this).request.historyNavigation; }
+  get signal() { return internalState(requestState, this).signal; }
+  get duplex() { internalState(requestState, this); return 'half'; }
+  clone() {
+    var st = internalState(requestState, this);
+    if (bodyUnusable(st.request.body)) throw new TypeError("Failed to execute 'clone' on 'Request': Request body is already used");
+    var cloned = copyRequest(st.request);
+    cloned.body = cloneBody(st.request.body);
+    return makeRequestObject(cloned, headersState.get(st.headers).guard, signalAny.call(AbortSignal, [st.signal]));
+  }
+}
+enumerableMembers(Request);
+includeBody(Request, function (o) { return internalState(requestState, o).request.body; }, function (o) { return requestState.get(o).request.headers; });
+
+// -- Response (Fetch 5.5)
+function newResponse() { return { type: 'default', status: 200, statusText: '', headers: [], body: null, urlList: [] }; }
+function makeResponseObject(response, guard) {
+  var o = Object.create(Response.prototype);
+  responseState.set(o, { response: response, headers: makeHeaders(response.headers, guard) });
+  return o;
+}
+function responseInit(v, fail) {  // WebIDL: the ResponseInit dictionary
+  var init = Object.create(null), x;
+  init.status = 200;
+  init.statusText = '';
+  if (v === undefined || v === null) return init;
+  if (typeof v !== 'object' && typeof v !== 'function') throw new TypeError(fail + "The provided value is not of type 'ResponseInit'.");
+  if ((x = v.headers) !== undefined) init.headers = headersInit(x, fail);
+  if ((x = v.status) !== undefined) init.status = unsignedShort(x);
+  if ((x = v.statusText) !== undefined) init.statusText = byteString(x, fail);
+  return init;
+}
+function initializeResponse(o, init, withType, fail) {
+  var st = responseState.get(o), r = st.response;
+  if (init.status < 200 || init.status > 599) throw new RangeError(fail + 'The status provided (' + init.status + ') is outside the range [200, 599].');
+  if (!/^[\t\x20-\x7e\x80-\xff]*$/.test(init.statusText)) throw new TypeError(fail + 'Invalid statusText');  // (an HTTP reason-phrase)
+  r.status = init.status;
+  r.statusText = init.statusText;
+  if (init.headers !== undefined) fillHeaders(headersState.get(st.headers), init.headers, fail);
+  if (withType !== null) {
+    if (isNullBodyStatus(r.status)) throw new TypeError(fail + 'Response with null body status cannot have body');
+    r.body = withType.body;
+    if (withType.type !== null && !headerListContains(r.headers, 'Content-Type')) headerListAppend(r.headers, 'Content-Type', withType.type);
+  }
+}
+class Response {
+  constructor() {
+    var fail = "Failed to construct 'Response': ", body = arguments[0];
+    body = body === undefined || body === null ? null : bodyInit(body);
+    var init = responseInit(arguments[1], fail), response = newResponse();
+    responseState.set(this, { response: response, headers: makeHeaders(response.headers, 'response') });
+    initializeResponse(this, init, body === null ? null : extractBody(body, false, fail), fail);
+  }
+  static error() { return makeResponseObject({ type: 'error', status: 0, statusText: '', headers: [], body: null, urlList: [] }, 'immutable'); }
+  static redirect(url) {
+    var fail = "Failed to execute 'redirect' on 'Response': ", status = arguments[1], parsed;
+    argsNeeded(arguments, 1, fail);
+    url = usv(url);
+    status = status === undefined ? 302 : unsignedShort(status);
+    try { parsed = new URL(url, document.baseURI); } catch (e) { throw new TypeError(fail + 'Failed to parse URL from ' + url); }
+    if (!isRedirectStatus(status)) throw new RangeError(fail + 'Invalid status code');
+    var response = newResponse();
+    response.status = status;
+    headerListAppend(response.headers, 'Location', parsed.href);
+    return makeResponseObject(response, 'immutable');
+  }
+  static json(data) {
+    var fail = "Failed to execute 'json' on 'Response': ";
+    argsNeeded(arguments, 1, fail);
+    var init = responseInit(arguments[1], fail), text = jsonStringify(data);
+    if (text === undefined) throw new TypeError(fail + 'The data is not JSON serializable');
+    var o = makeResponseObject(newResponse(), 'response');
+    initializeResponse(o, init, { body: bytesBody(utf8Encode(text)), type: 'application/json' }, fail);
+    return o;
+  }
+  get type() { return internalState(responseState, this).response.type; }
+  get url() { var list = internalState(responseState, this).response.urlList; return list.length ? list[list.length - 1].replace(/#[^]*$/, '') : ''; }
+  get redirected() { return internalState(responseState, this).response.urlList.length > 1; }
+  get status() { return internalState(responseState, this).response.status; }
+  get ok() { var s = internalState(responseState, this).response.status; return s >= 200 && s <= 299; }
+  get statusText() { return internalState(responseState, this).response.statusText; }
+  get headers() { return internalState(responseState, this).headers; }
+  clone() {
+    var st = internalState(responseState, this), r = st.response;
+    if (bodyUnusable(r.body)) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
+    var cloned = Object.assign({}, r);
+    cloned.headers = r.headers.map(function (h) { return [h[0], h[1]]; });
+    cloned.urlList = r.urlList.slice();
+    cloned.body = cloneBody(r.body);
+    return makeResponseObject(cloned, headersState.get(st.headers).guard);
+  }
+}
+enumerableMembers(Response);
+for (var staticName of ['error', 'redirect', 'json']) {
+  var staticMember = Object.getOwnPropertyDescriptor(Response, staticName);
+  staticMember.enumerable = true;
+  Object.defineProperty(Response, staticName, staticMember);
+}
+includeBody(Response, function (o) { return internalState(responseState, o).response.body; }, function (o) { return responseState.get(o).response.headers; });
+)JS"
+R"JS(
+// -- fetch() (Fetch 5.6), on the network's streams (__netStream): its promise settles once the response's head has
+// come, and the body's stream gets each piece as it arrives. The request's body is read whole before it is sent.
+// The initiatorType of the Resource Timing entry of the next fetch() (bits 3-5 of __netStream's flags): 1 fetch,
+// 2 beacon, 3 script (a module, a module worker's script), 4 other (a classic worker's script, a FontFace's font);
+// fetch() takes it and puts back 1
+var fetchInitiator = 1;
+function fetchAs(code, input, init) { fetchInitiator = code; return fetch(input, init); }
+function fetch(input) {
+  var initiator = fetchInitiator, requestObject;
+  fetchInitiator = 1;
+  try {
+    argsNeeded(arguments, 1, "Failed to execute 'fetch' on '" + (windowGlobal ? 'Window' : 'WorkerGlobalScope') + "': ");
+    requestObject = new Request(input, arguments[1]);
+  } catch (e) { return Promise.reject(e); }
+  var st = requestState.get(requestObject), request = st.request, signal = st.signal, done = newDeferred();
+  var call = { id: 0, response: null, controller: null, aborted: false };
+  if (signal.aborted) {
+    abortFetchCall(done, request, call, signal.reason);
+    return done.promise;
+  }
+  signal.addEventListener('abort', function () {
+    call.aborted = true;
+    if (call.id) netAbort(call.id);
+    call.id = 0;
+    abortFetchCall(done, request, call, signal.reason);
+  });
+  var b = request.body;
+  var sent = b === null ? Promise.resolve(null) : b.stream ? readAllBytes(b.stream) : (b.read = true, Promise.resolve(b.bytes));
+  sent.then(function (bytes) { if (!call.aborted) startFetch(request, bytes, initiator, call, done); },
+            function () { if (!call.aborted) done.reject(new TypeError('Failed to fetch')); });
+  return done.promise;
+}
+function abortFetchCall(done, request, call, error) {  // abort the fetch() call
+  done.reject(error);
+  var b = request.body;
+  if (b !== null && b.stream && b.stream[$].state === 'readable') handled(rsCancel(b.stream, error));
+  if (call.response) {
+    var body = responseState.get(call.response).response.body;
+    if (body !== null && body.stream) errorStream(body.stream, error);
+  }
+  if (call.controller) errorStream(call.controller[$].stream, error);  // (the network's stream, which a clone's body reads too)
+}
+function startFetch(request, bytes, initiator, call, done) {
+  if (/^blob:/i.test(request.url)) {  // (Fetch 4.3, scheme fetch: a blob URL's blob, all of it)
+    var blob = objectURLs.get(request.url.replace(/#[^]*$/, ''));
+    if (request.method !== 'GET' || !(blob instanceof Blob)) { done.reject(new TypeError('Failed to fetch')); return; }
+    var body = bytesBody(blob._d);
+    bodyStream(body);  // (made now, so that an abort can error it)
+    call.response = makeResponseObject({ type: 'basic', status: 200, statusText: 'OK', headers: [['Content-Length', String(blob.size)], ['Content-Type', blob.type]],
+                                         body: body, urlList: [request.url] }, 'immutable');
+    done.resolve(call.response);
+    return;
+  }
+  // (main fetch: a no-cors request to another origin must follow redirects; one to its own origin or to data: need not)
+  var crossOriginURL = !/^data:/i.test(request.url) && (documentOrigin === 'null' || new URL(request.url).origin !== documentOrigin);
+  if (request.mode === 'no-cors' && request.redirect !== 'follow' && crossOriginURL) { done.reject(new TypeError('Failed to fetch')); return; }
+  var flags = (request.credentials === 'include' ? 1 : request.credentials === 'omit' ? 4 : 0) | initiator << 3 | (request.useCorsPreflight ? 256 : 0) | 512 |
+              (request.mode === 'no-cors' ? 1024 : request.mode === 'same-origin' ? 2048 : 0) | (request.redirect === 'follow' ? 0 : 4096);
+  call.id = netStream(request.method, request.url, request.headers, bytes, flags, function (kind, a, b, url, statusText, lines, redirected, crossOrigin) {
+    if (call.aborted) return;
+    var c = call.controller;
+    if (kind === 1) {
+      if (c && canCloseOrEnqueue(c)) bcEnqueue(c, new Uint8Array(a));
+    } else if (kind === 2) {
+      call.id = 0;
+      if (a !== null) {  // (a network error, before the response or while its body came)
+        if (!call.response) done.reject(new TypeError('Failed to fetch'));
+        else if (c) errorStream(c[$].stream, new TypeError('network error'));
+      } else if (c && canCloseOrEnqueue(c)) {
+        try { byteClose.call(c); } catch (e) {}  // (a BYOB read it cannot fill errors the stream)
+      }
+    } else if (request.redirect !== 'follow' && isRedirectStatus(a)) {  // (a redirect the network did not follow)
+      if (request.redirect === 'error') {
+        netAbort(call.id);
+        call.id = 0;
+        done.reject(new TypeError('Failed to fetch'));
+        return;
+      }
+      call.response = makeResponseObject({ type: 'opaqueredirect', status: 0, statusText: '', headers: [], body: null, urlList: [url] }, 'immutable');
+      done.resolve(call.response);
+    } else {
+      // A response from another origin on the way is "cors", or for no-cors, an opaque one: none of it can be read
+      var urlList = redirected ? [request.url, url] : [url], record;
+      if (crossOrigin && request.mode === 'no-cors') record = { type: 'opaque', status: 0, statusText: '', headers: [], body: null, urlList: [] };
+      else {
+        record = { type: crossOrigin ? 'cors' : 'basic', status: a, statusText: statusText, headers: headerLines(lines), body: null, urlList: urlList };
+        if (request.method !== 'HEAD' && !isNullBodyStatus(a)) {
+          var stream = new ReadableStream({ type: 'bytes', start: function (k) { call.controller = k; },
+                                            cancel: function () { if (call.id) netAbort(call.id); call.id = 0; } });
+          record.body = { stream: stream, bytes: null, read: false };
+        }
+      }
+      call.response = makeResponseObject(record, 'immutable');
+      done.resolve(call.response);
+    }
+  });
+}
 )JS"
 R"JS(
 // ---- structured cloning (HTML 2.7): what postMessage, MessagePort, BroadcastChannel and structuredClone copy

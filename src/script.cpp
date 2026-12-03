@@ -69,14 +69,15 @@ struct NetShared {
     std::atomic<int> inflight{0};
     std::function<void()> wake;
     bool alive = true;
-    // What streams (EventSource and XMLHttpRequest requests) brought: kind 0 the head (`data` the content type,
-    // `headers` the status line and headers), 1 a piece of the body, 2 the end (`data` an error, or empty; `timing`
-    // its Resource Timing entry, when it reports one). A stream is not in flight (it may never end) unless it is one
-    // that reports its timing.
+    // What streams (EventSource, XMLHttpRequest and fetch() requests) brought: kind 0 the head (`data` the content
+    // type, `headers` the status line and headers), 1 a piece of the body, 2 the end (`data` an error, or empty;
+    // `timing` its Resource Timing entry, when it reports one). A stream is not in flight (it may never end) unless it
+    // is one that reports its timing.
     struct Piece {
         int id, kind, status;
         std::string data, url, headers;
         std::shared_ptr<NetEntry> timing;
+        bool redirected = false, crossOrigin = false;  // (kind 0: it came through a redirect, from another origin)
     };
     std::vector<Piece> pieces;
     std::unordered_set<int> cancelled;  // streams that script closed
@@ -1043,7 +1044,7 @@ struct ScriptHost::Impl {
         opts.onBody = [push, id, headSent, bodySize](const FetchResult& head, std::string_view piece) {
             if (piece.empty()) {
                 *headSent = true;
-                return push({id, 0, head.status, head.contentType, head.finalUrl, head.rawHeaders});
+                return push({id, 0, head.status, head.contentType, head.finalUrl, head.rawHeaders, {}, head.redirects > 0, head.crossOrigin});
             }
             *bodySize += piece.size();
             return push({id, 1, head.status, std::string(piece), {}});
@@ -1051,7 +1052,7 @@ struct ScriptHost::Impl {
         std::thread([sh, id, u, opts, push, headSent, bodySize, kind, docOrigin = originText] {
             FetchResult r = fetch(u, opts);
             if (!*headSent && r.error.empty()) {  // (a file: or data: URL: its whole body at once)
-                push({id, 0, r.status ? r.status : 200, r.contentType, r.finalUrl, r.rawHeaders});
+                push({id, 0, r.status ? r.status : 200, r.contentType, r.finalUrl, r.rawHeaders, {}, r.redirects > 0, r.crossOrigin});
                 if (!r.body.empty()) push({id, 1, r.status, r.body, {}});
             }
             std::shared_ptr<NetEntry> timing;
@@ -1128,19 +1129,6 @@ struct ScriptHost::Impl {
             std::string code = text_content(sc);
             if (trim(code).empty() || !startedScripts.insert(sc).second) return;
             runCode(sc, code, url);
-        }
-    }
-    void finishNet(int id, bool binary, FetchResult& r) {
-        auto it = netJs.find(id);
-        if (it == netJs.end()) return;
-        Value cb = it->second;
-        netJs.erase(it);
-        Value args[6];
-        netResult(r, binary, args);
-        try {
-            vm.call(cb, Value::undef(), args, 6);
-        } catch (JSThrow&) {
-            reportError();
         }
     }
     // error, status, statusText, final URL, response headers, body
@@ -6449,7 +6437,8 @@ struct NetRequest {
 };
 // arguments: method (normalized: Fetch 2.2.1), url, [[name, value]...], body, flags (1 = include credentials, 2 = binary
 // response, 4 = omit credentials, 8 to 32 the initiatorType of its Resource Timing entry (see netInitiator), 256 = a
-// cross-origin request is preflighted whatever it is, 512 = a stream that reports its timing)
+// cross-origin request is preflighted whatever it is, 512 = a stream that reports its timing, 1024 = mode "no-cors",
+// 2048 = mode "same-origin", 4096 = redirects are not followed)
 void buildRequest(CallInfo& ci, NetRequest& rq) {
     Vm& vm = ci.vm;
     Impl& im = I(vm);
@@ -6469,6 +6458,8 @@ void buildRequest(CallInfo& ci, NetRequest& rq) {
     rq.opts.credentials = flags & 4 ? FetchOpts::Credentials::Omit : flags & 1 ? FetchOpts::Credentials::Include : FetchOpts::Credentials::SameOrigin;
     rq.binary = (flags & 2) != 0;
     rq.opts.forcePreflight = (flags & 256) != 0;
+    rq.opts.mode = flags & 1024 ? FetchOpts::Mode::NoCors : flags & 2048 ? FetchOpts::Mode::SameOrigin : FetchOpts::Mode::Cors;
+    rq.opts.followRedirects = !(flags & 4096);
     bool web = target.scheme == "http" || target.scheme == "https";
     if (!target.valid || !(web || target.scheme == "data" || (target.scheme == "file" && page.scheme == "file"))) rq.error = "this kind of address cannot be requested from a page";
     else if (page.scheme == "https" && target.scheme == "http") rq.error = "blocked: an insecure request from a secure page (mixed content)";
@@ -6511,33 +6502,6 @@ void buildRequest(CallInfo& ci, NetRequest& rq) {
         }
     }
     if (rq.opts.method == "GET" || rq.opts.method == "HEAD") rq.opts.body.clear();
-}
-JSFN(netStart) {
-    Vm& vm = ci.vm;
-    Impl& im = I(vm);
-    NetRequest rq;
-    buildRequest(ci, rq);
-    if (!vm.isCallable(ci.arg(5))) return Value::i32(0);
-    bool binary = rq.binary;
-    Impl* self = &im;
-    if (!rq.error.empty()) {  // refused before it starts: report it like any other failure, later
-        int id = im.nextNet++;
-        im.netJs[id] = ci.arg(5);
-        im.netCallbacks[id] = [self, id, binary](FetchResult& r) { self->finishNet(id, binary, r); };
-        FetchResult bad;
-        bad.error = rq.error;
-        bad.finalUrl = rq.url;
-        {
-            std::lock_guard<std::mutex> lk(im.net->mu);
-            im.net->done.push_back({id, std::move(bad)});
-        }
-        im.client.wake(0);
-        return Value::i32(id);
-    }
-    int id = im.nextNet;
-    im.netJs[id] = ci.arg(5);
-    im.startFetch(rq.url, rq.opts, [self, id, binary](FetchResult& r) { self->finishNet(id, binary, r); }, netInitiator(ci));
-    return Value::i32(id);
 }
 JSFN(rangeHookFn) {  // __rangeHook(fn, live): the function told of changes, and whether any live range is left
     Impl& im = I(ci.vm);
@@ -6652,7 +6616,8 @@ JSFN(cssAnimOpFn) {
 }
 JSFN(treeVersionFn) { return Value::dbl((double)I(ci.vm).treeVersion); }  // __treeVersion()
 // __netStream(method, url, headers, body, flags, callback): a stream, its pieces as callback(0, status, content type,
-// URL, status text, header lines), callback(1, ArrayBuffer) and at last callback(2, error or null)
+// URL, status text, header lines, redirected, cross-origin), callback(1, ArrayBuffer) and at last callback(2, error or
+// null)
 JSFN(netStreamFn) {
     Impl& im = I(ci.vm);
     NetRequest rq;
@@ -6761,7 +6726,7 @@ void drainNet(Impl& im) {
             im.streams.erase(p.id);
         }
         Entry entry(im);
-        Value args[6] = {Value::i32(p.kind), Value::undef(), Value::undef(), Value::undef(), Value::undef(), Value::undef()};
+        Value args[8] = {Value::i32(p.kind), Value::undef(), Value::undef(), Value::undef(), Value::undef(), Value::undef(), Value::undef(), Value::undef()};
         if (p.kind == 0) {
             std::string statusText, headers;
             splitHead(p.headers, p.data, statusText, headers);
@@ -6770,6 +6735,8 @@ void drainNet(Impl& im) {
             args[3] = vm.strv(utf8to16(p.url));
             args[4] = vm.strv(utf8to16(statusText));
             args[5] = vm.strv(utf8to16(headers));
+            args[6] = Value::boolean(p.redirected);
+            args[7] = Value::boolean(p.crossOrigin);
         } else if (p.kind == 1) {
             JSArrayBuffer* b = vm.alloc<JSArrayBuffer>();
             b->proto = vm.arrayBufferProto;
@@ -6780,7 +6747,7 @@ void drainNet(Impl& im) {
             if (p.timing) im.reportResource(*p.timing);
         }
         try {
-            vm.call(cb, Value::undef(), args, 6);
+            vm.call(cb, Value::undef(), args, 8);
         } catch (JSThrow&) {
             im.reportError();
         }
@@ -7733,7 +7700,6 @@ void ScriptHost::Impl::setup() {
     }
 
     net->wake = client.threadWake();
-    vm.defFn(G, "__net", netStart, 6);
     vm.defFn(G, "__netSync", netSyncFn, 5);
     vm.defFn(G, "__netAbort", netAbortFn, 1);
     vm.defFn(G, "__netStream", netStreamFn, 6);

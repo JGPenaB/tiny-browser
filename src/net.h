@@ -20,6 +20,9 @@ struct FetchResult {
     // and its Timing-Allow-Origin header.
     double startMs = 0, redirectEndMs = 0, responseStartMs = 0;
     int redirects = 0;
+    // (a script request) a response on the way came from another origin than the request's: its response tainting
+    // is "cors", or "opaque" for a no-cors request (Fetch 4.1, main fetch)
+    bool crossOrigin = false;
     uint64_t encodedBytes = 0;
     std::string protocol;
     std::vector<std::pair<std::string, std::string>> timingHops;
@@ -40,6 +43,13 @@ struct FetchOpts {
     bool wantHeaders = false;                                  // fill FetchResult::rawHeaders
     bool sendOrigin = false;                                   // send Origin even for GET (cross-origin script requests)
     bool forcePreflight = false;  // a cross-origin request is preflighted whatever it is (Fetch's use-CORS-preflight flag)
+    // A script request's mode (Fetch 2.2.5): "cors" checks a response from another origin with CORS; "same-origin"
+    // fails on reaching another origin; "no-cors" makes no CORS checks (script then sees nothing of such a response)
+    enum class Mode : uint8_t { Cors, SameOrigin, NoCors } mode = Mode::Cors;
+    bool followRedirects = true;  // false: a redirect is the response (fetch()'s redirect modes "error" and "manual")
+    // (the transport's, as it follows redirects: what a streamed response's head tells of them)
+    int redirectsSoFar = 0;
+    bool crossOriginSoFar = false;
     // Script requests carry their origin through every redirect, for CORS and credential checks in the transport.
     // Empty for resource loads that do not use CORS. "null" is an opaque origin.
     std::string corsOrigin;

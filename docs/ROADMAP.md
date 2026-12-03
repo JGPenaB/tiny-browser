@@ -448,6 +448,26 @@ and the new pages pass in a reference browser too.
   charset where it stands (even one already UTF-8, or in a type that does not parse), sends no upload progress for an
   empty string body, parses `json` anew each read, drops a `blob` type's parameters, and does not sniff XML as UTF-16
   without a byte order mark. It also holds back the first bytes, fewer than three, of a body to sniff an encoding.
+- **The Fetch API** (Fetch Standard 5): `Headers`, the Body mixin, `Request`, `Response` and `fetch()` rewritten to
+  follow the standard's algorithms and WebIDL conversions. `Headers` keeps the names' case and its guards (a request's
+  drops forbidden headers, a no-cors request's keeps only the safelisted ones, a response's drops `Set-Cookie`, an
+  immutable one throws) and iterates sorted and combined, each `Set-Cookie` on its own, over the list as it is at each
+  step; `getSetCookie()` too. `Request` and `Response` check what the standard checks (methods, modes, a stream body's
+  `duplex`, statuses, a status text, null body statuses) and keep their state internal, with brand checks. Bodies are
+  streams made only when wanted: `body`, `bodyUsed`, `arrayBuffer`, `blob` (the Content-Type parsed and serialized),
+  `bytes`, `formData` (multipart and urlencoded), `json`, `text` and `textStream`; `clone()` tees a stream, and a
+  Request made from another takes its body through a proxy. `fetch()` settles once the response's head has come and
+  its body is a byte stream that gets each piece as it arrives; aborting rejects it, or errors a body still coming
+  (a clone's too). Request modes: `cors` (CORS checks and preflights), `same-origin` (another origin is a network
+  error, at any redirect), `no-cors` (another origin's response is opaque, and must come by following redirects).
+  Redirect modes: `follow`, `manual` (an `opaqueredirect` response) and `error`. Responses are `basic`, `cors` (only
+  the headers CORS exposes) or `opaque`, `redirected` and `url` (no fragment) as the standard says, with no body for
+  HEAD or a null body status. `data:` and `blob:` URLs answer `200 OK`. Before this, `fetch()` resolved only once the
+  whole body had come, and `Headers`, `Request` and `Response` were plain objects that checked almost nothing (no
+  modes, redirect modes, response types or guards). `fetchapi.html`; Chromium fails 5 of its 48 checks, each a
+  Chromium difference: it ignores a non-null `window`, gives `blob()` the Content-Type lowercased as written instead
+  of parsed and serialized, refuses a stream body over HTTP/1.1, and gives HEAD and 204 responses an empty body stream
+  instead of none.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,
@@ -931,6 +951,11 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **XMLHttpRequest.** The upload object's events all come when the response's head arrives, not as the body is
   sent. `blob:` URLs cannot be requested. A document response takes the page's base URL. In a worker a synchronous
   request ignores `timeout`, and `open()` does not check that the document is fully active.
+- **Fetch API.** A request's body is read whole before it is sent (no streaming upload). `integrity` is not checked,
+  `cache`, `keepalive` and `priority` are kept but change nothing, and the transport sends the page's URL by the
+  default policy (strict-origin-when-cross-origin) whatever `referrer` and `referrerPolicy` say. A response's URL
+  list holds only the first and the last URL. `blob:` URLs take no Range header. `Request.destination` is always the
+  empty string.
 - **Rendering.** SVG text has no `textPath`, per-character positions or stroke, and of its DOM methods only
   `getComputedTextLength()`, `getNumberOfChars()` and `getSubStringLength()`.
 

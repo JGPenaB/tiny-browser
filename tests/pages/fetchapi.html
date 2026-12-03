@@ -1,0 +1,366 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fetch API test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><p>Fetch API</p><div id="results"></div>
+<script>
+// The Fetch API (Fetch Standard 5): Headers, the Body mixin, Request, Response and fetch(), against the test server's
+// /xhr, which answers as its query asks (tests/server.py), and /res/redirect. The expectations are the standard's.
+// Chromium fails some of them, each a known difference (docs/ROADMAP.md).
+var pass = 0, fail = 0;
+var t = function (name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+};
+var e = function (f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } };
+var desc = function (o, k) { var d = Object.getOwnPropertyDescriptor(o, k); return d ? ['value' in d ? typeof d.value : 'get:' + typeof d.get + ' set:' + typeof d.set, d.writable, d.enumerable, d.configurable].join(' ') : 'none'; };
+var other = 'http://127.0.0.1:8765';  // (another origin than the page's)
+var here = location.origin;
+var q = function (o) { return '/xhr?' + Object.keys(o).map(function (k) { return [].concat(o[k]).map(function (v) { return k + '=' + encodeURIComponent(v); }).join('&'); }).join('&'); };
+var list = function (h) { return [...h].map(function (p) { return p.join(':'); }).join('|'); };
+// how a promise settled: its value through show(), or the rejection's name
+var settle = function (p, show) { return p.then(function (v) { return show ? show(v) : v; }, function (x) { return 'rejected ' + (x && x.name || x); }); };
+var echoed = function (body, name) {  // a request header the server got (from ?echo=1)
+  var got = body.headers.filter(function (h) { return h[0].toLowerCase() === name; });
+  return got.length ? got.map(function (h) { return h[1]; }).join(' + ') : 'none';
+};
+var readAll = function (stream) {  // the chunks a stream gives, as text, each in []
+  var reader = stream.getReader(), out = '', dec = new TextDecoder();
+  return (function next() { return reader.read().then(function (r) { if (r.done) return out; out += '[' + (r.value instanceof Uint8Array ? dec.decode(r.value) : r.value) + ']'; return next(); }); })();
+};
+
+// ---- the interfaces
+t('the interfaces', [typeof Headers, typeof Request, typeof Response, typeof fetch, Headers.length, Request.length, Response.length, fetch.length,
+  e(function () { Headers(); }), e(function () { Request('/'); }), e(function () { Response(); }),
+  Object.prototype.toString.call(new Headers()), Object.prototype.toString.call(new Request('/')), Object.prototype.toString.call(new Response())].join(),
+  'function,function,function,function,0,1,0,1,TypeError,TypeError,TypeError,[object Headers],[object Request],[object Response]');
+t('their members', [desc(Headers.prototype, 'append'), desc(Request.prototype, 'url'), desc(Response.prototype, 'status'), desc(Response, 'error'), desc(Response, 'json'),
+  desc(Request.prototype, 'text'), desc(Response.prototype, 'body'), desc(Response.prototype, 'textStream'), Headers.prototype[Symbol.iterator] === Headers.prototype.entries,
+  ['body', 'bodyUsed', 'arrayBuffer', 'blob', 'bytes', 'formData', 'json', 'text', 'textStream'].every(function (k) { return k in Request.prototype && k in Response.prototype; }),
+  [Headers.prototype.append.length, Headers.prototype.forEach.length, Response.redirect.length, Response.json.length].join('')].join(),
+  'function true true true,get:function set:undefined  true true,get:function set:undefined  true true,function true true true,function true true true,' +
+  'function true true true,get:function set:undefined  true true,function true true true,true,true,2111');
+t('brand checks', [e(function () { Headers.prototype.get.call({}, 'a'); }), e(function () { Object.getOwnPropertyDescriptor(Request.prototype, 'url').get.call(new Response()); }),
+  e(function () { Response.prototype.clone.call(new Request('/')); })].join(), 'TypeError,TypeError,TypeError');
+
+// ---- Headers (Fetch 5.1)
+var h = new Headers({ B: '1', a: ' 2 ' });
+h.append('A', '3\t');
+t('Headers: names any case, values trimmed, combined', [h.get('a'), h.get('b'), h.get('c'), h.has('A'), h.has('c'), list(h)].join(), '2, 3,1,,true,false,a:2, 3|b:1');
+h.set('a', 'x'); h.delete('B');
+t('Headers: set replaces, delete removes', [list(h), h.get('b')].join(), 'a:x,');
+t('Headers: what is not a header name or value', [e(function () { h.append('bad name', 'x'); }), e(function () { h.append('a', 'x\ny'); }), e(function () { h.append('a', 'x\0'); }),
+  e(function () { h.append('a', 'Ā'); }), e(function () { h.get('a:'); }), e(function () { h.has(''); }), e(function () { h.set('a', 'x\ry'); }), e(function () { h.append('a'); })].join(),
+  'TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError');
+t('Headers: what init can be', [e(function () { new Headers(null); }), e(function () { new Headers(1); }), e(function () { new Headers([['a']]); }), e(function () { new Headers([['a', 'b', 'c']]); }),
+  e(function () { new Headers(['ab']); }), list(new Headers([['a', '1'], ['A', '2']])), list(new Headers(new Map([['m', '1']]))), list(new Headers(new Headers({ z: '9' }))),
+  list(new Headers(Object.create({ inherited: '1' }, { own: { value: '2', enumerable: true }, hidden: { value: '3' } })))].join(),
+  'TypeError,TypeError,TypeError,TypeError,TypeError,a:1, 2,m:1,z:9,own:2');
+var cookies = new Headers([['Set-Cookie', 'a=1'], ['X', '1'], ['set-cookie', 'b=2']]);
+t('Headers: each Set-Cookie on its own, sorted and lowercased', [list(cookies), cookies.getSetCookie().join('+'), cookies.get('set-cookie')].join(), 'set-cookie:a=1|set-cookie:b=2|x:1,a=1+b=2,a=1, b=2');
+var live = new Headers([['a', '1'], ['c', '3']]), it = live.keys(), first = it.next().value;
+live.append('b', '2');
+var seenEach = [];
+new Headers({ k: 'v' }).forEach(function (value, key, target) { seenEach.push(value, key, target instanceof Headers, this.tag); }, { tag: 'this' });
+t('Headers: iteration sees the list as it is at each step; forEach', [first, [...it].join('+'), seenEach.join(), Object.prototype.toString.call(it),
+  Object.getPrototypeOf(Object.getPrototypeOf(it)) === Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())), [...live.values()].join('')].join(),
+  'a,b+c,v,k,true,this,[object Headers Iterator],true,123');
+var guarded = new Request('/', { method: 'POST', headers: { Cookie: 'a', 'X-A': '1', 'Sec-X': '1', 'Proxy-Y': '1', Host: 'h', 'X-HTTP-Method-Override': 'CONNECT' } });
+t('Headers: a request\'s guard drops forbidden headers quietly', list(guarded.headers), 'x-a:1');
+t('Headers: a response\'s guard drops Set-Cookie; an immutable one throws', [list(new Response('', { headers: { 'Set-Cookie': 'a', 'X': '1' } }).headers),
+  e(function () { Response.error().headers.append('a', '1'); }), e(function () { Response.redirect('/').headers.delete('location'); })].join(), 'content-type:text/plain;charset=UTF-8|x:1,TypeError,TypeError');
+var noCors = new Request('/', { mode: 'no-cors', headers: [['X-A', '1'], ['Accept', 'a'], ['Content-Type', 'application/json'], ['Accept-Language', 'en'], ['Range', 'bytes=0-']] });
+noCors.headers.append('Content-Type', 'text/plain');
+noCors.headers.set('Accept', 'x'.repeat(129));
+noCors.headers.delete('X-A');
+t('Headers: a no-cors request keeps only safelisted headers', list(noCors.headers), 'accept:a|accept-language:en|content-type:text/plain');
+
+// ---- Request (Fetch 5.4)
+var r0 = new Request('/a?b#f');
+t('Request: what a new one is', [r0.method, r0.url === here + '/a?b#f', r0.mode, r0.credentials, r0.cache, r0.redirect, r0.referrer, r0.referrerPolicy, r0.integrity, r0.keepalive,
+  r0.destination === '', r0.isReloadNavigation, r0.isHistoryNavigation, r0.duplex, r0.signal instanceof AbortSignal, r0.signal.aborted, r0.body, r0.bodyUsed, list(r0.headers) === ''].join(),
+  'GET,true,cors,same-origin,default,follow,about:client,,,false,true,false,false,half,true,false,,false,true');
+t('Request: what it refuses', [e(function () { new Request(); }), e(function () { new Request('http://u:p@localhost/'); }), e(function () { new Request('http://[/'); }),
+  e(function () { new Request('/', { method: 'CONNECT' }); }), e(function () { new Request('/', { method: 'a b' }); }), e(function () { new Request('/', { mode: 'navigate' }); }),
+  e(function () { new Request('/', { mode: 'no-cors', method: 'PUT' }); }), e(function () { new Request('/', { body: 'x' }); }), e(function () { new Request('/', { method: 'HEAD', body: '' }); }),
+  e(function () { new Request('/', { cache: 'only-if-cached' }); }), e(function () { new Request('/', { window: 1 }); }), e(function () { new Request('/', { signal: 1 }); }),
+  e(function () { new Request('/', { mode: 'bogus' }); }), e(function () { new Request('/', { referrer: 'http://[' }); }), e(function () { new Request('/', 1); }),
+  e(function () { new Request('/', { window: null, cache: 'only-if-cached', mode: 'same-origin' }); })].join(),
+  'TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,ok');
+t('Request: methods normalized (the six, any case)', ['post', 'Delete', 'patch', 'options', 'put', 'head', 'get', 'custom'].map(function (m) { return new Request('/', { method: m }).method; }).join(),
+  'POST,DELETE,patch,OPTIONS,PUT,HEAD,GET,custom');
+var ref = new Request('/', { referrer: '/from', referrerPolicy: 'origin' });
+t('Request: referrer; init resets what the input had', [ref.referrer === here + '/from', ref.referrerPolicy, new Request('/', { referrer: '' }).referrer, new Request('/', { referrer: 'http://example.com/' }).referrer,
+  new Request('/', { referrer: 'about:client' }).referrer, new Request(ref).referrer === here + '/from', new Request(ref, {}).referrerPolicy, new Request(ref, { method: 'GET' }).referrer,
+  new Request(ref, { method: 'GET' }).referrerPolicy === ''].join(), 'true,origin,,about:client,about:client,true,origin,about:client,true');
+var withBody = new Request('/', { method: 'POST', body: 'hi' });
+t('Request: from a Request, what it keeps and what init changes', [new Request(withBody, { method: 'PUT' }).method, new Request(new Request('/', { mode: 'same-origin', redirect: 'manual' })).mode,
+  new Request(new Request('/', { redirect: 'manual' })).redirect, new Request(new Request('/', { headers: { 'X-A': '1' } }), { headers: { 'X-B': '2' } }).headers.has('x-a'),
+  new Request(new Request('/', { headers: { 'X-A': '1' } })).headers.get('x-a'), new Request(new Request('/', { mode: 'no-cors' }), { headers: { 'X-A': '1' } }).headers.has('x-a'),
+  withBody.bodyUsed].join(), 'PUT,same-origin,manual,false,1,false,true');
+var ac0 = new AbortController(), signalled = new Request('/', { signal: ac0.signal }), signalledCopy = new Request(signalled), signalledClone = signalled.clone();
+ac0.abort('why');
+t('Request: its signal follows init\'s, and a copy\'s and a clone\'s follow it', [signalled.signal !== ac0.signal, signalled.signal.aborted, signalled.signal.reason, signalledCopy.signal.aborted,
+  signalledCopy.signal.reason, signalledClone.signal !== signalled.signal, signalledClone.signal.reason, new Request(signalled, { signal: null }).signal.aborted].join(), 'true,true,why,true,why,true,why,false');
+t('Request: a stream body needs duplex and a cors or same-origin mode', [e(function () { new Request('/', { method: 'POST', body: new ReadableStream() }); }),
+  e(function () { return new Request('/', { method: 'POST', body: new ReadableStream(), duplex: 'half' }).body instanceof ReadableStream; }),
+  e(function () { new Request('/', { method: 'POST', body: new ReadableStream(), duplex: 'full' }); }),
+  e(function () { new Request('/', { method: 'POST', mode: 'no-cors', body: new ReadableStream(), duplex: 'half' }); }),
+  e(function () { var s = new ReadableStream(); s.getReader(); new Request('/', { method: 'POST', body: s, duplex: 'half' }); }),
+  e(function () { new Request('/', { method: 'POST', body: new ReadableStream(), duplex: 'half', keepalive: true }); })].join(), 'TypeError,true,TypeError,TypeError,TypeError,TypeError');
+t('Request: a body\'s Content-Type, unless headers give one', [new Request('/', { method: 'POST', body: 'x' }).headers.get('content-type'),
+  new Request('/', { method: 'POST', body: new Blob(['x'], { type: 'image/png' }) }).headers.get('content-type'), new Request('/', { method: 'POST', body: new Blob(['x']) }).headers.get('content-type'),
+  new Request('/', { method: 'POST', body: new Uint8Array(1) }).headers.get('content-type'), new Request('/', { method: 'POST', body: new URLSearchParams('a=1') }).headers.get('content-type'),
+  /^multipart\/form-data; boundary=\S+$/.test(new Request('/', { method: 'POST', body: new FormData() }).headers.get('content-type')),
+  new Request('/', { method: 'POST', body: 'x', headers: { 'content-type': 'a/b' } }).headers.get('content-type')].join(),
+  'text/plain;charset=UTF-8,image/png,,,application/x-www-form-urlencoded;charset=UTF-8,true,a/b');
+var used = new Request('/', { method: 'POST', body: 'x' });
+used.text();
+t('Request: a used body cannot be read, cloned or copied', [used.bodyUsed, e(function () { used.clone(); }), e(function () { new Request(used); }),
+  e(function () { return new Request(used, { body: 'y' }).method; })].join(), 'true,TypeError,TypeError,POST');
+
+// ---- Response (Fetch 5.5)
+var r1 = new Response();
+t('Response: what a new one is', [r1.type, r1.url, r1.redirected, r1.status, r1.ok, r1.statusText, r1.body, r1.bodyUsed, list(r1.headers) === ''].join(), 'default,,false,200,true,,,false,true');
+var r2 = new Response('x', { status: 299, statusText: 'Fine', headers: { A: '1' } });
+t('Response: init', [r2.status, r2.ok, r2.statusText, r2.headers.get('a'), r2.headers.get('content-type'), new Response(null, { status: 65736 }).status, new Response(null, { status: 300 }).ok,
+  new Response(null, { statusText: 'café' }).statusText].join(), '299,true,Fine,1,text/plain;charset=UTF-8,200,false,café');
+t('Response: what it refuses', [e(function () { new Response(null, { status: 199 }); }), e(function () { new Response(null, { status: 600 }); }), e(function () { new Response('', { status: 204 }); }),
+  e(function () { new Response(null, { status: 204 }); }), e(function () { new Response(null, { statusText: 'a\nb' }); }), e(function () { new Response(null, { statusText: 'Ā' }); }),
+  e(function () { new Response(null, 1); }), e(function () { return new Response(new ReadableStream({ start: function (c) { c.close(); } })).body instanceof ReadableStream; })].join(),
+  'RangeError,RangeError,TypeError,ok,TypeError,TypeError,TypeError,true');
+var err = Response.error();
+t('Response.error()', [err.type, err.status, err.statusText, err.body, err.url, err.ok, list(err.headers) === ''].join(), 'error,0,,,,false,true');
+t('Response.redirect()', [Response.redirect('/to').status, Response.redirect('/to').headers.get('location') === here + '/to', Response.redirect('/to', 308).status, Response.redirect('/to').body,
+  Response.redirect('/to').type, e(function () { Response.redirect('/to', 200); }), e(function () { Response.redirect('http://['); }), e(function () { Response.redirect(); })].join(),
+  '302,true,308,,default,RangeError,TypeError,TypeError');
+t('Response.json(): its type, unless init gives one; what JSON cannot be', [Response.json({ a: 1 }, { status: 201 }).status, Response.json(1).headers.get('content-type'),
+  Response.json({}, { headers: { 'Content-Type': 'a/b' } }).headers.get('content-type'), e(function () { Response.json(undefined); }), e(function () { Response.json(1n); }),
+  e(function () { Response.json(1, { status: 204 }); }), e(function () { Response.json(); })].join(), '201,application/json,a/b,TypeError,TypeError,TypeError,TypeError');
+
+var steps = [
+  // ---- the Body mixin (Fetch 5.3)
+  function () {
+    var r = new Response('hé');
+    return Promise.all([r.clone().text(), r.clone().arrayBuffer().then(function (b) { return b instanceof ArrayBuffer && b.byteLength; }),
+      r.clone().bytes().then(function (b) { return b instanceof Uint8Array && [...b].join(' '); }), r.clone().blob().then(function (b) { return b.size + ' ' + b.type; }),
+      Response.json({ a: [1] }).json().then(JSON.stringify), settle(new Response('{').json()), new Response(new Uint8Array([0xef, 0xbb, 0xbf, 0x61, 0xff])).text(),
+      new Response(null).text().then(function (s) { return s === ''; })]).then(function (got) {
+      t('body: text, arrayBuffer, bytes, blob, json (a BOM dropped, bad UTF-8 replaced)', got.join(), 'hé,3,104 195 169,3 text/plain;charset=UTF-8,{"a":[1]},rejected SyntaxError,a�,true');
+    });
+  },
+  function () {
+    var r = new Response('abc'), body = r.body;
+    var first = [body instanceof ReadableStream, r.body === body, r.bodyUsed];
+    var reader = body.getReader();
+    return Promise.all([settle(r.text()), reader.read().then(function (c) { return [c.value instanceof Uint8Array, c.value.length, r.bodyUsed]; })]).then(function (got) {
+      t('body: one stream; a locked body cannot be read; reading uses it', first.concat(got).join(), 'true,true,false,rejected TypeError,true,3,true');
+      return settle(r.text()).then(function (again) { t('body: a used body cannot be read again', [again, e(function () { r.clone(); })].join(), 'rejected TypeError,TypeError'); });
+    });
+  },
+  function () {
+    var types = [['text/plain; Charset="UTF-8"', 'text/plain;charset=UTF-8'], ['Text/HTML', 'text/html'], ['nonsense', ''], ['a/b;x="1;2"', 'a/b;x="1;2"']];
+    return Promise.all(types.map(function (p) { return new Response('x', { headers: { 'Content-Type': p[0] } }).blob().then(function (b) { return b.type === p[1]; }); })).then(function (got) {
+      t('body: blob()\'s type is the Content-Type parsed and serialized', got.join(), 'true,true,true,true');
+    });
+  },
+  function () {
+    var fd = new FormData();
+    fd.append('a', '1');
+    fd.append('a b"', 'x\ny');
+    fd.append('f', new Blob(['data'], { type: 'image/png' }), 'pic.png');
+    fd.append('g', new Blob(['g']), 'plain');
+    return Promise.all([
+      new Response(fd).formData().then(function (got) {
+        var f = got.get('f'), g = got.get('g');
+        return [got.get('a'), [...got.keys()].join('+'), got.get('a b%22'), f instanceof File, f.name, f.type, f.size, g.type].join(' ');
+      }),
+      new Response('a=1&b=%20x+y&a=2', { headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=whatever' } }).formData().then(function (got) { return got.getAll('a').join('+') + got.get('b'); }),
+      settle(new Response('a=1', { headers: { 'Content-Type': 'text/plain' } }).formData()),
+      settle(new Response('nonsense', { headers: { 'Content-Type': 'multipart/form-data; boundary=zz' } }).formData()),
+      settle(new Response('--zz--', { headers: { 'Content-Type': 'multipart/form-data' } }).formData())
+    ]).then(function (got) {
+      t('body: formData() from multipart (a File for a filename) and urlencoded; what it refuses', got.join(),
+        '1 a+a b%22+f+g x\r\ny true pic.png image/png 4 application/octet-stream,1+2 x y,rejected TypeError,rejected TypeError,rejected TypeError');
+    });
+  },
+  function () {
+    var r = new Response(new ReadableStream({ start: function (c) { c.enqueue(new Uint8Array([104, 105])); c.enqueue(new Uint8Array([33])); c.close(); } }));
+    var bad = new Response(new ReadableStream({ start: function (c) { c.enqueue('not bytes'); c.close(); } }));
+    var clone = r.clone();
+    return Promise.all([r.text(), clone.text(), settle(bad.text()), r.headers.has('content-type')]).then(function (got) {
+      t('body: a stream\'s body, cloned (teed); chunks that are not Uint8Arrays error it', got.join(), 'hi!,hi!,rejected TypeError,false');
+    });
+  },
+  function () {
+    var r = new Response(new Uint8Array([0xef, 0xbb, 0xbf, 0x68, 0xc3, 0xa9])), stream = r.textStream();
+    var empty = new Response(null).textStream();
+    return Promise.all([readAll(stream), readAll(empty), r.bodyUsed, e(function () { r.textStream(); })]).then(function (got) {
+      t('body: textStream() decodes UTF-8 (a BOM dropped); an empty one for no body', [stream instanceof ReadableStream].concat(got).join(), 'true,[hé],,true,TypeError');
+    });
+  },
+  function () {
+    var r = new Request('/', { method: 'POST', body: 'abc' }), copy = new Request(r);
+    return Promise.all([copy.text(), r.bodyUsed, settle(r.text())]).then(function (got) {
+      t('body: a Request copied from another takes its body (a proxy of its stream)', got.join(), 'abc,true,rejected TypeError');
+    });
+  },
+
+  // ---- fetch() (Fetch 5.6)
+  function () {
+    var p = fetch(q({ body: 'hello', type: 'text/plain;charset=utf-8', h: 'X-A:1' }) + '#frag');
+    return p.then(function (r) {
+      var head = [p instanceof Promise, r instanceof Response, r.type, r.url === here + q({ body: 'hello', type: 'text/plain;charset=utf-8', h: 'X-A:1' }), r.redirected, r.status, r.ok, r.statusText,
+        r.headers.get('content-type'), r.headers.get('x-a'), r.headers.get('content-length'), e(function () { r.headers.set('x-a', '2'); }), r.body instanceof ReadableStream, r.bodyUsed];
+      return r.text().then(function (text) { t('fetch: a response', head.concat(text, r.bodyUsed).join(), 'true,true,basic,true,false,200,true,OK,text/plain;charset=utf-8,1,5,TypeError,true,false,hello,true'); });
+    });
+  },
+  function () {
+    return Promise.all([settle(fetch()), settle(fetch('http://u:p@localhost/')), settle(fetch('/', { method: 'CONNECT' })), settle(fetch('/', { body: 'x' })),
+      e(function () { fetch().catch(function () {}); }), settle(fetch('http://127.0.0.1:1/')), settle(fetch('ftp://localhost/'))]).then(function (got) {
+      t('fetch: bad arguments and network errors reject (a TypeError), never throw', got.join(),
+        'rejected TypeError,rejected TypeError,rejected TypeError,rejected TypeError,ok,rejected TypeError,rejected TypeError');
+    });
+  },
+  function () {
+    var started = performance.now();
+    return fetch(q({ body: 'aabbcc', chunks: 3, gap: 400 })).then(function (r) {
+      var resolvedIn = performance.now() - started, reader = r.body.getReader();
+      return reader.read().then(function (c1) {
+        var firstIn = performance.now() - started;
+        return readAll({ getReader: function () { return reader; } }).then(function (rest) {
+          t('fetch: it settles once the head has come, and the body comes in pieces', [resolvedIn < 350, firstIn < 350, new TextDecoder().decode(c1.value), rest].join(), 'true,true,aa,[bb][cc]');
+        });
+      });
+    });
+  },
+  function () {
+    return fetch(q({ body: 'aabbcc', chunks: 3, gap: 100 })).then(function (r) {
+      var reader = r.body.getReader({ mode: 'byob' });
+      return reader.read(new Uint8Array(8)).then(function (c) {
+        return [c.value instanceof Uint8Array, c.value.byteLength, c.value.buffer.byteLength].join();
+      });
+    }).then(function (got) { t('fetch: the body is a byte stream (BYOB reads)', got, 'true,2,8'); });
+  },
+  function () {
+    var ac = new AbortController(), p = fetch(q({ body: 'x', delay: 400 }), { signal: ac.signal });
+    ac.abort();
+    var ac2 = new AbortController(), reason = new Error('mine'), p2 = fetch(q({ body: 'x', delay: 400 }), { signal: ac2.signal });
+    ac2.abort(reason);
+    var p3 = fetch(q({ body: 'x' }), { signal: AbortSignal.abort() });
+    var request = new Request(q({ body: 'x', delay: 400 }), { signal: ac.signal });
+    return Promise.all([p.catch(function (x) { return x instanceof DOMException && x.name; }), p2.catch(function (x) { return x === reason; }), settle(p3), settle(fetch(request))]).then(function (got) {
+      t('fetch: aborted before the response, it rejects with the signal\'s reason', got.join(), 'AbortError,true,rejected AbortError,rejected AbortError');
+    });
+  },
+  function () {
+    var ac = new AbortController();
+    return fetch(q({ body: 'aabbcc', chunks: 3, gap: 300 }), { signal: ac.signal }).then(function (r) {
+      var clone = r.clone(), reader = r.body.getReader();
+      return reader.read().then(function (c1) {
+        ac.abort();
+        return Promise.all([new TextDecoder().decode(c1.value), settle(reader.read()), settle(clone.text())]);
+      });
+    }).then(function (got) { t('fetch: aborted while the body comes, the body (and a clone\'s) errors', got.join(), 'aa,rejected AbortError,rejected AbortError'); });
+  },
+  function () {
+    var fd = new FormData();
+    fd.append('k', 'v');
+    return Promise.all([
+      fetch(q({ echo: 1 }), { method: 'POST', body: 'hi é', headers: { 'X-A': '1' } }).then(function (r) { return r.json(); }).then(function (b) {
+        return [b.method, b.body, echoed(b, 'content-type'), echoed(b, 'x-a'), echoed(b, 'content-length'), echoed(b, 'accept')].join();
+      }),
+      fetch(q({ echo: 1 }), { method: 'PUT', body: new URLSearchParams('a=1&b=2') }).then(function (r) { return r.json(); }).then(function (b) { return [b.method, b.body, echoed(b, 'content-type')].join(); }),
+      fetch(q({ echo: 1 }), { method: 'POST', body: fd }).then(function (r) { return r.json(); }).then(function (b) {
+        return /^multipart\/form-data; boundary=/.test(echoed(b, 'content-type')) && b.body.indexOf('name="k"\r\n\r\nv\r\n') > 0;
+      }),
+      fetch(q({ echo: 1 }), { method: 'post', body: new Uint8Array([65, 66]), headers: { Accept: 'x/y' } }).then(function (r) { return r.json(); }).then(function (b) {
+        return [b.method, b.body, echoed(b, 'content-type'), echoed(b, 'accept')].join();
+      })
+    ]).then(function (got) {
+      t('fetch: what is sent (method, body, its type and headers)', got.join('|'),
+        'POST,hi Ã©,text/plain;charset=UTF-8,1,5,*/*|PUT,a=1&b=2,application/x-www-form-urlencoded;charset=UTF-8|true|POST,AB,none,x/y');
+    });
+  },
+  function () {
+    var body = new ReadableStream({ start: function (c) { c.enqueue(new TextEncoder().encode('str')); c.enqueue(new TextEncoder().encode('eam')); c.close(); } });
+    var request = new Request(q({ echo: 1 }), { method: 'POST', body: 'used' });
+    var p = fetch(request);
+    return Promise.all([fetch(q({ echo: 1 }), { method: 'POST', body: body, duplex: 'half' }).then(function (r) { return r.json(); }).then(function (b) { return b.body; }, function (x) { return 'rejected ' + x.name; }),
+      request.bodyUsed, settle(fetch(request)), p.then(function (r) { return r.json(); }).then(function (b) { return b.body; })]).then(function (got) {
+      t('fetch: a stream body; a Request\'s body is used by fetching it', got.join(), 'stream,true,rejected TypeError,used');
+    });
+  },
+  function () {
+    return Promise.all([
+      fetch(q({ body: 'x' }), { method: 'HEAD' }).then(function (r) { return [r.status, r.body, r.headers.get('content-length')].join(' '); }),
+      fetch(q({ status: 204 })).then(function (r) { return [r.status, r.body, r.ok].join(' '); }),
+      fetch(q({ status: 404, reason: 'Nope', body: 'gone' })).then(function (r) { return r.text().then(function (s) { return [r.status, r.ok, r.statusText, s].join(' '); }); }),
+      fetch(q({ body: 'x', h: ['Set-Cookie:a=1', 'Set-Cookie2:b=1', 'X-B:1', 'X-B:2'] })).then(function (r) { return [r.headers.has('set-cookie'), r.headers.has('set-cookie2'), r.headers.get('x-b')].join(' '); })
+    ]).then(function (got) {
+      t('fetch: HEAD and 204 have no body; 404 resolves; no Set-Cookie; repeated headers combined', got.join('|'), '200  1|204  true|404 false Nope gone|false false 1, 2');
+    });
+  },
+  function () {
+    var blob = new Blob(['abc'], { type: 'text/x;a=b' }), url = URL.createObjectURL(blob), gone = URL.createObjectURL(blob);
+    URL.revokeObjectURL(gone);
+    return Promise.all([
+      fetch('data:text/plain;base64,aGk=').then(function (r) { return r.text().then(function (s) { return [r.type, r.status, r.statusText, r.url, r.headers.get('content-type'), s].join(' '); }); }),
+      fetch(url + '#x').then(function (r) { return r.text().then(function (s) { return [r.type, r.status, r.statusText, r.url === url + '#x' || r.url === url, r.headers.get('content-length'), r.headers.get('content-type'), s].join(' '); }); }),
+      settle(fetch(gone)), settle(fetch(url, { method: 'POST', body: 'x' })), settle(fetch('data:,x', { mode: 'same-origin' }).then(function (r) { return r.type; }))
+    ]).then(function (got) {
+      t('fetch: data: and blob: URLs', got.join('|'), 'basic 200 OK data:text/plain;base64,aGk= text/plain hi|basic 200 OK true 3 text/x;a=b abc|rejected TypeError|rejected TypeError|basic');
+    });
+  },
+  function () {
+    var cross = other + q({ body: 'x', cors: 1, h: ['X-A:1', 'X-B:2'], expose: 'X-A' });
+    return Promise.all([
+      fetch(cross).then(function (r) { return [r.type, r.status, r.url === cross, r.headers.get('x-a'), r.headers.get('x-b'), r.headers.get('content-type'), r.headers.get('content-length')].join(' '); }),
+      settle(fetch(other + q({ body: 'x' }))),
+      settle(fetch(cross, { mode: 'same-origin' })),
+      fetch(other + q({ body: 'x' }), { mode: 'no-cors' }).then(function (r) { return [r.type, r.status, r.statusText, r.url, r.body, list(r.headers), r.ok].join(' '); }),
+      fetch(q({ body: 'x' }), { mode: 'no-cors' }).then(function (r) { return r.text().then(function (s) { return r.type + ' ' + s; }); }),
+      fetch(q({ body: 'x' }), { mode: 'same-origin' }).then(function (r) { return r.type; })
+    ]).then(function (got) {
+      t('fetch: modes and response types (cors: exposed headers only; no-cors: opaque; same-origin: refused)', got.join('|'),
+        'cors 200 true 1  text/plain 1|rejected TypeError|rejected TypeError|opaque 0     false|basic x|basic');
+    });
+  },
+  function () {
+    var to = function (target) { return '/res/redirect?to=' + encodeURIComponent(target); };
+    return Promise.all([
+      fetch(to(q({ body: 'r' }))).then(function (r) { return r.text().then(function (s) { return [r.type, r.redirected, r.url === here + q({ body: 'r' }), r.status, s].join(' '); }); }),
+      fetch(to(q({ body: 'r' })), { redirect: 'manual' }).then(function (r) { return [r.type, r.status, r.statusText, r.url === here + to(q({ body: 'r' })), r.redirected, r.body, list(r.headers)].join(' '); }),
+      settle(fetch(to(q({ body: 'r' })), { redirect: 'error' })),
+      fetch(to(q({ body: 'r' })), { redirect: 'manual', mode: 'no-cors' }).then(function (r) { return r.type; }),
+      settle(fetch(other + to(q({ body: 'r' })), { redirect: 'manual', mode: 'no-cors' })),
+      fetch(to(other + q({ body: 'c', cors: 1 }))).then(function (r) { return r.text().then(function (s) { return [r.type, r.redirected, s].join(' '); }); }),
+      settle(fetch(to(other + q({ body: 'c' })))),
+      settle(fetch(to(other + q({ body: 'c', cors: 1 })), { mode: 'same-origin' })),
+      fetch(to(other + q({ body: 'c' })), { mode: 'no-cors' }).then(function (r) { return r.type + ' ' + r.status; })
+    ]).then(function (got) {
+      t('fetch: redirects (follow, manual, error; no-cors to another origin only follows them; to another origin in each mode)', got.join('|'),
+        'basic true true 200 r|opaqueredirect 0  true false  |rejected TypeError|opaqueredirect|rejected TypeError|cors true c|rejected TypeError|rejected TypeError|opaque 0');
+    });
+  },
+  function () {
+    return fetch(q({ body: 'abcdef', chunks: 2, gap: 100 })).then(function (r) {
+      var clone = r.clone();
+      return Promise.all([r.text(), readAll(clone.textStream())]);
+    }).then(function (got) { t('fetch: a response cloned while its body comes; textStream()', got.join(), 'abcdef,[abc][def]'); });
+  }
+];
+var reported = false;
+function report() {
+  if (reported) return;
+  reported = true;
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Fetch API test: ' + pass + ' passed, ' + fail + ' failed';
+}
+steps.reduce(function (p, step) { return p.then(step); }, Promise.resolve()).then(report, function (err) { t('the steps ran', err && err.stack || err, 'no error'); report(); });
+setTimeout(function () { if (!reported) { t('every step ended in time', 'no', 'yes'); report(); } }, 30000);
+</script></body></html>
