@@ -143,6 +143,9 @@ bool unknownElement(const std::string& name) {
     return !custom;
 }
 }  // namespace
+namespace {
+std::string minimized_mime(const std::string& type);
+}
 struct ScriptHost::Impl {
     Document& doc;
     std::string url;
@@ -251,6 +254,8 @@ struct ScriptHost::Impl {
     Value detailsHook;  // the prelude's: called with a details element and whether it was open, when that changes
     Value attrHook;     // the prelude's: an element that has Attr nodes lost an attribute (element, namespace, local name, value)
     Value blobHook;     // the prelude's: a blob: URL's Blob as [bytes, type], or null
+    Value resourceHook;  // the prelude's: makes a Resource Timing entry of what reportResource gives it
+    std::string originText;  // the document's origin, serialized ("null" for an opaque one)
     // Pointer capture (Pointer Events 3, 10): the mouse's capture target and its pending override (wrappers, or
     // undefined), and the buttons it last had pressed
     Value captureNow, capturePending, captureHover;  // (captureHover: what the pointer went over meanwhile)
@@ -915,6 +920,38 @@ struct ScriptHost::Impl {
         }
         currentScript = prev;
     }
+    // A Resource Timing entry (Resource Timing 4, mark resource timing): its times from the time origin, what the TAO
+    // check hides (0, "") when it failed, and what a response that is not CORS-same-origin hides.
+    void reportResource(const NetEntry& e) {
+        if (dead || e.initiator.empty() || !vm.isCallable(resourceHook)) return;
+        auto rel = [&](double t) { return t > 0 ? std::max(0.0, t - startMs) : 0.0; };
+        bool allowed = e.timingAllowed, open = e.corsSameOrigin;
+        double start = rel(e.startMs);
+        Value v[] = {val8(e.url),
+                     val8(e.initiator),
+                     Value::num(start),
+                     Value::num(allowed && e.redirects ? start : 0),
+                     Value::num(allowed && e.redirects ? rel(e.redirectEndMs) : 0),
+                     Value::num(rel(e.fetchStartMs)),
+                     Value::num(allowed ? rel(e.responseStartMs) : 0),
+                     Value::num(rel(e.responseEndMs)),
+                     Value::num(open ? (double)e.encodedBytes : 0),
+                     Value::num(open ? (double)e.bytes : 0),
+                     Value::i32(e.statusExposed ? e.status : 0),
+                     val8(e.statusExposed ? minimized_mime(e.mime) : std::string()),
+                     val8(allowed ? e.protocol : std::string()),
+                     Value::boolean(e.renderBlocking),
+                     Value::boolean(allowed),
+                     Value::boolean(istarts(e.url, "https:"))};
+        JSArray* a = vm.newArray();
+        for (Value& x : v) a->elems.push_back(x);
+        Value arg = V(a);
+        try {
+            vm.call(resourceHook, Value::undef(), &arg, 1);
+        } catch (JSThrow&) {
+            reportError();
+        }
+    }
     void fireSimple(Node* target, const char* type) {
         try {
             fire(target, makeEvent(type, false, false));
@@ -922,9 +959,16 @@ struct ScriptHost::Impl {
             reportError();
         }
     }
-    int startFetch(const std::string& u, const FetchOpts& opts, std::function<void(FetchResult&)> cb) {
+    // (initiator: its Resource Timing entry's initiatorType, reported when it is done; none: no entry)
+    int startFetch(const std::string& u, const FetchOpts& opts, std::function<void(FetchResult&)> cb, const char* initiator = nullptr) {
         int id = nextNet++;
-        netCallbacks[id] = std::move(cb);
+        if (initiator)
+            netCallbacks[id] = [this, u, kind = std::string(initiator), cors = !opts.corsOrigin.empty(), cb = std::move(cb)](FetchResult& r) {
+                reportResource(net_entry(u, r, "", kind.c_str(), originText, cors));
+                cb(r);
+            };
+        else
+            netCallbacks[id] = std::move(cb);
         net->inflight++;
         std::shared_ptr<NetShared> sh = net;
         std::thread([sh, id, u, opts] {
@@ -1029,7 +1073,7 @@ struct ScriptHost::Impl {
                 }
                 runCode(sc, bytes_to_utf8(r.body, r.contentType), u);
                 fireSimple(sc, "load");
-            });
+            }, "script");
         } else if (!src) {
             std::string code = text_content(sc);
             if (trim(code).empty() || !startedScripts.insert(sc).second) return;
@@ -4022,8 +4066,12 @@ JSFN(promptFn) {
 JSFN(noopFn) { return Value::undef(); }
 JSFN(performanceNow) { return Value::dbl(now_ms() - I(ci.vm).startMs); }
 // __navTimes(): [fetch ms, type, redirects, domInteractive, domContentLoadedEventStart, End, domComplete,
-// loadEventStart, End, unloadEventStart, End] (the times from the time origin, -1 for what has not happened; the
-// unload times are those of the document before, when of this origin)
+// loadEventStart, End, unloadEventStart, End, response status] (the times from the time origin, -1 for what has not
+// happened; the unload times are those of the document before, when of this origin)
+JSFN(resourceHookSet) {
+    I(ci.vm).resourceHook = ci.arg(0);
+    return Value::undef();
+}
 JSFN(userActivationFn) { return Value::boolean(I(ci.vm).client.userActivation(ci.vm.toBool(ci.arg(0)))); }  // (arg: sticky)
 JSFN(navTimesFn) {
     Impl& im = I(ci.vm);
@@ -4032,6 +4080,7 @@ JSFN(navTimesFn) {
     a->elems = {Value::num(info.fetchMs), Value::i32(info.type), Value::i32(info.redirects)};
     for (double t : im.loadTimes) a->elems.push_back(Value::num(t));
     for (double t : {info.unloadStartMs, info.unloadEndMs}) a->elems.push_back(Value::num(t < 0 ? -1 : std::max(0.0, t - im.startMs)));
+    a->elems.push_back(Value::i32(info.status));
     return V(a);
 }
 JSFN(viewportGet) {  // data: 0 innerWidth, 1 innerHeight, 2 scrollY, 3 scrollX
@@ -6323,12 +6372,35 @@ JSFN(docCookieSet) {
 }
 
 // ---- network primitives behind fetch() and XMLHttpRequest (see script_prelude.h)
+// The initiatorType a request's flags name (flags >> 3)
+const char* netInitiator(CallInfo& ci) {
+    static const char* const kinds[] = {"xmlhttprequest", "fetch", "beacon", "script", "other"};
+    uint32_t k = (uint32_t)ci.vm.toInt32(ci.arg(4)) >> 3;
+    return k < 5 ? kinds[k] : "other";
+}
+// Minimizing a supported MIME type (MIME Sniffing 4.?): JavaScript ones are text/javascript, JSON ones
+// application/json, XML ones (but SVG) application/xml, any other its essence
+std::string minimized_mime(const std::string& type) {
+    std::string essence = lower(std::string(trim(std::string_view(type).substr(0, type.find(';')))));
+    static const char* const js[] = {"application/ecmascript", "application/javascript", "application/x-ecmascript", "application/x-javascript",
+                                     "text/ecmascript", "text/javascript", "text/javascript1.0", "text/javascript1.1", "text/javascript1.2",
+                                     "text/javascript1.3", "text/javascript1.4", "text/javascript1.5", "text/jscript", "text/livescript",
+                                     "text/x-ecmascript", "text/x-javascript"};
+    for (const char* j : js)
+        if (essence == j) return "text/javascript";
+    auto endsWith = [&](const char* s) { size_t n = strlen(s); return essence.size() > n && essence.compare(essence.size() - n, n, s) == 0; };
+    if (essence == "application/json" || essence == "text/json" || endsWith("+json")) return "application/json";
+    if (essence == "image/svg+xml") return essence;
+    if (essence == "application/xml" || essence == "text/xml" || endsWith("+xml")) return "application/xml";
+    return essence.find('/') == std::string::npos ? std::string() : essence;
+}
 struct NetRequest {
     std::string url, origin, error;
     FetchOpts opts{.purpose = FetchOpts::For::Other};  // fetch() and XMLHttpRequest ask for anything unless the script says otherwise
     bool binary = false;
 };
-// arguments: method, url, [[name, value]...], body, flags (1 = include credentials, 2 = binary response, 4 = omit credentials)
+// arguments: method, url, [[name, value]...], body, flags (1 = include credentials, 2 = binary response, 4 = omit credentials,
+// and from 8 on, the initiatorType of its Resource Timing entry: see netInitiator)
 void buildRequest(CallInfo& ci, NetRequest& rq) {
     Vm& vm = ci.vm;
     Impl& im = I(vm);
@@ -6413,7 +6485,7 @@ JSFN(netStart) {
     }
     int id = im.nextNet;
     im.netJs[id] = ci.arg(5);
-    im.startFetch(rq.url, rq.opts, [self, id, binary](FetchResult& r) { self->finishNet(id, binary, r); });
+    im.startFetch(rq.url, rq.opts, [self, id, binary](FetchResult& r) { self->finishNet(id, binary, r); }, netInitiator(ci));
     return Value::i32(id);
 }
 // __netStream(method, url, headers, body, flags, callback): a stream, its pieces as callback(0, status, content type,
@@ -6556,7 +6628,10 @@ JSFN(netSyncFn) {
     buildRequest(ci, rq);
     FetchResult r;
     if (!rq.error.empty()) r.error = rq.error;
-    else r = fetch(rq.url, rq.opts);
+    else {
+        r = fetch(rq.url, rq.opts);
+        I(vm).reportResource(net_entry(rq.url, r, "", netInitiator(ci), I(vm).originText, true));
+    }
     JSArray* out = vm.newArray(6);
     Value vals[6];
     I(vm).netResult(r, rq.binary, vals);
@@ -6700,6 +6775,7 @@ void ScriptHost::Impl::setup() {
         g.mark(detailsHook);
         g.mark(attrHook);
         g.mark(blobHook);
+        g.mark(resourceHook);
         g.mark(localObj);
         g.mark(sessionObj);
         g.mark(captureNow);
@@ -7445,6 +7521,7 @@ void ScriptHost::Impl::setup() {
         Url u = Url::parse(url);
         if (origin.empty()) origin = u.valid && u.special && !u.host.empty() ? u.origin() : "null";
         vm.def(G, "__origin", val8(origin), PF_ALL);
+        originText = origin;
     }
 
     JSObject* perf = vm.newObject();
@@ -7456,6 +7533,7 @@ void ScriptHost::Impl::setup() {
     }
     vm.defFn(G, "__navTimes", navTimesFn, 0);
     vm.defFn(G, "__userActivation", userActivationFn, 1);
+    vm.defFn(G, "__resourceHook", resourceHookSet, 1);
     for (const char* n : {"mark", "measure", "clearMarks", "clearMeasures"}) method(perf, n, noopFn, 1);
     for (const char* n : {"getEntries", "getEntriesByName", "getEntriesByType"}) method(perf, n, emptyArrayFn, 1);
 
@@ -7865,6 +7943,12 @@ void ScriptHost::finishLoad() {
     im.timeNow(5);
     im.pageShowing = true;
     windowEvent(im, "pageshow", true);
+}
+void ScriptHost::resourcesFetched(const std::vector<NetEntry>& entries) {
+    Impl& im = *impl_;
+    if (im.dead) return;
+    RealmScope realmScope(im.vm, im.realm, true);
+    for (const NetEntry& e : entries) im.reportResource(e);
 }
 void ScriptHost::unload(double& start, double& end) {
     Impl& im = *impl_;

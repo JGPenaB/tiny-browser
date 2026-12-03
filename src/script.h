@@ -57,6 +57,7 @@ public:
         struct NavigationInfo {
             double startMs = -1, fetchMs = 0;
             double unloadStartMs = -1, unloadEndMs = -1;  // the unload event of the document before, when of this origin (now_ms())
+            int status = 0;                                // its response's status (0: none, as for about:blank)
             int type = 0, redirects = 0;
         };
         virtual NavigationInfo navigationInfo() { return {}; }
@@ -211,6 +212,8 @@ public:
     // showing, its visibility hidden, then the unload event. start and end: when the unload event began and ended
     // (now_ms()), for the next document's Navigation Timing.
     void unload(double& start, double& end);
+    // What was fetched for the document (its Resource Timing entries: the entries with an initiator)
+    void resourcesFetched(const std::vector<struct NetEntry>& entries);
     // Firing beforeunload (HTML 7.4.?, checking if unloading is canceled): true when the page asks that the user
     // confirm leaving it (it canceled the event or set its returnValue)
     bool beforeUnload();

@@ -541,8 +541,13 @@ std::string referer_for(const std::string& ref, const Url& target) {
 struct Hop {
     int status = 0;
     std::string body, contentType, location, error, rawHeaders;
+    double headersMs = 0;  // when its headers came (now_ms())
+    std::string timingAllowOrigin, protocol;
+    uint64_t encodedBytes = 0;
 };
 bool cors_allowed(const Hop& response, const FetchOpts& o);
+std::string header_value(const std::string& raw, std::string_view name);
+bool header_list_contains(std::string_view list, std::string_view item);
 
 Hop http_once(const Url& u, const std::string& method, const std::string& body, const FetchOpts& o) {
     Hop r;
@@ -604,6 +609,14 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
         r.status = (int)status;
         r.contentType = narrow(query_header(rq, WINHTTP_QUERY_CONTENT_TYPE));
         r.location = narrow(query_header(rq, WINHTTP_QUERY_LOCATION));
+        r.headersMs = now_ms();
+        std::string raw = narrow(query_header(rq, WINHTTP_QUERY_RAW_HEADERS_CRLF));
+        r.timingAllowOrigin = header_value(raw, "timing-allow-origin");
+        DWORD used = 0, usedLen = sizeof used;
+        // (the ALPN id of the protocol: an HTTP/1.x response's version is in its status line)
+        r.protocol = WinHttpQueryOption(rq, WINHTTP_OPTION_HTTP_PROTOCOL_USED, &used, &usedLen) && (used & WINHTTP_PROTOCOL_FLAG_HTTP2) ? "h2"
+                     : istarts(raw, "HTTP/1.0")                                                                            ? "http/1.0"
+                                                                                                                           : "http/1.1";
         if (cookies) {
             for (DWORD idx = 0; idx < 64;) {
                 DWORD l2 = 0, i2 = idx;
@@ -617,7 +630,7 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
                 idx = i2 > idx ? i2 : idx + 1;
             }
         }
-        if (o.wantHeaders) r.rawHeaders = narrow(query_header(rq, WINHTTP_QUERY_RAW_HEADERS_CRLF));
+        if (o.wantHeaders) r.rawHeaders = std::move(raw);
         bool redirect = (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && !r.location.empty();
         std::string type = lower(r.contentType);
         bool media = istarts(type, "video/") || istarts(type, "audio/");
@@ -635,6 +648,7 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
                         r.error = net_error(GetLastError());
                         break;
                     }
+                    r.encodedBytes += got;
                     if (got == 0 || !o.onBody(head, std::string_view(buf.data(), got))) break;
                 }
             }
@@ -655,14 +669,15 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
             }
             // WinHTTP can report EOF without an error on a short Content-Length response. Compare only identity
             // bodies: an encoded response's length describes the compressed bytes, before automatic decompression.
-            if (r.error.empty() && method != "HEAD" && status != 204 && status != 304 &&
-                query_header(rq, WINHTTP_QUERY_CONTENT_ENCODING).empty()) {
-                std::string length = narrow(query_header(rq, WINHTTP_QUERY_CONTENT_LENGTH));
-                uint64_t expected = 0;
-                auto parsed = std::from_chars(length.data(), length.data() + length.size(), expected);
-                if (parsed.ec == std::errc() && parsed.ptr == length.data() + length.size() && expected != r.body.size())
-                    r.error = "Incomplete response body";
-            }
+            std::string length = narrow(query_header(rq, WINHTTP_QUERY_CONTENT_LENGTH));
+            uint64_t declared = 0;
+            auto parsed = std::from_chars(length.data(), length.data() + length.size(), declared);
+            bool hasLength = parsed.ec == std::errc() && parsed.ptr == length.data() + length.size();
+            bool coded = !query_header(rq, WINHTTP_QUERY_CONTENT_ENCODING).empty();
+            if (r.error.empty() && method != "HEAD" && status != 204 && status != 304 && !coded && hasLength && declared != r.body.size())
+                r.error = "Incomplete response body";
+            // (the bytes over the wire: a coded body's length, when it gave one; else what was read)
+            r.encodedBytes = coded && hasLength ? declared : r.body.size();
         }
     }
     WinHttpCloseHandle(rq);
@@ -787,9 +802,11 @@ FetchResult fetch(const std::string& url, const FetchOpts& opts) {
     r.finalUrl = url;
     if (istarts(url, "data:")) {
         r = fetch_data(url);
+        r.startMs = t0;
         r.ms = now_ms() - t0;
         return r;
     }
+    r.startMs = t0;
     std::string cur = url;
     if (o.method.empty()) o.method = "GET";
     bool done = false, cors = false;
@@ -805,6 +822,7 @@ FetchResult fetch(const std::string& url, const FetchOpts& opts) {
                 break;
             }
             r = fetch_file(u, cur, o.skipMediaBody);
+            r.startMs = t0;
             r.ms = now_ms() - t0;
             return r;
         }
@@ -834,6 +852,7 @@ FetchResult fetch(const std::string& url, const FetchOpts& opts) {
             r.error = h.error;
             break;
         }
+        r.timingHops.push_back({u.origin(), h.timingAllowOrigin});
         if (cors && !cors_allowed(h, o)) {
             r.error = "Blocked by the same-origin policy (CORS)";
             break;
@@ -861,12 +880,17 @@ FetchResult fetch(const std::string& url, const FetchOpts& opts) {
             }
             if (!next.hasFragment && u.hasFragment) next.fragment = u.fragment, next.hasFragment = true;
             cur = next.str();
+            r.redirects++;
+            r.redirectEndMs = now_ms();
             if (hop == 19) r.error = "Too many redirects";
             continue;
         }
         r.status = h.status;
         r.body = std::move(h.body);
         r.contentType = std::move(h.contentType);
+        r.responseStartMs = h.headersMs;
+        r.encodedBytes = h.encodedBytes;
+        r.protocol = h.protocol;
         r.rawHeaders = o.corsOrigin.empty() ? std::move(h.rawHeaders) :
                        script_response_headers(h.rawHeaders, cors, o.credentials == FetchOpts::Credentials::Include);
         done = true;
@@ -876,6 +900,44 @@ FetchResult fetch(const std::string& url, const FetchOpts& opts) {
 }
 
 std::string file_content_type(const std::string& path) { return content_type_for(path); }
+
+NetEntry net_entry(const std::string& url, const FetchResult& f, const std::string& type, const char* initiator,
+                   const std::string& docOrigin, bool cors) {
+    NetEntry e{url, f.contentType.empty() ? type : f.contentType, f.error, f.status, f.body.size(), f.ms};
+    Url u = Url::parse(url);
+    if (!initiator || !u.valid || (u.scheme != "http" && u.scheme != "https")) return e;
+    bool navigation = !strcmp(initiator, "iframe") || !strcmp(initiator, "frame");
+    e.initiator = initiator;
+    e.protocol = f.protocol;
+    e.mime = f.contentType;
+    e.startMs = f.startMs;
+    e.redirectEndMs = f.redirectEndMs;
+    e.responseStartMs = f.responseStartMs;
+    e.responseEndMs = f.startMs + f.ms;
+    e.redirects = f.redirects;
+    e.encodedBytes = f.encodedBytes;
+    // The TAO check (Fetch 4.11) of each response, redirects too, as HTTP fetch makes it: one that fails fails the
+    // rest. It passes for a Timing-Allow-Origin that names "*" or the request's origin, serialized "null" once its
+    // redirect-taint is not same-origin (Fetch 2.2.5: a redirect from another origin to a third one); else, not for a
+    // navigation to another origin, and for the rest while the response tainting is "basic" (every URL so far of the
+    // document's origin; a navigation's always is). A network error's timing is opaque.
+    bool allowed = f.error.empty() && !f.timingHops.empty(), basic = true, taintSameOrigin = true;
+    for (size_t i = 0; i < f.timingHops.size(); ++i) {
+        const auto& [origin, allow] = f.timingHops[i];
+        if (i > 0 && origin != f.timingHops[i - 1].first && docOrigin != f.timingHops[i - 1].first) taintSameOrigin = false;
+        basic = basic && (navigation || origin == docOrigin);
+        if (header_list_contains(allow, "*") || header_list_contains(allow, taintSameOrigin ? docOrigin : "null")) continue;
+        if ((navigation && origin != docOrigin) || !basic) allowed = false;
+    }
+    e.timingAllowed = allowed;
+    e.fetchStartMs = allowed && f.redirects ? f.redirectEndMs : f.startMs;  // (opaque: its post-redirect start is its start)
+    // What a response tells (Fetch, fetch response handover): its sizes when CORS-same-origin (a request in CORS mode
+    // that passed, one whose tainting stayed "basic"); its status and type the same, but for a navigation, when its
+    // redirect-taint is same-origin
+    e.corsSameOrigin = f.error.empty() && (cors || basic);
+    e.statusExposed = navigation ? f.error.empty() && taintSameOrigin : e.corsSameOrigin;
+    return e;
+}
 
 std::string stylesheet_href(const Node* n) {
     const std::string* rel = n->attr("rel");
@@ -1282,6 +1344,7 @@ bool (*script_policy)(const std::string& pageUrl) = nullptr;
 std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string* preset, const FetchOpts* nav, bool scripting, const FetchResult* given) {
     auto R = std::make_unique<LoadResult>();
     R->url = url;
+    R->requestedUrl = url;
     std::string html, pictureBody, pictureType;  // (a picture shown in its own document: its bytes are here already)
     std::string fileType;  // a text, picture or media file's type, for the document made to show it
     std::string encoding = "UTF-8";  // the encoding the document was decoded as (a made one's: UTF-8)
@@ -1296,6 +1359,8 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
         FetchResult f = given ? *given : fetch(url, o);
         R->tFetch = now_ms() - t0;
         R->net.push_back({url, f.contentType, f.error, f.status, f.body.size(), f.ms});
+        R->docFetch = f;
+        R->docFetch.body.clear();
         if (!f.error.empty()) {
             html = message_page("This page can't be reached", f.error, url);
         } else {
@@ -1347,6 +1412,7 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
     struct Job {
         bool isInline;
         std::string text;  // inline css or URL
+        const Node* node = nullptr;
     };
     std::vector<Job> cssJobs;
     struct ScriptJob {
@@ -1365,10 +1431,10 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
         stack.pop_back();
         if (n->type == Node::T::Element) {
             if (n->name == "style") {
-                cssJobs.push_back({true, text_content(n)});
+                cssJobs.push_back({true, text_content(n), n});
             } else if (n->name == "link") {
                 std::string href = stylesheet_href(n);
-                if (!href.empty()) cssJobs.push_back({false, resolve_url(base, href)});
+                if (!href.empty()) cssJobs.push_back({false, resolve_url(base, href), n});
             } else if (n->name == "img" && imgRefs.size() < 300) {
                 const std::string* loading = n->attr("loading");  // (a lazy one, with scripting on, waits for the view)
                 if (wantScripts && loading && lower(*loading) == "lazy") continue;
@@ -1414,6 +1480,15 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
     double t2 = now_ms();
     FetchOpts sub;
     sub.referrer = R->url;
+    std::string docOrigin;
+    if (Url du = Url::parse(R->url); du.valid && du.special && !du.host.empty()) docOrigin = du.origin();
+    // render-blocking (HTML 4.2.?, implicitly potentially render-blocking): a style sheet link, or a classic script
+    // the parser met that is neither async nor deferred, in the head (where the body has not begun)
+    auto inHead = [](const Node* n) {
+        for (const Node* a = n ? n->parent : nullptr; a; a = a->parent)
+            if (a->type == Node::T::Element && a->name == "head") return true;
+        return false;
+    };
     {
         Url du = Url::parse(R->url);
         sub.firstPartySite = du.valid && !du.host.empty() ? site_of(du.host) : std::string("local");
@@ -1445,7 +1520,8 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
                 return;
             }
             FetchResult f = fetch(j.text, subOther);
-            scriptNet[k] = {j.text, f.contentType.empty() ? "text/javascript" : f.contentType, f.error, f.status, f.body.size(), f.ms};
+            scriptNet[k] = net_entry(j.text, f, "text/javascript", "script", docOrigin, false);
+            scriptNet[k].renderBlocking = j.kind == ScriptSource::Classic && inHead(j.node) && !j.node->attr("async") && !j.node->attr("defer");
             if (f.error.empty() && f.status < 400 && f.body.size() < 12u * 1024 * 1024) {
                 scriptCode[k] = bytes_to_utf8(f.body, f.contentType);
                 scriptOk[k] = 1;
@@ -1457,7 +1533,8 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
                 return;
             }
             FetchResult f = fetch(j.text, subStyle);
-            cssNet[i] = {j.text, f.contentType.empty() ? "text/css" : f.contentType, f.error, f.status, f.body.size(), f.ms};
+            cssNet[i] = net_entry(j.text, f, "text/css", "link", docOrigin, false);
+            cssNet[i].renderBlocking = inHead(j.node);
             if (f.error.empty() && f.status < 400) {
                 cssTexts[i] = bytes_to_utf8(f.body, f.contentType);
                 sheets[i] = parse_sheet(cssTexts[i], j.text);
@@ -1471,7 +1548,7 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
                 f.contentType = pictureType;
             } else
                 f = fetch(imgUrls[k], subImage);
-            imgNet[k] = {imgUrls[k], f.contentType, f.error, f.status, f.body.size(), f.ms};
+            imgNet[k] = net_entry(imgUrls[k], f, "", pictureBody.empty() || imgUrls[k] != R->url ? "img" : nullptr, docOrigin, false);
             images[k].url = imgUrls[k];
             images[k].responseUrl = f.finalUrl.empty() ? imgUrls[k] : f.finalUrl;
             if (f.error.empty() && f.status < 400) {

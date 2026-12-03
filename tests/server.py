@@ -116,12 +116,19 @@ class H(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
             self.send_header("Content-Length", str(len(data)))
+            if "tao" in q:  # ?tao= its Timing-Allow-Origin header (Resource Timing)
+                self.send_header("Timing-Allow-Origin", q["tao"][0])
             self.end_headers()
             self.wfile.write(data)
         elif u.path == "/res/late.css":  # a style sheet with the text given in ?css=, after ?delay= milliseconds
             if "delay" in q:
                 time.sleep(int(q["delay"][0]) / 1000)
             self.send_raw(q.get("css", [""])[0], "text/css")
+        elif u.path == "/res/redirect":  # a redirect (302) to ?to=
+            self.send_response(302)
+            self.send_header("Location", q.get("to", ["/"])[0])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif u.path == "/sse":
             self.sse(q)
         elif u.path.startswith("/api/"):

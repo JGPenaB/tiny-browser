@@ -337,7 +337,7 @@ and the new pages pass in a reference browser too.
   `PerformanceMark` and `PerformanceMeasure` entries (between marks by name, times, or start, end, duration and
   detail), read back by start time, type and name and cleared by name, with their errors; `PerformanceObserver` is
   told of them in a task, buffered ones too, and lists `mark` and `measure` as its supported types (they were no-ops,
-  and `getEntries()` always empty). There are no Resource or Paint Timing entries yet.
+  and `getEntries()` always empty). There are no Paint Timing entries yet.
   `usertiming.html` passes in Chrome too.
 - **Window geometry** (CSSOM View 4, 5): `screenX`, `screenY`, `screenLeft` and `screenTop` are the window's place on
   the screen (they were not there), `outerWidth` and `outerHeight` its frame (they were its viewport),
@@ -371,6 +371,20 @@ and the new pages pass in a reference browser too.
   with each document and stays sticky, which `navigator.userActivation` tells (`hasBeenActive`, `isActive`); events
   have the legacy `returnValue`. `beforeunload.html` (Chrome targets the document, not the window) and
   `beforeunloadprompt.html` (scripted run only).
+- **Resource Timing** (Resource Timing 3; Fetch, fetch response handover and the TAO check): each HTTP(S) resource a
+  document fetches, its network errors too, is a `PerformanceResourceTiming` entry named by the URL asked for, with its
+  `initiatorType` (`link`, `script`, `img`, `css` for pictures and fonts of style sheets, `fetch`, `xmlhttprequest`,
+  `beacon`, `iframe`, `frame`, `other`), render-blocking status, redirect, response and end times, protocol, status,
+  type and sizes (`transferSize`: the encoded body plus 300, nothing being cached). Another origin's response hides
+  its detailed times unless its `Timing-Allow-Origin` (every one of a redirect chain) names `*` or the origin, and one
+  that is not CORS-same-origin hides its status, type and sizes. A frame's document is its parent's resource only when
+  the container navigated it; an iframe whose document made no entry (another origin's, a srcdoc) gets the iframe
+  load event steps' entry, which tells only when it began and ended. The buffer holds 250 resource entries unless
+  `setResourceTimingBufferSize()` says otherwise, past which `resourcetimingbufferfull` at `performance` (now an
+  `EventTarget`) may make room before what does not fit is dropped; `clearResourceTimings()` empties it (both did
+  nothing). `resourcetiming.html`; Chrome hides a CORS response's sizes without `Timing-Allow-Origin` and shows an
+  opaque image's with it, gives 0 for `transferSize` without it, an opaque entry for another origin's frame and none
+  for a srcdoc, and "other" for a module worker's script.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,
@@ -833,6 +847,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   identifiers is serialized as written (CSSOM 6.7.2 makes every family name a string; Chrome quotes those with
   spaces).
 - **Page lifecycle.** No document is kept in a back/forward cache (`persisted` is always false).
+- **Resource Timing.** No DNS, connection, TLS or request times are measured (they equal `fetchStart`), no server timing, and
+  a script's request that mixed content stops before it is made has no entry.
 - **APIs not there yet.** Service and shared workers, Web Audio's HRTF panning
   (it pans as "equalpower"), `MediaElementAudioSourceNode`, `ScriptProcessorNode` and `AudioWorklet`, `OffscreenCanvas` in
   workers, the Reporting API.

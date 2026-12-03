@@ -1789,10 +1789,16 @@ class Request {
   arrayBuffer() { return this.bytes().then(function (b) { return b.buffer; }); }
   blob() { var type = this.headers.get('content-type') || ''; return this.bytes().then(function (b) { return new Blob([b], { type: type }); }); }
 }
+// The initiatorType of the Resource Timing entry of the next fetch() (as net()'s flags >> 3): 1 fetch, 2 beacon,
+// 3 script (a module, a module worker's script), 4 other (a classic worker's script, a FontFace's font); fetch()
+// takes it and puts back 1
+var fetchInitiator = 1;
+function fetchAs(code, input, init) { fetchInitiator = code; return fetch(input, init); }
 function fetch(input, init) {
-  var req;
+  var initiator = fetchInitiator, req;
+  fetchInitiator = 1;
   try { req = new Request(input, init); } catch (e) { return Promise.reject(e); }
-  if (req._b instanceof ReadableStream) return readAllBytes(req._b).then(function (bytes) { return fetch(req, { body: bytes }); });
+  if (req._b instanceof ReadableStream) return readAllBytes(req._b).then(function (bytes) { return fetchAs(initiator, req, { body: bytes }); });
   if (/^blob:/.test(req.url)) {  // File API 8.3: what the URL was made for, here
     var made = objectURLs.get(req.url.replace(/#.*$/, ''));
     if (!(made instanceof Blob) || req.method !== 'GET') return Promise.reject(new TypeError('Failed to fetch'));
@@ -1804,7 +1810,7 @@ function fetch(input, init) {
     var pair = bodyOf(req._b), hs = [], hasType = false;
     req.headers.forEach(function (v, k) { hs.push([k, v]); if (k === 'content-type') hasType = true; });
     if (!hasType && pair[1]) hs.push(['content-type', pair[1]]);
-    var id = net(req.method, req.url, hs, pair[0], (req.credentials === 'omit' ? 4 : req.credentials === 'include' ? 1 : 0) | 2, function (err, status, statusText, url, raw, data) {
+    var id = net(req.method, req.url, hs, pair[0], (req.credentials === 'omit' ? 4 : req.credentials === 'include' ? 1 : 0) | 2 | initiator << 3, function (err, status, statusText, url, raw, data) {
       if (sig && sig.aborted) return;
       if (err) { reject(new TypeError('Failed to fetch: ' + err)); return; }
       var r = new Response(data, { status: status, statusText: statusText, headers: parseHeaders(raw), url: url });
@@ -1834,7 +1840,7 @@ navigator.sendBeacon = function sendBeacon(url, data) {
   var safe = type === null || /^(text\/plain|application\/x-www-form-urlencoded|multipart\/form-data)(;|$)/i.test(type);
   var init = { method: 'POST', keepalive: true, credentials: 'include', mode: safe ? 'no-cors' : 'cors' };
   if (data !== undefined && data !== null) init.body = data;
-  fetch(u.href, init).catch(function () {});
+  fetchAs(2, u.href, init).catch(function () {});
   return true;
 };
 class XMLHttpRequest extends EventTarget {
@@ -5812,6 +5818,9 @@ function markTime(v) {  // (convert a mark to a timestamp: a mark's name, the la
 }
 function queueEntry(e) {
   perfEntries.push(e);
+  notifyObservers(e);
+}
+function notifyObservers(e) {  // (Performance Timeline 2, queue a PerformanceEntry: its observers, in a task)
   var type = entryState.get(e).type, told = false;
   perfObservers.forEach(function (o) { var s = entryState.get(o); if (s.types.indexOf(type) >= 0) { s.buffer.push(e); told = true; } });
   if (told && !perfTaskQueued) { perfTaskQueued = true; setTimeout(deliverPerformance, 0); }
@@ -5911,9 +5920,21 @@ R"JS(
 var navTimes = G.__navTimes;
 delete G.__navTimes;
 function navTime(i) { var t = navTimes()[i]; return t < 0 ? 0 : t; }
+// (a resource's entry keeps its attributes as `rt`: see the Resource Timing block)
+var resourceNames = ['initiatorType', 'deliveryType', 'nextHopProtocol', 'workerStart', 'redirectStart', 'redirectEnd', 'fetchStart', 'domainLookupStart',
+  'domainLookupEnd', 'connectStart', 'connectEnd', 'secureConnectionStart', 'requestStart', 'firstInterimResponseStart', 'finalResponseHeadersStart',
+  'responseStart', 'responseEnd', 'transferSize', 'encodedBodySize', 'decodedBodySize', 'responseStatus', 'renderBlockingStatus', 'contentType'];
 class PerformanceResourceTiming extends PerformanceEntry {
   constructor(key) { if (key !== entryKey) throw new TypeError('Illegal constructor'); super(entryKey); }
+  toJSON() {
+    var j = PerformanceEntry.prototype.toJSON.call(this), self = this;
+    resourceNames.forEach(function (k) { j[k] = self[k]; });
+    return j;
+  }
 }
+resourceNames.forEach(function (k) {
+  Object.defineProperty(PerformanceResourceTiming.prototype, k, { get: function () { return entryState.get(this).rt[k]; }, enumerable: true, configurable: true });
+});
 class PerformanceNavigationTiming extends PerformanceResourceTiming {
   constructor(key) { if (key !== entryKey) throw new TypeError('Illegal constructor'); super(entryKey); }
   get initiatorType() { return 'navigation'; }
@@ -5943,11 +5964,15 @@ class PerformanceNavigationTiming extends PerformanceResourceTiming {
   get loadEventEnd() { return navTime(8); }
   get type() { return ['navigate', 'reload', 'back_forward'][navTimes()[1]] || 'navigate'; }
   get redirectCount() { return navTimes()[2]; }
+  get deliveryType() { return ''; }
+  get firstInterimResponseStart() { return 0; }
+  get finalResponseHeadersStart() { return navTime(0); }
+  get responseStatus() { return navTimes()[11]; }
+  get renderBlockingStatus() { return 'non-blocking'; }
+  get contentType() { return document.contentType; }
   toJSON() {
-    var j = PerformanceEntry.prototype.toJSON.call(this), self = this;
-    ['initiatorType', 'nextHopProtocol', 'workerStart', 'redirectStart', 'redirectEnd', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart',
-     'connectEnd', 'secureConnectionStart', 'requestStart', 'responseStart', 'responseEnd', 'transferSize', 'encodedBodySize', 'decodedBodySize',
-     'unloadEventStart', 'unloadEventEnd', 'domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart',
+    var j = PerformanceResourceTiming.prototype.toJSON.call(this), self = this;
+    ['unloadEventStart', 'unloadEventEnd', 'domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart',
      'loadEventEnd', 'type', 'redirectCount'].forEach(function (k) { j[k] = self[k]; });
     return j;
   }
@@ -5989,7 +6014,7 @@ class PerformanceNavigation {
 var timingObject = new PerformanceTiming(entryKey), navigationObject = new PerformanceNavigation(entryKey);
 Object.defineProperty(performance, 'timing', { get: function () { return timingObject; }, enumerable: true, configurable: true });
 Object.defineProperty(performance, 'navigation', { get: function () { return navigationObject; }, enumerable: true, configurable: true });
-supportedTypes = Object.freeze(['mark', 'measure', 'navigation']);
+supportedTypes = Object.freeze(['mark', 'measure', 'navigation', 'resource']);
 [['PerformanceResourceTiming', PerformanceResourceTiming], ['PerformanceNavigationTiming', PerformanceNavigationTiming], ['PerformanceTiming', PerformanceTiming],
  ['PerformanceNavigation', PerformanceNavigation]].forEach(function (c) {
   Object.defineProperty(c[1].prototype, Symbol.toStringTag, { value: c[0], configurable: true });
@@ -6030,6 +6055,49 @@ Object.defineProperty(beforeUnloadProto, 'returnValue', {
   enumerable: true, configurable: true
 });
 Object.defineProperty(G, 'BeforeUnloadEvent', { value: BeforeUnloadEventCtor, writable: true, configurable: true });
+)JS"
+R"JS(
+// ---- Resource Timing (Resource Timing 3, 4): an entry for each resource fetched, as the browser tells
+// __resourceHook (its times from the time origin; what a failed TAO check or a response that is not CORS-same-origin
+// hides already 0 or ''). Its observers are told of it; it joins the buffer while there is room for it (250 resource
+// entries at first), else waits in a secondary buffer for a resourcetimingbufferfull event at the performance object,
+// whose listeners may make room, after which what still does not fit is dropped. (The transfer size is the encoded
+// body's plus 300 for the headers: nothing is cached.)
+var resourceLimit = 250, resourceCount = 0, resourceSecondary = [], resourceFullPending = false;
+G.__resourceHook(function (a) {
+  var e = new PerformanceResourceTiming(entryKey), fetchStart = a[5], allowed = a[14];
+  var rt = { initiatorType: a[1], deliveryType: '', nextHopProtocol: a[12], workerStart: 0, redirectStart: a[3], redirectEnd: a[4], fetchStart: fetchStart,
+    domainLookupStart: allowed ? fetchStart : 0, domainLookupEnd: allowed ? fetchStart : 0, connectStart: allowed ? fetchStart : 0,
+    connectEnd: allowed ? fetchStart : 0, secureConnectionStart: allowed && a[15] ? fetchStart : 0, requestStart: allowed ? fetchStart : 0,
+    firstInterimResponseStart: 0, finalResponseHeadersStart: a[6], responseStart: a[6], responseEnd: a[7], transferSize: a[8] + 300,
+    encodedBodySize: a[8], decodedBodySize: a[9], responseStatus: a[10], renderBlockingStatus: a[13] ? 'blocking' : 'non-blocking', contentType: a[11] };
+  entryState.set(e, { name: a[0], type: 'resource', start: a[2], duration: a[7] ? a[7] - a[2] : 0, detail: null, rt: rt });
+  notifyObservers(e);
+  if (resourceCount < resourceLimit && !resourceFullPending) { perfEntries.push(e); resourceCount++; return; }
+  if (!resourceFullPending) { resourceFullPending = true; setTimeout(resourceBufferFull, 0); }
+  resourceSecondary.push(e);
+});
+delete G.__resourceHook;
+function copySecondaryBuffer() {
+  while (resourceSecondary.length && resourceCount < resourceLimit) { perfEntries.push(resourceSecondary.shift()); resourceCount++; }
+}
+function resourceBufferFull() {
+  while (resourceSecondary.length) {
+    var before = resourceSecondary.length;
+    if (resourceCount >= resourceLimit) performance.dispatchEvent(new Event('resourcetimingbufferfull'));
+    copySecondaryBuffer();
+    if (resourceSecondary.length >= before) resourceSecondary = [];  // (no room was made: the rest are dropped)
+  }
+  resourceFullPending = false;
+}
+performance.clearResourceTimings = function clearResourceTimings() {
+  perfEntries = perfEntries.filter(function (e) { return entryState.get(e).type !== 'resource'; });
+  resourceCount = 0;
+};
+performance.setResourceTimingBufferSize = function setResourceTimingBufferSize(maxSize) {
+  if (arguments.length < 1) throw new TypeError("Failed to execute 'setResourceTimingBufferSize' on 'Performance': 1 argument required, but only 0 present.");
+  resourceLimit = Number(maxSize) >>> 0;  // (an unsigned long; entries already in the buffer stay)
+};
 )JS"
 R"JS(
 // ---- CompressionStream and DecompressionStream (WHATWG Compression): transform streams of bytes in the deflate,
@@ -6799,6 +6867,8 @@ function named(name, instance) {
   return ctor;
 }
 named('Navigator', navigator); named('Location', location); named('Screen', screen); named('Performance', performance);
+Object.setPrototypeOf(Performance.prototype, EventTarget.prototype);  // (HR Time 3: Performance is an EventTarget)
+eventHandler(Performance.prototype, 'onresourcetimingbufferfull');
 named('Window').prototype = windowProto;
 ['XMLDocument', 'MediaQueryList',
  'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'DOMRectList', 'Touch',
@@ -9292,10 +9362,6 @@ Object.defineProperty(G, 'origin', { get: function () { return documentOrigin; }
 Object.defineProperty(G, 'frameElement', { get: function () { return null; }, enumerable: true, configurable: true });
 Object.defineProperty(screen, 'availLeft', { value: 0, enumerable: true, configurable: true });
 Object.defineProperty(screen, 'availTop', { value: 0, enumerable: true, configurable: true });
-// Resource Timing 2: no entries are kept, so the buffer has nothing to clear
-performance.clearResourceTimings = function () {};
-performance.setResourceTimingBufferSize = function () {};
-performance.onresourcetimingbufferfull = null;
 )JS"
 R"JS(
 // ---- XML (XML 1.0 fifth edition, Namespaces in XML 1.0): a well-formed document parsed into a document's tree. A
@@ -9801,7 +9867,7 @@ modules.host.resolve = function (specifier, referrer) {
   throw new TypeError('Failed to resolve module specifier "' + specifier + '". Relative references must start with either "/", "./", or "../".');
 };
 modules.host.fetch = function (url) {
-  return fetch(url, { credentials: 'same-origin' }).then(function (r) {
+  return fetchAs(3, url, { credentials: 'same-origin' }).then(function (r) {
     if (!r.ok) throw new TypeError('Failed to load module ' + url + ' (status ' + r.status + ')');
     var type = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     if (!JS_TYPE.test(type) && !(type === '' && /^file:/.test(url)))
@@ -10550,7 +10616,7 @@ class FontFace {
       if (m && (!m[3] || /^(woff2?|truetype|opentype|collection)(-variations)?$/i.test(m[3]))) { url = new URL(m[2], document.baseURI).href; break; }
     }
     if (!url) { fontFaceFailed(this, new DOMException('No source of the font face could be loaded.', 'NetworkError')); return st.loaded; }
-    fetch(url).then(function (r) { if (!r.ok) throw new Error(); return r.arrayBuffer(); }).then(function (buf) {
+    fetchAs(4, url).then(function (r) { if (!r.ok) throw new Error(); return r.arrayBuffer(); }).then(function (buf) {
       var b = new Uint8Array(buf);
       if (!fontSignature(b)) throw new Error();
       st.bytes = b;
@@ -12499,7 +12565,7 @@ if (G.__workers) (function () {
       workerObjects.set(id, this);
       this.onmessage = null; this.onmessageerror = null; this.onerror = null;
       var blob = objectURLs.get(url.href);
-      var load = blob instanceof Blob ? blob.text() : fetch(url.href).then(function (r) { if (!r.ok) throw new Error(); return r.text(); });
+      var load = blob instanceof Blob ? blob.text() : fetchAs(type === 'module' ? 3 : 4, url.href).then(function (r) { if (!r.ok) throw new Error(); return r.text(); });
       load.then(function (code) { native.start(id, url.href, code, type === 'module'); }, function () { self.dispatchEvent(new Event('error')); });
     }
     postMessage(message, options) { native.post(this._id, wireEncode(message, transferList(options))); }

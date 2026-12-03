@@ -303,7 +303,15 @@ struct Page {
     std::unordered_map<const Node*, int> imgNode;
     std::unordered_map<std::string, int> imgByUrl;  // every picture asked for: its place in `images`, -1 while on its way
     std::shared_ptr<LateLoads> late = std::make_shared<LateLoads>();
-    std::deque<std::pair<std::string, uint8_t>> lateQueue;        // URL, 0 sheet, 1 picture, 2 font: waiting for a fetch thread
+    // waiting for a fetch thread: a URL, what it is (0 sheet, 1 picture, 2 font) and its Resource Timing initiatorType
+    struct LateRequest {
+        std::string url;
+        uint8_t kind;
+        const char* initiator;
+    };
+    std::deque<LateRequest> lateQueue;
+    std::string originText;  // the document's origin as Url::origin() writes it ("null": opaque)
+    int docStatus = 0;       // its response's status
     // Web fonts (CSS Fonts 4, 4): each @font-face family by its CSS name in lower case, the name its faces have in the
     // text system, the families each font file is for, and how many faces have come
     std::unordered_map<std::string, std::wstring> webFamilies;
@@ -402,6 +410,12 @@ struct Tab {
     std::string frameSrc, srcdoc;  // what it was asked to load: a URL, or the iframe's srcdoc as about:srcdoc
     std::string windowName;        // its browsing context's name (window.name), kept across its documents
     bool frameLoadPending = false;  // to load at the next safe point (never from inside layout)
+    // Resource Timing of a frame's documents: whether the load under way was asked for by its container (only those
+    // are the parent's resources: HTML, create navigation params by fetching), and an iframe's pending resource-timing
+    // start time (now_ms(), -1 none) and URL, for the entry its load event steps make when no other was (HTML 4.8.5)
+    bool containerNav = false, nextContainerNav = false;
+    double timingStartMs = -1;
+    std::string timingUrl;
     std::unordered_map<const Node*, std::unique_ptr<Tab>> frames;  // the frames of this tab's page, by iframe
     struct Message {
         std::string data, origin, targetOrigin;
@@ -1112,6 +1126,8 @@ public:
         t.navType = t.nextNavType;
         t.nextNavType = 0;
         t.frameLoadPending = false;  // (and after a frame's load of its src still to come: HTML 7.4.2.2, a newer one wins)
+        t.containerNav = t.nextContainerNav;
+        t.nextContainerNav = false;
         t.jsUrls.clear();
         uint32_t sandbox = creationSandbox(t);
         bool scripting = !(sandbox & SB_Scripts);
@@ -1254,6 +1270,23 @@ public:
         t.frames.clear();
         if (t.parent && t.parent->page && istarts(p->url, "about:"))  // about:blank and srcdoc: the parent's base URL
             p->doc->baseUrl = t.parent->page->doc->baseUrl;
+        p->docStatus = r->docFetch.status;
+        if (p->sandbox & SB_Origin) p->originText = "null";
+        else if (t.parent && t.parent->page && istarts(p->url, "about:")) p->originText = t.parent->page->originText;
+        else p->originText = Url::parse(p->url).origin();
+        // A frame's document that its container asked for is the parent's iframe (or frame) resource (HTML, create
+        // navigation params by fetching; Resource Timing 3.3) when the TAO check passed, which also clears the
+        // iframe's pending resource-timing start time. (A URL fetched without HTTP passes it but makes no entry;
+        // about:blank and srcdoc are not fetched.)
+        if (t.parent && t.parent->page && t.frameElement) {
+            NetEntry e = net_entry(r->requestedUrl, r->docFetch, "", t.frameElement->is("frame") ? "frame" : "iframe", t.parent->page->originText, false);
+            bool http = !e.initiator.empty(), fetched = !istarts(r->requestedUrl, "about:");
+            if (http ? e.timingAllowed : fetched && r->docFetch.error.empty()) {
+                if (http && t.containerNav && t.parent->page->script) t.parent->page->script->resourcesFetched({e});
+                t.timingStartMs = -1;
+            }
+        }
+        t.containerNav = false;
         t.page = std::move(p);
         t.loading = false;
         t.shownSeen = tabShown(t);  // (a new document starts as it is: no event)
@@ -1280,8 +1313,19 @@ public:
         scheduleRefresh(t);
         updateTitle();
         invalidate();
-        // the iframe load event steps (HTML 4.8.5): the frame's document is there
+        // the iframe load event steps (HTML 4.8.5): the frame's document is there. An iframe whose navigation made no
+        // entry (another origin's document without Timing-Allow-Origin, a srcdoc) gets one now that only tells when
+        // it began and ended.
         if (t.parent && t.frameElement && t.parent->page && t.parent->page->script) {  // (a task: this may run inside a script)
+            if (t.timingStartMs >= 0) {
+                NetEntry fallback;
+                fallback.url = t.timingUrl;
+                fallback.initiator = "iframe";
+                fallback.startMs = t.timingStartMs;
+                fallback.responseEndMs = now_ms();
+                t.timingStartMs = -1;
+                t.parent->page->script->resourcesFetched({fallback});
+            }
             t.parent->page->lateEvents.push_back({t.frameElement, true});
             scheduleScript(*t.parent, 0);
         }
@@ -1355,6 +1399,7 @@ public:
     // what its srcdoc or src attribute says from the next safe point
     Tab& frameFor(Tab& t, Node* n) {
         std::unique_ptr<Tab>& slot = t.frames[n];
+        bool inserted = !slot;
         if (!slot) {
             slot = std::make_unique<Tab>();
             slot->id = nextId++;
@@ -1371,6 +1416,13 @@ public:
             f.frameSrc = url;
             f.srcdoc = srcdoc ? *srcdoc : "";
             f.frameLoadPending = true;
+            // navigating an iframe (HTML 4.8.5): its pending resource-timing start time, unless it is inserted with
+            // about:blank (no navigation: its load event steps run at once)
+            bool blank = url == "about:blank" || istarts(url, "about:blank#") || istarts(url, "about:blank?");
+            if (n->is("iframe") && !(inserted && blank)) {
+                f.timingStartMs = now_ms();
+                f.timingUrl = url;
+            }
             scheduleScript(f, 0);
         }
         return f;
@@ -1638,6 +1690,7 @@ public:
             if (Page* p = page()) n.fetchMs = p->tFetch;
             n.unloadStartMs = tab.unloadStartMs;
             n.unloadEndMs = tab.unloadEndMs;
+            if (Page* p = page()) n.status = p->docStatus;
             return n;
         }
         WindowGeometry windowGeometry() override {  // (headless: a window of W by H at 0, 0 on a screen of that size)
@@ -2092,6 +2145,12 @@ public:
         Page& p = *t.page;
         makeHost(t);
         p.scripted = true;
+        {  // what the document's load fetched (Resource Timing), before its scripts run
+            std::vector<NetEntry> fetched;
+            for (const NetEntry& e : p.net)
+                if (!e.initiator.empty()) fetched.push_back(e);
+            p.script->resourcesFetched(fetched);
+        }
         if (const char* inject = getenv("TB_INJECT_JS")) {  // debugging aid: a script to run before the page's own
             std::vector<ScriptSource> all{{nullptr, inject, "injected"}};
             all.insert(all.end(), scripts.begin(), scripts.end());
@@ -2211,7 +2270,9 @@ public:
         if (t.frameLoadPending) {  // a frame's document to load, asked for by its parent's layout
             t.frameLoadPending = false;
             if (!t.navPending) {  // (unless a script asked for another one first)
+                t.nextContainerNav = true;
                 navigate(t, t.frameSrc, true);
+                t.nextContainerNav = false;
                 return;
             }
         }
@@ -2424,16 +2485,16 @@ public:
     }
 
     // ---- style sheets and pictures that are asked for after the page was loaded
-    void requestLate(Page& p, const std::string& url, bool image) {
-        queueLate(p, url, image ? 1 : 0);
+    void requestLate(Page& p, const std::string& url, bool image, const char* initiator) {
+        queueLate(p, url, image ? 1 : 0, initiator);
         startLate(p);
     }
     // Style sheets and fonts are fetched before pictures, as browsers give them a higher priority: what styles the
     // page (and what scripts wait for, through a sheet's load event) does not queue behind a page full of pictures
-    void queueLate(Page& p, const std::string& url, uint8_t kind) {
+    void queueLate(Page& p, const std::string& url, uint8_t kind, const char* initiator) {
         auto at = p.lateQueue.end();
-        if (kind != 1) at = std::find_if(p.lateQueue.begin(), p.lateQueue.end(), [](const auto& q) { return q.second == 1; });
-        p.lateQueue.insert(at, {url, kind});
+        if (kind != 1) at = std::find_if(p.lateQueue.begin(), p.lateQueue.end(), [](const auto& q) { return q.kind == 1; });
+        p.lateQueue.insert(at, {url, kind, initiator});
     }
     // The @font-face rules of a sheet: each family gets a name of the page's own, and the file of each face that
     // covers Latin text is fetched (the first source in a format DirectWrite reads)
@@ -2461,7 +2522,7 @@ public:
                 if (std::find(fams.begin(), fams.end(), name) == fams.end()) fams.push_back(name);
                 if (fams.size() == 1 && !p.fontRequested.count(url)) {
                     p.fontRequested.insert(url);
-                    queueLate(p, url, 2);
+                    queueLate(p, url, 2, "css");
                     startLate(p);
                 }
                 break;
@@ -2497,7 +2558,7 @@ public:
     }
     void startLate(Page& p) {
         while (!p.lateQueue.empty() && p.late->inFlight < 6) {
-            auto [url, kind] = p.lateQueue.front();
+            auto [url, kind, initiator] = p.lateQueue.front();
             bool image = kind == 1, font = kind == 2;
             p.lateQueue.pop_front();
             if (++p.lateCount > 600) {  // a page that never stops asking: the rest count as failed
@@ -2513,13 +2574,13 @@ public:
             opts.firstPartySite = du.valid && !du.host.empty() ? site_of(du.host) : std::string("local");
             opts.purpose = image ? FetchOpts::For::Image : FetchOpts::For::Style;
             ++p.late->inFlight;
-            std::thread([late = p.late, wake = p.wake, url = url, image = image, font = font, opts] {
+            std::thread([late = p.late, wake = p.wake, url = url, image = image, font = font, opts, initiator = initiator, origin = p.originText] {
                 LateLoads::Done d;
                 d.url = url;
                 d.image = image;
                 d.font = font;
                 FetchResult f = fetch(url, opts);
-                d.net = {url, f.contentType, f.error, f.status, f.body.size(), f.ms};
+                d.net = net_entry(url, f, "", initiator, origin, false);
                 d.ok = f.error.empty() && f.status < 400;
                 if (d.ok && font) {
                     d.fontBytes = std::move(f.body);
@@ -2572,6 +2633,7 @@ public:
         if (done.empty() && events.empty()) return;
         for (auto& d : done) {
             if (!d.net.url.empty()) p->net.push_back(d.net);
+            if (!d.net.initiator.empty() && p->script) p->script->resourcesFetched({d.net});
             if (d.font) {
                 for (const std::wstring& name : p->fontFamiliesOf[d.url])
                     if (d.ok && ts.addWebFont(name, d.fontBytes)) ++p->webFontsLoaded;
@@ -2614,7 +2676,7 @@ public:
             p.imgByUrl[url] = -1;
             p.waiting[url].push_back(n);
             p.imgNode.erase(n);
-            requestLate(p, url, true);
+            requestLate(p, url, true, "img");
         } else if (it->second < 0) {
             auto& w = p.waiting[url];
             if (std::find(w.begin(), w.end(), n) == w.end()) w.push_back(n);
@@ -2646,11 +2708,11 @@ public:
     }
     void bindImages(Page& p) {
         p.lazyWaiting = 0;
-        auto ask = [&](const std::string& source) {  // (a picture that is not an element's own: no events)
+        auto ask = [&](const std::string& source, const char* initiator) {  // (a picture that is not an element's own: no events)
             std::string url = resolve_url(p.doc->baseUrl, source);
             if (p.imgByUrl.count(url)) return;
             p.imgByUrl[url] = -1;
-            requestLate(p, url, true);
+            requestLate(p, url, true, initiator);
         };
         std::vector<Node*> st{p.doc->root.get()};
         while (!st.empty()) {
@@ -2660,8 +2722,8 @@ public:
                 if (lazyFar(p, n)) ++p.lazyWaiting;
                 else bindImage(p, n, false);
             }
-            if (std::string source = fe_image_source(n); !source.empty()) ask(source);  // (Filter Effects 1, 9.15)
-            if (n->style && n->style->display == Display::ListItem && !n->style->listImage.empty()) ask(n->style->listImage);  // (a marker's picture)
+            if (std::string source = fe_image_source(n); !source.empty()) ask(source, "other");  // (Filter Effects 1, 9.15)
+            if (n->style && n->style->display == Display::ListItem && !n->style->listImage.empty()) ask(n->style->listImage, "css");  // (a marker's picture)
             // the pictures of background-image (CSS Backgrounds 3, 2.1) and mask-image (CSS Masking 1, 7), on ::before
             // and ::after boxes too
             for (const Node* box : {static_cast<const Node*>(n), static_cast<const Node*>(n->before.get()), static_cast<const Node*>(n->after.get())}) {
@@ -2669,7 +2731,7 @@ public:
                 for (const Background* layers : {box->style->bgImages.get(), box->style->mask.get()}) {
                     if (!layers) continue;
                     for (auto& im : layers->images)
-                        if (im.k == BgImage::Url && !im.url.empty()) ask(im.url);
+                        if (im.k == BgImage::Url && !im.url.empty()) ask(im.url, "css");
                 }
             }
             if (n->shadow) st.push_back(n->shadow.get());
@@ -2695,7 +2757,7 @@ public:
                     auto it = p.sheetCache.find("u:" + url);
                     if (it == p.sheetCache.end()) {
                         p.sheetCache["u:" + url] = nullptr;
-                        requestLate(p, url, false);
+                        requestLate(p, url, false, "css");
                         continue;
                     }
                     if (!it->second) continue;  // still on its way
@@ -2735,7 +2797,7 @@ public:
                     if (it == p.sheetCache.end()) {
                         p.sheetCache["u:" + url] = nullptr;
                         p.waiting[url].push_back(n);
-                        requestLate(p, url, false);
+                        requestLate(p, url, false, "link");
                     } else if (!it->second) {
                         if (owed) p.waiting[url].push_back(n);  // on its way for another link
                     } else {

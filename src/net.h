@@ -14,6 +14,15 @@ struct FetchResult {
     std::string body, finalUrl, contentType, error;
     std::string rawHeaders;  // status line and response headers, when FetchOpts::wantHeaders is set
     double ms = 0;
+    // Its timing (Fetch's fetch timing info, now_ms() times): when it started, when the last redirect's response came
+    // (0: none), when the final response's headers came; the bytes of the final body as they came over the wire (before
+    // any content coding was undone), the protocol (an ALPN id), and for each response, redirects too, its URL's origin
+    // and its Timing-Allow-Origin header.
+    double startMs = 0, redirectEndMs = 0, responseStartMs = 0;
+    int redirects = 0;
+    uint64_t encodedBytes = 0;
+    std::string protocol;
+    std::vector<std::pair<std::string, std::string>> timingHops;
 };
 
 struct FetchOpts {
@@ -75,7 +84,22 @@ struct NetEntry {
     int status = 0;
     size_t bytes = 0;
     double ms = 0;
+    // Resource Timing (when `initiator` is set: its initiatorType): the fetch's timing (now_ms() times, 0 for none;
+    // fetchStartMs its post-redirect start, responseEndMs its end), whether the TAO check passed for the document
+    // that asked (timingAllowed), whether the response is CORS-same-origin for it (its sizes may be told) and whether
+    // its status and type may be (statusExposed), and whether it blocked rendering
+    std::string initiator, protocol, mime;  // (mime: the response's Content-Type, as it came)
+    double startMs = 0, fetchStartMs = 0, redirectEndMs = 0, responseStartMs = 0, responseEndMs = 0;
+    int redirects = 0;
+    uint64_t encodedBytes = 0;
+    bool timingAllowed = false, corsSameOrigin = false, statusExposed = false, renderBlocking = false;
 };
+// The entry of a response fetched for a document of `docOrigin` (an origin as Url::origin() writes it), its devtools
+// `type` (the response's when it has one), `initiator` its initiatorType ("iframe" and "frame": a navigation) and
+// `cors` a request in CORS mode. It has no initiator (no Resource Timing entry: Fetch, report timing) when the URL is
+// not HTTP(S); a network error has one, its timing opaque.
+NetEntry net_entry(const std::string& url, const FetchResult& f, const std::string& type, const char* initiator,
+                   const std::string& docOrigin, bool cors);
 
 // What the page's own elements ask to be loaded. Both give "" when there is nothing to load.
 // An <img>'s picture as the HTML Standard selects it (4.8.4.3): the first <source> of its <picture> whose media
@@ -97,6 +121,8 @@ struct LoadResult {
     std::vector<ImageRes> images;
     std::unordered_map<const Node*, int> imgNode;
     std::vector<NetEntry> net;
+    FetchResult docFetch;  // the document's own fetch, without its body (a frame's: its parent's Resource Timing)
+    std::string requestedUrl;  // the URL it was asked for (before redirects)
     std::vector<ScriptSource> scripts;  // classic scripts in document order, external ones already fetched
     double tFetch = 0, tParse = 0, tSub = 0;
     uint32_t sandbox = 0;  // the document's sandboxing flags (HTML 7.1.5), set by whoever asked for it

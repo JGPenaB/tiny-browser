@@ -1,0 +1,187 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Resource Timing test</title>
+<link rel="stylesheet" href="/res/late.css?css=%23results%7Bmin-height:1px%7D&rt=head">
+<script src="/api/script.js?rt=head"></script>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:40px;height:20px}img{width:5px}</style></head>
+<body><div id="results"></div>
+<img src="/res/dot.png?w=5&h=5&rt=body">
+<script>
+// Resource Timing (Resource Timing 3; Fetch, report timing): a PerformanceResourceTiming entry for each HTTP(S)
+// resource, named by the URL asked for, with its initiatorType (link, script and img from the parser, fetch,
+// xmlhttprequest, beacon, css for a background picture, iframe for a frame's document, script for a module and a
+// module worker's script, other for a classic worker's), its render-blocking status
+// (the head's style sheet and classic script), its times in order from the time origin, its status, minimized MIME
+// type, protocol and sizes (transferSize: the encoded body plus 300). Another origin's: without a Timing-Allow-Origin
+// that names "*" or this origin (Fetch's TAO check), its detailed times and protocol are 0 and '' and its fetchStart
+// its start; a response that is not CORS-same-origin (an image from another origin) hides its status, type and sizes.
+// A redirect gives redirectStart and End; a network error an entry with only its start and end; a data: URL none.
+// A frame's document is the parent's resource only when its container navigated it (not when it navigated itself);
+// an iframe's from another origin without Timing-Allow-Origin, or its srcdoc, gets the entry of the iframe load event
+// steps (HTML 4.8.5), which tells only its start and its end (at the load). The buffer holds 250 resource entries at first;
+// past setResourceTimingBufferSize's limit a resourcetimingbufferfull event at performance may make room, else the
+// entries are dropped (observers still get them); clearResourceTimings empties it.
+// Where Chrome departs from it (six cases fail there): a module worker's script is "other" (HTML, fetch a single
+// module script, makes it "script"); without Timing-Allow-Origin its transferSize is 0, not 300; an image from
+// another origin shows its sizes when Timing-Allow-Origin allows it; a CORS response without Timing-Allow-Origin hides
+// its sizes; another origin's frame gets an opaque entry (its fetchStart is its start, not 0); a srcdoc frame none.
+if (!/^\?frame/.test(location.search)) {
+  var pass = 0, fail = 0;
+  var t = function (name, got, want) {
+    var ok = String(got) === String(want);
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+    document.getElementById('results').appendChild(row);
+    console.log(row.textContent);
+  };
+  var e = function (f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } };
+  var wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var tok = Date.now() + '-' + Math.random().toString(36).slice(2);
+  var abs = function (u) { return new URL(u, location.href).href; };
+  var find = function (u) { return performance.getEntriesByName(abs(u), 'resource')[0]; };
+  var until = async function (u) { for (var i = 0; i < 100 && !find(u); i++) await wait(30); return find(u); };
+  var image = function (u) { return new Promise(function (r) { var i = new Image(); i.onload = i.onerror = function () { r(); }; i.src = u; }); };
+  var ordered = function (x) {
+    var seq = [x.startTime, x.fetchStart, x.domainLookupStart, x.domainLookupEnd, x.connectStart, x.connectEnd, x.requestStart, x.responseStart, x.responseEnd];
+    return seq.every(function (v, i) { return i === 0 || v >= seq[i - 1]; });
+  };
+  var shape = function (x) {
+    return x ? [x.initiatorType, x.renderBlockingStatus, x.responseStatus, x.contentType, x.nextHopProtocol, x.encodedBodySize > 0 && x.encodedBodySize === x.decodedBodySize,
+      x.transferSize === x.encodedBodySize + 300, ordered(x), x.startTime > 0, x.duration === x.responseEnd - x.startTime, x.workerStart, x.redirectStart, x.deliveryType].join(' ') : 'none';
+  };
+  addEventListener('load', async function () {
+    await wait(0);
+    var sheet = find('/res/late.css?css=%23results%7Bmin-height:1px%7D&rt=head'), head = find('/api/script.js?rt=head'), pic = find('/res/dot.png?w=5&h=5&rt=body');
+    t('the load: the head style sheet and script, a picture', [shape(sheet), shape(head), shape(pic)].join(' | '),
+      'link blocking 200 text/css http/1.0 true true true true true 0 0  | script blocking 200 text/javascript http/1.0 true true true true true 0 0  | ' +
+      'img non-blocking 200 image/png http/1.0 true true true true true 0 0 ');
+    var r = pic.toJSON();
+    t('the entry', [pic instanceof PerformanceResourceTiming, pic.entryType, pic.name === abs('/res/dot.png?w=5&h=5&rt=body'), r.initiatorType, r.responseStatus, r.transferSize === pic.transferSize,
+      'renderBlockingStatus' in r, PerformanceObserver.supportedEntryTypes.indexOf('resource') >= 0, performance.getEntries().indexOf(pic) >= 0].join(), 'true,resource,true,img,200,true,true,true,true');
+
+    var made = {};
+    await fetch('/api/echo?rt=fetch-' + tok).then(function (x) { return x.text(); });
+    await new Promise(function (res) { var x = new XMLHttpRequest(); x.open('GET', '/api/echo?rt=xhr-' + tok); x.onloadend = res; x.send(); });
+    await image('/res/dot.png?rt=img-' + tok);
+    await new Promise(function (res) { var s = document.createElement('script'); s.src = '/api/script.js?rt=script-' + tok; s.onload = s.onerror = res; document.head.appendChild(s); });
+    var box = document.createElement('div');
+    box.style.cssText = 'width:4px;height:4px;background-image:url(/res/dot.png?rt=bg-' + tok + ')';
+    document.body.appendChild(box);
+    var f = document.createElement('iframe');
+    f.src = '?frame';
+    await new Promise(function (res) { f.onload = res; document.body.appendChild(f); });
+    navigator.sendBeacon('/api/echo?rt=beacon-' + tok, 'x');
+    var kinds = [];
+    for (var u of ['/api/echo?rt=fetch-' + tok, '/api/echo?rt=xhr-' + tok, '/res/dot.png?rt=img-' + tok, '/api/script.js?rt=script-' + tok, '/res/dot.png?rt=bg-' + tok,
+                   '?frame', '/api/echo?rt=beacon-' + tok]) {
+      var x = await until(u);
+      kinds.push(x ? [x.initiatorType, x.renderBlockingStatus, x.responseStatus, x.contentType, ordered(x)].join(' ') : 'none');
+    }
+    t('what was fetched later, and by what', kinds.join(' | '),
+      'fetch non-blocking 200 application/json true | xmlhttprequest non-blocking 200 application/json true | img non-blocking 200 image/png true | ' +
+      'script non-blocking 200 text/javascript true | css non-blocking 200 image/png true | iframe non-blocking 200 text/html true | beacon non-blocking 200 application/json true');
+
+    var m = document.createElement('script');
+    m.type = 'module';
+    m.src = 'worker/dep.js?rt=module-' + tok;
+    document.head.appendChild(m);
+    var w1 = new Worker('worker/script.js?rt=classic-' + tok), w2 = new Worker('worker/module.js?rt=modworker-' + tok, { type: 'module' });
+    var scripts = [];
+    for (var u of ['worker/dep.js?rt=module-' + tok, 'worker/script.js?rt=classic-' + tok, 'worker/module.js?rt=modworker-' + tok]) {
+      var x = await until(u);
+      scripts.push(x ? [x.initiatorType, x.responseStatus, x.contentType].join(' ') : 'none');
+    }
+    w1.terminate();
+    w2.terminate();
+    t("a module script, a classic worker's script, a module worker's", scripts.join(' | '), 'script 200 text/javascript | other 200 text/javascript | script 200 text/javascript');
+
+    var other = 'http://127.0.0.1:' + location.port;
+    var hidden = function (x) {
+      return x ? [x.responseStart, x.requestStart, x.domainLookupStart, x.connectStart, x.nextHopProtocol, x.encodedBodySize, x.decodedBodySize, x.responseStatus, x.contentType,
+        x.transferSize, x.fetchStart > 0, x.responseEnd > 0, x.duration > 0].join() : 'none';
+    };
+    await image(other + '/res/dot.png?rt=x1-' + tok);
+    await image(other + '/res/dot.png?tao=*&rt=x2-' + tok);
+    await image(other + '/res/dot.png?tao=' + encodeURIComponent(location.origin) + '&rt=x3-' + tok);
+    await image(other + '/res/dot.png?tao=http://example.com&rt=x4-' + tok);
+    var x1 = await until(other + '/res/dot.png?rt=x1-' + tok), x2 = await until(other + '/res/dot.png?tao=*&rt=x2-' + tok),
+        x3 = await until(other + '/res/dot.png?tao=' + encodeURIComponent(location.origin) + '&rt=x3-' + tok), x4 = await until(other + '/res/dot.png?tao=http://example.com&rt=x4-' + tok);
+    t('another origin, no Timing-Allow-Origin: its times and sizes hidden', hidden(x1), '0,0,0,0,,0,0,0,,300,true,true,true');
+    var allowed = function (x) { return x ? [x.responseStart > 0, x.requestStart > 0, x.nextHopProtocol, x.encodedBodySize, x.responseStatus, x.contentType, ordered(x)].join() : 'none'; };
+    t('Timing-Allow-Origin: * or this origin shows the times, not the sizes of an image', [allowed(x2), allowed(x3), hidden(x4)].join(' | '),
+      'true,true,http/1.0,0,0,,true | true,true,http/1.0,0,0,,true | 0,0,0,0,,0,0,0,,300,true,true,true');
+    await fetch(other + '/api/cors?rt=' + tok).then(function (x) { return x.text(); });
+    var c = await until(other + '/api/cors?rt=' + tok);
+    t('another origin over CORS: its sizes and status, not its times', c ? [c.responseStart, c.nextHopProtocol, c.encodedBodySize > 0, c.transferSize === c.encodedBodySize + 300, c.responseStatus, c.contentType].join() : 'none',
+      '0,,true,true,200,application/json');
+
+    var to = '/res/redirect?to=' + encodeURIComponent('/res/dot.png?w=2&rt=r1-' + tok);
+    await image(to);
+    var rd = await until(to);
+    t('a redirect', rd ? [rd.redirectStart > 0 && rd.redirectStart === rd.startTime, rd.redirectEnd >= rd.redirectStart, rd.fetchStart >= rd.redirectEnd, ordered(rd), rd.responseStatus,
+      find('/res/dot.png?w=2&rt=r1-' + tok) === undefined].join() : 'none', 'true,true,true,true,200,true');
+    var away = '/res/redirect?to=' + encodeURIComponent(other + '/res/dot.png?rt=r2-' + tok);
+    await image(away);
+    var ra = await until(away);
+    t('a redirect to another origin', ra ? [ra.redirectStart, ra.redirectEnd, ra.responseStart, ra.encodedBodySize, ra.responseStatus, ra.fetchStart === ra.startTime].join() : 'none', '0,0,0,0,0,true');
+    await image('http://localhost:8766/rt-' + tok + '.png');
+    await image('data:image/png;base64,iVBORw0KGgo=');
+    await image('/res/missing-' + tok + '.png');
+    var bad = await until('http://localhost:8766/rt-' + tok + '.png'), missing = await until('/res/missing-' + tok + '.png');
+    t('a network error, a data: URL, a 404', [bad ? [bad.responseEnd > 0, bad.responseStart, bad.responseStatus, bad.encodedBodySize, bad.nextHopProtocol].join() : 'none',
+      performance.getEntriesByType('resource').some(function (x) { return /^data:/.test(x.name); }), missing ? missing.responseStatus : 'none'].join(' | '), 'true,0,0,0, | false | 404');
+
+    var frameLoad = function (f) { return new Promise(function (res) { f.onload = function () { f.onload = null; res(); }; }); };
+    var g = document.createElement('iframe'), loaded = frameLoad(g);
+    g.src = other + location.pathname + '?frame&rt=' + tok;
+    document.body.appendChild(g);
+    await loaded;
+    var gx = find(other + location.pathname + '?frame&rt=' + tok);
+    t('a frame from another origin: the entry of its load event steps', gx ? [gx.initiatorType, gx.fetchStart, gx.responseStart, gx.requestStart, gx.nextHopProtocol, gx.responseStatus,
+      gx.encodedBodySize, gx.transferSize, gx.contentType, gx.responseEnd > gx.startTime, gx.duration === gx.responseEnd - gx.startTime].join() : 'none', 'iframe,0,0,0,,0,0,300,,true,true');
+    var h = document.createElement('iframe');
+    loaded = frameLoad(h);
+    h.srcdoc = '<p>x';
+    document.body.appendChild(h);
+    await loaded;
+    var hx = find('about:srcdoc');
+    t('a srcdoc frame: the same', hx ? [hx.initiatorType, hx.fetchStart, hx.responseStatus, hx.transferSize, hx.responseEnd > hx.startTime].join() : 'none', 'iframe,0,0,300,true');
+    loaded = frameLoad(f);
+    f.contentWindow.location.href = '?frame&self=' + tok;
+    await loaded;
+    await wait(100);
+    loaded = frameLoad(f);
+    f.src = '?frame&parent=' + tok;
+    await loaded;
+    var pf = await until('?frame&parent=' + tok);
+    t('a frame that navigates itself makes no entry, one its container navigates does', [find('?frame&self=' + tok) === undefined, pf ? [pf.initiatorType, pf.responseStatus, pf.contentType].join(' ') : 'none'].join(),
+      'true,iframe 200 text/html');
+
+    performance.clearResourceTimings();
+    var full = [], observed = [];
+    var ob = new PerformanceObserver(function (l) { l.getEntries().forEach(function (x) { observed.push(x.name); }); });
+    ob.observe({ type: 'resource' });
+    t('clearResourceTimings', [performance.getEntriesByType('resource').length, performance.getEntriesByType('navigation').length, performance instanceof EventTarget,
+      'onresourcetimingbufferfull' in performance, e(function () { performance.setResourceTimingBufferSize(); })].join(), '0,1,true,true,TypeError');
+    performance.setResourceTimingBufferSize(2);
+    performance.onresourcetimingbufferfull = function (ev) {
+      full.push([ev.target === performance, ev.type, performance.getEntriesByType('resource').length].join(' '));
+      performance.setResourceTimingBufferSize(10);
+    };
+    await Promise.all([1, 2, 3, 4].map(function (n) { return image('/res/dot.png?rt=b' + n + '-' + tok); }));
+    await wait(200);
+    t('a full buffer: the event makes room', [full.join(), performance.getEntriesByType('resource').length, observed.length].join(' | '), 'true resourcetimingbufferfull 2 | 4 | 4');
+    performance.clearResourceTimings();
+    performance.setResourceTimingBufferSize(1);
+    full = [];
+    performance.onresourcetimingbufferfull = function () { full.push('full'); };
+    await Promise.all([5, 6, 7].map(function (n) { return image('/res/dot.png?rt=b' + n + '-' + tok); }));
+    await wait(200);
+    t('a full buffer: without room what does not fit is dropped', [full.length > 0, performance.getEntriesByType('resource').length, observed.length].join(), 'true,1,7');
+    ob.disconnect();
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+    document.title = 'Resource Timing test: ' + pass + ' passed, ' + fail + ' failed';
+  });
+}
+</script></body></html>
