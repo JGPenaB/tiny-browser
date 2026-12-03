@@ -15,5 +15,7 @@ void webgl_present(js::Vm& vm);
 void webgl_release(js::Vm& vm);
 // The pixels a WebGL canvas shows now, for drawing it onto another canvas or texture
 bool webgl_canvas_pixels(js::Vm& vm, Node* canvas, int& w, int& h, std::vector<uint8_t>& rgba);
+// Whether a canvas has a WebGL context in the VM's current realm
+bool webgl_has_context(js::Vm& vm, Node* canvas);
 
 }  // namespace tb

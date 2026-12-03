@@ -214,6 +214,14 @@ public:
     void unload(double& start, double& end);
     // What was fetched for the document (its Resource Timing entries: the entries with an initiator)
     void resourcesFetched(const std::vector<struct NetEntry>& entries);
+    // Paint Timing (Paint Timing 5.3.3, mark paint timing, at a rendering update): which of first paint (1) and first
+    // contentful paint (2) the document has yet to report (none when nothing would hear of it), and reporting those
+    // not reported yet of the times the document first had a paintable element and a contentful one (now_ms(), -1
+    // not yet)
+    int paintsToReport();
+    void markPaintTiming(double paintMs, double contentfulMs);
+    // Whether a canvas has a rendering context (HTML 4.12.5: its context mode is not none)
+    bool canvasHasContext(Node* canvas);
     // Firing beforeunload (HTML 7.4.?, checking if unloading is canceled): true when the page asks that the user
     // confirm leaving it (it canceled the event or set its returnValue)
     bool beforeUnload();

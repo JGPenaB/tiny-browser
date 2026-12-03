@@ -255,6 +255,8 @@ struct ScriptHost::Impl {
     Value attrHook;     // the prelude's: an element that has Attr nodes lost an attribute (element, namespace, local name, value)
     Value blobHook;     // the prelude's: a blob: URL's Blob as [bytes, type], or null
     Value resourceHook;  // the prelude's: makes a Resource Timing entry of what reportResource gives it
+    Value paintHook;     // the prelude's: makes a Paint Timing entry of a name and a time
+    int reportedPaints = 0;  // the paints reported (Paint Timing's previously reported paints): 1 first paint, 2 first contentful
     std::string originText;  // the document's origin, serialized ("null" for an opaque one)
     // Pointer capture (Pointer Events 3, 10): the mouse's capture target and its pending override (wrappers, or
     // undefined), and the buttons it last had pressed
@@ -4065,14 +4067,18 @@ JSFN(promptFn) {
 }
 JSFN(noopFn) { return Value::undef(); }
 JSFN(performanceNow) { return Value::dbl(now_ms() - I(ci.vm).startMs); }
-// __navTimes(): [fetch ms, type, redirects, domInteractive, domContentLoadedEventStart, End, domComplete,
-// loadEventStart, End, unloadEventStart, End, response status] (the times from the time origin, -1 for what has not
-// happened; the unload times are those of the document before, when of this origin)
+JSFN(paintHookSet) {
+    I(ci.vm).paintHook = ci.arg(0);
+    return Value::undef();
+}
 JSFN(resourceHookSet) {
     I(ci.vm).resourceHook = ci.arg(0);
     return Value::undef();
 }
 JSFN(userActivationFn) { return Value::boolean(I(ci.vm).client.userActivation(ci.vm.toBool(ci.arg(0)))); }  // (arg: sticky)
+// __navTimes(): [fetch ms, type, redirects, domInteractive, domContentLoadedEventStart, End, domComplete,
+// loadEventStart, End, unloadEventStart, End, response status] (the times from the time origin, -1 for what has not
+// happened; the unload times are those of the document before, when of this origin)
 JSFN(navTimesFn) {
     Impl& im = I(ci.vm);
     auto info = im.client.navigationInfo();
@@ -6776,6 +6782,7 @@ void ScriptHost::Impl::setup() {
         g.mark(attrHook);
         g.mark(blobHook);
         g.mark(resourceHook);
+        g.mark(paintHook);
         g.mark(localObj);
         g.mark(sessionObj);
         g.mark(captureNow);
@@ -7534,6 +7541,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__navTimes", navTimesFn, 0);
     vm.defFn(G, "__userActivation", userActivationFn, 1);
     vm.defFn(G, "__resourceHook", resourceHookSet, 1);
+    vm.defFn(G, "__paintHook", paintHookSet, 1);
     for (const char* n : {"mark", "measure", "clearMarks", "clearMeasures"}) method(perf, n, noopFn, 1);
     for (const char* n : {"getEntries", "getEntriesByName", "getEntriesByType"}) method(perf, n, emptyArrayFn, 1);
 
@@ -7949,6 +7957,32 @@ void ScriptHost::resourcesFetched(const std::vector<NetEntry>& entries) {
     if (im.dead) return;
     RealmScope realmScope(im.vm, im.realm, true);
     for (const NetEntry& e : entries) im.reportResource(e);
+}
+int ScriptHost::paintsToReport() {
+    Impl& im = *impl_;
+    return im.dead || !im.vm.isCallable(im.paintHook) ? 0 : 3 & ~im.reportedPaints;
+}
+void ScriptHost::markPaintTiming(double paintMs, double contentfulMs) {
+    Impl& im = *impl_;
+    if (im.dead || !im.vm.isCallable(im.paintHook)) return;
+    RealmScope realmScope(im.vm, im.realm, true);
+    for (int which : {1, 2}) {
+        double at = which == 1 ? paintMs : contentfulMs;  // (the rendering update's end time: no presentation time is known)
+        if (at < 0 || (im.reportedPaints & which)) continue;
+        im.reportedPaints |= which;
+        Value args[] = {val8(im.vm, which == 1 ? "first-paint" : "first-contentful-paint"), Value::num(std::max(0.0, at - im.startMs))};
+        try {
+            im.vm.call(im.paintHook, Value::undef(), args, 2);
+        } catch (JSThrow&) {
+            im.reportError();
+        }
+    }
+}
+bool ScriptHost::canvasHasContext(Node* canvas) {
+    Impl& im = *impl_;
+    if (im.dead) return false;
+    RealmScope realmScope(im.vm, im.realm, true);
+    return canvas2d_has_context(im.vm, canvas) || webgl_has_context(im.vm, canvas);
 }
 void ScriptHost::unload(double& start, double& end) {
     Impl& im = *impl_;

@@ -7,7 +7,8 @@
 // PerformanceMark and PerformanceMeasure entries (a measure between marks by name, times, or an options dictionary
 // with start, end, duration and detail), read back by start time, by type and by name, cleared by name; their
 // errors; and PerformanceObserver told of new entries in a task (buffered ones too, when asked), its list's entries by
-// start time too (filter buffer by name and type). (Chrome has entry types that are not here, and a navigationId.)
+// start time too (filter buffer by name and type). (Chrome has entry types that are not here, and a navigationId: at
+// risk in the Performance Timeline draft, and not here yet.)
 var pass = 0, fail = 0;
 function t(name, got, want) {
   var ok = String(got) === String(want);

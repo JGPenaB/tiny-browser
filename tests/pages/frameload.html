@@ -1,0 +1,63 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Frame load event test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:120px;height:60px}</style></head>
+<body><p>Frame load events</p>
+<iframe id="first" srcdoc='<!doctype html><img width=20 height=20 src="/res/dot.png?delay=500&amp;w=20&amp;h=20">'></iframe>
+<div id="results"></div>
+<script>
+// HTML 7.4.? (completely finish loading) and 4.8.5 (the iframe load event steps): an iframe's load event comes once
+// its document has completely loaded, after that document's own load event, which waits for its pictures, its style
+// sheets and its own frames; with or without scripts in it. The parent's load event waits for it in turn.
+var pass = 0, fail = 0;
+var t = function (name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+};
+var tok = Date.now() + '-' + Math.random().toString(36).slice(2);
+var order = [];
+var first = document.getElementById('first');
+first.addEventListener('load', function () {
+  var img = first.contentDocument.querySelector('img');
+  order.push('iframe load, picture ' + (img.complete && img.naturalWidth === 20 ? 'here' : 'not here'));
+});
+addEventListener('load', function () { order.push('window load'); });
+// a frame made by a script, its load event's order against its document's own, and what it waited for
+var frame = function (html) {
+  var f = document.createElement('iframe');
+  f.srcdoc = '<!doctype html>' + html;
+  var log = [];
+  f.loaded = new Promise(function (r) { f.onload = function () { log.push('iframe load'); r(log); }; });
+  f.log = log;
+  document.body.appendChild(f);
+  return f;
+};
+addEventListener('load', async function () {
+  t('a frame in the page: its picture first, then its load event, then the page\'s', order.join(' / '), 'iframe load, picture here / window load');
+  var plain = frame('<img width=20 height=20 src="/res/dot.png?delay=600&w=20&h=20&rt=p' + tok + '">');
+  var log = await plain.loaded, img = plain.contentDocument.querySelector('img');
+  t('without scripts: the load event waits for the picture', [log.join(), img.complete, img.naturalWidth].join(), 'iframe load,true,20');
+  var scripted = frame('<img width=20 height=20 src="/res/dot.png?delay=600&w=20&h=20&rt=s' + tok + '"><script>addEventListener("load", function () { ' +
+    'parent.scriptedLog.push("window load, picture " + (document.querySelector("img").complete ? "here" : "not here")); });<\/script>');
+  window.scriptedLog = scripted.log;
+  log = await scripted.loaded;
+  t('with scripts: the document\'s own load event first, then the iframe\'s', log.join(' / '), 'window load, picture here / iframe load');
+  var styled = frame('<link rel=stylesheet href="/res/late.css?delay=600&css=p%7Bwidth:77px%7D&rt=c' + tok + '"><p>x</p>');
+  await styled.loaded;
+  t('it waits for a style sheet', styled.contentWindow.getComputedStyle(styled.contentDocument.querySelector('p')).width, '77px');
+  var nested = frame('<iframe srcdoc="<img width=20 height=20 src=\'/res/dot.png?delay=600&w=20&h=20&rt=n' + tok + '\'>"></iframe>');
+  await nested.loaded;
+  var inner = nested.contentDocument.querySelector('iframe').contentDocument.querySelector('img');
+  t('and for its own frames', [inner.complete, inner.naturalWidth].join(), 'true,20');
+  var lazy = frame('<div style="height:5000px"></div><img loading=lazy width=20 height=20 src="/res/dot.png?delay=600&w=20&h=20&rt=l' + tok + '">');
+  var began = performance.now();
+  await lazy.loaded;
+  t('but not for a lazy picture far from the view', [lazy.contentDocument.querySelector('img').complete, performance.now() - began < 500].join(), 'false,true');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Frame load event test: ' + pass + ' passed, ' + fail + ' failed';
+});
+</script></body></html>

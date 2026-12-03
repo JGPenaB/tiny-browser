@@ -1888,6 +1888,8 @@ void canvas2d_present(Vm& vm) {
     }
 }
 
+bool canvas2d_has_context(Vm& vm, Node* canvas) { return contextOf(vm, canvas) != nullptr; }
+
 bool canvas2d_pixels(Vm& vm, Node* canvas, int& w, int& h, std::vector<uint8_t>& rgba, bool& clean) {
     Ctx2D* c = contextOf(vm, canvas);
     if (!c) return false;

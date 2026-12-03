@@ -6014,7 +6014,6 @@ class PerformanceNavigation {
 var timingObject = new PerformanceTiming(entryKey), navigationObject = new PerformanceNavigation(entryKey);
 Object.defineProperty(performance, 'timing', { get: function () { return timingObject; }, enumerable: true, configurable: true });
 Object.defineProperty(performance, 'navigation', { get: function () { return navigationObject; }, enumerable: true, configurable: true });
-supportedTypes = Object.freeze(['mark', 'measure', 'navigation', 'resource']);
 [['PerformanceResourceTiming', PerformanceResourceTiming], ['PerformanceNavigationTiming', PerformanceNavigationTiming], ['PerformanceTiming', PerformanceTiming],
  ['PerformanceNavigation', PerformanceNavigation]].forEach(function (c) {
   Object.defineProperty(c[1].prototype, Symbol.toStringTag, { value: c[0], configurable: true });
@@ -6098,6 +6097,31 @@ performance.setResourceTimingBufferSize = function setResourceTimingBufferSize(m
   if (arguments.length < 1) throw new TypeError("Failed to execute 'setResourceTimingBufferSize' on 'Performance': 1 argument required, but only 0 present.");
   resourceLimit = Number(maxSize) >>> 0;  // (an unsigned long; entries already in the buffer stay)
 };
+)JS"
+R"JS(
+// ---- Paint Timing (Paint Timing 5): first-paint and first-contentful-paint, each once, as the browser marks them at a
+// rendering update (__paintHook(name, time)). Without a presentation time (presentationTime null) startTime is
+// paintTime, the rendering update's end time; duration 0.
+class PerformancePaintTiming extends PerformanceEntry {
+  constructor(key) { if (key !== entryKey) throw new TypeError('Illegal constructor'); super(entryKey); }
+  toJSON() {
+    var j = PerformanceEntry.prototype.toJSON.call(this);
+    j.paintTime = this.paintTime;
+    j.presentationTime = this.presentationTime;
+    return j;
+  }
+}
+Object.defineProperty(PerformancePaintTiming.prototype, 'paintTime', { get: function () { return entryState.get(this).paintTime; }, enumerable: true, configurable: true });
+Object.defineProperty(PerformancePaintTiming.prototype, 'presentationTime', { get: function () { return null; }, enumerable: true, configurable: true });
+Object.defineProperty(PerformancePaintTiming.prototype, Symbol.toStringTag, { value: 'PerformancePaintTiming', configurable: true });
+Object.defineProperty(G, 'PerformancePaintTiming', { value: PerformancePaintTiming, writable: true, configurable: true });
+G.__paintHook(function (name, time) {
+  var e = new PerformancePaintTiming(entryKey);
+  entryState.set(e, { name: name, type: 'paint', start: time, duration: 0, detail: null, paintTime: time });
+  queueEntry(e);
+});
+delete G.__paintHook;
+supportedTypes = Object.freeze(['mark', 'measure', 'navigation', 'paint', 'resource']);  // (every entry type there is now)
 )JS"
 R"JS(
 // ---- CompressionStream and DecompressionStream (WHATWG Compression): transform streams of bytes in the deflate,

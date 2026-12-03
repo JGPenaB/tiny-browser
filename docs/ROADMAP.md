@@ -337,8 +337,7 @@ and the new pages pass in a reference browser too.
   `PerformanceMark` and `PerformanceMeasure` entries (between marks by name, times, or start, end, duration and
   detail), read back by start time, type and name and cleared by name, with their errors; `PerformanceObserver` is
   told of them in a task, buffered ones too, and lists `mark` and `measure` as its supported types (they were no-ops,
-  and `getEntries()` always empty). There are no Paint Timing entries yet.
-  `usertiming.html` passes in Chrome too.
+  and `getEntries()` always empty). `usertiming.html` passes in Chrome too.
 - **Window geometry** (CSSOM View 4, 5): `screenX`, `screenY`, `screenLeft` and `screenTop` are the window's place on
   the screen (they were not there), `outerWidth` and `outerHeight` its frame (they were its viewport),
   `devicePixelRatio` the display's scale (it was 1), and the screen's sizes are in CSS pixels, `availWidth` and
@@ -385,6 +384,20 @@ and the new pages pass in a reference browser too.
   nothing). `resourcetiming.html`; Chrome hides a CORS response's sizes without `Timing-Allow-Origin` and shows an
   opaque image's with it, gives 0 for `transferSize` without it, an opaque entry for another origin's frame and none
   for a srcdoc, and "other" for a module worker's script.
+- **Paint Timing** (Paint Timing; HTML 8.1.7.3, update the rendering): at each rendering update (a window's paint; in a
+  scripted run, about 60 a second, also while it waits for a timer) the documents of the tab in front that have a
+  rendering opportunity, its own and those of its frames that are laid out, mark paint timing: `first-paint` once
+  one has a paintable element (being rendered, visible, it and its ancestors not fully transparent, its box in the
+  scrolling area) and `first-contentful-paint` once one is also contentful (non-empty text, a picture that has come,
+  a background picture that has come and is not sized to nothing, a canvas with a context, an svg with graphics, an
+  input with a value attribute, a pseudo-element's text). Each is a `PerformancePaintTiming` (`paintTime`, and a
+  `presentationTime` of null: the spec lets it be unknown, startTime is then the paint time), reported once to the
+  document's own timeline and its observers (a frame's document without scripts gets its window's entries when it is
+  reached), and `paint` is a supported entry type. An iframe's load event now waits until its document has completely
+  loaded, its pictures, sheets and frames too, and comes after that document's own load event (it came as soon as
+  the document was there). `painttiming.html`, `frameload.html`; Chromium marks first paint only once something other
+  than the default background is painted, takes a canvas whose context drew nothing as not contentful, and has
+  presentation times.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,
@@ -684,8 +697,8 @@ and the new pages pass in a reference browser too.
 - **object and embed documents** (HTML 4.8.6, 4.8.7): an object with `data` and an embed with `src` show their
   document in a nested browsing context (300 by 150 unless sized), and its scripts run. An object without data shows
   its fallback children. They count in `window.length`, as in Chrome.
-- **Lazy loading** (HTML 2.5.7): with scripting on, a picture or frame with `loading=lazy` is fetched only within
-  1250px of the view. It is checked again when the page is scrolled or laid out, and it doesn't hold up the
+- **Lazy loading** (HTML 2.5.7): with scripting enabled in its document (unless sandboxed or turned off, whether or
+  not it has scripts), a picture or frame with `loading=lazy` is fetched only within 1250px of the view. It is checked again when the page is scrolled or laid out, and it doesn't hold up the
   window's load event.
 - **::first-letter in descendants** (CSS Pseudo 4, 2.2): the letter is also found in the element's inline children and
   block children, taking the styles of the element round it with its own over them; an inline-block, a picture or
@@ -849,6 +862,11 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Page lifecycle.** No document is kept in a back/forward cache (`persisted` is always false).
 - **Resource Timing.** No DNS, connection, TLS or request times are measured (they equal `fetchStart`), no server timing, and
   a script's request that mixed content stops before it is made has no entry.
+- **Paint Timing.** No presentation times (`presentationTime` is null), border images and outside list markers are not
+  looked at, a pseudo-element's picture does not count as contentful, an svg counts as having rendered descendants
+  when it has a graphics element outside `defs` and the like, and a text's font block period is not waited out.
+  `PerformanceEntry` has no `navigationId` (at risk in the Performance Timeline draft). A srcdoc frame has no initial
+  `about:blank` document before its own arrives, so its window is not there in between.
 - **APIs not there yet.** Service and shared workers, Web Audio's HRTF panning
   (it pans as "equalpower"), `MediaElementAudioSourceNode`, `ScriptProcessorNode` and `AudioWorklet`, `OffscreenCanvas` in
   workers, the Reporting API.

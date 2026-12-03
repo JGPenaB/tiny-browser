@@ -1,0 +1,100 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Paint Timing test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:120px;height:60px;border:1px solid #ccc}</style></head>
+<body><p>Paint Timing</p><div id="results"></div>
+<script>
+// Paint Timing (Paint Timing 5; HTML 8.1.7.3, update the rendering): at a rendering update, each document with a
+// rendering opportunity marks paint timing: first-paint once it has a paintable element (being rendered, visible, not
+// fully transparent with its ancestors, its box in the scrolling area), first-contentful-paint once one is also
+// contentful (non-empty text, an image that has come, a background image that has come and has a size, a canvas with
+// a context, an svg with something rendered, an input with a value attribute, a pseudo-element's text). Each is
+// reported once, as a PerformancePaintTiming ("paint", duration 0, startTime its paintTime: no presentation time, so
+// presentationTime is null), to the document's own timeline: a frame's paints are not its parent's, and a frame
+// that is not rendered (display: none) has none.
+// Chromium (Edge 2026, headless) differs: first-paint only once something other than the default background is
+// painted (the spec: once there is a paintable element, which a document with a sized box has), so frames whose
+// only text is not painted, whose picture has not come, whose svg has only defs, whose background picture is sized
+// to nothing or whose canvas has no context get none, and the frame made visible gets first-paint with its
+// first-contentful-paint; a canvas whose context has drawn nothing is not contentful (the spec: a context is enough);
+// it has presentation times (startTime is then presentationTime: allowed), more entry types, and navigationId (at
+// risk in the Performance Timeline draft, and not here: left out of the toJSON check).
+var pass = 0, fail = 0;
+var t = function (name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+};
+var e = function (f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } };
+var wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+var tok = Date.now() + '-' + Math.random().toString(36).slice(2);
+var observed = [];
+new PerformanceObserver(function (l) { l.getEntries().forEach(function (x) { observed.push(x.name); }); }).observe({ type: 'paint', buffered: true });
+var frame = function (html, style) {
+  var f = document.createElement('iframe');
+  if (style) f.style.cssText = style;
+  f.srcdoc = '<!doctype html><body style="margin:0">' + html;
+  var loaded = new Promise(function (r) { f.onload = function () { f.onload = null; r(); }; });
+  document.body.appendChild(f);
+  f.loaded = loaded;
+  return f;
+};
+var paints = function (f) { return f.contentWindow.performance.getEntriesByType('paint'); };
+var names = function (f) { return paints(f).map(function (x) { return x.name; }).join(' ') || 'none'; };
+var until = async function (f, ms) { for (var end = Date.now() + ms; !f() && Date.now() < end;) await wait(20); return f(); };
+// the paints of a frame that has loaded: the first, then what more a while later brings (none: it is to stay so)
+var settled = async function (f) { await f.loaded; await until(function () { return paints(f).length > 0; }, 1000); await wait(250); return names(f); };
+addEventListener('load', async function () {
+  await until(function () { return performance.getEntriesByType('paint').length === 2; }, 3000);
+  var list = performance.getEntriesByType('paint'), fp = list[0], fcp = list[1];
+  t('this document: first-paint, then first-contentful-paint', list.map(function (x) { return x.name; }).join(), 'first-paint,first-contentful-paint');
+  t('the entries', list.map(function (x) {
+    return [x instanceof PerformancePaintTiming, x.entryType, x.duration, x.paintTime > 0, x.startTime === (x.presentationTime === null ? x.paintTime : x.presentationTime),
+      x.presentationTime === null || x.presentationTime >= x.paintTime, Object.prototype.toString.call(x)].join(' ');
+  }).join(' | '), 'true paint 0 true true true [object PerformancePaintTiming] | true paint 0 true true true [object PerformancePaintTiming]');
+  var j = fcp.toJSON();
+  t('toJSON, the order, the interface', [Object.keys(j).filter(function (k) { return k !== 'navigationId'; }).join(' '), j.presentationTime === fcp.presentationTime && j.startTime === fcp.startTime,
+    j.paintTime === fcp.paintTime, fp.startTime <= fcp.startTime,
+    performance.getEntriesByName('first-contentful-paint')[0] === fcp, PerformanceObserver.supportedEntryTypes.join(' '), e(function () { return new PerformancePaintTiming(); }),
+    Object.getPrototypeOf(PerformancePaintTiming.prototype) === PerformanceEntry.prototype, 'paintTime' in PerformancePaintTiming.prototype].join(),
+    'name entryType startTime duration paintTime presentationTime,true,true,true,true,mark measure navigation paint resource,TypeError,true,true');
+  t('a buffered observer is told of them', observed.join(), 'first-paint,first-contentful-paint');
+
+  var box = frame('<div style="height:20px;background:red"></div>'), blank = frame('<div style="height:20px;background:red">\n  \t</div>');
+  t('only a coloured box, or white space: first-paint alone', [await settled(box), await settled(blank)].join(' | '), 'first-paint | first-paint');
+  var faint = frame('<p id=p style="opacity:0">text</p>'), unseen = frame('<p style="visibility:hidden">text</p>'),
+      away = frame('<p style="position:absolute;left:-9999px">text</p><div style="height:10px"></div>'), inside = frame('<div style="opacity:0"><p>text</p></div><div style="height:10px"></div>');
+  t('text not painted: transparent, hidden, out of the scrolling area, in a transparent element',
+    [await settled(faint), await settled(unseen), await settled(away), await settled(inside)].join(' | '), 'first-paint | first-paint | first-paint | first-paint');
+  var before = faint.contentWindow.performance.now();
+  faint.contentDocument.getElementById('p').style.opacity = '0.5';
+  await until(function () { return paints(faint).length === 2; }, 2000);
+  var fl = paints(faint);
+  t('made visible later: first-contentful-paint then', [names(faint), fl.length === 2 && fl[1].startTime >= before && fl[1].startTime > fl[0].startTime].join(), 'first-paint first-contentful-paint,true');
+
+  var pic = frame('<img width=20 height=20 src="/res/dot.png?delay=900&w=20&h=20&rt=img-' + tok + '">');
+  await wait(400);
+  var early = names(pic);
+  t('a picture: first-contentful-paint once it has come', [early, await settled(pic)].join(' | '), 'first-paint | first-paint first-contentful-paint');
+  var bg = frame('<div style="width:20px;height:20px;background:url(/res/dot.png?rt=bg-' + tok + ')"></div>'),
+      bgNone = frame('<div style="width:20px;height:20px;background:url(/res/dot.png?rt=bg0-' + tok + ');background-size:0 0"></div>'),
+      gradient = frame('<div style="width:20px;height:20px;background:linear-gradient(red,blue)"></div>');
+  await bg.loaded;
+  await until(function () { return paints(bg).length === 2; }, 2000);
+  t('a background picture; one of no size, a gradient: not contentful', [names(bg), await settled(bgNone), await settled(gradient)].join(' | '),
+    'first-paint first-contentful-paint | first-paint | first-paint');
+  var drawn = frame('<canvas width=20 height=20></canvas><script>document.querySelector("canvas").getContext("2d")<\/script>'), bare = frame('<canvas width=20 height=20></canvas>');
+  var field = frame('<input value="x">'), empty = frame('<input placeholder="">'), gen = frame('<style>div::before{content:"x"}</style><div></div>');
+  var shape = frame('<svg width=20 height=20><rect width=10 height=10 /></svg>'), defsOnly = frame('<svg width=20 height=20><defs><rect width=10 height=10 /></defs></svg>');
+  t('a canvas with a context and one without, an input with a value attribute and one without, generated text, an svg with a shape and one without',
+    [await settled(drawn), await settled(bare), await settled(field), await settled(empty), await settled(gen), await settled(shape), await settled(defsOnly)].join(' | '),
+    'first-paint first-contentful-paint | first-paint | first-paint first-contentful-paint | first-paint | first-paint first-contentful-paint | first-paint first-contentful-paint | first-paint');
+  var none = frame('<p>text</p>', 'display:none');
+  t('a frame that is not rendered paints nothing; a frame\'s paints are its own', [await settled(none), performance.getEntriesByType('paint').length, observed.length].join(), 'none,2,2');
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Paint Timing test: ' + pass + ' passed, ' + fail + ' failed';
+});
+</script></body></html>

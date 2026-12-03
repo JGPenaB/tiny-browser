@@ -312,6 +312,9 @@ struct Page {
     std::deque<LateRequest> lateQueue;
     std::string originText;  // the document's origin as Url::origin() writes it ("null": opaque)
     int docStatus = 0;       // its response's status
+    // Paint Timing: when the document first had a paintable element, and a contentful one (now_ms(), -1 not yet),
+    // kept for its script host, which may come later
+    double paintMs[2] = {-1, -1};
     // Web fonts (CSS Fonts 4, 4): each @font-face family by its CSS name in lower case, the name its faces have in the
     // text system, the families each font file is for, and how many faces have come
     std::unordered_map<std::string, std::wstring> webFamilies;
@@ -410,6 +413,7 @@ struct Tab {
     std::string frameSrc, srcdoc;  // what it was asked to load: a URL, or the iframe's srcdoc as about:srcdoc
     std::string windowName;        // its browsing context's name (window.name), kept across its documents
     bool frameLoadPending = false;  // to load at the next safe point (never from inside layout)
+    bool containerLoadOwed = false; // its iframe's load event steps, to run once its document has completely loaded
     // Resource Timing of a frame's documents: whether the load under way was asked for by its container (only those
     // are the parent's resources: HTML, create navigation params by fetching), and an iframe's pending resource-timing
     // start time (now_ms(), -1 none) and URL, for the entry its load event steps make when no other was (HTML 4.8.5)
@@ -1313,10 +1317,20 @@ public:
         scheduleRefresh(t);
         updateTitle();
         invalidate();
-        // the iframe load event steps (HTML 4.8.5): the frame's document is there. An iframe whose navigation made no
-        // entry (another origin's document without Timing-Allow-Origin, a srcdoc) gets one now that only tells when
-        // it began and ended.
-        if (t.parent && t.frameElement && t.parent->page && t.parent->page->script) {  // (a task: this may run inside a script)
+        t.containerLoadOwed = t.parent && t.frameElement;
+        containerLoad(t);
+    }
+    // The iframe load event steps (HTML 4.8.5), once the frame's document has completely loaded (its load event has
+    // been, or, without scripts, its sheets, pictures and frames are here). An iframe whose navigation made no entry
+    // (another origin's document without Timing-Allow-Origin, a srcdoc) gets one now that only tells when it began
+    // and ended.
+    void containerLoad(Tab& t) {
+        if (!t.containerLoadOwed) return;
+        ensureLayout(t);  // (styling asks for the pictures it finds)
+        if (documentLoading(t)) return;
+        t.containerLoadOwed = false;
+        if (!t.parent || !t.parent->page) return;
+        if (t.parent->page->script) {
             if (t.timingStartMs >= 0) {
                 NetEntry fallback;
                 fallback.url = t.timingUrl;
@@ -1326,9 +1340,9 @@ public:
                 t.timingStartMs = -1;
                 t.parent->page->script->resourcesFetched({fallback});
             }
-            t.parent->page->lateEvents.push_back({t.frameElement, true});
-            scheduleScript(*t.parent, 0);
+            t.parent->page->lateEvents.push_back({t.frameElement, true});  // (a task: this may run inside a script)
         }
+        scheduleScript(*t.parent, 0);  // (and the parent's document may have been waiting for this one to load)
     }
 
     // Unloading a document and its descendants (HTML 7.4.?): the documents of its frames first, then its own. What
@@ -1581,8 +1595,9 @@ public:
             if (!tab.page || !tab.page->doc || !frame_host(n) || app.pageOf(n) != tab.page.get()) return nullptr;
             return app.sharedFrameHost(app.frameFor(tab, n), create);
         }
-        ScriptHost* windowHost(int id) override {
+        ScriptHost* windowHost(int id) override {  // (a frame's document without scripts gets its window when it is reached)
             Tab* t = app.findTab(id);
+            if (t && t->parent && t->page && !t->page->script) return app.sharedFrameHost(*t, true);
             return t && t->page ? t->page->script.get() : nullptr;
         }
         Node* frameElementNode() override { return tab.frameElement; }
@@ -1927,6 +1942,12 @@ public:
             p.script = std::make_unique<ScriptHost>(*p.doc, p.url, *p.sclient, *t.parent->page->script);
         else
             p.script = std::make_unique<ScriptHost>(*p.doc, p.url, *p.sclient);
+        // what the document fetched (Resource Timing) and painted (Paint Timing) before it had a host
+        std::vector<NetEntry> fetched;
+        for (const NetEntry& e : p.net)
+            if (!e.initiator.empty()) fetched.push_back(e);
+        p.script->resourcesFetched(fetched);
+        if (p.paintMs[0] >= 0) p.script->markPaintTiming(p.paintMs[0], p.paintMs[1]);
     }
     // The host of a frame's window, when it shares its parent's engine; an about:blank frame that has no document
     // yet gets its initial one at once (HTML 7.3.1: an iframe's browsing context starts with about:blank)
@@ -2145,12 +2166,6 @@ public:
         Page& p = *t.page;
         makeHost(t);
         p.scripted = true;
-        {  // what the document's load fetched (Resource Timing), before its scripts run
-            std::vector<NetEntry> fetched;
-            for (const NetEntry& e : p.net)
-                if (!e.initiator.empty()) fetched.push_back(e);
-            p.script->resourcesFetched(fetched);
-        }
         if (const char* inject = getenv("TB_INJECT_JS")) {  // debugging aid: a script to run before the page's own
             std::vector<ScriptSource> all{{nullptr, inject, "injected"}};
             all.insert(all.end(), scripts.begin(), scripts.end());
@@ -2305,12 +2320,13 @@ public:
         }
         noticeScroll(t);
         if (!t.page) return;
-        int parentId = t.parent ? t.parent->id : 0;
+        int parentId = t.parent ? t.parent->id : 0, id = t.id;
         takeLate(t);
         if (t.page && t.page->script) {
             t.page->script->pump();
             afterScript(t);
         }
+        if (Tab* self = findTab(id)) containerLoad(*self);
         // what this frame got may let its parent's load event come (an iframe delays it, HTML 4.8.5); (found again:
         // a script may have taken the frame away)
         if (Tab* up = parentId ? findTab(parentId) : nullptr; up && up->page && up->page->script && up->page->script->loadOutstanding())
@@ -2318,11 +2334,16 @@ public:
     }
     // Headless mode has no message loop: serve timers here for a bounded time.
     void pumpScripts(Tab& root, double budgetMs) {
-        double end = now_ms() + budgetMs;
+        double end = now_ms() + budgetMs, nextFrame = 0;
         int rootId = root.id;
         while (now_ms() < end) {
             Tab* top = findTab(rootId);
             if (!top) break;
+            if (headless && now_ms() >= nextFrame) {  // (a frame, as a window paints about 60 times a second)
+                renderingUpdate(*top);
+                nextFrame = now_ms() + 16;
+                if (!(top = findTab(rootId))) break;
+            }
             std::vector<int> ids;
             double wait = 1e9;
             eachTab(*top, [&](Tab& t) {
@@ -2335,6 +2356,7 @@ public:
                 ids.push_back(t.id);
             });
             if (ids.empty() || now_ms() + std::max(0.0, wait) > end) break;
+            if (headless) wait = std::min(wait, nextFrame - now_ms());  // (the frames go on while it waits for a timer)
             if (wait > 0) Sleep((DWORD)wait + 1);
             for (int id : ids)  // (a script may have taken a frame away)
                 if (Tab* t = findTab(id)) {
@@ -2342,6 +2364,108 @@ public:
                     if ((t = findTab(id))) runScriptTimers(*t);
                 }
         }
+    }
+    // ---- Paint Timing
+    // Whether page p, as last laid out, has an element that is paintable (Paint Timing 2: being rendered, visible,
+    // it and its ancestors not fully transparent, its box meeting the document's scrolling area, which starts at 0, 0),
+    // and one that is also contentful: with a text child that is not all white space, a picture that has come (an
+    // img, a video's frame), a background picture that has come and is not sized to nothing, a canvas with a context,
+    // an svg with graphics, an input with a value attribute, or a pseudo-element with such text
+    void paintedContent(Page& p, bool& paintable, bool& contentful) {
+        paintable = contentful = false;
+        if (!p.doc || !p.doc->root) return;
+        auto rendered = [](const Node* n) {
+            return n && n->hasBox && n->style && !n->style->invisible && n->style->alpha > 0 && n->bw > 0 && n->bh > 0 && n->bx + n->bw > 0 &&
+                   n->by + n->bh > 0;
+        };
+        auto textIn = [](const Node* n) {
+            for (auto& k : n->kids)
+                if (k->type == Node::T::Text && k->text.find_first_not_of(" \t\n\f\r") != std::string::npos) return true;
+            return false;
+        };
+        auto came = [&](int i) { return i >= 0 && i < (int)p.images.size() && p.images[i].w > 0 && p.images[i].h > 0; };
+        auto pictureOf = [&](const Node* n) {
+            auto it = p.imgNode.find(n);
+            return it != p.imgNode.end() && came(it->second);
+        };
+        auto backgroundPicture = [&](const Node* n) {
+            const Background* bg = n->style->bgImages.get();
+            if (!bg) return false;
+            for (size_t i = 0; i < bg->images.size(); ++i) {
+                if (bg->images[i].k != BgImage::Url || bg->images[i].url.empty()) continue;
+                if (!bg->size.empty()) {
+                    const BgSize& s = bg->size[i % bg->size.size()];
+                    auto none = [](const Len& l) { return l.definite() && !l.expr && l.v == 0 && l.off == 0; };
+                    if (s.mode == 0 && (none(s.w) || none(s.h))) continue;
+                }
+                auto it = p.imgByUrl.find(resolve_url(p.doc->baseUrl, bg->images[i].url));
+                if (it != p.imgByUrl.end() && came(it->second)) return true;
+            }
+            return false;
+        };
+        auto svgGraphics = [](const Node* svg) {
+            static const char* graphics[] = {"rect", "circle", "ellipse", "line", "polyline", "polygon", "path", "text", "image", "use", "foreignobject"};
+            static const char* unrendered[] = {"defs", "symbol", "clippath", "mask", "pattern", "marker", "lineargradient", "radialgradient", "filter"};
+            std::vector<const Node*> st{svg};
+            while (!st.empty()) {
+                const Node* n = st.back();
+                st.pop_back();
+                for (auto& k : n->kids) {
+                    if (k->type != Node::T::Element || (k->style && k->style->display == Display::None)) continue;
+                    if (std::any_of(std::begin(unrendered), std::end(unrendered), [&](const char* u) { return k->name == u; })) continue;
+                    if (std::any_of(std::begin(graphics), std::end(graphics), [&](const char* g) { return k->name == g; })) return true;
+                    st.push_back(k.get());
+                }
+            }
+            return false;
+        };
+        std::vector<Node*> st{p.doc->root.get()};
+        while (!st.empty() && !contentful) {
+            Node* n = st.back();
+            st.pop_back();
+            for (auto& k : n->kids) st.push_back(k.get());
+            if (n->shadow) st.push_back(n->shadow.get());
+            if (n->type != Node::T::Element || !rendered(n)) continue;
+            paintable = true;
+            const std::string* value = n->is("input") ? n->attr("value") : nullptr;
+            contentful = textIn(n) || (n->shadow && textIn(n->shadow.get())) || ((n->is("img") || n->is("video")) && pictureOf(n)) ||
+                         backgroundPicture(n) || (n->is("canvas") && p.script && p.script->canvasHasContext(n)) ||
+                         (n->ns == 1 && n->name == "svg" && svgGraphics(n)) || (value && !value->empty());
+            for (const Node* pseudo : {n->marker.get(), n->before.get(), n->after.get()})
+                contentful = contentful || (rendered(pseudo) && textIn(pseudo));
+        }
+    }
+    // Mark paint timing (Paint Timing 5.3.3) for t's document at a rendering update, when it is shown: its first
+    // paint and first contentful paint, each once it has what it needs, reported to its script host
+    void markPaintTiming(Tab& t) {
+        if (!t.page || !tabShown(t)) return;
+        Page& p = *t.page;
+        if (p.paintMs[1] < 0) {
+            bool paintable, contentful;
+            paintedContent(p, paintable, contentful);
+            double now = now_ms();
+            if (paintable && p.paintMs[0] < 0) p.paintMs[0] = now;
+            if (contentful) p.paintMs[1] = now;
+        }
+        int had = (p.paintMs[0] >= 0 ? 1 : 0) | (p.paintMs[1] >= 0 ? 2 : 0);
+        if (p.script && (p.script->paintsToReport() & had)) p.script->markPaintTiming(p.paintMs[0], p.paintMs[1]);
+    }
+    // The part of updating the rendering (HTML 8.1.7.3) this browser does at each frame (a window, after it paints):
+    // the documents of the tab in front that have a rendering opportunity (its own, and those of its frames whose
+    // iframe is laid out) are laid out, and their paint timing marked
+    void renderingUpdate(Tab& t) {
+        ensureLayout(t);
+        markPaintTiming(t);
+        if (!t.page) return;
+        std::vector<int> shown;
+        for (auto& [node, f] : t.frames)
+            for (auto& it : t.page->lo.items)
+                if (it.k == DItem::K::Frame && it.node == node) {
+                    shown.push_back(f->id);
+                    break;
+                }
+        for (int id : shown)
+            if (Tab* f = findTab(id)) renderingUpdate(*f);
     }
     // Headless: lays the page out and waits, for a bounded time, for what the layout asked to be fetched.
     void settle(Tab& t, double budgetMs) {
@@ -2605,9 +2729,10 @@ public:
         }
     }
     // Whether a frame's document has yet to finish loading: it is still to come, or its load event is (which waits
-    // for its sheets, pictures and frames); without scripts run, those are still coming. (Lazy frames far from the
-    // view have no frame yet, and do not delay anything: HTML 2.5.7.)
-    bool frameLoading(Tab& f) {
+    // for its sheets, pictures and frames; without scripts run, those are still coming), or then its iframe's. (Lazy
+    // frames far from the view have no frame yet, and do not delay anything: HTML 2.5.7.)
+    bool frameLoading(Tab& f) { return f.containerLoadOwed || documentLoading(f); }
+    bool documentLoading(Tab& f) {
         if (f.frameLoadPending || f.loading || !f.page) return true;
         if (f.page->scripted) return f.page->script && f.page->script->loadOutstanding();
         if (lateBusy(*f.page)) return true;
@@ -2689,11 +2814,13 @@ public:
             }
         }
     }
-    // Whether an element with loading=lazy waits (HTML 2.5.7, will lazy load element steps): with scripting enabled,
-    // until it comes within 1250px of the view (as other browsers' margin); one not laid out (display: none) waits
+    // Whether an element with loading=lazy waits (HTML 2.5.7, will lazy load element steps): with scripting enabled
+    // in its document (whether or not it has scripts), until it comes within 1250px of the view (as other browsers'
+    // margin); one not laid out (display: none) waits
     static bool lazyFar(const Page& p, const Node* n) {
         const std::string* loading = n->attr("loading");
-        if (!loading || lower(*loading) != "lazy" || !p.script || p.imgNode.count(n)) return false;
+        bool scripting = !(p.sandbox & SB_Scripts) && (!script_policy || script_policy(p.url));
+        if (!loading || lower(*loading) != "lazy" || !scripting || p.imgNode.count(n)) return false;
         const float margin = 1250;
         return !n->hasBox || n->by > p.viewTop + p.viewH + margin || n->by + n->bh < p.viewTop - margin;
     }
@@ -5732,6 +5859,7 @@ public:
         drawFrame(dc, gpu.gen);
         gpu.end();
         lastFrameMs = now_ms() - t0;
+        if (Tab* t = cur()) renderingUpdate(*t);
     }
 
     // ------------------------------------------------------------------ hit testing
@@ -7329,7 +7457,7 @@ int run_screenshot(const std::string& url, const std::wstring& out, int w, int h
                     // a window paints about 60 times a second, and with that styles the page: linked sheets are
                     // asked for then, and the load events of those already here are owed from then on
                     if ((c = app.cur()) && now_ms() >= nextFrame) {
-                        app.ensureLayout(*c);
+                        app.renderingUpdate(*c);
                         nextFrame = now_ms() + 16;
                     }
                 }

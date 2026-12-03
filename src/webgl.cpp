@@ -1766,6 +1766,14 @@ void webgl_present(Vm& vm) {
     }
 }
 
+bool webgl_has_context(Vm& vm, Node* canvas) {
+    auto it = registry().find({&vm, vm.currentRealm});
+    if (it == registry().end()) return false;
+    for (auto& c : it->second.contexts)
+        if (c->canvas == canvas) return true;
+    return false;
+}
+
 bool webgl_canvas_pixels(Vm& vm, Node* canvas, int& w, int& h, std::vector<uint8_t>& rgba) {
     auto it = registry().find({&vm, vm.currentRealm});
     if (it == registry().end()) return false;

@@ -36,5 +36,7 @@ void canvas2d_release(js::Vm& vm);
 // The pixels a 2D canvas shows now, straight RGBA rows from the top; false when it has no 2D context. `clean` is
 // false once something from another origin was drawn on it.
 bool canvas2d_pixels(js::Vm& vm, Node* canvas, int& w, int& h, std::vector<uint8_t>& rgba, bool& clean);
+// Whether a canvas has a 2D context in the VM's current realm
+bool canvas2d_has_context(js::Vm& vm, Node* canvas);
 
 }  // namespace tb
