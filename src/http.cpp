@@ -546,6 +546,7 @@ struct Hop {
     uint64_t encodedBytes = 0;
 };
 bool cors_allowed(const Hop& response, const FetchOpts& o);
+std::string script_response_headers(const std::string& raw, bool cors, bool credentials);
 std::string header_value(const std::string& raw, std::string_view name);
 bool header_list_contains(std::string_view list, std::string_view item);
 
@@ -634,13 +635,29 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
         bool redirect = (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && !r.location.empty();
         std::string type = lower(r.contentType);
         bool media = istarts(type, "video/") || istarts(type, "audio/");
+        // WinHTTP can report EOF without an error on a short Content-Length response. Compare only identity
+        // bodies: an encoded response's length describes the compressed bytes, before automatic decompression.
+        auto bodyRead = [&](uint64_t read) {
+            std::string length = narrow(query_header(rq, WINHTTP_QUERY_CONTENT_LENGTH));
+            uint64_t declared = 0;
+            auto parsed = std::from_chars(length.data(), length.data() + length.size(), declared);
+            bool hasLength = parsed.ec == std::errc() && parsed.ptr == length.data() + length.size();
+            bool coded = !query_header(rq, WINHTTP_QUERY_CONTENT_ENCODING).empty();
+            if (r.error.empty() && method != "HEAD" && status != 204 && status != 304 && !coded && hasLength && declared != read)
+                r.error = "Incomplete response body";
+            // (the bytes over the wire: a coded body's length, when it gave one; else what was read)
+            r.encodedBytes = coded && hasLength ? declared : read;
+        };
         if (!redirect && o.onBody) {
             FetchResult head;
             head.status = (int)status;
             head.contentType = r.contentType;
             head.finalUrl = u.str();
+            const std::string& all = o.wantHeaders ? r.rawHeaders : raw;
+            head.rawHeaders = o.corsOrigin.empty() ? all : script_response_headers(all, o.sendOrigin, o.credentials == FetchOpts::Credentials::Include);
             if (!(o.sendOrigin && !cors_allowed(r, o)) && o.onBody(head, {})) {
                 std::vector<char> buf(1 << 16);
+                uint64_t read = 0;
                 for (;;) {  // (what has arrived, as soon as it has: a read alone waits for its buffer to fill)
                     DWORD ready = 0, got = 0;
                     if (!WinHttpQueryDataAvailable(rq, &ready) ||
@@ -648,8 +665,12 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
                         r.error = net_error(GetLastError());
                         break;
                     }
-                    r.encodedBytes += got;
-                    if (got == 0 || !o.onBody(head, std::string_view(buf.data(), got))) break;
+                    read += got;
+                    if (got == 0) {
+                        bodyRead(read);
+                        break;
+                    }
+                    if (!o.onBody(head, std::string_view(buf.data(), got))) break;
                 }
             }
         } else if (!redirect && !(o.skipMediaBody && media)) {
@@ -667,17 +688,7 @@ Hop http_once(const Url& u, const std::string& method, const std::string& body, 
                     break;
                 }
             }
-            // WinHTTP can report EOF without an error on a short Content-Length response. Compare only identity
-            // bodies: an encoded response's length describes the compressed bytes, before automatic decompression.
-            std::string length = narrow(query_header(rq, WINHTTP_QUERY_CONTENT_LENGTH));
-            uint64_t declared = 0;
-            auto parsed = std::from_chars(length.data(), length.data() + length.size(), declared);
-            bool hasLength = parsed.ec == std::errc() && parsed.ptr == length.data() + length.size();
-            bool coded = !query_header(rq, WINHTTP_QUERY_CONTENT_ENCODING).empty();
-            if (r.error.empty() && method != "HEAD" && status != 204 && status != 304 && !coded && hasLength && declared != r.body.size())
-                r.error = "Incomplete response body";
-            // (the bytes over the wire: a coded body's length, when it gave one; else what was read)
-            r.encodedBytes = coded && hasLength ? declared : r.body.size();
+            bodyRead(r.body.size());
         }
     }
     WinHttpCloseHandle(rq);
@@ -745,7 +756,7 @@ std::string cors_preflight(const Url& u, const FetchOpts& o) {
     for (const auto& [name, value] : o.headers)
         if (!cors_safelisted(lower(name), value)) unsafe.push_back(lower(name));
     if (!o.contentType.empty() && !cors_safelisted("content-type", o.contentType)) unsafe.push_back("content-type");
-    if (simpleMethod && unsafe.empty()) return {};
+    if (simpleMethod && unsafe.empty() && !o.forcePreflight) return {};
     std::sort(unsafe.begin(), unsafe.end());
     unsafe.erase(std::unique(unsafe.begin(), unsafe.end()), unsafe.end());
     FetchOpts pf;

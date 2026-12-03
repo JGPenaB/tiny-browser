@@ -1856,66 +1856,680 @@ navigator.sendBeacon = function sendBeacon(url, data) {
   fetchAs(2, u.href, init).catch(function () {});
   return true;
 };
-class XMLHttpRequest extends EventTarget {
-  constructor() {
-    super();
-    this.readyState = 0; this.status = 0; this.statusText = ''; this.responseText = ''; this.response = ''; this.responseType = '';
-    this.responseURL = ''; this.timeout = 0; this.withCredentials = false; this.upload = new EventTarget();
-    this._h = []; this._rh = null; this._id = 0; this._async = true;
-  }
-  open(method, url, async) { this._m = String(method).toUpperCase(); this._u = new URL(String(url), document.baseURI).href; this._async = async !== false; this._h = []; this._rh = null; this.status = 0; this._set(1); }
-  setRequestHeader(k, v) { this._h.push([String(k), String(v)]); }
-  getResponseHeader(k) { return this._rh ? this._rh.get(k) : null; }
-  getAllResponseHeaders() { if (!this._rh) return ''; var s = ''; this._rh.forEach(function (v, k) { s += k + ': ' + v + '\r\n'; }); return s; }
-  overrideMimeType() {}
-  _set(state) { this.readyState = state; this.dispatchEvent(new Event('readystatechange')); }
-  _fire(type) { var e = new Event(type); e.loaded = this.responseText.length; e.total = e.loaded; e.lengthComputable = true; this.dispatchEvent(e); }
-  _done(err, status, statusText, url, raw, data) {
-    this._id = 0;
-    if (err) { this.status = 0; this._set(4); this._fire('error'); this._fire('loadend'); return; }
-    this.status = status; this.statusText = statusText; this.responseURL = url; this._rh = parseHeaders(raw);
-    var t = this.responseType;
-    if (t === 'arraybuffer') this.response = data;
-    else if (t === 'blob') this.response = new Blob([data], { type: this._rh.get('content-type') || '' });
-    else {
-      var text = typeof data === 'string' ? data : new TextDecoder().decode(data);
-      this.responseText = text;
-      if (t === 'json') { try { this.response = JSON.parse(text); } catch (e) { this.response = null; } } else this.response = text;
-      this._doc = undefined;
-      if (t === 'document') this.response = this.responseXML;
-    }
-    this._set(2); this._set(3); this._set(4); this._fire('load'); this._fire('loadend');
-  }
-  send(body) {
-    var pair = bodyOf(body), hs = this._h.slice(), self = this;
-    if (pair[1] && !hs.some(function (h) { return h[0].toLowerCase() === 'content-type'; })) hs.push(['content-type', pair[1]]);
-    var flags = (this.withCredentials ? 1 : 0) | (this.responseType === 'arraybuffer' || this.responseType === 'blob' ? 2 : 0);
-    if (!this._async) { this._done.apply(this, netSync(this._m, this._u, hs, pair[0], flags)); return; }
-    this._id = net(this._m, this._u, hs, pair[0], flags, function () { self._done.apply(self, arguments); });
-    if (this.timeout > 0) setTimeout(function () { if (!self._id) return; netAbort(self._id); self._id = 0; self.status = 0; self._set(4); self._fire('timeout'); self._fire('loadend'); }, this.timeout);
-  }
-  abort() { if (this._id) { netAbort(this._id); this._id = 0; this._set(4); this._fire('abort'); this._fire('loadend'); } this.readyState = 0; }
+)JS"
+R"JS(
+// ---- XMLHttpRequest (XHR Standard) and ProgressEvent (XHR 5), with the parts of Fetch, MIME Sniffing and Encoding
+// they use
+var windowGlobal = !G.__workerScope;  // (a window's, where synchronous requests are restricted; not a worker's)
+var fireAt = EventTarget.prototype.dispatchEvent, dateNow = Date.now, xhrSetTimeout = setTimeout, xhrClearTimeout = clearTimeout;
+var parseJSON = JSON.parse;
+function asciiLower(s) { return s.replace(/[A-Z]+/g, function (c) { return c.toLowerCase(); }); }
+function byteString(v, fail) {  // WebIDL ByteString
+  var s = domString(v);
+  if (/[^\x00-\xff]/.test(s)) throw new TypeError(fail + 'Value is not a valid ByteString.');
+  return s;
 }
-['UNSENT', 'OPENED', 'HEADERS_RECEIVED', 'LOADING', 'DONE'].forEach(function (n, i) { XMLHttpRequest[n] = XMLHttpRequest.prototype[n] = i; });
-// responseXML (XHR 3.6.9, the document response): an XML type's response parsed as XML (null when it is not
-// well-formed), an HTML one as HTML when the response type is "document"; null before the response is done
-Object.defineProperty(XMLHttpRequest.prototype, 'responseXML', {
-  get: function () {
-    var t = this.responseType;
-    if (t !== '' && t !== 'document') throw new DOMException("Failed to read the 'responseXML' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'document' (was '" + t + "').", 'InvalidStateError');
-    if (this.readyState !== 4 || !this._rh) return null;
-    if (this._doc !== undefined) return this._doc;
-    var mime = (this._rh.get('content-type') || '').split(';')[0].trim().toLowerCase(), doc = null;
-    var xml = mime === 'text/xml' || mime === 'application/xml' || /\+xml$/.test(mime) || (t === 'document' && mime === '');
-    if (t === 'document' && mime === 'text/html') doc = newDocument(0, this.responseText);
-    else if (xml) {
-      doc = xmlDocument(newDocument(2), mime === '' || mime === 'text/xml' ? 'application/xml' : mime);
-      try { parseXML(this.responseText, doc); } catch (e) { doc = null; }
+// HTTP's grammar (Fetch 2.2, MIME Sniffing 2): a token
+var httpToken = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+function httpSpace(c) { return c === '\t' || c === '\n' || c === '\r' || c === ' '; }
+// Collect an HTTP quoted string (Fetch 2.2) from s at at.i: the string as it is written, or with extract its value
+function quotedString(s, at, extract) {
+  var start = at.i, value = '';
+  for (at.i++; ;) {
+    while (at.i < s.length && s[at.i] !== '"' && s[at.i] !== '\\') value += s[at.i++];
+    if (at.i >= s.length) break;
+    if (s[at.i++] !== '\\') break;
+    if (at.i >= s.length) { value += '\\'; break; }
+    value += s[at.i++];
+  }
+  return extract ? value : s.slice(start, at.i);
+}
+// Get, decode, and split a header value (Fetch 2.2.2): its comma-separated parts, a quoted string kept whole
+function splitHeaderValue(input) {
+  var at = { i: 0 }, values = [], value = '';
+  for (;;) {
+    while (at.i < input.length && input[at.i] !== '"' && input[at.i] !== ',') value += input[at.i++];
+    if (at.i < input.length && input[at.i] === '"') {
+      value += quotedString(input, at, false);
+      if (at.i < input.length) continue;
     }
-    return this._doc = doc;
-  },
-  enumerable: true, configurable: true
+    values.push(value.replace(/^[\t ]+|[\t ]+$/g, ''));
+    value = '';
+    if (at.i >= input.length) return values;
+    at.i++;  // (past the comma)
+  }
+}
+// Parse a MIME type (MIME Sniffing 4.4): { type, subtype, params (a Map) }, or null for failure
+function parseMime(input) {
+  input = input.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+  var slash = input.indexOf('/');
+  if (slash < 0 || !httpToken.test(input.slice(0, slash))) return null;
+  var semicolon = input.indexOf(';', slash);
+  if (semicolon < 0) semicolon = input.length;
+  var subtype = input.slice(slash + 1, semicolon).replace(/[\t\n\r ]+$/, '');
+  if (!httpToken.test(subtype)) return null;
+  var mime = { type: asciiLower(input.slice(0, slash)), subtype: asciiLower(subtype), params: new Map() }, at = { i: semicolon };
+  while (at.i < input.length) {
+    at.i++;  // (past the semicolon)
+    while (at.i < input.length && httpSpace(input[at.i])) at.i++;
+    var nameStart = at.i;
+    while (at.i < input.length && input[at.i] !== ';' && input[at.i] !== '=') at.i++;
+    var name = asciiLower(input.slice(nameStart, at.i)), value;
+    if (at.i < input.length) {
+      if (input[at.i] === ';') continue;
+      at.i++;  // (past the equals sign)
+    }
+    if (at.i >= input.length) break;
+    if (input[at.i] === '"') {
+      value = quotedString(input, at, true);
+      while (at.i < input.length && input[at.i] !== ';') at.i++;
+    } else {
+      var end = input.indexOf(';', at.i);
+      if (end < 0) end = input.length;
+      value = input.slice(at.i, end).replace(/[\t\n\r ]+$/, '');
+      at.i = end;
+      if (value === '') continue;
+    }
+    if (httpToken.test(name) && /^[\t\x20-\x7e\x80-\xff]*$/.test(value) && !mime.params.has(name)) mime.params.set(name, value);
+  }
+  return mime;
+}
+function mimeEssence(m) { return m.type + '/' + m.subtype; }
+function serializeMime(m) {  // MIME Sniffing 4.5: a value that is not a token quoted
+  var s = mimeEssence(m);
+  m.params.forEach(function (v, k) { s += ';' + k + '=' + (httpToken.test(v) ? v : '"' + v.replace(/["\\]/g, '\\$&') + '"'); });
+  return s;
+}
+function isXmlMime(m) { return /\+xml$/.test(m.subtype) || mimeEssence(m) === 'text/xml' || mimeEssence(m) === 'application/xml'; }
+// A header list ([name, value] pairs, Fetch 2.2.2): get (its values combined, or null), set, combine
+function headerGet(list, name) {
+  var lower = asciiLower(name), out = null;
+  for (var h of list) if (asciiLower(h[0]) === lower) out = out === null ? h[1] : out + ', ' + h[1];
+  return out;
+}
+function headerSet(list, name, value) {
+  var lower = asciiLower(name), at = -1;
+  for (var i = list.length - 1; i >= 0; i--) if (asciiLower(list[i][0]) === lower) { if (at >= 0) list.splice(at, 1); at = i; }
+  if (at >= 0) list[at][1] = value; else list.push([name, value]);
+}
+function headerCombine(list, name, value) {
+  var lower = asciiLower(name);
+  for (var h of list) if (asciiLower(h[0]) === lower) { h[1] += ', ' + value; return; }
+  list.push([name, value]);
+}
+function extractMime(list) {  // Fetch 3.1.x, extract a MIME type: the last that parses, a charset carried over; null: failure
+  var raw = headerGet(list, 'Content-Type'), charset = null, essence = null, mime = null;
+  if (raw === null) return null;
+  for (var value of splitHeaderValue(raw)) {
+    var t = parseMime(value);
+    if (!t || mimeEssence(t) === '*/*') continue;
+    mime = t;
+    if (mimeEssence(mime) !== essence) {
+      charset = mime.params.has('charset') ? mime.params.get('charset') : null;
+      essence = mimeEssence(mime);
+    } else if (!mime.params.has('charset') && charset !== null) mime.params.set('charset', charset);
+  }
+  return mime;
+}
+function extractLength(list) {  // Fetch 3.1.x, extract a length: a number, or null (none, or failure)
+  var raw = headerGet(list, 'Content-Length'), candidate = null;
+  if (raw === null) return null;
+  for (var value of splitHeaderValue(raw)) {
+    if (candidate === null) candidate = value;
+    else if (value !== candidate) return null;
+  }
+  return /^[0-9]+$/.test(candidate) ? Number(candidate) : null;
+}
+function forbiddenMethod(m) { return /^(connect|trace|track)$/i.test(m); }  // (Fetch 2.2.1)
+function normalizeMethod(m) { return /^(delete|get|head|options|post|put)$/i.test(m) ? m.toUpperCase() : m; }
+function forbiddenRequestHeader(name, value) {  // Fetch 2.2.2
+  if (/^(accept-charset|accept-encoding|access-control-request-headers|access-control-request-method|connection|content-length|cookie|cookie2|date|dnt|expect|host|keep-alive|origin|referer|set-cookie|te|trailer|transfer-encoding|upgrade|via|proxy-.*|sec-.*)$/i.test(name)) return true;
+  return /^(x-http-method|x-http-method-override|x-method-override)$/i.test(name) && splitHeaderValue(value).some(forbiddenMethod);
+}
+// Get an encoding (Encoding 4.2): its name, lowercase, or null for failure
+function encodingOf(label) {
+  label = label.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
+  if (/^(csiso2022kr|hz-gb-2312|iso-2022-cn|iso-2022-cn-ext|iso-2022-kr|replacement)$/i.test(label)) return 'replacement';
+  try { return new TextDecoder(label).encoding; } catch (e) { return null; }
+}
+function encodingName(e) {  // an encoding's name as the Encoding Standard writes it (a document's characterSet)
+  return e === 'big5' ? 'Big5' : e === 'shift_jis' ? 'Shift_JIS' : /^(utf-|iso-|koi8|euc-|ibm|gbk$)/.test(e) ? e.toUpperCase() : e;
+}
+function decodeBytes(bytes, fallback) {  // Encoding 6, decode: by a byte order mark's encoding, else the fallback
+  var bom = bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF ? 'utf-8' : bytes[0] === 0xFE && bytes[1] === 0xFF ? 'utf-16be' :
+            bytes[0] === 0xFF && bytes[1] === 0xFE ? 'utf-16le' : null, encoding = bom || fallback;
+  if (encoding === 'replacement') return bytes.length ? '\uFFFD' : '';
+  return new TextDecoder(encoding).decode(bytes);
+}
+// An XML document's encoding as XML 1.0 (4.3.3, Appendix F) finds it without a byte order mark: UTF-16 by how its
+// first characters are written, else what its XML declaration names, else UTF-8
+function xmlEncoding(bytes) {
+  if (bytes[0] === 0x3C && bytes[1] === 0 && bytes[2] === 0x3F && bytes[3] === 0) return 'utf-16le';
+  if (bytes[0] === 0 && bytes[1] === 0x3C && bytes[2] === 0 && bytes[3] === 0x3F) return 'utf-16be';
+  var head = String.fromCharCode.apply(null, bytes.subarray(0, 1024));
+  var m = /^<\?xml[\t\n\r ][^?>]*?encoding[\t\n\r ]*=[\t\n\r ]*(["'])([A-Za-z][A-Za-z0-9._-]*)\1/.exec(head);
+  return (m && encodingOf(m[2])) || 'utf-8';
+}
+)JS"
+R"JS(
+// The algorithm for extracting a character encoding from a meta element (HTML 2.6.x): an encoding, or null
+function metaCharset(s) {
+  var lower = asciiLower(s), space = /[\t\n\f\r ]/;
+  for (var i = 0; ;) {
+    i = lower.indexOf('charset', i);
+    if (i < 0) return null;
+    for (i += 7; i < s.length && space.test(s[i]); i++);
+    if (s[i] !== '=') continue;
+    for (i++; i < s.length && space.test(s[i]); i++);
+    var c = s[i];
+    if (c === '"' || c === "'") {
+      var end = s.indexOf(c, i + 1);
+      return end < 0 ? null : encodingOf(s.slice(i + 1, end));
+    }
+    return c === undefined ? null : encodingOf(/^[^\t\n\f\r ;]*/.exec(s.slice(i))[0]);
+  }
+}
+// Prescan a byte stream to determine its encoding (HTML 13.2.3.2), its first 1024 bytes: an encoding, or null
+function prescanEncoding(bytes) {
+  var s = String.fromCharCode.apply(null, bytes.subarray(0, 1024)), at = 0;
+  function space(c) { return c === '\t' || c === '\n' || c === '\f' || c === '\r' || c === ' '; }
+  function lowerByte(c) { return c >= 'A' && c <= 'Z' ? c.toLowerCase() : c; }
+  function attribute() {  // get an attribute: [name, value], or null when there is none (or the bytes ran out)
+    while (space(s[at]) || s[at] === '/') at++;
+    if (at >= s.length || s[at] === '>') return null;
+    var name = '', value = '';
+    for (;; at++) {
+      var c = s[at];
+      if (c === undefined) return null;
+      if (c === '=' && name !== '') break;
+      if (space(c)) {
+        while (space(s[at])) at++;
+        if (s[at] !== '=') return at < s.length ? [name, ''] : null;
+        break;
+      }
+      if (c === '/' || c === '>') return [name, ''];
+      name += lowerByte(c);
+    }
+    for (at++; space(s[at]); at++);
+    var quote = s[at];
+    if (quote === '"' || quote === "'") {
+      for (at++; at < s.length; at++) {
+        if (s[at] === quote) { at++; return [name, value]; }
+        value += lowerByte(s[at]);
+      }
+      return null;
+    }
+    if (quote === '>') return [name, ''];
+    for (; at < s.length; at++) {
+      if (space(s[at]) || s[at] === '>') return [name, value];
+      value += lowerByte(s[at]);
+    }
+    return null;
+  }
+  for (; at < s.length; at++) {
+    if (s.startsWith('<!--', at)) {
+      var close = s.indexOf('-->', at + 2);
+      if (close < 0) return null;
+      at = close + 2;
+    } else if (/^<meta[\t\n\f\r /]/i.test(s.substr(at, 6))) {
+      at += 5;
+      var seen = [], gotPragma = false, needPragma = null, charset = null, a;  // (charset false: failure)
+      while ((a = attribute())) {
+        if (seen.indexOf(a[0]) >= 0) continue;
+        seen.push(a[0]);
+        if (a[0] === 'http-equiv') { if (a[1] === 'content-type') gotPragma = true; }
+        else if (a[0] === 'content') {
+          var found = metaCharset(a[1]);
+          if (found !== null && charset === null) { charset = found; needPragma = true; }
+        } else if (a[0] === 'charset') { charset = encodingOf(a[1]) || false; needPragma = false; }
+      }
+      if (needPragma === null || (needPragma && !gotPragma) || !charset) continue;
+      return charset === 'utf-16be' || charset === 'utf-16le' ? 'utf-8' : charset === 'x-user-defined' ? 'windows-1252' : charset;
+    } else if (/^<\/?[A-Za-z]/.test(s.substr(at, 3))) {
+      while (at < s.length && !space(s[at]) && s[at] !== '>') at++;
+      while (attribute());
+    } else if (/^<[!\/?]/.test(s.substr(at, 2))) {
+      at = s.indexOf('>', at + 1);
+      if (at < 0) return null;
+    }
+  }
+  return null;
+}
+
+class ProgressEvent extends Event {
+  constructor(type) {
+    var init = arguments[1], fail = "Failed to construct 'ProgressEvent': ";
+    if (arguments.length < 1) throw new TypeError(fail + '1 argument required, but only 0 present.');
+    if (init !== undefined && init !== null && Object(init) !== init) throw new TypeError(fail + "The provided value is not of type 'ProgressEventInit'.");
+    super(type, init);
+    delete this.lengthComputable;  // (the engine's Event leaves its init's members on the event: these are the prototype's)
+    delete this.loaded;
+    delete this.total;
+    var d = { lengthComputable: false, loaded: 0, total: 0 };
+    if (init !== undefined && init !== null) {  // (ProgressEventInit's members after EventInit's, in order)
+      d.lengthComputable = !!init.lengthComputable;
+      for (var member of ['loaded', 'total']) {
+        var v = init[member];
+        if (v === undefined) continue;
+        d[member] = +v;
+        if (!isFinite(d[member])) throw new TypeError(fail + "Failed to read the '" + member + "' property from 'ProgressEventInit': The provided double value is non-finite.");
+      }
+    }
+    progressData.set(this, d);
+  }
+  get lengthComputable() { return progressOf(this).lengthComputable; }
+  get loaded() { return progressOf(this).loaded; }
+  get total() { return progressOf(this).total; }
+}
+enumerableMembers(ProgressEvent);
+var progressData = new WeakMap();
+function progressOf(e) {
+  var d = progressData.get(e);
+  if (!d) throw new TypeError('Illegal invocation');
+  return d;
+}
+// Fire a progress event (XHR 5.1) or a plain event (readystatechange) at a target
+function fireProgress(target, type, transmitted, length) {
+  var e = trustedEvent(type, false, false);
+  Object.setPrototypeOf(e, ProgressEvent.prototype);
+  progressData.set(e, { lengthComputable: length !== 0, loaded: transmitted, total: length });
+  fireAt.call(target, e);
+}
+function fireReadyStateChange(s) { fireAt.call(s.xhr, trustedEvent('readystatechange', false, false)); }
+
+var xhrKey = {}, xhrStates = new WeakMap(), responseFailure = {};
+// a response that is a network error; another is { status, statusText, url, headers, bodyNull }
+var networkError = Object.freeze({ error: true, status: 0, statusText: '', url: '', headers: [], bodyNull: true });
+class XMLHttpRequestEventTarget extends EventTarget {
+  constructor() {
+    if (arguments[0] !== xhrKey) throw new TypeError('Illegal constructor');
+    super();
+  }
+}
+['onloadstart', 'onprogress', 'onabort', 'onerror', 'onload', 'ontimeout', 'onloadend'].forEach(function (n) { eventHandler(XMLHttpRequestEventTarget.prototype, n); });
+class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {
+  constructor() {
+    if (arguments[0] !== xhrKey) throw new TypeError('Illegal constructor');
+    super(xhrKey);
+  }
+}
+function xhrOf(x) {
+  var s = xhrStates.get(x);
+  if (!s) throw new TypeError('Illegal invocation');
+  return s;
+}
+function forgetResponse(s) {  // (the received bytes, and what was made of them)
+  s.chunks = [];
+  s.received = 0;
+  s.bytes = null;
+  s.text = null;
+  s.responseObject = null;
+}
+function receivedBytes(s) {
+  if (s.bytes) return s.bytes;
+  var all = new Uint8Array(s.received), at = 0;
+  for (var c of s.chunks) { all.set(c, at); at += c.length; }
+  s.chunks = [all];
+  return s.bytes = all;
+}
+function responseMime(s) { return extractMime(s.response.headers) || parseMime('text/xml'); }
+function finalMime(s) { return s.overrideMime || responseMime(s); }
+function finalEncoding(s) {  // (not the final MIME type's charset: XHR 3.6.6 says that would not be web compatible)
+  var label = null, override = s.overrideMime;
+  if (responseMime(s).params.has('charset')) label = responseMime(s).params.get('charset');
+  if (override && override.params.has('charset')) label = override.params.get('charset');
+  return label === null ? null : encodingOf(label);
+}
+function textResponse(s) {
+  if (s.response.bodyNull) return '';
+  if (s.text && s.text.received === s.received) return s.text.value;
+  var charset = finalEncoding(s);
+  if (s.responseType === '' && charset === null && isXmlMime(finalMime(s))) charset = xmlEncoding(receivedBytes(s));
+  s.text = { received: s.received, value: decodeBytes(receivedBytes(s), charset || 'utf-8') };
+  return s.text.value;
+}
+// What a document an XMLHttpRequest response made says its URL, encoding and content type are (XHR 3.6.6)
+var responseDocuments = new WeakMap();
+function setDocumentResponse(s) {
+  if (s.response.bodyNull) return;
+  var mime = finalMime(s), html = mimeEssence(mime) === 'text/html', bytes = receivedBytes(s), charset = null, doc;
+  if ((!html && !isXmlMime(mime)) || (html && s.responseType === '')) return;
+  if (html) {
+    charset = finalEncoding(s) || prescanEncoding(bytes) || 'utf-8';
+    doc = newDocument(0, decodeBytes(bytes, charset));
+  } else {
+    doc = xmlDocument(newDocument(2), serializeMime(mime));
+    try { parseXML(decodeBytes(bytes, finalEncoding(s) || xmlEncoding(bytes)), doc); } catch (e) { return; }
+  }
+  responseDocuments.set(doc, { url: s.response.url, encoding: encodingName(charset || 'utf-8'), type: serializeMime(mime) });
+  s.responseObject = doc;
+}
+)JS"
+R"JS(
+function terminateFetch(s) {
+  if (s.fetch) netAbort(s.fetch);
+  s.fetch = 0;
+  if (s.timer) xhrClearTimeout(s.timer);
+  s.timer = 0;
+}
+function armTimeout(s) {  // a fetch that has not ended once the timeout has passed since send() ends as timed out
+  if (s.timer) xhrClearTimeout(s.timer);
+  s.timer = 0;
+  if (!s.fetch || !s.timeout) return;
+  var fetch = s.fetch;
+  s.timer = xhrSetTimeout(function () {
+    s.timer = 0;
+    if (s.fetch !== fetch) return;
+    s.timedOut = true;
+    terminateFetch(s);
+    handleErrors(s);
+  }, Math.max(0, s.sentAt + s.timeout - dateNow()));
+}
+function handleErrors(s) {  // (XHR 3.5.6; an abort() runs the request error steps itself)
+  if (!s.sendInvoked) return;
+  if (s.timedOut) requestError(s, 'timeout', 'TimeoutError');
+  else if (s.response.error) requestError(s, 'error', 'NetworkError');
+}
+function requestError(s, event, exception) {  // the request error steps
+  s.state = 4;
+  s.sendInvoked = false;
+  s.response = networkError;
+  if (s.sync && exception) throw domError(exception, "Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + s.url + "'.");
+  fireReadyStateChange(s);
+  if (!s.uploadComplete) {
+    s.uploadComplete = true;
+    if (s.uploadListener) {
+      fireProgress(s.upload, event, 0, 0);
+      fireProgress(s.upload, 'loadend', 0, 0);
+    }
+  }
+  fireProgress(s.xhr, event, 0, 0);
+  fireProgress(s.xhr, 'loadend', 0, 0);
+}
+function responseOf(status, statusText, url, lines, method) {
+  var headers = [];
+  for (var line of String(lines).split('\r\n')) {
+    var colon = line.indexOf(':');
+    if (colon > 0) headers.push([line.slice(0, colon).replace(/[\t ]+$/, ''), line.slice(colon + 1).replace(/^[\t ]+|[\t ]+$/g, '')]);
+  }
+  // (a HEAD request's response, or a null body status's, has no body: Fetch 4.6)
+  return { error: false, status: status, statusText: statusText, url: url, headers: headers, bodyNull: method === 'HEAD' || [101, 103, 204, 205, 304].indexOf(status) >= 0 };
+}
+function endOfBody(s) {  // handle response end-of-body (once handle errors found none)
+  var transmitted = s.received, length = s.length;
+  if (!s.sync) fireProgress(s.xhr, 'progress', transmitted, length);
+  s.state = 4;
+  s.sendInvoked = false;
+  fireReadyStateChange(s);
+  fireProgress(s.xhr, 'load', transmitted, length);
+  fireProgress(s.xhr, 'loadend', transmitted, length);
+}
+// send()'s fetch, its response's body read as it comes (__netStream). The network reports no progress of the
+// request's body: it was all sent once the response begins.
+function fetchAsync(s, requestLength) {
+  var flags = (s.credentials ? 1 : 0) | (s.uploadListener ? 256 : 0) | 512;  // (512: its Resource Timing entry, an xmlhttprequest's)
+  var fetch = s.fetch = netStream(s.method, s.url, s.headers, s.body, flags, function (kind, a, b, c, statusText, lines) {
+    if (s.fetch !== fetch) return;
+    if (kind === 0) {
+      // process request end-of-body. (Fetch tells of it for a request with no body too, but XHR fires no upload
+      // events for one, having fired no upload loadstart: like Chromium, nothing is fired then.)
+      if (!s.uploadComplete) {
+        s.uploadComplete = true;
+        if (s.uploadListener) {
+          fireProgress(s.upload, 'progress', requestLength, requestLength);
+          fireProgress(s.upload, 'load', requestLength, requestLength);
+          fireProgress(s.upload, 'loadend', requestLength, requestLength);
+        }
+      }
+      if (s.fetch !== fetch) return;
+      // process response
+      s.response = responseOf(a, statusText, c, lines, s.method);
+      s.length = extractLength(s.response.headers) || 0;
+      s.state = 2;
+      fireReadyStateChange(s);
+    } else if (kind === 1) {
+      if (s.response.bodyNull || s.state < 2) return;
+      // process body chunk: told of roughly every 50ms (since it last was), the first at once
+      s.chunks.push(new Uint8Array(a));
+      s.received += a.byteLength;
+      s.bytes = null;
+      var now = dateNow();
+      if (s.lastProgress !== null && now - s.lastProgress < 50) return;
+      s.lastProgress = now;
+      if (s.state === 2) s.state = 3;
+      fireReadyStateChange(s);
+      fireProgress(s.xhr, 'progress', s.received, s.length);
+    } else {
+      s.fetch = 0;
+      if (s.timer) xhrClearTimeout(s.timer);
+      s.timer = 0;
+      if (a !== null) {  // (a network error before the response, or while its body came)
+        s.response = networkError;
+        handleErrors(s);
+      } else endOfBody(s);
+    }
+  });
+  s.sentAt = dateNow();
+  armTimeout(s);
+}
+function fetchSync(s) {
+  var r = netSync(s.method, s.url, s.headers, s.body, (s.credentials ? 1 : 0) | (s.uploadListener ? 256 : 0) | 2);
+  if (r[0] === null) {
+    s.response = responseOf(r[1], r[2], r[3], r[4], s.method);
+    s.length = extractLength(s.response.headers) || 0;
+    if (!s.response.bodyNull) {
+      s.chunks = [new Uint8Array(r[5])];
+      s.received = r[5].byteLength;
+    }
+  } else s.response = networkError;
+  if (s.response.error) handleErrors(s);
+  else endOfBody(s);
+}
+// The body send() was given, converted (Document or XMLHttpRequestBodyInit)?, as bytes and the type they make
+function requestBytes(v) {
+  if (typeof v === 'string') return new TextEncoder().encode(v);
+  if (v instanceof ArrayBuffer) return new Uint8Array(v.slice(0));
+  return new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+}
+function documentMarkup(doc) {  // the fragment serializing algorithm steps for a document, given false
+  if (xmlDocumentTypes.has(doc)) return new XMLSerializer().serializeToString(doc);
+  var out = '';
+  for (var n = doc.firstChild; n; n = n.nextSibling)
+    out += n.nodeType === 1 ? n.outerHTML : n.nodeType === 10 ? '<!DOCTYPE ' + n.name + '>' : n.nodeType === 8 ? '<!--' + n.data + '-->' :
+           n.nodeType === 7 ? '<?' + n.target + ' ' + n.data + '>' : '';
+  return out;
+}
+)JS"
+R"JS(
+class XMLHttpRequest extends XMLHttpRequestEventTarget {
+  constructor() {
+    super(xhrKey);
+    var s = { xhr: this, upload: new XMLHttpRequestUpload(xhrKey), state: 0, sendInvoked: false, method: '', url: '', headers: [], body: null,
+              sync: false, uploadListener: false, uploadComplete: false, timedOut: false, timeout: 0, credentials: false, responseType: '',
+              overrideMime: null, response: networkError, length: 0, fetch: 0, timer: 0, sentAt: 0, lastProgress: null, sends: 0 };
+    forgetResponse(s);
+    xhrStates.set(this, s);
+  }
+  get readyState() { return xhrOf(this).state; }
+  open(method, url) {
+    var s = xhrOf(this), fail = "Failed to execute 'open' on 'XMLHttpRequest': ", async = true, username = null, password = null;
+    if (arguments.length < 2) throw new TypeError(fail + '2 arguments required, but only ' + arguments.length + ' present.');
+    method = byteString(method, fail);
+    url = usv(url);
+    if (arguments.length > 2) {  // (open(method, url, async, ...): an async given as undefined is false)
+      async = !!arguments[2];
+      if (arguments[3] !== undefined && arguments[3] !== null) username = usv(arguments[3]);
+      if (arguments[4] !== undefined && arguments[4] !== null) password = usv(arguments[4]);
+    }
+    if (!httpToken.test(method)) throw domError('SyntaxError', fail + "'" + method + "' is not a valid HTTP method.");
+    if (forbiddenMethod(method)) throw domError('SecurityError', fail + "'" + method + "' HTTP method is unsupported.");
+    method = normalizeMethod(method);
+    var parsed;
+    try { parsed = new URL(url, document.baseURI); } catch (e) { throw domError('SyntaxError', fail + "Invalid URL"); }
+    if (username !== null) parsed.username = username;  // (the setters do nothing for a URL that cannot have them)
+    if (password !== null) parsed.password = password;
+    if (!async && windowGlobal && (s.timeout !== 0 || s.responseType !== ''))
+      throw domError('InvalidAccessError', fail + 'Synchronous requests from a document must not set a timeout or a response type.');
+    terminateFetch(s);
+    s.sends++;
+    s.sendInvoked = false;
+    s.method = method;
+    s.url = parsed.href;
+    s.headers = [];
+    s.body = null;
+    s.sync = !async;
+    s.uploadListener = false;
+    s.response = networkError;
+    forgetResponse(s);
+    if (s.state !== 1) {
+      s.state = 1;
+      fireReadyStateChange(s);
+    }
+  }
+  setRequestHeader(name, value) {
+    var s = xhrOf(this), fail = "Failed to execute 'setRequestHeader' on 'XMLHttpRequest': ";
+    if (arguments.length < 2) throw new TypeError(fail + '2 arguments required, but only ' + arguments.length + ' present.');
+    name = byteString(name, fail);
+    value = byteString(value, fail).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');  // (normalized)
+    if (s.state !== 1 || s.sendInvoked) throw domError('InvalidStateError', fail + "The object's state must be OPENED.");
+    if (!httpToken.test(name)) throw domError('SyntaxError', fail + "'" + name + "' is not a valid HTTP header field name.");
+    if (/[\0\n\r]/.test(value)) throw domError('SyntaxError', fail + "'" + value + "' is not a valid HTTP header field value.");
+    if (!forbiddenRequestHeader(name, value)) headerCombine(s.headers, name, value);
+  }
+  get timeout() { return xhrOf(this).timeout; }
+  set timeout(v) {
+    var s = xhrOf(this);
+    v = v >>> 0;  // (unsigned long)
+    if (windowGlobal && s.sync) throw domError('InvalidAccessError', "Failed to set the 'timeout' property on 'XMLHttpRequest': Timeouts cannot be set for synchronous requests made from a document.");
+    s.timeout = v;
+    if (s.fetch) armTimeout(s);  // (from when send() was, as before)
+  }
+  get withCredentials() { return xhrOf(this).credentials; }
+  set withCredentials(v) {
+    var s = xhrOf(this);
+    v = !!v;
+    if ((s.state !== 0 && s.state !== 1) || s.sendInvoked) throw domError('InvalidStateError', "Failed to set the 'withCredentials' property on 'XMLHttpRequest': The value may only be set if the object's state is UNSENT or OPENED.");
+    s.credentials = v;
+  }
+  get upload() { return xhrOf(this).upload; }
+  send(body = null) {  // (an optional argument: send.length is 0)
+    var s = xhrOf(this), fail = "Failed to execute 'send' on 'XMLHttpRequest': ";
+    var given = body === undefined || body === null ? null : body instanceof Document ? { document: body } :
+                body instanceof Blob || body instanceof FormData || body instanceof URLSearchParams || body instanceof ArrayBuffer || ArrayBuffer.isView(body) ? { value: body } :
+                { string: usv(body) };
+    if (s.state !== 1 || s.sendInvoked) throw domError('InvalidStateError', fail + "The object's state must be OPENED.");
+    if (s.method === 'GET' || s.method === 'HEAD') given = null;
+    var bytes = null;
+    if (given) {
+      var extracted = null, original = headerGet(s.headers, 'Content-Type');
+      if (given.document) bytes = new TextEncoder().encode(documentMarkup(given.document));
+      else if (given.string !== undefined) { bytes = new TextEncoder().encode(given.string); extracted = 'text/plain;charset=UTF-8'; }
+      else {
+        var pair = bodyOf(given.value);
+        bytes = requestBytes(pair[0]);
+        extracted = pair[1];
+      }
+      if (original !== null) {
+        if (given.document || given.string !== undefined || given.value instanceof URLSearchParams) {
+          var record = parseMime(original);
+          if (record && record.params.has('charset') && asciiLower(record.params.get('charset')) !== 'utf-8') {
+            record.params.set('charset', 'UTF-8');
+            headerSet(s.headers, 'Content-Type', serializeMime(record));
+          }
+        }
+      } else if (given.document) headerSet(s.headers, 'Content-Type', xmlDocumentTypes.has(given.document) ? 'application/xml;charset=UTF-8' : 'text/html;charset=UTF-8');
+      else if (extracted !== null) headerSet(s.headers, 'Content-Type', extracted);
+    }
+    var listened = listenerLists.get(s.upload);
+    if (listened) for (var list of listened.values()) if (list.length) s.uploadListener = true;
+    s.body = bytes;
+    s.uploadComplete = bytes === null;
+    s.timedOut = false;
+    s.sendInvoked = true;
+    s.lastProgress = null;
+    if (s.sync) return fetchSync(s);
+    var sends = s.sends, requestLength = bytes ? bytes.length : 0;
+    fireProgress(this, 'loadstart', 0, 0);
+    if (!s.uploadComplete && s.uploadListener) fireProgress(s.upload, 'loadstart', 0, requestLength);
+    // (a listener may have called open() or abort(), and send() again: then this send is over)
+    if (s.state !== 1 || !s.sendInvoked || s.sends !== sends) return;
+    fetchAsync(s, requestLength);
+  }
+  abort() {
+    var s = xhrOf(this);
+    terminateFetch(s);
+    if ((s.state === 1 && s.sendInvoked) || s.state === 2 || s.state === 3) requestError(s, 'abort');
+    if (s.state === 4) {  // (no readystatechange: XHR 3.5.7)
+      s.state = 0;
+      s.response = networkError;
+    }
+  }
+  get responseURL() { return xhrOf(this).response.url.replace(/#.*$/, ''); }
+  get status() { return xhrOf(this).response.status; }
+  get statusText() { return xhrOf(this).response.statusText; }
+  getResponseHeader(name) {
+    var s = xhrOf(this), fail = "Failed to execute 'getResponseHeader' on 'XMLHttpRequest': ";
+    if (arguments.length < 1) throw new TypeError(fail + '1 argument required, but only 0 present.');
+    return headerGet(s.response.headers, byteString(name, fail));
+  }
+  getAllResponseHeaders() {  // sorted by their names uppercased, as legacy content needs, and combined
+    var list = xhrOf(this).response.headers, names = [], out = '';
+    for (var h of list) if (names.indexOf(asciiLower(h[0])) < 0) names.push(asciiLower(h[0]));
+    names.sort(function (a, b) { a = a.toUpperCase(); b = b.toUpperCase(); return a < b ? -1 : a > b ? 1 : 0; });
+    for (var name of names) out += name + ': ' + headerGet(list, name) + '\r\n';
+    return out;
+  }
+  overrideMimeType(mime) {
+    var s = xhrOf(this), fail = "Failed to execute 'overrideMimeType' on 'XMLHttpRequest': ";
+    if (arguments.length < 1) throw new TypeError(fail + '1 argument required, but only 0 present.');
+    mime = domString(mime);
+    if (s.state === 3 || s.state === 4) throw domError('InvalidStateError', fail + 'MimeType cannot be overridden when the state is LOADING or DONE.');
+    s.overrideMime = parseMime(mime) || parseMime('application/octet-stream');
+  }
+  get responseType() { return xhrOf(this).responseType; }
+  set responseType(v) {
+    var s = xhrOf(this), fail = "Failed to set the 'responseType' property on 'XMLHttpRequest': ";
+    v = domString(v);
+    if (['', 'arraybuffer', 'blob', 'document', 'json', 'text'].indexOf(v) < 0 || (!windowGlobal && v === 'document')) return;
+    if (s.state === 3 || s.state === 4) throw domError('InvalidStateError', fail + "The response type cannot be set if the object's state is LOADING or DONE.");
+    if (windowGlobal && s.sync) throw domError('InvalidAccessError', fail + 'The response type cannot be changed for synchronous requests made from a document.');
+    s.responseType = v;
+  }
+  get response() {
+    var s = xhrOf(this), type = s.responseType;
+    if (type === '' || type === 'text') return s.state === 3 || s.state === 4 ? textResponse(s) : '';
+    if (s.state !== 4 || s.responseObject === responseFailure) return null;
+    if (s.responseObject !== null) return s.responseObject;
+    if (type === 'arraybuffer') {
+      try { s.responseObject = receivedBytes(s).slice().buffer; } catch (e) { s.responseObject = responseFailure; return null; }
+    } else if (type === 'blob') s.responseObject = new Blob([receivedBytes(s)], { type: serializeMime(finalMime(s)) });
+    else if (type === 'document') setDocumentResponse(s);
+    else {
+      if (s.response.bodyNull) return null;
+      try { s.responseObject = parseJSON(new TextDecoder('utf-8').decode(receivedBytes(s))); } catch (e) { return null; }  // (parse JSON from bytes)
+    }
+    return s.responseObject;
+  }
+  get responseText() {
+    var s = xhrOf(this);
+    if (s.responseType !== '' && s.responseType !== 'text') throw domError('InvalidStateError', "Failed to read the 'responseText' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'text' (was '" + s.responseType + "').");
+    return s.state === 3 || s.state === 4 ? textResponse(s) : '';
+  }
+  get responseXML() {
+    var s = xhrOf(this);
+    if (s.responseType !== '' && s.responseType !== 'document') throw domError('InvalidStateError', "Failed to read the 'responseXML' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'document' (was '" + s.responseType + "').");
+    if (s.state !== 4) return null;
+    if (s.responseObject === null) setDocumentResponse(s);
+    return s.responseObject;
+  }
+}
+eventHandler(XMLHttpRequest.prototype, 'onreadystatechange');
+['UNSENT', 'OPENED', 'HEADERS_RECEIVED', 'LOADING', 'DONE'].forEach(function (n, i) {
+  Object.defineProperty(XMLHttpRequest, n, { value: i, enumerable: true });
+  Object.defineProperty(XMLHttpRequest.prototype, n, { value: i, enumerable: true });
 });
+enumerableMembers(XMLHttpRequest);
+if (!windowGlobal) delete XMLHttpRequest.prototype.responseXML;  // ([Exposed=Window])
 )JS"
 R"JS(
 // ---- EventSource (HTML 9.2): server-sent events, read from a stream as it arrives (__netStream)
@@ -9702,7 +10316,14 @@ Object.defineProperty(G, 'trustedTypes', { get: function () { return trustedType
 var docProto = Document.prototype;
 function docGetter(name, get) { Object.defineProperty(docProto, name, { get: get, enumerable: true, configurable: true }); }
 var nativeContentType = Object.getOwnPropertyDescriptor(docProto, 'contentType').get;
-docGetter('contentType', function () { return xmlDocumentTypes.get(this) || nativeContentType.call(this); });  // (DOM 4.5: an XML document's its type's)
+docGetter('contentType', function () {  // (DOM 4.5: an XML document's its type's; an XMLHttpRequest response's its final MIME type)
+  var made = responseDocuments.get(this);
+  return made ? made.type : xmlDocumentTypes.get(this) || nativeContentType.call(this);
+});
+[['URL', 'url'], ['documentURI', 'url'], ['characterSet', 'encoding'], ['charset', 'encoding'], ['inputEncoding', 'encoding']].forEach(function (pair) {
+  var native = Object.getOwnPropertyDescriptor(docProto, pair[0]).get;
+  docGetter(pair[0], function () { var made = responseDocuments.get(this); return made ? made[pair[1]] : native.call(this); });
+});
 // createCDATASection() and createProcessingInstruction() (DOM 4.5)
 var specialNode = G.__specialNode;
 delete G.__specialNode;
@@ -13144,7 +13765,8 @@ var exported = { IntersectionObserver: IntersectionObserver, IntersectionObserve
   CSSSupportsRule: CSSSupportsRule, CSSContainerRule: CSSContainerRule, CSSLayerBlockRule: CSSLayerBlockRule, CSSLayerStatementRule: CSSLayerStatementRule, CSSPropertyRule: CSSPropertyRule,
   CSSImportRule: CSSImportRule, CSSNamespaceRule: CSSNamespaceRule, CSSFontFaceRule: CSSFontFaceRule, CSSPageRule: CSSPageRule,
   CSSKeyframeRule: CSSKeyframeRule, CSSKeyframesRule: CSSKeyframesRule, DOMException: DOMException, EventTarget: EventTarget, AbortController: AbortController, AbortSignal: AbortSignal, URL: URL, URLSearchParams: URLSearchParams,
-  Blob: Blob, File: File, FileList: FileList, FormData: FormData, DataTransfer: DataTransfer, DataTransferItemList: DataTransferItemList, DataTransferItem: DataTransferItem, Headers: Headers, Request: Request, Response: Response, fetch: fetch, XMLHttpRequest: XMLHttpRequest, EventSource: EventSource,
+  Blob: Blob, File: File, FileList: FileList, FormData: FormData, DataTransfer: DataTransfer, DataTransferItemList: DataTransferItemList, DataTransferItem: DataTransferItem, Headers: Headers, Request: Request, Response: Response, fetch: fetch, XMLHttpRequest: XMLHttpRequest, XMLHttpRequestEventTarget: XMLHttpRequestEventTarget, XMLHttpRequestUpload: XMLHttpRequestUpload,
+  ProgressEvent: ProgressEvent, EventSource: EventSource,
   NodeFilter: NodeFilter, NodeIterator: NodeIterator, TreeWalker: TreeWalker, MessageChannel: MessageChannel, DOMParser: DOMParser, XMLSerializer: XMLSerializer,
   Navigation: Navigation, NavigateEvent: NavigateEvent, NavigationHistoryEntry: NavigationHistoryEntry, NavigationDestination: NavigationDestination,
   NavigationTransition: NavigationTransition, NavigationCurrentEntryChangeEvent: NavigationCurrentEntryChangeEvent };

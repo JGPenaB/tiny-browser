@@ -131,6 +131,8 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
         elif u.path == "/sse":
             self.sse(q)
+        elif u.path == "/xhr":
+            self.xhr("GET", q, b"")
         elif u.path.startswith("/api/"):
             self.api("GET", u, "")
         else:
@@ -174,6 +176,48 @@ class H(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    # A response made to order for the XMLHttpRequest test, after ?delay= ms: ?status= and ?reason= its status line,
+    # ?type= its Content-Type (none: no header), its body ?body= as UTF-8 or ?hex= bytes, written in ?chunks= pieces
+    # ?gap= ms apart (then with no Content-Length unless ?length= gives one; none: no header), ?h= extra header lines,
+    # ?cors=1 and ?expose= for other origins (?preflight=fail: an OPTIONS request is refused). ?echo=1: the body is the
+    # request (method, headers in order, body) as JSON.
+    def xhr(self, method, q, raw):
+        one = lambda k, d="": q.get(k, [d])[0]
+        if method == "OPTIONS" and one("preflight") == "fail":  # (a CORS preflight refused)
+            self.send_raw("", "text/plain", status=403)
+            return
+        if one("delay"):
+            time.sleep(int(one("delay")) / 1000)
+        if one("echo"):
+            data = json.dumps({"method": method, "headers": [[k, v] for k, v in self.headers.items()],
+                               "body": raw.decode("latin-1")}).encode("utf-8")
+        else:
+            data = bytes.fromhex(one("hex")) if "hex" in q else one("body").encode("utf-8")
+        chunks = max(1, int(one("chunks", "1")))
+        try:
+            self.send_response(int(one("status", "200")), one("reason") or None)
+            if one("type", "text/plain") != "none":
+                self.send_header("Content-Type", one("type", "application/json" if one("echo") else "text/plain"))
+            length = one("length", str(len(data)) if chunks == 1 else "none")
+            if length != "none":
+                self.send_header("Content-Length", length)
+            for line in q.get("h", []):
+                name, _, value = line.partition(":")
+                self.send_header(name.strip(), value.strip())
+            if one("cors"):
+                self.send_header("Access-Control-Allow-Origin", "*")
+            if one("expose"):
+                self.send_header("Access-Control-Expose-Headers", one("expose"))
+            self.end_headers()
+            size = -(-len(data) // chunks)
+            for i in range(chunks if method != "HEAD" else 0):
+                if i:
+                    time.sleep(int(one("gap", "100")) / 1000)
+                self.wfile.write(data[i * size:(i + 1) * size])
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
     # JSON endpoints for fetch/XMLHttpRequest tests. /api/cors allows any origin, /api/preflight allows custom
     # methods and headers, everything else is same-origin only.
     def api(self, method, u, raw):
@@ -197,13 +241,31 @@ class H(BaseHTTPRequestHandler):
             self.send_raw(json.dumps(info), "application/json", hdrs)
 
     def do_OPTIONS(self):
+        if urlparse(self.path).path == "/xhr":
+            self.xhr_with_body()
+            return
         self.api("OPTIONS", urlparse(self.path), "")
 
+    def xhr_with_body(self):  # (the other methods, which only /xhr answers)
+        if urlparse(self.path).path != "/xhr":
+            self.send_error(501)
+            return
+        n = int(self.headers.get("Content-Length", "0"))
+        self.xhr(self.command, parse_qs(urlparse(self.path).query), self.rfile.read(n))
+
+    do_DELETE = do_patch = do_PATCH = do_HEAD = xhr_with_body
+
     def do_PUT(self):
+        if urlparse(self.path).path == "/xhr":
+            self.xhr_with_body()
+            return
         n = int(self.headers.get("Content-Length", "0"))
         self.api("PUT", urlparse(self.path), self.rfile.read(n).decode("utf-8", "replace"))
 
     def do_POST(self):
+        if urlparse(self.path).path == "/xhr":
+            self.xhr_with_body()
+            return
         n = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(n).decode("utf-8", "replace")
         f = parse_qs(raw)

@@ -49,17 +49,34 @@ struct Timer {
 using Store = std::vector<std::pair<std::u16string, std::u16string>>;
 
 // Results of network requests come back from worker threads through this; it outlives the page if needed.
+// A response's raw header block split for script: the status line's reason phrase, and the header lines after it
+// (none: a Content-Type header of the type, as for a file: or data: URL)
+void splitHead(const std::string& raw, const std::string& contentType, std::string& statusText, std::string& headers) {
+    headers = raw;
+    size_t eol = headers.find("\r\n");
+    if (eol != std::string::npos) {
+        std::string first = headers.substr(0, eol);
+        headers.erase(0, eol + 2);
+        size_t sp = first.find(' ');
+        sp = sp == std::string::npos ? sp : first.find(' ', sp + 1);
+        if (sp != std::string::npos) statusText = first.substr(sp + 1);
+    }
+    if (headers.empty() && !contentType.empty()) headers = "content-type: " + contentType + "\r\n";
+}
 struct NetShared {
     std::mutex mu;
     std::vector<std::pair<int, FetchResult>> done;
     std::atomic<int> inflight{0};
     std::function<void()> wake;
     bool alive = true;
-    // What streams (EventSource requests) brought: kind 0 the head (`data` the content type), 1 a piece of the body,
-    // 2 the end (`data` an error, or empty). A stream is not in flight: it may never end.
+    // What streams (EventSource and XMLHttpRequest requests) brought: kind 0 the head (`data` the content type,
+    // `headers` the status line and headers), 1 a piece of the body, 2 the end (`data` an error, or empty; `timing`
+    // its Resource Timing entry, when it reports one). A stream is not in flight (it may never end) unless it is one
+    // that reports its timing.
     struct Piece {
         int id, kind, status;
-        std::string data, url;
+        std::string data, url, headers;
+        std::shared_ptr<NetEntry> timing;
     };
     std::vector<Piece> pieces;
     std::unordered_set<int> cancelled;  // streams that script closed
@@ -1004,11 +1021,14 @@ struct ScriptHost::Impl {
         }).detach();
         return id;
     }
-    // A request whose body comes in pieces as it arrives (NetShared::Piece), until it ends or is cancelled
-    int startStream(const std::string& u, FetchOpts opts) {
+    // A request whose body comes in pieces as it arrives (NetShared::Piece), until it ends or is cancelled.
+    // (initiator: its Resource Timing entry's initiatorType, reported when it ends, and it is in flight until then)
+    int startStream(const std::string& u, FetchOpts opts, const char* initiator = nullptr) {
         int id = nextNet++;
         streams.insert(id);
         std::shared_ptr<NetShared> sh = net;
+        std::string kind = initiator ? initiator : "";
+        if (!kind.empty()) net->inflight++;
         auto push = [sh](NetShared::Piece p) {
             {
                 std::lock_guard<std::mutex> lk(sh->mu);
@@ -1019,24 +1039,32 @@ struct ScriptHost::Impl {
             return true;
         };
         auto headSent = std::make_shared<bool>(false);
-        opts.onBody = [push, id, headSent](const FetchResult& head, std::string_view piece) {
+        auto bodySize = std::make_shared<uint64_t>(0);
+        opts.onBody = [push, id, headSent, bodySize](const FetchResult& head, std::string_view piece) {
             if (piece.empty()) {
                 *headSent = true;
-                return push({id, 0, head.status, head.contentType, head.finalUrl});
+                return push({id, 0, head.status, head.contentType, head.finalUrl, head.rawHeaders});
             }
+            *bodySize += piece.size();
             return push({id, 1, head.status, std::string(piece), {}});
         };
-        std::thread([sh, id, u, opts, push, headSent] {
+        std::thread([sh, id, u, opts, push, headSent, bodySize, kind, docOrigin = originText] {
             FetchResult r = fetch(u, opts);
             if (!*headSent && r.error.empty()) {  // (a file: or data: URL: its whole body at once)
-                push({id, 0, r.status ? r.status : 200, r.contentType, r.finalUrl});
+                push({id, 0, r.status ? r.status : 200, r.contentType, r.finalUrl, r.rawHeaders});
                 if (!r.body.empty()) push({id, 1, r.status, r.body, {}});
+            }
+            std::shared_ptr<NetEntry> timing;
+            if (!kind.empty()) {
+                timing = std::make_shared<NetEntry>(net_entry(u, r, "", kind.c_str(), docOrigin, !opts.corsOrigin.empty()));
+                timing->bytes = (size_t)*bodySize;  // (the body went by in pieces: what they came to)
             }
             {
                 std::lock_guard<std::mutex> lk(sh->mu);
-                if (sh->alive && !sh->cancelled.count(id)) sh->pieces.push_back({id, 2, r.status, r.error, r.finalUrl});
+                if (sh->alive && !sh->cancelled.count(id)) sh->pieces.push_back({id, 2, r.status, r.error, r.finalUrl, {}, timing});
                 sh->cancelled.erase(id);
             }
+            if (!kind.empty()) sh->inflight--;
             if (sh->wake) sh->wake();
         }).detach();
         return id;
@@ -1117,16 +1145,8 @@ struct ScriptHost::Impl {
     }
     // error, status, statusText, final URL, response headers, body
     void netResult(FetchResult& r, bool binary, Value out[6]) {
-        std::string statusText, headers = r.rawHeaders;
-        size_t eol = headers.find("\r\n");
-        if (eol != std::string::npos) {
-            std::string first = headers.substr(0, eol);
-            headers.erase(0, eol + 2);
-            size_t sp = first.find(' ');
-            sp = sp == std::string::npos ? sp : first.find(' ', sp + 1);
-            if (sp != std::string::npos) statusText = first.substr(sp + 1);
-        }
-        if (headers.empty() && !r.contentType.empty()) headers = "content-type: " + r.contentType + "\r\n";
+        std::string statusText, headers;
+        splitHead(r.rawHeaders, r.contentType, statusText, headers);
         out[0] = r.error.empty() ? Value::null() : vm.strv(utf8to16(r.error));
         out[1] = Value::i32(r.status);
         out[2] = vm.strv(utf8to16(statusText));
@@ -6400,10 +6420,10 @@ JSFN(docCookieSet) {
 }
 
 // ---- network primitives behind fetch() and XMLHttpRequest (see script_prelude.h)
-// The initiatorType a request's flags name (flags >> 3)
+// The initiatorType a request's flags name (bits 3-5)
 const char* netInitiator(CallInfo& ci) {
     static const char* const kinds[] = {"xmlhttprequest", "fetch", "beacon", "script", "other"};
-    uint32_t k = (uint32_t)ci.vm.toInt32(ci.arg(4)) >> 3;
+    uint32_t k = ((uint32_t)ci.vm.toInt32(ci.arg(4)) >> 3) & 7;
     return k < 5 ? kinds[k] : "other";
 }
 // Minimizing a supported MIME type (MIME Sniffing 4.?): JavaScript ones are text/javascript, JSON ones
@@ -6427,18 +6447,20 @@ struct NetRequest {
     FetchOpts opts{.purpose = FetchOpts::For::Other};  // fetch() and XMLHttpRequest ask for anything unless the script says otherwise
     bool binary = false;
 };
-// arguments: method, url, [[name, value]...], body, flags (1 = include credentials, 2 = binary response, 4 = omit credentials,
-// and from 8 on, the initiatorType of its Resource Timing entry: see netInitiator)
+// arguments: method (normalized: Fetch 2.2.1), url, [[name, value]...], body, flags (1 = include credentials, 2 = binary
+// response, 4 = omit credentials, 8 to 32 the initiatorType of its Resource Timing entry (see netInitiator), 256 = a
+// cross-origin request is preflighted whatever it is, 512 = a stream that reports its timing)
 void buildRequest(CallInfo& ci, NetRequest& rq) {
     Vm& vm = ci.vm;
     Impl& im = I(vm);
-    rq.opts.method = upper(str8(vm, ci.arg(0)));
+    rq.opts.method = str8(vm, ci.arg(0));
     auto token = [](const std::string& s) {
         return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) {
             return isalnum_(c) || std::string_view("!#$%&'*+-.^_`|~").find(c) != std::string_view::npos;
         });
     };
-    if (!token(rq.opts.method) || rq.opts.method == "CONNECT" || rq.opts.method == "TRACE" || rq.opts.method == "TRACK")
+    std::string method = upper(rq.opts.method);
+    if (!token(rq.opts.method) || method == "CONNECT" || method == "TRACE" || method == "TRACK")
         rq.error = "invalid or forbidden request method";
     rq.url = resolve_url(im.doc.baseUrl, str8(vm, ci.arg(1)));
     Url page = Url::parse(im.url), target = Url::parse(rq.url);
@@ -6446,6 +6468,7 @@ void buildRequest(CallInfo& ci, NetRequest& rq) {
     int flags = vm.toInt32(ci.arg(4));
     rq.opts.credentials = flags & 4 ? FetchOpts::Credentials::Omit : flags & 1 ? FetchOpts::Credentials::Include : FetchOpts::Credentials::SameOrigin;
     rq.binary = (flags & 2) != 0;
+    rq.opts.forcePreflight = (flags & 256) != 0;
     bool web = target.scheme == "http" || target.scheme == "https";
     if (!target.valid || !(web || target.scheme == "data" || (target.scheme == "file" && page.scheme == "file"))) rq.error = "this kind of address cannot be requested from a page";
     else if (page.scheme == "https" && target.scheme == "http") rq.error = "blocked: an insecure request from a secure page (mixed content)";
@@ -6516,8 +6539,6 @@ JSFN(netStart) {
     im.startFetch(rq.url, rq.opts, [self, id, binary](FetchResult& r) { self->finishNet(id, binary, r); }, netInitiator(ci));
     return Value::i32(id);
 }
-// __netStream(method, url, headers, body, flags, callback): a stream, its pieces as callback(0, status, content type,
-// URL), callback(1, ArrayBuffer) and at last callback(2, error or null)
 JSFN(rangeHookFn) {  // __rangeHook(fn, live): the function told of changes, and whether any live range is left
     Impl& im = I(ci.vm);
     if (ci.vm.isCallable(ci.arg(0))) im.rangeHook = ci.arg(0);
@@ -6630,6 +6651,8 @@ JSFN(cssAnimOpFn) {
     return Value::undef();
 }
 JSFN(treeVersionFn) { return Value::dbl((double)I(ci.vm).treeVersion); }  // __treeVersion()
+// __netStream(method, url, headers, body, flags, callback): a stream, its pieces as callback(0, status, content type,
+// URL, status text, header lines), callback(1, ArrayBuffer) and at last callback(2, error or null)
 JSFN(netStreamFn) {
     Impl& im = I(ci.vm);
     NetRequest rq;
@@ -6645,7 +6668,7 @@ JSFN(netStreamFn) {
         }
         im.client.wake(0);
     } else {
-        id = im.startStream(rq.url, rq.opts);
+        id = im.startStream(rq.url, rq.opts, (ci.vm.toInt32(ci.arg(4)) & 512) ? netInitiator(ci) : nullptr);
     }
     im.netJs[id] = ci.arg(5);
     return Value::i32(id);
@@ -6738,11 +6761,15 @@ void drainNet(Impl& im) {
             im.streams.erase(p.id);
         }
         Entry entry(im);
-        Value args[4] = {Value::i32(p.kind), Value::undef(), Value::undef(), Value::undef()};
+        Value args[6] = {Value::i32(p.kind), Value::undef(), Value::undef(), Value::undef(), Value::undef(), Value::undef()};
         if (p.kind == 0) {
+            std::string statusText, headers;
+            splitHead(p.headers, p.data, statusText, headers);
             args[1] = Value::i32(p.status);
             args[2] = vm.strv(utf8to16(p.data));
             args[3] = vm.strv(utf8to16(p.url));
+            args[4] = vm.strv(utf8to16(statusText));
+            args[5] = vm.strv(utf8to16(headers));
         } else if (p.kind == 1) {
             JSArrayBuffer* b = vm.alloc<JSArrayBuffer>();
             b->proto = vm.arrayBufferProto;
@@ -6750,9 +6777,10 @@ void drainNet(Impl& im) {
             args[1] = Value::cell(b);
         } else {
             args[1] = p.data.empty() ? Value::null() : vm.strv(utf8to16(p.data));
+            if (p.timing) im.reportResource(*p.timing);
         }
         try {
-            vm.call(cb, Value::undef(), args, 4);
+            vm.call(cb, Value::undef(), args, 6);
         } catch (JSThrow&) {
             im.reportError();
         }
@@ -7134,7 +7162,7 @@ void ScriptHost::Impl::setup() {
     } eventKinds[] = {{"UIEvent", "Event"},          {"MouseEvent", "UIEvent"},        {"KeyboardEvent", "UIEvent"},   {"FocusEvent", "UIEvent"},
                       {"InputEvent", "UIEvent"},     {"CompositionEvent", "UIEvent"},  {"TouchEvent", "UIEvent"},      {"PointerEvent", "MouseEvent"},
                       {"WheelEvent", "MouseEvent"},  {"DragEvent", "MouseEvent"},      {"CustomEvent", "Event"},       {"ErrorEvent", "Event"},
-                      {"MessageEvent", "Event"},     {"ProgressEvent", "Event"},       {"HashChangeEvent", "Event"},   {"PopStateEvent", "Event"},
+                      {"MessageEvent", "Event"},     {"HashChangeEvent", "Event"},     {"PopStateEvent", "Event"},
                       {"StorageEvent", "Event"},     {"PageTransitionEvent", "Event"}, {"TransitionEvent", "Event"},   {"AnimationEvent", "Event"},
                       {"BeforeUnloadEvent", "Event"}, {"PromiseRejectionEvent", "Event"}, {"ClipboardEvent", "Event"}, {"SubmitEvent", "Event"},
                       {"ToggleEvent", "Event"}};

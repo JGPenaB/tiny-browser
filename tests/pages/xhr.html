@@ -1,0 +1,369 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>XMLHttpRequest test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><p>XMLHttpRequest</p><div id="results"></div>
+<script>
+// XMLHttpRequest (XHR Standard 3) and ProgressEvent (XHR 5), against the test server's /xhr, which answers as its
+// query asks (tests/server.py). The expectations are the standard's. Chromium fails 13 of them, each a known
+// difference (docs/ROADMAP.md): it fires progress once, not again at the end of the body, and none for an empty
+// body; it rewrites a Content-Type's charset where it stands instead of serializing the parsed type, even a type that
+// does not parse or whose charset already is UTF-8; an empty string body gets only upload loadstart; json is parsed
+// anew each read; a blob's type loses its parameters; and XML is not sniffed as UTF-16 without a byte order mark.
+var pass = 0, fail = 0;
+var t = function (name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+};
+var e = function (f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } };
+var desc = function (o, k) { var d = Object.getOwnPropertyDescriptor(o, k); return d ? ['value' in d ? typeof d.value : 'get:' + typeof d.get + ' set:' + typeof d.set, d.writable, d.enumerable, d.configurable].join(' ') : 'none'; };
+var other = 'http://127.0.0.1:8765';  // (another origin than the page's)
+var q = function (o) { return '/xhr?' + Object.keys(o).map(function (k) { return [].concat(o[k]).map(function (v) { return k + '=' + encodeURIComponent(v); }).join('&'); }).join('&'); };
+
+// what happened to a request, in order: readystatechange as rsc and its state, a progress event as type(loaded,total,lengthComputable)
+function record(x, log, upload) {
+  x.addEventListener('readystatechange', function (ev) { log.push('rsc' + x.readyState); });
+  ['loadstart', 'progress', 'load', 'loadend', 'error', 'abort', 'timeout'].forEach(function (type) {
+    x.addEventListener(type, function (ev) { log.push(type + '(' + [ev.loaded, ev.total, ev.lengthComputable] + ')'); });
+    if (upload) x.upload.addEventListener(type, function (ev) { log.push('up.' + type + '(' + [ev.loaded, ev.total, ev.lengthComputable] + ')'); });
+  });
+}
+// a request that go(x, log) opens and sends; its events once it has ended
+function request(go, upload) {
+  return new Promise(function (resolve) {
+    var x = new XMLHttpRequest(), log = [];
+    record(x, log, upload);
+    x.addEventListener('loadend', function () { setTimeout(function () { resolve({ x: x, log: log.join(' ') }); }, 30); });
+    go(x, log);
+  });
+}
+var echoed = function (x, name) {  // a request header the server got
+  var r = JSON.parse(x.responseText), got = r.headers.filter(function (h) { return h[0].toLowerCase() === name; });
+  return got.length ? got.map(function (h) { return h[1]; }).join(' + ') : 'none';
+};
+
+// ---- the interfaces
+var x0 = new XMLHttpRequest();
+t('the interfaces', [typeof XMLHttpRequest, XMLHttpRequest.length, e(function () { XMLHttpRequest(); }), e(function () { new XMLHttpRequestEventTarget(); }), e(function () { new XMLHttpRequestUpload(); }),
+  Object.getPrototypeOf(XMLHttpRequest.prototype) === XMLHttpRequestEventTarget.prototype, Object.getPrototypeOf(XMLHttpRequestUpload.prototype) === XMLHttpRequestEventTarget.prototype,
+  Object.getPrototypeOf(XMLHttpRequestEventTarget.prototype) === EventTarget.prototype, Object.getPrototypeOf(XMLHttpRequest) === XMLHttpRequestEventTarget,
+  Object.getOwnPropertyNames(x0).length, x0.upload instanceof XMLHttpRequestUpload, x0.upload === x0.upload, x0.upload !== new XMLHttpRequest().upload,
+  Object.prototype.toString.call(x0), Object.prototype.toString.call(x0.upload)].join(),
+  'function,0,TypeError,TypeError,TypeError,true,true,true,true,0,true,true,true,[object XMLHttpRequest],[object XMLHttpRequestUpload]');
+t('their members', [desc(XMLHttpRequest.prototype, 'readyState'), desc(XMLHttpRequest.prototype, 'timeout'), desc(XMLHttpRequest.prototype, 'upload'), desc(XMLHttpRequest.prototype, 'open'),
+  desc(XMLHttpRequest, 'DONE'), desc(XMLHttpRequest.prototype, 'LOADING'), [XMLHttpRequest.UNSENT, XMLHttpRequest.OPENED, XMLHttpRequest.HEADERS_RECEIVED, XMLHttpRequest.LOADING, XMLHttpRequest.DONE].join(''),
+  desc(XMLHttpRequest.prototype, 'onreadystatechange'), ['onloadstart', 'onprogress', 'onabort', 'onerror', 'onload', 'ontimeout', 'onloadend'].every(function (n) { return desc(XMLHttpRequestEventTarget.prototype, n) === 'get:function set:function  true true'; }),
+  Object.getOwnPropertyNames(XMLHttpRequestUpload.prototype).join(), [XMLHttpRequest.prototype.open.length, XMLHttpRequest.prototype.setRequestHeader.length, XMLHttpRequest.prototype.send.length,
+  XMLHttpRequest.prototype.abort.length, XMLHttpRequest.prototype.getResponseHeader.length, XMLHttpRequest.prototype.getAllResponseHeaders.length, XMLHttpRequest.prototype.overrideMimeType.length].join(''),
+  e(function () { return Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'readyState').get.call({}); }), e(function () { XMLHttpRequest.prototype.open.call(x0.upload, 'GET', '/'); })].join(' | '),
+  'get:function set:undefined  true true | get:function set:function  true true | get:function set:undefined  true true | function true true true | number false true false | number false true false | 01234 | ' +
+  'get:function set:function  true true | true | constructor | 2200101 | TypeError | TypeError');
+
+// ---- ProgressEvent
+var made = new ProgressEvent('p', { loaded: 5.5, total: -3, lengthComputable: 'yes', bubbles: true });
+t('ProgressEvent', [ProgressEvent.length, Object.getPrototypeOf(ProgressEvent.prototype) === Event.prototype, made.type, made.loaded, made.total, made.lengthComputable, made.bubbles, made.isTrusted,
+  Object.prototype.hasOwnProperty.call(made, 'loaded'), [new ProgressEvent('p').loaded, new ProgressEvent('p').total, new ProgressEvent('p').lengthComputable].join('/'),
+  new ProgressEvent('p', { loaded: '7', total: null }).loaded + '/' + new ProgressEvent('p', { total: null }).total, Object.getOwnPropertyNames(ProgressEvent.prototype).sort().join(' '),
+  desc(ProgressEvent.prototype, 'loaded'), e(function () { new ProgressEvent(); }), e(function () { new ProgressEvent('p', 5); }), e(function () { new ProgressEvent('p', { loaded: NaN }); }),
+  e(function () { new ProgressEvent('p', { total: Infinity }); }), e(function () { return Object.getOwnPropertyDescriptor(ProgressEvent.prototype, 'total').get.call(new Event('p')); }),
+  new ProgressEvent('p', null).loaded, Object.prototype.toString.call(made)].join(),
+  '1,true,p,5.5,-3,true,true,false,false,0/0/false,7/0,constructor lengthComputable loaded total,get:function set:undefined  true true,TypeError,TypeError,TypeError,TypeError,TypeError,0,[object ProgressEvent]');
+
+// ---- open()
+var opened = function (f) { var x = new XMLHttpRequest(); return e(function () { f(x); }); };
+t('open(): its method and URL', [opened(function (x) { x.open('TRACE', '/'); }), opened(function (x) { x.open('track', '/'); }), opened(function (x) { x.open('CONNECT', '/'); }),
+  opened(function (x) { x.open('a b', '/'); }), opened(function (x) { x.open('', '/'); }), opened(function (x) { x.open('GĀ', '/'); }), opened(function (x) { x.open('Gé', '/'); }),
+  opened(function (x) { x.open('GET', 'http://[x'); }), opened(function (x) { x.open('GET'); }), opened(function (x) { x.open(Symbol(), '/'); }), opened(function (x) { x.open('GET', '/', true, null, undefined); })].join(),
+  'SecurityError,SecurityError,SecurityError,SyntaxError,SyntaxError,TypeError,SyntaxError,SyntaxError,TypeError,TypeError,ok');
+t('open(): synchronous requests in a window take no timeout or response type', [
+  opened(function (x) { x.open('GET', '/', undefined); x.timeout = 5; }), opened(function (x) { x.open('GET', '/'); x.timeout = 5; }), opened(function (x) { x.open('GET', '/', false); x.responseType = 'json'; }),
+  opened(function (x) { x.timeout = 5; x.open('GET', '/', false); }), opened(function (x) { x.responseType = 'text'; x.open('GET', '/', 0); }), opened(function (x) { x.responseType = 'text'; x.open('GET', '/', 1); }),
+  opened(function (x) { x.open('GET', '/', false); x.responseType = ''; })].join(),
+  'InvalidAccessError,ok,InvalidAccessError,InvalidAccessError,InvalidAccessError,ok,InvalidAccessError');
+var states = [], x1 = new XMLHttpRequest();
+x1.onreadystatechange = function () { states.push(x1.readyState); };
+x1.open('GET', '/a'); x1.open('POST', '/b'); x1.abort();
+t('open(): readystatechange as it becomes OPENED, once; abort() before send() changes nothing', [states.join(), x1.readyState, x1.status].join(' '), '1 1 0');
+
+// ---- setRequestHeader(), timeout, withCredentials, responseType
+var x2 = new XMLHttpRequest();
+t('setRequestHeader(): its checks', [e(function () { x2.setRequestHeader('a', 'b'); }), (x2.open('GET', '/'), e(function () { x2.setRequestHeader('a b', 'c'); })), e(function () { x2.setRequestHeader('a', 'c\nd'); }),
+  e(function () { x2.setRequestHeader('a', 'c\0d'); }), e(function () { x2.setRequestHeader('', 'c'); }), e(function () { x2.setRequestHeader('a', 'Ā'); }), e(function () { x2.setRequestHeader('a'); }),
+  e(function () { x2.setRequestHeader('a', ' \t b \r\n'); }), e(function () { x2.setRequestHeader('Cookie', 'x'); }), e(function () { x2.setRequestHeader('a', ''); })].join(),
+  'InvalidStateError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,TypeError,TypeError,ok,ok,ok');
+var x3 = new XMLHttpRequest();
+t('timeout, withCredentials and responseType', [x3.timeout, (x3.timeout = -1, x3.timeout), (x3.timeout = 1.9, x3.timeout), (x3.timeout = 'x', x3.timeout), x3.withCredentials, (x3.withCredentials = 1, x3.withCredentials),
+  JSON.stringify(x3.responseType), (x3.responseType = 'bogus', JSON.stringify(x3.responseType)), (x3.responseType = 'json', x3.responseType), (x3.responseType = 'ARRAYBUFFER', x3.responseType)].join(),
+  '0,4294967295,1,0,false,true,"","",json,json');
+var x4 = new XMLHttpRequest();
+t('before a response', [JSON.stringify(x4.responseText), JSON.stringify(x4.response), x4.responseXML, x4.status, JSON.stringify(x4.statusText), JSON.stringify(x4.responseURL),
+  JSON.stringify(x4.getAllResponseHeaders()), x4.getResponseHeader('content-type'), e(function () { x4.getResponseHeader(); }), (x4.responseType = 'json', x4.response),
+  e(function () { return x4.responseText; }), e(function () { return x4.responseXML; }), (x4.responseType = 'document', x4.responseXML)].join(),
+  '"","",,0,"","","",,TypeError,,InvalidStateError,InvalidStateError,');
+var x5 = new XMLHttpRequest();
+t('send(): only once, once opened', [e(function () { x5.send(); }), (x5.open('GET', q({ body: 'x', delay: 50 })), e(function () { x5.send(); })), e(function () { x5.send(); }), e(function () { x5.setRequestHeader('a', 'b'); }),
+  e(function () { x5.withCredentials = true; }), (x5.abort(), x5.readyState)].join(), 'InvalidStateError,ok,InvalidStateError,InvalidStateError,InvalidStateError,0');
+
+// ---- synchronous requests
+var sync = new XMLHttpRequest(), syncLog = [];
+record(sync, syncLog);
+sync.open('GET', q({ body: 'sync', reason: 'Fine' }), false);
+sync.send();
+t('a synchronous request: done when send() returns, without loadstart or progress', [syncLog.join(' '), sync.readyState, sync.status, sync.statusText, sync.responseText].join(' | '),
+  'rsc1 rsc4 load(4,4,true) loadend(4,4,true) | 4 | 200 | Fine | sync');
+var failing = new XMLHttpRequest(), failLog = [];
+record(failing, failLog);
+failing.open('GET', 'http://127.0.0.1:1/', false);
+t('a synchronous request that fails throws a NetworkError, and fires nothing', [e(function () { failing.send(); }), failLog.join(' '), failing.readyState, failing.status].join(' | '), 'NetworkError | rsc1 | 4 | 0');
+
+// ---- requests that take their time
+var steps = [
+  function () { return request(function (x) { x.open('GET', q({ body: 'hello' })); x.send(); }).then(function (r) {
+    t('a response in one piece', [r.log, r.x.responseText, r.x.status, r.x.statusText].join(' | '),
+      'rsc1 loadstart(0,0,false) rsc2 rsc3 progress(5,5,true) progress(5,5,true) rsc4 load(5,5,true) loadend(5,5,true) | hello | 200 | OK');
+  }); },
+  function () {
+    var seen = [];
+    return request(function (x) { x.open('GET', q({ body: 'abcdefghi', chunks: 3, gap: 250, type: 'application/json' })); x.onprogress = function () { seen.push(x.readyState + ':' + x.responseText); }; x.send(); }).then(function (r) {
+      t('a response in pieces: LOADING, and progress with what has come so far (the last before DONE)', [r.log, seen.join(' ')].join(' | '),
+        'rsc1 loadstart(0,0,false) rsc2 rsc3 progress(3,0,false) rsc3 progress(6,0,false) rsc3 progress(9,0,false) progress(9,0,false) rsc4 load(9,0,false) loadend(9,0,false) | 3:abc 3:abcdef 3:abcdefghi 3:abcdefghi');
+    });
+  },
+  function () { return request(function (x) { x.open('GET', q({ body: '' })); x.send(); }).then(function (r) {
+    t('an empty response: no LOADING', r.log, 'rsc1 loadstart(0,0,false) rsc2 progress(0,0,false) rsc4 load(0,0,false) loadend(0,0,false)');
+  }); },
+  function () { return request(function (x) { x.open('head', q({ body: 'abc' })); x.send(); }).then(function (r) {
+    t('HEAD: no body, though its length is told', [r.log, JSON.stringify(r.x.responseText)].join(' | '), 'rsc1 loadstart(0,0,false) rsc2 progress(0,3,true) rsc4 load(0,3,true) loadend(0,3,true) | ""');
+  }); },
+  function () { return request(function (x) { x.open('GET', q({ status: 299, reason: 'Fine Thing', body: 'x', h: ['X-A: 1', 'x-a: 2', 'X_B: u', 'XB: v', 'Set-Cookie: a=b'] })); x.send(); }).then(function (r) {
+    var x = r.x;
+    t('status, statusText and the response headers', [x.status, x.statusText, x.getAllResponseHeaders().split('\r\n').filter(function (l) { return !/^(date|server):/.test(l); }).join('|'),
+      x.getResponseHeader('X-A'), x.getResponseHeader('x_b'), x.getResponseHeader('Set-Cookie'), x.getResponseHeader('missing'), e(function () { x.getResponseHeader('Ā'); })].join(' / '),
+      '299 / Fine Thing / content-length: 1|content-type: text/plain|x-a: 1, 2|xb: v|x_b: u| / 1, 2 / u /  /  / TypeError');
+  }); },
+  function () {
+    var during = [];
+    return request(function (x) {
+      x.open('GET', q({ body: 'xyz', delay: 100, type: 'application/json' }));  // (Chromium holds back text/plain, and fewer than 3 bytes, to sniff)
+      x.onreadystatechange = function () { during.push(x.readyState + ':' + x.status + ':' + JSON.stringify(x.responseText) + ':' + x.getResponseHeader('content-length')); };
+      x.send();
+    }).then(function (r) {
+      t('what a response tells as it comes', during.join(' '), '2:200:"":3 3:200:"xyz":3 4:200:"xyz":3');
+    });
+  },
+  function () { return request(function (x) { x.open('GET', '/res/redirect?to=' + encodeURIComponent('/xhr?body=r#to') + '#from'); x.send(); }).then(function (r) {
+    t('responseURL: the final URL, without its fragment', [r.x.responseURL, r.x.responseText].join(' '), location.origin + '/xhr?body=r r');
+  }); },
+  // request methods, headers and bodies, as the server got them
+  function () { return request(function (x) {
+    x.open('patch', q({ echo: 1 }));
+    x.setRequestHeader('X-T', ' a ');
+    x.setRequestHeader('x-t', 'b');
+    x.setRequestHeader('Content-Type', 'text/plain; charset=latin1; foo=bar');
+    ['Date', 'Sec-X', 'Proxy-X', 'Via', 'Keep-Alive'].forEach(function (n) { x.setRequestHeader(n, '1'); });
+    x.setRequestHeader('X-HTTP-Method-Override', 'GET, Trace');
+    x.setRequestHeader('X-HTTP-Method', 'PUT');
+    x.send('sé');
+  }).then(function (r) {
+    var x = r.x, got = JSON.parse(x.responseText);
+    t('the method (as given, but for the usual ones), headers combined, forbidden ones dropped', [got.method, echoed(x, 'x-t'), echoed(x, 'date'), echoed(x, 'sec-x'), echoed(x, 'proxy-x'), echoed(x, 'via'),
+      echoed(x, 'x-http-method-override'), echoed(x, 'x-http-method'), echoed(x, 'content-type'), got.body].join(' | '),
+      'patch | a, b | none | none | none | none | none | PUT | text/plain;charset=UTF-8;foo=bar | sÃ©');
+  }); },
+  function () {
+    var bodies = [['delete', 'x', null, 'DELETE x'], ['POST', 'text', null, 'text/plain;charset=UTF-8'], ['POST', new URLSearchParams('a=1&b=é'), null, 'application/x-www-form-urlencoded;charset=UTF-8'],
+      ['POST', 'x', 'text/plain;charset=utf-8', 'text/plain;charset=utf-8'], ['POST', 'x', 'text; charset=ascii', 'text; charset=ascii'], ['POST', 'x', 'text/plain;charset=latin1;charset=x', 'text/plain;charset=UTF-8'],
+      ['POST', new Blob(['ab'], { type: 'a/b' }), 'x/y; charset=latin1', 'x/y; charset=latin1'], ['POST', new Blob(['ab'], { type: 'a/b' }), null, 'a/b'], ['POST', new Uint8Array([1, 2]), null, 'none'],
+      ['POST', new DOMParser().parseFromString('<a>b</a>', 'application/xml'), null, 'application/xml;charset=UTF-8'], ['GET', 'dropped', null, 'GET '], ['POST', { toString: function () { return 'obj'; } }, null, 'text/plain;charset=UTF-8']];
+    var out = [];
+    return bodies.reduce(function (p, b) {
+      return p.then(function () {
+        return request(function (x) { x.open(b[0], q({ echo: 1 })); if (b[2]) x.setRequestHeader('Content-Type', b[2]); x.send(b[1]); }).then(function (r) {
+          var got = JSON.parse(r.x.responseText);
+          out.push(b[3] === got.method + ' ' + got.body || b[3] === echoed(r.x, 'content-type') ? 'ok' : got.method + ':' + echoed(r.x, 'content-type') + ':' + got.body);
+        });
+      });
+    }, Promise.resolve()).then(function () {
+      t('the body and its Content-Type', out.join(), 'ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,ok');
+    });
+  },
+  function () {
+    var doc = document.implementation.createHTMLDocument('T');
+    doc.body.textContent = 'é';
+    return request(function (x) { x.open('POST', q({ echo: 1 })); x.send(doc); }).then(function (r) {
+      t('a document as the body: its markup, UTF-8', [JSON.parse(r.x.responseText).body, echoed(r.x, 'content-type')].join(' | '),
+        '<!DOCTYPE html><html><head><title>T</title></head><body>Ã©</body></html> | text/html;charset=UTF-8');
+    });
+  },
+  // the upload object
+  function () { return request(function (x) { x.open('POST', q({ body: 'x' })); x.send('payload'); }, true).then(function (r) {
+    t('upload events, for a request with a body and an upload listener', r.log,
+      'rsc1 loadstart(0,0,false) up.loadstart(0,7,true) up.progress(7,7,true) up.load(7,7,true) up.loadend(7,7,true) rsc2 rsc3 progress(1,1,true) progress(1,1,true) rsc4 load(1,1,true) loadend(1,1,true)');
+  }); },
+  function () { return request(function (x) { x.open('POST', q({ body: 'x' })); x.send(''); }, true).then(function (r) {
+    t('upload events for an empty body', r.log.split(' rsc2')[0], 'rsc1 loadstart(0,0,false) up.loadstart(0,0,false) up.progress(0,0,false) up.load(0,0,false) up.loadend(0,0,false)');
+  }); },
+  function () { return request(function (x) { x.open('POST', q({ body: 'x' })); x.send(); }, true).then(function (r) {
+    t('no upload events for a request without a body', r.log.split(' rsc2')[0], 'rsc1 loadstart(0,0,false)');
+  }); },
+  function () {
+    var plain;
+    return request(function (x) { x.open('POST', other + q({ body: 'x', cors: 1, preflight: 'fail' })); x.send('a'); }).then(function (r) {
+      plain = r.x.status + ' ' + r.x.responseText;
+      return request(function (x) { x.open('POST', other + q({ body: 'x', cors: 1, preflight: 'fail' })); x.upload.onprogress = function () {}; x.send('a'); });
+    }).then(function (r) {
+      t('an upload listener makes a cross-origin request one that is preflighted', [plain, r.x.status, r.log].join(' | '),
+        '200 x | 0 | rsc1 loadstart(0,0,false) rsc4 error(0,0,false) loadend(0,0,false)');
+    });
+  },
+  // ends that are not a response
+  function () { return request(function (x) { x.open('GET', q({ body: 'x', delay: 800 })); x.timeout = 150; x.send(); }).then(function (r) {
+    t('timeout', [r.log, r.x.readyState, r.x.status, JSON.stringify(r.x.responseText)].join(' | '), 'rsc1 loadstart(0,0,false) rsc4 timeout(0,0,false) loadend(0,0,false) | 4 | 0 | ""');
+  }); },
+  function () {
+    var sent = Date.now();
+    return request(function (x) { x.open('GET', q({ body: 'x', delay: 800 })); x.send(); setTimeout(function () { x.timeout = 50; }, 200); }).then(function (r) {
+      var took = Date.now() - sent;
+      t('a timeout set after send(), from when send() was', [r.log, took >= 200 && took < 600].join(' | '), 'rsc1 loadstart(0,0,false) rsc4 timeout(0,0,false) loadend(0,0,false) | true');
+    });
+  },
+  function () {
+    var after = [];
+    return request(function (x) {
+      x.open('POST', q({ body: 'x', delay: 500 }));
+      x.send('abc');
+      setTimeout(function () { x.abort(); after.push(x.readyState, x.status, JSON.stringify(x.responseText)); }, 50);
+    }, true).then(function (r) {
+      t('abort() while the request is out', [r.log, after.join(' ')].join(' | '),
+        'rsc1 loadstart(0,0,false) up.loadstart(0,3,true) rsc4 up.abort(0,0,false) up.loadend(0,0,false) abort(0,0,false) loadend(0,0,false) | 0 0 ""');
+    });
+  },
+  function () { return request(function (x) { x.open('GET', q({ body: 'x' })); x.onreadystatechange = function () { if (x.readyState === 2) x.abort(); }; x.send(); }).then(function (r) {
+    t('abort() as the response comes', [r.log, r.x.readyState].join(' | '), 'rsc1 loadstart(0,0,false) rsc2 rsc4 abort(0,0,false) loadend(0,0,false) | 0');
+  }); },
+  function () { return request(function (x) { x.open('GET', 'http://127.0.0.1:1/'); x.send(); }).then(function (r) {
+    t('a network error', [r.log, r.x.readyState, r.x.status, JSON.stringify(r.x.getAllResponseHeaders()), JSON.stringify(r.x.responseText)].join(' | '),
+      'rsc1 loadstart(0,0,false) rsc4 error(0,0,false) loadend(0,0,false) | 4 | 0 | "" | ""');
+  }); },
+  function () { return request(function (x) { x.open('GET', other + q({ body: 'x' })); x.send(); }).then(function (r) {
+    t('a cross-origin response not shared with the page is a network error', [r.log, r.x.status].join(' | '), 'rsc1 loadstart(0,0,false) rsc4 error(0,0,false) loadend(0,0,false) | 0');
+  }); },
+  function () { return request(function (x) { x.open('GET', other + q({ body: 'x', cors: 1, h: ['X-Hidden: 1', 'X-Shown: 2'], expose: 'x-shown' })); x.send(); }).then(function (r) {
+    t('a cross-origin response: the headers it exposes', [r.x.status, r.x.responseText, r.x.getResponseHeader('x-hidden'), r.x.getResponseHeader('x-shown'), r.x.getResponseHeader('content-type')].join(' '), '200 x  2 text/plain');
+  }); },
+  function () {
+    var log = [], x = new XMLHttpRequest();
+    record(x, log);
+    x.open('GET', q({ body: 'first', delay: 200 }));
+    x.send();
+    x.open('GET', q({ body: 'second' }));
+    var state = x.readyState;
+    return new Promise(function (resolve) {
+      x.onloadend = function () { setTimeout(function () { resolve(); }, 300); };
+      x.send();
+    }).then(function () {
+      t('open() during a request ends it, without events', [state, log.join(' '), x.responseText].join(' | '),
+        '1 | rsc1 loadstart(0,0,false) loadstart(0,0,false) rsc2 rsc3 progress(6,6,true) progress(6,6,true) rsc4 load(6,6,true) loadend(6,6,true) | second');
+    });
+  },
+  // responseType and response
+  function () { return request(function (x) { x.open('GET', q({ hex: '0102ff' })); x.responseType = 'arraybuffer'; x.send(); }).then(function (r) {
+    var x = r.x;
+    t('arraybuffer', [x.response instanceof ArrayBuffer, Array.from(new Uint8Array(x.response)).join(' '), x.response === x.response, e(function () { return x.responseText; }), e(function () { x.responseType = 'text'; }),
+      e(function () { x.overrideMimeType('text/plain'); })].join(), 'true,1 2 255,true,InvalidStateError,InvalidStateError,InvalidStateError');
+  }); },
+  function () {
+    var during;
+    return request(function (x) { x.open('GET', q({ body: '{"a":[1,2]}', type: 'application/json' })); x.responseType = 'json'; x.onprogress = function () { if (during === undefined) during = x.response; }; x.send(); }).then(function (r) {
+      t('json', [during, JSON.stringify(r.x.response), r.x.response === r.x.response].join(), ',{"a":[1,2]},true');
+    });
+  },
+  function () { return request(function (x) { x.open('GET', q({ body: 'nope' })); x.responseType = 'json'; x.send(); }).then(function (r) {
+    t('json that does not parse', r.x.response, 'null');
+  }); },
+  function () { return request(function (x) { x.open('GET', q({ hex: 'efbbbf7b2261223a317d', type: 'text/plain;charset=latin1' })); x.responseType = 'json'; x.send(); }).then(function (r) {
+    t('json is UTF-8, its byte order mark dropped', JSON.stringify(r.x.response), '{"a":1}');
+  }); },
+  function () { return request(function (x) { x.open('GET', q({ body: 'abc', type: 'Text/Plain; Charset="UTF-8"' })); x.responseType = 'blob'; x.send(); }).then(function (r) {
+    var b = r.x.response;
+    return b.text().then(function (text) {
+      t('blob: of the final MIME type', [b instanceof Blob, b.size, b.type, text, b === r.x.response].join(), 'true,3,text/plain;charset=UTF-8,abc,true');
+    });
+  }); },
+  function () { return request(function (x) { x.open('GET', q({ body: 'abc' })); x.responseType = 'blob'; x.overrideMimeType('Foo/Bar; A=B; c="d e"'); x.send(); }).then(function (r) {
+    t('blob: the overriding MIME type, serialized', [r.x.response.type, e(function () { r.x.overrideMimeType('x/y'); })].join(), 'foo/bar;a=B;c="d e",InvalidStateError');
+  }); },
+  function () { return request(function (x) { x.open('GET', q({ body: 'abc' })); x.responseType = 'text'; x.send(); }).then(function (r) {
+    t('text', [r.x.response, r.x.responseText, e(function () { return r.x.responseXML; })].join(), 'abc,abc,InvalidStateError');
+  }); },
+  // decoding text
+  function () {
+    var cases = [[{ hex: 'e9', type: 'text/plain;charset=latin1' }, null, '', 'é'], [{ hex: 'e9' }, 'text/plain;charset=windows-1251', '', 'й'],
+      [{ hex: 'efbbbf61', type: 'text/plain;charset=latin1' }, null, '', 'a'], [{ hex: 'feff0061', type: 'text/plain;charset=latin1' }, null, '', 'a'],
+      [{ hex: 'e9', type: 'text/plain;charset=bogus' }, null, '', '�'], [{ hex: 'e9', type: 'text/plain' }, 'text/plain;charset=iso-2022-kr', '', '�'],
+      [{ hex: 'e9', type: 'text/plain;charset=latin1' }, 'x/y', '', 'é'], [{ hex: 'e9', type: 'text/html' }, null, '', '�'],
+      [{ hex: '3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d27776' + '96e646f77732d31323532273f3e3ce93e', type: 'application/xml' }, null, '', '<?xml version="1.0" encoding=\'windows-1252\'?><é>'],
+      [{ hex: '3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d27776' + '96e646f77732d31323532273f3e3ce93e', type: 'application/xml' }, null, 'text', '<?xml version="1.0" encoding=\'windows-1252\'?><�>'],
+      [{ hex: '3c003f00', type: 'text/xml' }, null, '', '<?']];
+    var out = [];
+    return cases.reduce(function (p, c, i) {
+      return p.then(function () {
+        return request(function (x) { x.open('GET', q(c[0])); if (c[1]) x.overrideMimeType(c[1]); x.responseType = c[2]; x.send(); }).then(function (r) {
+          out.push(r.x.response === c[3] ? 'ok' : i + ':' + JSON.stringify(r.x.response));
+        });
+      });
+    }, Promise.resolve()).then(function () { t('text: the charset it is given, else a byte order mark, else (an XML type) its declaration, else UTF-8', out.join(), 'ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,ok'); });
+  },
+  // documents
+  function () { return request(function (x) { x.open('GET', q({ hex: '3c6d65746120636861727365743d6c6174696e313e3c703ee93c2f703e', type: 'text/html' })); x.responseType = 'document'; x.send(); }).then(function (r) {
+    var d = r.x.response;
+    t('document: HTML, its encoding from a meta element', [d instanceof Document, d === r.x.responseXML, d.querySelector('p').textContent, d.characterSet, d.contentType, d.URL === r.x.responseURL, d.compatMode, !!d.defaultView].join(),
+      'true,true,é,windows-1252,text/html,true,BackCompat,false');
+  }); },
+  function () { return request(function (x) { x.open('GET', q({ hex: '3c6d65746120636861727365743d6c6174696e313e3c703ee93c2f703e', type: 'text/html;charset=utf-8' })); x.responseType = 'document'; x.send(); }).then(function (r) {
+    t('document: HTML, the charset it is given first', [r.x.response.querySelector('p').textContent, r.x.response.characterSet].join(), '�,UTF-8');
+  }); },
+  function () { return request(function (x) { x.open('GET', q({ body: '<p>x</p>', type: 'text/html' })); x.send(); }).then(function (r) {
+    t('responseXML: no HTML document unless asked for one', [r.x.responseXML, r.x.responseText].join(), ',<p>x</p>');
+  }); },
+  function () { return request(function (x) { x.open('GET', q({ body: '<a><b>x</b></a>', type: 'application/atom+xml' })); x.send(); }).then(function (r) {
+    var d = r.x.responseXML;
+    t('responseXML: an XML type', [d instanceof XMLDocument, d.documentElement.localName, d.contentType, d.characterSet, d === r.x.responseXML, r.x.response].join(), 'true,a,application/atom+xml,UTF-8,true,<a><b>x</b></a>');
+  }); },
+  function () { return request(function (x) { x.open('GET', q({ body: '<a><b></a>', type: 'text/xml' })); x.send(); }).then(function (r) {
+    t('responseXML: XML that is not well-formed', r.x.responseXML, 'null');
+  }); },
+  function () { return request(function (x) { x.open('GET', q({ body: '<a/>', type: 'text/plain' })); x.overrideMimeType('application/xml'); x.responseType = 'document'; x.send(); }).then(function (r) {
+    t('document: the overriding MIME type decides', [r.x.response && r.x.response.documentElement.localName, r.x.response && r.x.response.contentType].join(), 'a,application/xml');
+  }); },
+  function () { return request(function (x) { x.open('GET', q({ body: '<a/>', type: 'text/plain' })); x.responseType = 'document'; x.send(); }).then(function (r) {
+    t('document: none for a type that is neither HTML nor XML', r.x.response, 'null');
+  }); },
+  // the events themselves, and handlers
+  function () {
+    var seen = [];
+    return request(function (x) {
+      x.onloadstart = function (ev) { seen.push(ev instanceof ProgressEvent, ev.isTrusted, ev.bubbles, ev.cancelable, ev.target === x, this === x); };
+      x.onreadystatechange = function (ev) { if (x.readyState === 4) seen.push(ev.constructor === Event, ev.isTrusted); };
+      x.upload.onload = function (ev) { seen.push('upload ' + (ev.target === x.upload)); };
+      x.open('POST', q({ body: 'x' }));
+      x.send('a');
+    }).then(function () {
+      t('the events: trusted, not bubbling or cancelable; readystatechange is an Event; event handlers', seen.join(), 'true,true,false,false,true,true,upload true,true,true');
+    });
+  }
+];
+var reported = false;
+function report() {
+  if (reported) return;
+  reported = true;
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'XMLHttpRequest test: ' + pass + ' passed, ' + fail + ' failed';
+}
+steps.reduce(function (p, step) { return p.then(step); }, Promise.resolve()).then(report, function (err) { t('the steps ran', err && err.stack || err, 'no error'); report(); });
+setTimeout(function () { if (!reported) { t('every step ended in time', 'no', 'yes'); report(); } }, 30000);
+</script></body></html>

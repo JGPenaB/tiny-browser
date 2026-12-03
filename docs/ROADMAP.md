@@ -429,6 +429,25 @@ and the new pages pass in a reference browser too.
   `matchmedia.html` passes in Chromium too (viewport narrowed over CDP). Not yet: `calc()` in a query is kept as
   written in `media` (Chromium simplifies it), and the features that are fixed here (color scheme, pointer) never
   change, so only the viewport's size brings change events.
+- **XMLHttpRequest** (XHR Standard): rewritten to follow the standard's algorithms. `open()` checks and normalizes
+  the method (a method other than the usual ones is sent as written, `patch` too) and throws InvalidAccessError for a
+  synchronous request in a window with a timeout or response type. `setRequestHeader()` combines repeated headers and
+  drops the forbidden ones. `send()` gives the body its Content-Type as the standard says: a charset the page set is
+  made UTF-8 in the parsed and serialized type. The events come in the standard's order: readystatechange as the
+  state changes, progress as the body comes (at most every 50ms, measured from the last one fired) and once more at
+  its end, the upload object's events when a body is sent and something listens, and error, abort and timeout with
+  their readystatechange. An upload listener makes a cross-origin request one that is preflighted. `timeout` counts
+  from `send()`, even when set later. Response headers are the ones CORS lets the page read, sorted and combined.
+  Text is decoded by the final MIME type's charset, else a byte order mark, else an XML declaration (for an XML type),
+  else UTF-8; `json` is parsed once, `blob` takes the final MIME type serialized, and `document` parses HTML (its
+  encoding from the charset given, else a `<meta>` prescan) or XML, with the response's URL, content type and
+  character set. `ProgressEvent`, `XMLHttpRequestEventTarget` and `XMLHttpRequestUpload` are real interfaces. Before
+  this, XHR was a thin layer over fetch: no upload object, one progress event, headers neither filtered nor sorted,
+  no `overrideMimeType()` decoding and an HTML document never made. `xhr.html`; Chromium fails 13 of its 50 checks,
+  each a Chromium difference: it fires progress only once (none for an empty body), rewrites a request Content-Type's
+  charset where it stands (even one already UTF-8, or in a type that does not parse), sends no upload progress for an
+  empty string body, parses `json` anew each read, drops a `blob` type's parameters, and does not sniff XML as UTF-16
+  without a byte order mark. It also holds back the first bytes, fewer than three, of a body to sniff an encoding.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,
@@ -909,6 +928,9 @@ What the audit found still missing or approximate, roughly by how often pages me
   filter on an element inside another filtered element of an `<svg>` is not drawn (the outer one is). In right-to-left
   content an absolutely positioned box standing in a line keeps its static position on the left. An inline box's
   opacity fades each thing it paints on its own (not as a group).
+- **XMLHttpRequest.** The upload object's events all come when the response's head arrives, not as the body is
+  sent. `blob:` URLs cannot be requested. A document response takes the page's base URL. In a worker a synchronous
+  request ignores `timeout`, and `open()` does not check that the document is fully active.
 - **Rendering.** SVG text has no `textPath`, per-character positions or stroke, and of its DOM methods only
   `getComputedTextLength()`, `getNumberOfChars()` and `getSubStringLength()`.
 

@@ -39,6 +39,7 @@ struct FetchOpts {
     std::vector<std::pair<std::string, std::string>> headers;  // extra request headers (script requests)
     bool wantHeaders = false;                                  // fill FetchResult::rawHeaders
     bool sendOrigin = false;                                   // send Origin even for GET (cross-origin script requests)
+    bool forcePreflight = false;  // a cross-origin request is preflighted whatever it is (Fetch's use-CORS-preflight flag)
     // Script requests carry their origin through every redirect, for CORS and credential checks in the transport.
     // Empty for resource loads that do not use CORS. "null" is an opaque origin.
     std::string corsOrigin;
@@ -47,8 +48,9 @@ struct FetchOpts {
     // What the request is for decides its Accept header (Fetch 4.4, step 15): servers answer by it, and some send
     // a page instead of the picture when a picture was not asked for.
     enum class For : uint8_t { Document, Image, Style, Other } purpose = For::Document;
-    // Streaming (an EventSource): the final HTTP response's body is not kept but handed over as it arrives, on the
-    // fetching thread: first an empty piece (the head: status, content type and URL), then each piece. Returning
+    // Streaming (an EventSource, XMLHttpRequest): the final HTTP response's body is not kept but handed over as it
+    // arrives, on the fetching thread: first an empty piece (the head: status, content type, URL, and in rawHeaders
+    // the status line and the headers the script may read), then each piece. Returning
     // false stops the reading. A cross-origin response the script may not read streams nothing (fetch() reports the
     // error), and the body of a file: or data: URL comes whole in FetchResult::body.
     std::function<bool(const FetchResult& head, std::string_view piece)> onBody;
