@@ -8525,10 +8525,11 @@ Decl* blockFind(std::vector<Decl>& block, const std::string& prop) {
 }
 }  // namespace
 
+namespace {
 // The CSS properties a declaration may name (CSSOM 6.7.1, supported CSS properties): those of the CSS specifications
-// and the Compatibility Standard's -webkit- aliases, as Chrome 156 lists them. The rest, and the descriptors of
-// at-rules, are dropped from declaration blocks and are no properties of a style; custom properties are always taken.
-bool css_property_known(std::string_view name) {
+// and the Compatibility Standard's -webkit- aliases, as Chrome 156 lists them, in code-unit order. The rest, and the
+// descriptors of at-rules, are dropped from declaration blocks and are no properties of a style.
+const std::vector<std::string_view>& supported_properties() {
     static const std::vector<std::string_view> known = [] {
         static const char* const text =
         "-webkit-align-content -webkit-align-items -webkit-align-self -webkit-animation -webkit-animation-delay "
@@ -8664,9 +8665,78 @@ bool css_property_known(std::string_view name) {
         std::sort(out.begin(), out.end());
         return out;
     }();
+    return known;
+}
+}  // namespace
+bool css_property_known(std::string_view name) {  // (custom properties are always taken)
     if (name.size() > 2 && name[0] == '-' && name[1] == '-') return true;
     std::string l = lower(name);
-    return std::binary_search(known.begin(), known.end(), std::string_view(l));
+    return std::binary_search(supported_properties().begin(), supported_properties().end(), std::string_view(l));
+}
+// The longhands among them, which a computed style lists (CSSOM 9, getComputedStyle()): those that are no shorthand,
+// legacy alias or @page descriptor, as Chrome 156 lists them, in code-unit order (Chrome lists its -webkit- ones last)
+const std::vector<std::string_view>& css_computed_longhands() {
+    static const std::vector<std::string_view> longhands = [] {
+        static const char* const notLonghands =
+        "-webkit-align-content -webkit-align-items -webkit-align-self -webkit-animation -webkit-animation-delay "
+        "-webkit-animation-direction -webkit-animation-duration -webkit-animation-fill-mode "
+        "-webkit-animation-iteration-count -webkit-animation-name -webkit-animation-play-state "
+        "-webkit-animation-timing-function -webkit-app-region -webkit-appearance -webkit-backface-visibility "
+        "-webkit-background-clip -webkit-background-origin -webkit-background-size -webkit-border-after "
+        "-webkit-border-after-color -webkit-border-after-style -webkit-border-after-width -webkit-border-before "
+        "-webkit-border-before-color -webkit-border-before-style -webkit-border-before-width "
+        "-webkit-border-bottom-left-radius -webkit-border-bottom-right-radius -webkit-border-end -webkit-border-end-color "
+        "-webkit-border-end-style -webkit-border-end-width -webkit-border-radius -webkit-border-start "
+        "-webkit-border-start-color -webkit-border-start-style -webkit-border-start-width -webkit-border-top-left-radius "
+        "-webkit-border-top-right-radius -webkit-box-shadow -webkit-box-sizing -webkit-clip-path "
+        "-webkit-column-break-after -webkit-column-break-before -webkit-column-break-inside -webkit-column-count "
+        "-webkit-column-gap -webkit-column-rule -webkit-column-rule-color -webkit-column-rule-style "
+        "-webkit-column-rule-width -webkit-column-span -webkit-column-width -webkit-columns -webkit-filter -webkit-flex "
+        "-webkit-flex-basis -webkit-flex-direction -webkit-flex-flow -webkit-flex-grow -webkit-flex-shrink "
+        "-webkit-flex-wrap -webkit-font-feature-settings -webkit-hyphenate-character -webkit-justify-content "
+        "-webkit-logical-height -webkit-logical-width -webkit-margin-after -webkit-margin-before -webkit-margin-end "
+        "-webkit-margin-start -webkit-mask -webkit-mask-clip -webkit-mask-composite -webkit-mask-image "
+        "-webkit-mask-origin -webkit-mask-position -webkit-mask-repeat -webkit-mask-size -webkit-max-logical-height "
+        "-webkit-max-logical-width -webkit-min-logical-height -webkit-min-logical-width -webkit-opacity -webkit-order "
+        "-webkit-padding-after -webkit-padding-before -webkit-padding-end -webkit-padding-start -webkit-perspective "
+        "-webkit-perspective-origin -webkit-perspective-origin-x -webkit-perspective-origin-y -webkit-print-color-adjust "
+        "-webkit-shape-image-threshold -webkit-shape-margin -webkit-shape-outside -webkit-text-emphasis "
+        "-webkit-text-emphasis-color -webkit-text-emphasis-position -webkit-text-emphasis-style -webkit-text-size-adjust "
+        "-webkit-text-stroke -webkit-transform -webkit-transform-origin -webkit-transform-origin-x "
+        "-webkit-transform-origin-y -webkit-transform-origin-z -webkit-transform-style -webkit-transition "
+        "-webkit-transition-delay -webkit-transition-duration -webkit-transition-property "
+        "-webkit-transition-timing-function -webkit-user-select all animation animation-range background "
+        "background-position-x background-position-y border border-block border-block-color border-block-end "
+        "border-block-start border-block-style border-block-width border-bottom border-color border-image border-inline "
+        "border-inline-color border-inline-end border-inline-start border-inline-style border-inline-width border-left "
+        "border-radius border-right border-spacing border-style border-top border-width column-rule column-rule-inset "
+        "column-rule-inset-cap column-rule-inset-end column-rule-inset-junction column-rule-inset-start columns container "
+        "corner-block-end-shape corner-block-start-shape corner-bottom-shape corner-inline-end-shape "
+        "corner-inline-start-shape corner-left-shape corner-right-shape corner-shape corner-top-shape flex flex-flow font "
+        "font-synthesis gap grid grid-area grid-column grid-column-gap grid-gap grid-row grid-row-gap grid-template inset "
+        "inset-block inset-inline interest-delay list-style margin margin-block margin-inline marker mask offset outline "
+        "overflow overscroll-behavior padding padding-block padding-inline page page-break-after page-break-before "
+        "page-break-inside page-margin-safety page-orientation place-content place-items place-self position-try row-rule "
+        "row-rule-inset row-rule-inset-cap row-rule-inset-end row-rule-inset-junction row-rule-inset-start rule "
+        "rule-break rule-color rule-inset rule-inset-cap rule-inset-end rule-inset-junction rule-inset-start rule-style "
+        "rule-visibility-items rule-width scroll-margin scroll-margin-block scroll-margin-inline scroll-padding "
+        "scroll-padding-block scroll-padding-inline scroll-timeline size text-box text-emphasis text-wrap "
+        "timeline-trigger timeline-trigger-activation-range timeline-trigger-active-range transition view-timeline "
+        "white-space word-wrap ";
+        std::string_view skip(notLonghands);
+        std::vector<std::string_view> out;
+        for (std::string_view p : supported_properties()) {
+            bool listed = false;
+            for (size_t i = 0; i < skip.size() && !listed;) {
+                size_t end = skip.find(' ', i);
+                listed = skip.substr(i, end - i) == p;
+                i = end + 1;
+            }
+            if (!listed) out.push_back(p);
+        }
+        return out;
+    }();
+    return longhands;
 }
 std::vector<Decl> css_block(const std::vector<Decl>& written) {
     std::vector<Decl> block;

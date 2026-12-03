@@ -643,7 +643,8 @@ and the new pages pass in a reference browser too.
   `-webkit-` aliases) and custom ones: a declaration of another name is dropped and `setProperty()` ignores it,
   and it is no property of the style (`'foo' in el.style` is false; assigning it makes an ordinary property). A
   rule's `setProperty()` with a value the property does not take keeps the one it had (it dropped it), and
-  `element.style` and `dataset` are the same object each time. `cssomproperties.html` passes in Chrome too.
+  `element.style` and `dataset` are the same object each time. `cssomproperties.html` passes in Chrome too, but for
+  the order of a computed style's longhands (below).
 - **Text fragments** (URL Fragment Text Directives; CSS Pseudo 4, 3.5): a link ending in
   `#:~:text=[prefix-,]start[,end][,-suffix]` (several joined by `&`) finds that text in the page, case aside, at word
   boundaries, white space collapsed, a start and end spanning blocks; the first match is scrolled to the middle of
@@ -741,6 +742,16 @@ and the new pages pass in a reference browser too.
   case, whether or not they have a box (their rules are kept, or what they inherit made when asked); an unknown name
   gives an empty style, and one without a colon the element's, as the standard reads it (Chrome takes "before" alone
   for ::before). `pseudocomputed.html`.
+- **Computed style objects** (CSSOM 9 and 6.7): `getComputedStyle` gives a `CSSStyleDeclaration`, of the prototype
+  `element.style` has, with its readonly flag set: `setProperty`, `removeProperty`, setting `cssText` and assigning a
+  CSS property throw a NoModificationAllowedError, `cssText` is empty and `parentRule` null. It lists the longhands
+  (`length`, `item()` and the indices; the set Chrome 156 lists) in code-unit order (Chrome lists its `-webkit-` ones
+  last), and is live: each read takes the styles as they are then. Out of the document it has no declarations and
+  every value is empty. A custom property is read with `getPropertyValue()` only, not as a property of the object, and
+  `content: normal` reads `none` on ::before and ::after (CSS Content 3). The operations of any declaration take a
+  property's CSS name in any ASCII case and no camel-cased one, and ignore a priority other than `important` (6.7.3); a
+  rule's style is a `CSSStyleDeclaration` too. `Object.keys` gives the indices (WebIDL; Chrome lists every property
+  name as well). `cssomproperties.html`.
 - **File inputs and ::file-selector-button** (HTML 15.5.9, CSS Pseudo 4 4.4): a file input shows its button ("Choose
   File") and then what was chosen ("No file chosen", the file's name, or how many), the button drawn in its
   `::file-selector-button` style (background, border, radius, padding, colour and font; display none hides it), with
@@ -1018,7 +1029,9 @@ What the audit found still missing or approximate, roughly by how often pages me
   The shorthands not named under "Declaration blocks" above
   (a system `font`, the `-webkit-` ones) are kept as given, and not split into longhands. A font family named by
   identifiers is serialized as written (CSSOM 6.7.2 makes every family name a string; Chrome quotes those with
-  spaces).
+  spaces). Of the 479 longhands a computed style lists, about 350 read as empty where Chrome gives a value (among
+  them the transition and animation lists, `transform-origin`, the logical properties, the `font-variant` ones and
+  those kept for no rendering).
 - **Page lifecycle.** No document is kept in a back/forward cache (`persisted` is always false).
 - **Resource Timing.** No DNS, connection, TLS or request times are measured (they equal `fetchStart`), no server timing, and
   a script's request that mixed content stops before it is made has no entry.

@@ -195,7 +195,7 @@ struct ScriptHost::Impl {
     Value localObj, sessionObj;                           // their Storage objects
     JSObject *nodeProto = nullptr, *elementProto = nullptr, *htmlProto = nullptr, *documentProto = nullptr, *htmlDocumentProto = nullptr, *charDataProto = nullptr,
              *textProto = nullptr, *commentProto = nullptr, *cdataProto = nullptr, *piProto = nullptr, *doctypeProto = nullptr, *eventProto = nullptr, *classListProto = nullptr, *styleProto = nullptr,
-             *computedProto = nullptr, *nodeListProto = nullptr, *storageProto = nullptr, *collectionProto = nullptr,
+             *nodeListProto = nullptr, *storageProto = nullptr, *collectionProto = nullptr,
              *radioListProto = nullptr, *formControlsProto = nullptr, *optionsProto = nullptr, *unknownProto = nullptr;
     std::vector<ReflSpec> reflSpecs;  // what each reflecting accessor reflects (its index in data2)
     Value currentScript = Value::null();
@@ -3538,7 +3538,11 @@ bool styleHookSet(Vm& vm, JSObject* o, PropKey k, Value v) {
     I(vm).withReactions([&] { setStyleProp(I(vm), (Node*)((JSHost*)o)->ptr, cssName(k.str()->s), v.isNullish() ? "" : str8(vm, v)); });
     return true;
 }
-const HostHooks kStyleHooks{styleHookGet, styleHookSet, nullptr, nullptr};
+void styleHookKeys(Vm&, JSObject* o, std::vector<PropKey>& out) {  // (its own properties are the indices: WebIDL 3.9)
+    size_t n = styleBlock((Node*)((JSHost*)o)->ptr).size();
+    for (uint32_t i = 0; i < n; ++i) out.push_back(PropKey::index(i));
+}
+const HostHooks kStyleHooks{styleHookGet, styleHookSet, nullptr, styleHookKeys};
 Value& keptOnWrapper(Impl& im, Node* n, size_t at);  // (below)
 constexpr size_t kStyleSlot = 70, kDatasetSlot = 71;  // (where the wrapper keeps them: after the token lists)
 JSFN(styleGet) {  // ([SameObject])
@@ -3560,30 +3564,72 @@ JSFN(styleSet) {  // el.style = "color: red"
     I(ci.vm).changeAttribute(thisElem(ci), "style", &value);
     return Value::undef();
 }
+// A CSSStyleDeclaration (CSSOM 6.7): an element's style (HK_Style), or a computed style (HK_Computed: CSSOM 9), whose
+// readonly flag is set, so that a change throws, and whose cssText is empty
+JSHost* declarationHost(CallInfo& ci) {
+    if (ci.thisv.isObject() && ci.thisv.asObject()->cls == Cls::Host)
+        if (auto* h = (JSHost*)ci.thisv.asObject(); h->hostKind == HK_Style || h->hostKind == HK_Computed) return h;
+    illegal(ci, "a CSSStyleDeclaration");
+}
+[[noreturn]] void computedReadOnly(Impl& im, const std::string& name) {
+    std::string message = name.empty() ? "These styles are computed, and therefore read-only."
+                                       : "These styles are computed, and therefore the '" + name + "' property is read-only.";
+    throwDom(im, "NoModificationAllowedError", message.c_str());
+}
+std::string computedValue(Impl& im, JSHost* h, const std::string& name);  // (below)
+size_t computedLength(Impl& im, JSHost* h);
+// The property an operation names (CSSOM 6.7.3): a custom one as given, another in ASCII lowercase (no camel case)
+std::string propertyArg(CallInfo& ci) {
+    std::string name = str8(ci.vm, ci.arg(0));
+    return name.rfind("--", 0) == 0 ? name : lower(name);
+}
 JSFN(styleSetProperty) {
-    Node* n = (Node*)thisHost(ci, HK_Style)->ptr;
-    setStyleProp(I(ci.vm), n, cssName(ci.vm.toStr16(ci.arg(0))), ci.arg(1).isNullish() ? "" : str8(ci.vm, ci.arg(1)), str8(ci.vm, ci.arg(2)) == "important");
+    JSHost* h = declarationHost(ci);
+    std::string name = propertyArg(ci);
+    if (h->hostKind == HK_Computed) computedReadOnly(I(ci.vm), name);
+    std::string priority = ci.arg(2).isUndef() ? "" : lower(str8(ci.vm, ci.arg(2)));
+    if (!priority.empty() && priority != "important") return Value::undef();
+    setStyleProp(I(ci.vm), (Node*)h->ptr, name, ci.arg(1).isNullish() ? "" : str8(ci.vm, ci.arg(1)), !priority.empty());
     return Value::undef();
 }
-JSFN(styleGetPropertyValue) { return val8(ci.vm, styleValue((Node*)thisHost(ci, HK_Style)->ptr, cssName(ci.vm.toStr16(ci.arg(0))))); }
+JSFN(styleGetPropertyValue) {
+    JSHost* h = declarationHost(ci);
+    std::string name = propertyArg(ci);
+    return val8(ci.vm, h->hostKind == HK_Computed ? computedValue(I(ci.vm), h, name) : styleValue((Node*)h->ptr, name));
+}
 JSFN(styleRemoveProperty) {
-    Node* n = (Node*)thisHost(ci, HK_Style)->ptr;
-    std::string name = cssName(ci.vm.toStr16(ci.arg(0)));
-    std::string old = styleValue(n, name);
-    setStyleProp(I(ci.vm), n, name, "");
+    JSHost* h = declarationHost(ci);
+    std::string name = propertyArg(ci);
+    if (h->hostKind == HK_Computed) computedReadOnly(I(ci.vm), name);
+    std::string old = styleValue((Node*)h->ptr, name);
+    setStyleProp(I(ci.vm), (Node*)h->ptr, name, "");
     return val8(ci.vm, old);
 }
-JSFN(styleCssTextGet) { return val8(ci.vm, css_block_text(styleBlock((Node*)thisHost(ci, HK_Style)->ptr))); }
-JSFN(styleLength) { return Value::i32((int)styleBlock((Node*)thisHost(ci, HK_Style)->ptr).size()); }
+JSFN(styleCssTextGet) {
+    JSHost* h = declarationHost(ci);
+    return h->hostKind == HK_Computed ? V(ci.vm.a.empty) : val8(ci.vm, css_block_text(styleBlock((Node*)h->ptr)));
+}
+JSFN(styleLength) {
+    JSHost* h = declarationHost(ci);
+    return Value::i32((int)(h->hostKind == HK_Computed ? computedLength(I(ci.vm), h) : styleBlock((Node*)h->ptr).size()));
+}
 JSFN(styleItem) {
-    auto block = styleBlock((Node*)thisHost(ci, HK_Style)->ptr);
+    JSHost* h = declarationHost(ci);
     double i = ci.vm.toNumber(ci.arg(0));
+    if (h->hostKind == HK_Computed)
+        return i >= 0 && i < computedLength(I(ci.vm), h) ? val8(ci.vm, css_computed_longhands()[(size_t)i]) : V(ci.vm.a.empty);
+    auto block = styleBlock((Node*)h->ptr);
     return i >= 0 && i < block.size() ? val8(ci.vm, block[(size_t)i].prop) : V(ci.vm.a.empty);
 }
 JSFN(styleGetPropertyPriority) {
+    JSHost* h = declarationHost(ci);
     bool important = false;
-    css_block_value(styleBlock((Node*)thisHost(ci, HK_Style)->ptr), cssName(ci.vm.toStr16(ci.arg(0))), &important);
+    if (h->hostKind == HK_Style) css_block_value(styleBlock((Node*)h->ptr), propertyArg(ci), &important);
     return val8(ci.vm, important ? "important" : "");
+}
+JSFN(styleParentRule) {  // (an element's style and a computed one have none)
+    declarationHost(ci);
+    return Value::null();
 }
 JSFN(cssBlockFn) {  // __cssBlock(op, declarations, property): of a rule's block, as element.style's: 0 a value, 1 its
                     // priority, 2 cssText, 3 the longhands' names; 4 whether the property takes the value in place of
@@ -3611,8 +3657,10 @@ JSFN(cssBlockFn) {  // __cssBlock(op, declarations, property): of a rule's block
     return op == 1 ? Value::boolean(important) : val8(vm, v);
 }
 JSFN(styleCssTextSet) {
+    JSHost* h = declarationHost(ci);
+    if (h->hostKind == HK_Computed) computedReadOnly(I(ci.vm), "");
     std::string value = str8(ci.vm, ci.arg(0));
-    I(ci.vm).changeAttribute((Node*)thisHost(ci, HK_Style)->ptr, "style", &value);
+    I(ci.vm).changeAttribute((Node*)h->ptr, "style", &value);
     return Value::undef();
 }
 
@@ -4080,21 +4128,51 @@ Node* computedTarget(JSHost* h) {
     }
     return probe.get();
 }
+// A computed style's declarations (CSSOM 9): each longhand with its resolved value while the element is in the
+// document, none while it is not; a custom property gives its computed value (or a registered one's initial value)
+// to getPropertyValue(), not as a property of the object. Read when asked, from the styles as they are then.
+std::string computedValue(Impl& im, JSHost* h, const std::string& name) {
+    if (!im.connected((Node*)h->ptr)) return {};
+    layoutForScript(im);
+    Node* n = computedTarget(h);
+    if (!n->style) return {};
+    if (name.rfind("--", 0) == 0) {
+        const std::string* v = custom_property(im.doc, *n->style, name);
+        return v ? std::string(trim(*v)) : std::string();
+    }
+    std::string v = resolvedValue(n, *n->style, name);
+    if (v.find("url(") != std::string::npos) v = absoluteUrls(v, im.doc.baseUrl);
+    int kind = h->slotA.asInt();
+    if (name == "content" && v == "normal" && (kind == 1 || kind == 2)) v = "none";  // (CSS Content 3, 1.1: on ::before and ::after)
+    return v;
+}
+size_t computedLength(Impl& im, JSHost* h) {
+    return im.connected((Node*)h->ptr) && computedTarget(h)->style ? css_computed_longhands().size() : 0;
+}
 bool computedHookGet(Vm& vm, JSObject* o, PropKey k, Value& out) {
-    if (ownsKey(o, k)) return false;
-    Node* n = computedTarget((JSHost*)o);
-    std::string name = cssName(k.str()->s);
-    if (n->style && name.rfind("--", 0) == 0) {  // a custom property: its value, or a registered one's initial value
-        const std::string* v = custom_property(I(vm).doc, *n->style, name);
-        out = val8(vm, v ? std::string(trim(*v)) : std::string());
+    JSHost* h = (JSHost*)o;
+    if (k.isIndex()) {  // (its i-th longhand, as item())
+        if (k.asIndex() >= computedLength(I(vm), h)) return false;
+        out = val8(vm, css_computed_longhands()[k.asIndex()]);
         return true;
     }
-    std::string v = n->style ? resolvedValue(n, *n->style, name) : std::string();
-    if (v.find("url(") != std::string::npos) v = absoluteUrls(v, I(vm).doc.baseUrl);
-    out = val8(vm, v);
+    if (ownsKey(o, k)) return false;
+    std::string name = cssName(k.str()->s);
+    if (name.rfind("--", 0) == 0 || !css_property_known(name)) return false;  // (its properties are the CSS ones: CSSOM 6.7.1)
+    out = val8(vm, computedValue(I(vm), h, name));
     return true;
 }
-const HostHooks kComputedHooks{computedHookGet, nullptr, nullptr, nullptr};
+bool computedHookSet(Vm& vm, JSObject* o, PropKey k, Value) {  // (a CSS property's setter calls setProperty(), which throws)
+    if (ownsKey(o, k)) return false;
+    std::string name = cssName(k.str()->s);
+    if (name.rfind("--", 0) == 0 || !css_property_known(name)) return false;
+    computedReadOnly(I(vm), name);
+}
+void computedHookKeys(Vm& vm, JSObject* o, std::vector<PropKey>& out) {
+    size_t n = computedLength(I(vm), (JSHost*)o);
+    for (uint32_t i = 0; i < n; ++i) out.push_back(PropKey::index(i));
+}
+const HostHooks kComputedHooks{computedHookGet, computedHookSet, nullptr, computedHookKeys, PF_E | PF_C};  // (nothing writable)
 JSFN(getComputedStyle) {
     Vm& vm = ci.vm;
     Impl& im = I(vm);
@@ -4120,15 +4198,9 @@ JSFN(getComputedStyle) {
     h->hostKind = HK_Computed;
     h->slotA = Value::i32(kind);
     h->ptr = n;
-    h->proto = im.computedProto;
+    h->proto = im.styleProto;
     h->hooks = &kComputedHooks;
     return V(h);
-}
-JSFN(computedGetPropertyValue) {
-    Value out;
-    JSHost* h = thisHost(ci, HK_Computed);
-    PropKey k = PropKey::of(ci.vm.atom(std::u16string_view(ci.vm.toStr16(ci.arg(0)))));
-    return computedHookGet(ci.vm, h, k, out) ? out : V(ci.vm.a.empty);
 }
 
 // ---------------------------------------------------------------------------- events
@@ -7066,7 +7138,7 @@ void ScriptHost::Impl::setup() {
             for (Value v : ob->records) g.mark(v);
         }
         for (JSObject* p : {nodeProto, elementProto, htmlProto, documentProto, htmlDocumentProto, charDataProto, textProto, commentProto, doctypeProto, eventProto, classListProto, styleProto,
-                            computedProto, nodeListProto, storageProto, collectionProto, radioListProto, formControlsProto})
+                            nodeListProto, storageProto, collectionProto, radioListProto, formControlsProto})
             g.mark(p);
     });
     JSObject* G = vm.global;
@@ -7277,8 +7349,7 @@ void ScriptHost::Impl::setup() {
     getter(styleProto, "length", styleLength);
     method(styleProto, "item", styleItem, 1);
     method(styleProto, "getPropertyPriority", styleGetPropertyPriority, 1);
-    computedProto = vm.newObject();
-    method(computedProto, "getPropertyValue", computedGetPropertyValue, 1);
+    getter(styleProto, "parentRule", styleParentRule);
 
     // ---- Document and text nodes
     documentProto = vm.newObject(nodeProto);

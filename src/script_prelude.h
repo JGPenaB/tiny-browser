@@ -12546,6 +12546,7 @@ class RuleStyleDeclaration {
   get parentRule() { return this._owner instanceof CSSRule ? this._owner : null; }
   _find(name) { name = String(name); if (!name.startsWith('--')) name = name.toLowerCase(); for (var d of this._d) if (d[0] === name) return d; return null; }
 }
+Object.setPrototypeOf(RuleStyleDeclaration.prototype, CSSStyleDeclaration.prototype);  // (a CSSStyleDeclaration, as element.style is)
 function cssStyleFor(decls, owner) {  // with camelCase properties as well, as element.style has
   return new Proxy(new RuleStyleDeclaration(decls, owner), {
     get: function (t, k) {
