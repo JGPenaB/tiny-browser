@@ -6072,7 +6072,24 @@ function offsetArg(v) { return v === null ? 0 : v >>> 0; }  // (WebIDL unsigned 
     set: function (v) { this.setAttribute(d, String(v >>> 0)); }, enumerable: true, configurable: true
   });
 });
-HTMLImageElement.prototype.decode = function () { return Promise.resolve(); };
+// decode() (HTML 4.8.4.?): resolved once the picture is all there, rejected (EncodingError) when it is broken, has no
+// source, or its source changes before then
+HTMLImageElement.prototype.decode = function decode() {
+  var img = this, src = img.currentSrc || img.getAttribute('src');
+  return new Promise(function (resolve, reject) {
+    var fail = function () { reject(new DOMException('The source image cannot be decoded.', 'EncodingError')); };
+    var settle = function () {
+      if ((img.currentSrc || img.getAttribute('src')) !== src) return fail();
+      if (img.complete) return img.naturalWidth > 0 ? resolve() : fail();
+      var done = function (ok) { img.removeEventListener('load', onLoad); img.removeEventListener('error', onError); ok && (img.currentSrc || img.getAttribute('src')) === src ? resolve() : fail(); };
+      var onLoad = function () { done(true); }, onError = function () { done(false); };
+      img.addEventListener('load', onLoad);
+      img.addEventListener('error', onError);
+    };
+    if (!img.getAttribute('src') && !img.getAttribute('srcset')) return fail();
+    queueMicrotask(settle);
+  });
+};
 var E = Element.prototype;
 E.hasAttributes = function () { return attrInfo(this, -1) > 0; };
 // the namespaced attribute methods (DOM 4.9): by namespace and local name, setAttributeNS by qualified name

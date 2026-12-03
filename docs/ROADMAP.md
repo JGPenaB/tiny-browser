@@ -322,7 +322,9 @@ and the new pages pass in a reference browser too.
   is in the document or a frame inside it (it was always true); `visibilityState` and `hidden` follow whether the
   tab is in front in a window that is not minimized, with `visibilitychange` when that changes (it was always
   visible). Documents of their own are hidden, without focus. `focusstate.html` passes in Chrome too (its tab switch
-  is run here only).
+  is run here only). `HTMLImageElement.decode()` resolves once the picture is all there and rejects (EncodingError)
+  when it is broken, has no source or its source changes first (it resolved at once); `imagedecode.html` passes
+  in Chrome too.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,
