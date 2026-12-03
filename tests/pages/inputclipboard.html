@@ -1,0 +1,67 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Text control clipboard test</title>
+<style>body{margin:0;font:14px sans-serif}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+input,textarea{position:absolute;left:10px;width:300px;font:16px monospace;padding:2px;border:1px solid #999;margin:0}
+#c{top:10px}#ta{top:50px;height:60px}#pw{top:130px}#results{position:absolute;top:170px;left:10px}</style></head>
+<body><input id="c" value="copy me please"><textarea id="ta"></textarea><input id="pw" type="password" value="hidden">
+<div id="results"></div>
+<script>
+// Copy, cut and paste in text controls (Clipboard API 5, Input Events 2): copy and cut fire at the control, and a
+// cancelled one puts what script set on clipboardData on the clipboard (a cancelled cut deletes nothing); otherwise
+// what is selected goes on it, and a cut deletes it (deleteByCut). Paste fires at the control with the clipboard's text
+// in clipboardData and, unless cancelled, inserts it (insertFromPaste, its text as the data, no dataTransfer), a line
+// break in it a space in an input and a newline in a textarea. A password's text is not copied or cut. The run, with
+// "me" selected in the input: Ctrl+C, End, Ctrl+V, Ctrl+Z, Ctrl+A, Ctrl+X, Ctrl+V, Ctrl+V (cancelled), Ctrl+A, Ctrl+C
+// (cancelled, setting "a\r\nb\nc"), Ctrl+X (cancelled), End, Ctrl+V; a press in the textarea and Ctrl+V; a press in
+// the password, Ctrl+A, Ctrl+C, Ctrl+X, Escape. (Copy and cut have nothing to do, and no event, where nothing is
+// selected, as in other engines. A headless run keeps a clipboard of its own.)
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var states = [], events = [], pastes = 0, copies = 0, cuts = 0;
+['copy', 'cut', 'paste'].forEach(function (type) {
+  document.addEventListener(type, function (e) {
+    var d = e.clipboardData;
+    events.push(type + '@' + e.target.id + (type === 'paste' ? ':' + JSON.stringify(d.getData('text/plain')) : '') + (e instanceof ClipboardEvent ? '' : ' not a ClipboardEvent'));
+    if (type === 'paste' && ++pastes === 3) e.preventDefault();
+    if (type === 'copy' && ++copies === 2) { d.setData('text/plain', 'a\r\nb\nc'); e.preventDefault(); }
+    if (type === 'cut' && ++cuts === 2) e.preventDefault();
+  });
+});
+['beforeinput', 'input'].forEach(function (type) {
+  document.addEventListener(type, function (e) {
+    events.push(type[0] + ':' + e.target.id + ':' + e.inputType + (e.data === null ? '' : ':' + JSON.stringify(e.data)) + (e.dataTransfer === null ? '' : ' a dataTransfer'));
+  });
+});
+document.addEventListener('keyup', function (e) {
+  if (e.key === 'Control') return;
+  var c = document.activeElement;
+  states.push((e.ctrlKey ? 'Ctrl+' : '') + e.key + ' ' + c.id + ' ' + JSON.stringify(c.value) + ' ' + c.selectionStart + (c.selectionStart === c.selectionEnd ? '' : '-' + c.selectionEnd));
+  if (e.key === 'Escape') setTimeout(summary, 0);
+});
+var c = document.getElementById('c');
+c.focus();
+c.setSelectionRange(5, 7);
+var summarized = false;
+setTimeout(summary, 30000);
+function summary() {
+  if (summarized) return;
+  summarized = true;
+  t('the values', states.join(' | '), ['Ctrl+c c "copy me please" 5-7', 'End c "copy me please" 14', 'Ctrl+v c "copy me pleaseme" 16', 'Ctrl+z c "copy me please" 14',
+    'Ctrl+a c "copy me please" 0-14', 'Ctrl+x c "" 0', 'Ctrl+v c "copy me please" 14', 'Ctrl+v c "copy me please" 14', 'Ctrl+a c "copy me please" 0-14', 'Ctrl+c c "copy me please" 0-14',
+    'Ctrl+x c "copy me please" 0-14', 'End c "copy me please" 14', 'Ctrl+v c "copy me pleasea b c" 19', 'Ctrl+v ta "a\\nb\\nc" 5',
+    'Ctrl+a pw "hidden" 0-6', 'Ctrl+c pw "hidden" 0-6', 'Ctrl+x pw "hidden" 0-6', 'Escape pw "hidden" 0-6'].join(' | '));
+  t('the events', events.join(' '), ['copy@c', 'paste@c:"me" b:c:insertFromPaste:"me" i:c:insertFromPaste:"me"', 'b:c:historyUndo i:c:historyUndo',
+    'cut@c b:c:deleteByCut i:c:deleteByCut', 'paste@c:"copy me please" b:c:insertFromPaste:"copy me please" i:c:insertFromPaste:"copy me please"',
+    'paste@c:"copy me please"', 'copy@c', 'cut@c', 'paste@c:"a\\r\\nb\\nc" b:c:insertFromPaste:"a b c" i:c:insertFromPaste:"a b c"',
+    'paste@ta:"a\\r\\nb\\nc" b:ta:insertFromPaste:"a\\nb\\nc" i:ta:insertFromPaste:"a\\nb\\nc"'].join(' '));
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+}
+</script></body></html>

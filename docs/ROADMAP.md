@@ -972,6 +972,21 @@ and the new pages pass in a reference browser too.
   triple press all; Shift with the arrows, Home and End extends the selection and Ctrl moves by words; typing and
   pasting replace the selection, Backspace and Delete remove it (with Ctrl, a word), and Ctrl+C and Ctrl+X copy and
   cut the selection rather than the whole address.
+- **Editing text controls** (HTML 4.10.5, Input Events 2, Clipboard API 5) as Chrome does it on Windows: a press puts
+  the caret where it was and focuses the control at the press (not at the release), a drag selects, a double press
+  the word there and the white space after it, a triple press all of an input or the line of a textarea, and Shift
+  extends the selection. Ctrl+Left and Ctrl+Right move by words, Ctrl+Backspace and Ctrl+Delete delete by them (the
+  same rules as the address bar and editing hosts now; a password has no words, so they go to its ends). In a
+  textarea, Home and End go to the ends of the line as laid out, Up and Down move a line at the x where the first of
+  them started, Ctrl+Home and Ctrl+End to the ends of the text; in an input, Up and Down go to its start and end.
+  Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z undo and redo, typing joined into one step while the caret stays as Chrome joins it.
+  Each edit fires a cancelable `beforeinput` and then an `input` event, `InputEvent`s with their `inputType` and data
+  (`insertText`, `insertLineBreak`, `insertFromPaste`, `deleteContentBackward`, `deleteWordForward`, `deleteByCut`,
+  `historyUndo`, and so on); copy, cut and paste fire `ClipboardEvent`s at the control first, which can cancel them.
+  A paste's line breaks become spaces in an input and newlines in a textarea; `maxlength` (0 included) cuts what is
+  typed or pasted; a read-only control is not edited. A textarea paints its selection and scrolls to keep the caret
+  in view; Backspace and the arrows step over both halves of a character outside the BMP. Escape no longer blurs a
+  text control. `inputediting.html` matches Chrome step by step but where noted below.
 
 ## Known gaps
 
@@ -991,7 +1006,13 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **Editing.** Of `execCommand` only the commands above (pasting does not take the typing style), copied markup carries no computed styles (Chrome writes them inline) and pasted style sheets
   are dropped, no IME composition.
 - **Forms.** A chosen file is not restored on history traversal. Date and time fields show their value as written,
-  not in the user's locale.
+  not in the user's locale. In text controls: no drag and drop of selected text, no `select` or `selectionchange`
+  events when the user moves the selection, the wheel does not scroll a textarea, Up and Down do not step a number
+  input (they go to its start and end, as in a text input), and the undo history goes when the
+  focus moves (Chrome keeps one for the document). Two choices differ from Chrome on purpose: typing in a read-only
+  control fires no `beforeinput` (Chrome fires one for a character, though nothing can change), and an `input`
+  event's `inputType` is always its `beforeinput`'s (after Ctrl+Delete, Chrome gives a Delete's `input` event the
+  `deleteWordForward` of the undo step it joins).
 - **CSSOM.** Values are checked against their grammar only for the properties listed under "Declarations checked"
   above; other properties take what their parsers understand, and a script setter keeps even an invalid value.
   The shorthands not named under "Declaration blocks" above

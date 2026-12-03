@@ -8326,14 +8326,14 @@ std::vector<ScriptHost::HighlightRange> ScriptHost::highlightRanges() {
 }
 
 bool ScriptHost::editAction(const std::string& kind, const std::string& data, std::optional<std::string>* result, const std::string* extra,
-                            std::string* resultExtra) {
+                            std::string* resultExtra, Node* control) {
     Impl& im = *impl_;
     RealmScope realmScope(im.vm, im.realm, true);
     if (im.dead || !im.vm.isCallable(im.editHook)) return false;
     Entry entry(im);
     try {
-        Value args[3] = {val8(im.vm, kind), val8(im.vm, data), extra ? val8(im.vm, *extra) : Value::undef()};
-        Value r = im.vm.call(im.editHook, Value::undef(), args, 3);
+        Value args[4] = {val8(im.vm, kind), val8(im.vm, data), extra ? val8(im.vm, *extra) : Value::undef(), control ? im.wrap(control) : Value::undef()};
+        Value r = im.vm.call(im.editHook, Value::undef(), args, 4);
         if (r.isString() && result) {
             *result = str8(im.vm, r);
             return true;
@@ -8371,6 +8371,28 @@ bool ScriptHost::keyEvent(Node* target, const std::string& type, const KeyInfo& 
     vm.def(e, "shiftKey", Value::boolean(k.shift), PF_ALL);
     vm.def(e, "altKey", Value::boolean(k.alt), PF_ALL);
     vm.def(e, "metaKey", Value::boolean(k.meta), PF_ALL);
+    vm.def(e, "view", V(vm.global), PF_ALL);
+    vm.def(e, "detail", Value::i32(0), PF_ALL);
+    try {
+        return im.fire(target, ev);
+    } catch (JSThrow&) {
+        im.reportError();
+        return true;
+    }
+}
+
+bool ScriptHost::inputEvent(Node* target, const std::string& type, const std::string& inputType, const std::string* data) {
+    Impl& im = *impl_;
+    RealmScope realmScope(im.vm, im.realm, true);
+    if (im.dead || !target) return true;
+    Entry entry(im);
+    Vm& vm = im.vm;
+    Value ev = im.makeEvent(type, true, type == "beforeinput");
+    JSObject* e = ev.asObject();
+    vm.def(e, "inputType", val8(vm, inputType), PF_ALL);
+    vm.def(e, "data", data ? val8(vm, *data) : Value::null(), PF_ALL);
+    vm.def(e, "isComposing", Value::boolean(false), PF_ALL);
+    vm.def(e, "dataTransfer", Value::null(), PF_ALL);
     vm.def(e, "view", V(vm.global), PF_ALL);
     vm.def(e, "detail", Value::i32(0), PF_ALL);
     try {

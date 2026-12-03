@@ -1,0 +1,103 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Editing text controls test</title>
+<style>body{margin:0;font:14px sans-serif}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+input,textarea{position:absolute;left:10px;width:300px;font:16px monospace;padding:2px;border:1px solid #999;margin:0}
+#a{top:10px}#b{top:50px;height:100px;resize:none}#p{top:180px}#m{top:260px}#r{top:220px}#results{position:absolute;top:300px;left:10px}</style></head>
+<body><input id="a" value="hello brave world"><textarea id="b">line one
+line two is longer
+line three</textarea><input id="p" type="password" value="secret pass"><input id="r" readonly value="read only"><input id="m" maxlength="8" value="abcdef">
+<div id="results"></div>
+<script>
+// The user's editing of text controls (HTML 4.10.5, Input Events 2, as other engines do it on Windows). The run, with
+// the first input focused and its caret at 5:
+//  keys in the input: x, Backspace, Ctrl+Right, Ctrl+Right, Ctrl+Left, Ctrl+Shift+Right, Ctrl+Backspace, Ctrl+Delete,
+//    Ctrl+Z three times, Ctrl+Y, Up, Shift+Down, Delete, Backspace, a, b, Shift+Home, Ctrl+Z;
+//  a press on the textarea's second line, then Home, End, Up, Up, Down, Down, Shift+Up, Ctrl+Home, Ctrl+Shift+End,
+//    Right, Enter, z, Ctrl+Z, Ctrl+Left;
+//  presses in the input: one, a drag, two and three at a word; in the textarea: two and three at a word, a drag
+//    across lines (Shift after each, to note where the selection is);
+//  in the password: a press, Ctrl+Left, Ctrl+Right, Ctrl+Backspace, Ctrl+Z, two presses;
+//  in the read-only input: a press, x, Backspace, Delete, Shift+End;
+//  in the input of maxlength 8 (value abcdef): a press past its end, x, y, z, Shift+Left twice, q; then Escape.
+// After each key, the focused control's value and selection are noted, as a reference browser has them, and each
+// beforeinput and input event's inputType and data.
+// Where this browser differs from that one, by design: typing in a read-only control fires no beforeinput (the other
+// fires one for a character, though nothing can change), and an input event's inputType is its beforeinput's (the other
+// gives a Delete that follows a Ctrl+Delete the deleteWordForward of the step it joins).
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var states = [], events = [], kinds = [];
+['beforeinput', 'input'].forEach(function (type) {
+  document.addEventListener(type, function (e) {
+    events.push(e.type[0] + ':' + e.target.id + ':' + e.inputType + (e.data === null ? '' : ':' + e.data));
+    if (kinds.length < 2) kinds.push([e.type, e instanceof InputEvent, e.bubbles, e.cancelable, e.isComposing, e.dataTransfer, e.isTrusted].join());
+  });
+});
+document.addEventListener('keyup', function (e) {
+  var c = document.activeElement;
+  states.push((e.ctrlKey ? 'Ctrl+' : '') + (e.shiftKey && e.key !== 'Shift' ? 'Shift+' : '') + e.key + ' ' + c.id + ' ' + JSON.stringify(c.value) + ' ' +
+              c.selectionStart + (c.selectionStart === c.selectionEnd ? '' : '-' + c.selectionEnd + (c.selectionDirection === 'backward' ? 'b' : '')));
+  if (e.key === 'Escape') setTimeout(summary, 0);
+});
+var a = document.getElementById('a');
+a.focus();
+a.setSelectionRange(5, 5);
+var summarized = false;
+setTimeout(summary, 30000);
+function summary() {
+  if (summarized) return;
+  summarized = true;
+  t('the events: InputEvents, beforeinput cancelable, input not', kinds.join(' | '), 'beforeinput,true,true,true,false,,true | input,true,true,false,false,,true');
+  var at = 0;
+  function part(name, want) {
+    t(name, states.slice(at, at + want.length).join(' | '), want.join(' | '));
+    at += want.length;
+  }
+  part('typing, deleting and moving by words in an input', [
+    'x a "hellox brave world" 6', 'Backspace a "hello brave world" 5', 'Ctrl+ArrowRight a "hello brave world" 6', 'Ctrl+ArrowRight a "hello brave world" 12',
+    'Ctrl+ArrowLeft a "hello brave world" 6', 'Ctrl+Shift+ArrowRight a "hello brave world" 6-12', 'Ctrl+Backspace a "hello world" 6',
+    'Ctrl+Delete a "hello " 6']);
+  // (a step of typing goes on while the caret stays: characters typed after any typing, characters deleted after
+  // deleting that way; a word deleted is a step of its own)
+  part('undo and redo in an input', ['Ctrl+z a "hello world" 6', 'Ctrl+z a "hello brave world" 6-12', 'Ctrl+z a "hellox brave world" 6', 'Ctrl+y a "hello brave world" 5']);
+  part('Up and Down in an input, deleting what is selected, and the typing after it undone with it', [
+    'ArrowUp a "hello brave world" 0', 'Shift+ArrowDown a "hello brave world" 0-17', 'Delete a "" 0', 'Backspace a "" 0', 'a a "a" 1', 'b a "ab" 2',
+    'Shift+Home a "ab" 0-2b', 'Ctrl+z a "hello brave world" 0-17']);
+  part('the lines of a textarea', [
+    'Home b "line one\\nline two is longer\\nline three" 9', 'End b "line one\\nline two is longer\\nline three" 27',
+    'ArrowUp b "line one\\nline two is longer\\nline three" 8', 'ArrowUp b "line one\\nline two is longer\\nline three" 0',
+    'ArrowDown b "line one\\nline two is longer\\nline three" 27', 'ArrowDown b "line one\\nline two is longer\\nline three" 38',
+    'Shift+ArrowUp b "line one\\nline two is longer\\nline three" 27-38b', 'Ctrl+Home b "line one\\nline two is longer\\nline three" 0',
+    'Ctrl+Shift+End b "line one\\nline two is longer\\nline three" 0-38', 'ArrowRight b "line one\\nline two is longer\\nline three" 38',
+    'Enter b "line one\\nline two is longer\\nline three\\n" 39', 'z b "line one\\nline two is longer\\nline three\\nz" 40',
+    'Ctrl+z b "line one\\nline two is longer\\nline three" 38', 'Ctrl+ArrowLeft b "line one\\nline two is longer\\nline three" 33']);
+  part('presses in an input: the caret, a drag, a word and the space after it, all of it', [
+    'Shift a "hello brave world" 3', 'Shift a "hello brave world" 3-15', 'Shift a "hello brave world" 6-12', 'Shift a "hello brave world" 0-17']);
+  part('presses in a textarea: a word, its line, a drag across lines', [
+    'Shift b "line one\\nline two is longer\\nline three" 14-18', 'Shift b "line one\\nline two is longer\\nline three" 9-28',
+    'Shift b "line one\\nline two is longer\\nline three" 3-33']);
+  part('a password has no words', ['Shift p "secret pass" 6', 'Ctrl+ArrowLeft p "secret pass" 0', 'Ctrl+ArrowRight p "secret pass" 11', 'Ctrl+Backspace p "" 0',
+    'Ctrl+z p "secret pass" 11', 'Shift p "secret pass" 0-11']);
+  part('a read-only input is not edited', ['Shift r "read only" 3', 'x r "read only" 3', 'Backspace r "read only" 3', 'Delete r "read only" 3', 'Shift+End r "read only" 3-9']);
+  part('maxlength', ['Shift m "abcdef" 6', 'x m "abcdefx" 7', 'y m "abcdefxy" 8', 'z m "abcdefxy" 8', 'Shift+ArrowLeft m "abcdefxy" 7-8b', 'Shift+ArrowLeft m "abcdefxy" 6-8b',
+    'q m "abcdefq" 7', 'Escape m "abcdefq" 7']);
+  t('all noted', states.length, at);
+  t('beforeinput and input events', events.join(' '), [
+    'b:a:insertText:x i:a:insertText:x b:a:deleteContentBackward i:a:deleteContentBackward b:a:deleteContentBackward i:a:deleteContentBackward',
+    'b:a:deleteWordForward i:a:deleteWordForward b:a:historyUndo i:a:historyUndo b:a:historyUndo i:a:historyUndo b:a:historyUndo i:a:historyUndo',
+    'b:a:historyRedo i:a:historyRedo b:a:deleteContentForward i:a:deleteContentForward b:a:deleteContentBackward b:a:insertText:a i:a:insertText:a',
+    'b:a:insertText:b i:a:insertText:b b:a:historyUndo i:a:historyUndo',
+    'b:b:insertLineBreak i:b:insertLineBreak b:b:insertText:z i:b:insertText:z b:b:historyUndo i:b:historyUndo',
+    'b:p:deleteWordBackward i:p:deleteWordBackward b:p:historyUndo i:p:historyUndo',
+    'b:m:insertText:x i:m:insertText:x b:m:insertText:y i:m:insertText:y b:m:insertText:z b:m:insertText:q i:m:insertText:q'].join(' '));
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+}
+</script></body></html>

@@ -579,7 +579,22 @@ public:
     Node* focus = nullptr;
     bool focusFromKey = false;  // the focus was moved with the keyboard: :focus-visible
     size_t fCaret = 0, fAnchor = 0;
-    float fScroll = 0;
+    float fScroll = 0, fScrollY = 0;  // how far its text is scrolled: an input's to the left, a textarea's up
+    bool fieldDragging = false;       // a press in it is dragging a selection out (selTabId is its tab)
+    // Up and Down in a textarea keep to the x the first of them started from, while the caret is where they left it
+    float fGoalX = 0;
+    size_t fGoalAt = SIZE_MAX;
+    // The focused text control's undo history: each step its value and selection before, and its value and caret
+    // after. Typing goes on in the step before, while nothing moved the caret meanwhile, as other engines do it: a
+    // character or line break typed in any typing step, a character deleted in one that began deleting that way (a
+    // word deleted begins a step of its own). The history is the control's while it has the focus.
+    enum FieldTyping { NotTyping, Inserting, DeletingBack, DeletingForward };
+    struct FieldStep {
+        std::wstring before, after;
+        size_t anchorBefore = 0, caretBefore = 0, caretAfter = 0;
+        FieldTyping typing = NotTyping;  // (none once closed)
+    };
+    std::vector<FieldStep> fieldUndo, fieldRedo;
     int popup = -1;  // widget index of the open <select> list
     int popupScroll = 0;
     bool hoverText = false;
@@ -3684,6 +3699,9 @@ public:
             if (fAnchor != fCaret) old->control->selDirection = fCaret < fAnchor ? 2 : 1;
         }
         focus = n;
+        fieldUndo.clear();
+        fieldRedo.clear();
+        fieldDragging = false;
         g_userState.focus = n ? ancestry(n) : std::vector<const Node*>{};  // (what scripts' :focus queries see at once)
         WidgetKind nk = n ? widget_kind(n) : WidgetKind::None;
         focusValue = n && (nk == WidgetKind::Text || nk == WidgetKind::Password || nk == WidgetKind::TextArea) ? control_value(n) : L"";
@@ -3718,10 +3736,11 @@ public:
         return nullptr;
     }
 
-    void focusWidget(Node* n, bool selectAll) {
+    void focusWidget(Node* n, bool selectAll, bool reveal = true) {
+        bool was = focus == n;
         changeFocus(n);
         conFocus = false;
-        fScroll = 0;
+        if (!was) fScroll = fScrollY = 0;
         popup = -1;
         addrFocus = false;
         if (std::wstring* v = focusText()) {  // all of it from the keyboard, else the selection it kept (none yet: the start)
@@ -3731,10 +3750,10 @@ public:
             fAnchor = selectAll ? 0 : back ? e : s;
             fCaret = selectAll ? v->size() : back ? s : e;
         }
-        // Keep the control on screen.
+        // Keep the control on screen (not for a press on it, which it is)
         Tab* t = cur();
         int wi = widgetIndex(n);
-        if (t && wi >= 0) {
+        if (t && wi >= 0 && reveal) {
             auto& w = t->page->lo.widgets[wi];
             float viewH = contentRect().h();
             if (w.y < t->scroll + 8) t->scroll = w.y - 40;
@@ -3743,26 +3762,93 @@ public:
         }
     }
 
-    bool deleteSelection(std::wstring& v) {
-        if (fAnchor == fCaret) return false;
-        size_t a = std::min(fAnchor, fCaret), b = std::max(fAnchor, fCaret);
-        v.erase(a, b - a);
-        fCaret = fAnchor = a;
-        return true;
+    // A text control's maximum length (HTML 4.10.18.3: its maxlength attribute, a non-negative integer), or none
+    static std::optional<size_t> maxLength(const Node* n) {
+        auto a = n->attr("maxlength");
+        if (!a) return std::nullopt;
+        size_t i = 0;
+        while (i < a->size() && strchr(" \t\n\f\r", (*a)[i])) ++i;
+        if (i < a->size() && (*a)[i] == '+') ++i;
+        if (i >= a->size() || !isdigit((unsigned char)(*a)[i])) return std::nullopt;
+        size_t m = 0;
+        for (; i < a->size() && isdigit((unsigned char)(*a)[i]); ++i) m = std::min<size_t>(m * 10 + ((*a)[i] - '0'), SIZE_MAX / 20);
+        return m;
     }
-
-    void insertText(const std::wstring& s) {
+    // A beforeinput or input event (Input Events 2) at a text control: kind its inputType, data what it inserts (none
+    // for the other kinds); false when a beforeinput was cancelled
+    bool inputEvent(Tab& t, Node* n, const char* type, const char* kind, const std::wstring* data) {
+        if (!t.page || !t.page->script) return true;
+        std::string d = data ? narrow(*data) : std::string();
+        bool go = t.page->script->inputEvent(n, type, kind, data ? &d : nullptr);
+        afterScript(t);
+        return go;
+    }
+    // An edit of the focused text control by the user: [from, to) of its value replaced with text (cut to its maximum
+    // length), the caret after it. A beforeinput event goes first, which can cancel it (it goes also when the edit
+    // would change nothing, a Backspace at the start or a character past the maximum length, as other engines do), and
+    // an input event follows when the value changed. A read-only control is not edited, and has neither.
+    void fieldEdit(const char* kind, size_t from, size_t to, std::wstring text) {
+        Node* n = focus;
+        Tab* t = n ? tabOfNode(n) : nullptr;
         std::wstring* v = focusText();
-        if (!v || focus->attr("readonly") || focus->attr("disabled")) return;
-        deleteSelection(*v);
-        std::wstring add = s;
-        if (auto ml = focus->attr("maxlength")) {
-            int m = atoi(ml->c_str());
-            if (m > 0 && v->size() + add.size() > (size_t)m) add.resize(m > (int)v->size() ? m - v->size() : 0);
+        if (!v || !t || n->attr("readonly") || n->attr("disabled")) return;
+        bool inserts = !strcmp(kind, "insertText") || !strcmp(kind, "insertFromPaste");
+        if (!inputEvent(*t, n, "beforeinput", kind, inserts ? &text : nullptr)) return;
+        if (focus != n || !(v = focusText())) return;  // (its listeners took the focus away)
+        to = std::min(to, v->size());
+        from = std::min(from, to);
+        if (auto m = maxLength(n); m && v->size() - (to - from) + text.size() > *m)
+            text.resize(*m > v->size() - (to - from) ? *m - (v->size() - (to - from)) : 0);
+        if (from == to && text.empty()) return;
+        bool back = strstr(kind, "Backward"), forward = strstr(kind, "Forward") != nullptr;
+        FieldTyping typing = back ? DeletingBack : forward ? DeletingForward : strcmp(kind, "insertFromPaste") && strcmp(kind, "deleteByCut") ? Inserting : NotTyping;
+        FieldTyping last = fieldUndo.empty() || fAnchor != fCaret || fCaret != fieldUndo.back().caretAfter || *v != fieldUndo.back().after ? NotTyping : fieldUndo.back().typing;
+        bool joins = last && !strstr(kind, "Word") && (typing == Inserting || typing == last);
+        if (!joins) {
+            if (!fieldUndo.empty()) fieldUndo.back().typing = NotTyping;
+            fieldUndo.push_back({*v, {}, fAnchor, fCaret, 0, typing});
+            if (fieldUndo.size() > 100) fieldUndo.erase(fieldUndo.begin());
         }
-        v->insert(fCaret, add);
-        fCaret += add.size();
-        fAnchor = fCaret;
+        fieldRedo.clear();
+        v->replace(from, to - from, text);
+        fCaret = fAnchor = from + text.size();
+        fieldUndo.back().after = *v;
+        fieldUndo.back().caretAfter = fCaret;
+        invalidate();
+        inputEvent(*t, n, "input", kind, inserts ? &text : nullptr);
+    }
+    // Ctrl+Z and Ctrl+Y (or Ctrl+Shift+Z) in the focused text control: its value and selection as they were before
+    // the last step, or after the last step undone; with historyUndo or historyRedo input events. When the page's
+    // script has changed the value since, the history no longer fits it, and goes.
+    void fieldHistory(bool redo) {
+        Node* n = focus;
+        Tab* t = n ? tabOfNode(n) : nullptr;
+        std::wstring* v = focusText();
+        auto& from = redo ? fieldRedo : fieldUndo;
+        if (!v || !t || n->attr("readonly") || n->attr("disabled") || from.empty()) return;
+        if (*v != (redo ? from.back().before : from.back().after)) {
+            fieldUndo.clear();
+            fieldRedo.clear();
+            return;
+        }
+        const char* kind = redo ? "historyRedo" : "historyUndo";
+        if (!inputEvent(*t, n, "beforeinput", kind, nullptr)) return;
+        if (focus != n || !(v = focusText()) || from.empty() || *v != (redo ? from.back().before : from.back().after)) return;
+        FieldStep step = std::move(from.back());
+        from.pop_back();
+        step.typing = NotTyping;
+        if (!fieldUndo.empty()) fieldUndo.back().typing = NotTyping;
+        *v = redo ? step.after : step.before;
+        fAnchor = redo ? step.caretAfter : step.anchorBefore;
+        fCaret = redo ? step.caretAfter : step.caretBefore;
+        (redo ? fieldUndo : fieldRedo).push_back(std::move(step));
+        invalidate();
+        inputEvent(*t, n, "input", kind, nullptr);
+    }
+    // Where the caret goes a character over in a text control: past both halves of a character outside the BMP
+    static size_t charStep(const std::wstring& v, size_t at, bool forward) {
+        if (forward) return at >= v.size() ? at : at + (IS_HIGH_SURROGATE(v[at]) && at + 1 < v.size() && IS_LOW_SURROGATE(v[at + 1]) ? 2 : 1);
+        return at == 0 ? 0 : at - (at >= 2 && IS_LOW_SURROGATE(v[at - 1]) && IS_HIGH_SURROGATE(v[at - 2]) ? 2 : 1);
     }
 
     Node* defaultSubmit(Node* form) {
@@ -4266,15 +4352,11 @@ public:
         switch (k) {
             case WidgetKind::Text:
             case WidgetKind::Password:
-            case WidgetKind::TextArea: {
-                bool was = focus == n;
-                focusWidget(n, false);
+            case WidgetKind::TextArea: {  // (the press put the caret there already, unless it was cancelled)
+                if (focus != n) focusWidget(n, false);
                 if (dateTimeInput(n) && dx >= w.x + w.w - 22) {  // (its ▾: the calendar)
                     if (Tab* t = cur()) pickDate(*t, n);
                     break;
-                }
-                if (dx >= 0) {
-                    fCaret = fAnchor = textHit(w, dx, dy, was ? fScroll : 0);
                 }
                 break;
             }
@@ -4337,23 +4419,70 @@ public:
         return widget_kind(n) == WidgetKind::Password ? std::wstring(value.size(), L'•') : value;
     }
 
-    size_t textHit(const WidgetArea& w, float dx, float dy, float scrollX) {
+    // Where in a text control's value a point is, as its text is laid out (and scrolled, when it has the focus): the
+    // caret's place nearest it, and the character there in charAt
+    size_t textHit(const WidgetArea& w, float dx, float dy, size_t* charAt = nullptr) {
         Page* p = curPage();
         if (!p) return 0;
-        bool area = widget_kind(w.node) == WidgetKind::TextArea;
+        bool area = widget_kind(w.node) == WidgetKind::TextArea, focused = w.node == focus;
         std::wstring shown = shownValue(*p, w.node);
         auto L = widgetTextLayout(w, shown, area);
+        if (charAt) *charAt = shown.size();
         if (!L) return shown.size();
         float padL = std::max(0.f, w.st->padding[3].resolve(0)) + w.st->border[3];
         float padT = std::max(0.f, w.st->padding[0].resolve(0)) + w.st->border[0];
         float a, d;
         ts.metrics(*w.st, a, d);
-        float lx = dx - (w.x + padL) + scrollX;
-        float ly = area ? dy - (w.y + padT) : (a + d) / 2;
+        float lx = dx - (w.x + padL) + (focused && !area ? fScroll : 0);
+        float ly = area ? dy - (w.y + padT) + (focused ? fScrollY : 0) : (a + d) / 2;
         BOOL trailing = FALSE, inside = FALSE;
         DWRITE_HIT_TEST_METRICS m{};
         L->HitTestPoint(lx, ly, &trailing, &inside, &m);
+        if (charAt) *charAt = std::min(shown.size(), (size_t)m.textPosition);
         return std::min(shown.size(), (size_t)m.textPosition + (trailing ? 1 : 0));
+    }
+    // A press on a text control (HTML 6.6.4, the focusing steps of the press, as other engines take them at the press):
+    // it gets the focus, and the caret goes where the press was (with Shift, the selection is extended there), and
+    // moving with the button down extends the selection; a second press selects the word there and the white space
+    // after it, a third all of an input or the line of a textarea (with its line break), as other engines do it on
+    // Windows. A password has no words: a second press selects all of it.
+    void fieldPress(Tab& t, int wi, float dx, float dy, int presses) {
+        Page* p = curPage();
+        if (!p || wi < 0 || wi >= (int)p->lo.widgets.size()) return;
+        Node* n = p->lo.widgets[wi].node;
+        WidgetKind k = widget_kind(n);
+        if (n->attr("disabled") || (k != WidgetKind::Text && k != WidgetKind::Password && k != WidgetKind::TextArea)) return;
+        bool was = focus == n;
+        if (!was) focusWidget(n, false, false);
+        std::wstring* v = focusText();
+        if (focus != n || !v || (p = curPage()) == nullptr || (wi = widgetIndex(n)) < 0) return;  // (its focus listeners moved things)
+        size_t ch = 0, at = textHit(p->lo.widgets[wi], dx, dy, &ch);
+        fGoalAt = SIZE_MAX;
+        if (presses >= 3 || (presses == 2 && k == WidgetKind::Password)) {
+            size_t a = 0, b = v->size();
+            if (k == WidgetKind::TextArea) {
+                a = ch > 0 ? v->rfind(L'\n', ch - 1) : std::wstring::npos;
+                a = a == std::wstring::npos ? 0 : a + 1;
+                b = v->find(L'\n', std::min(ch, v->size()));
+                b = b == std::wstring::npos ? v->size() : b + 1;
+            }
+            fAnchor = a, fCaret = b;
+        } else if (presses == 2) {
+            size_t a = std::min(ch, v->size() - (v->empty() ? 0 : 1)), b = a;
+            if (!v->empty() && (*v)[a] != L'\n') {
+                int kind = charClass((*v)[a]);
+                while (a > 0 && (*v)[a - 1] != L'\n' && charClass((*v)[a - 1]) == kind) --a;
+                while (b < v->size() && (*v)[b] != L'\n' && charClass((*v)[b]) == kind) ++b;
+                while (kind && b < v->size() && (*v)[b] != L'\n' && charClass((*v)[b]) == 0) ++b;
+            }
+            fAnchor = a, fCaret = b;
+        } else {
+            fCaret = at;
+            if (!was || GetKeyState(VK_SHIFT) >= 0) fAnchor = at;
+            fieldDragging = true;
+            selTabId = t.id;
+        }
+        invalidate();
     }
 
     // An iframe's document, in its content box: its canvas colour, then its own items, scrolled and clipped there
@@ -4528,14 +4657,34 @@ public:
                 bool ph = value.empty() && n->attr("placeholder") && n->placeholder;  // drawn in its ::placeholder style
                 auto L = widgetTextLayout(w, ph ? widen(*n->attr("placeholder")) : value, true);
                 if (L) {
-                    brush->SetColor(ph ? colf(n->placeholder->style->color) : colf(st.color));
-                    rt->DrawTextLayout(D2D1::Point2F(il, it.y + padT), L.Get(), brush.Get(), opt);
-                    if (focused && caretOn) {
-                        float cx = 0, cy = 0;
-                        DWRITE_HIT_TEST_METRICS m{};
+                    // (with the focus, scrolled to keep the caret in view, and what is selected behind the text; clipped
+                    // to its padding box)
+                    float cx = 0, cy = 0, scrollY = 0;
+                    DWRITE_HIT_TEST_METRICS m{};
+                    if (focused) {
+                        float padB = std::max(0.f, st.padding[2].resolve(0)) + st.border[2];
+                        float innerH = it.h - padT - padB;
                         L->HitTestTextPosition((UINT32)std::min(fCaret, value.size()), FALSE, &cx, &cy, &m);
-                        rt->FillRectangle(D2D1::RectF(il + cx, it.y + padT + cy, il + cx + 1.2f, it.y + padT + cy + th), brush.Get());
+                        if (cy + th - fScrollY > innerH) fScrollY = cy + th - innerH;
+                        if (cy - fScrollY < 0) fScrollY = cy;
+                        scrollY = fScrollY = std::max(0.f, fScrollY);
                     }
+                    rt->PushAxisAlignedClip(D2D1::RectF(it.x, it.y + st.border[0], it.x + it.w, it.y + it.h - st.border[2]), D2D1_ANTIALIAS_MODE_ALIASED);
+                    float top = it.y + padT - scrollY;
+                    if (focused && fAnchor != fCaret && !ph) {
+                        size_t a = std::min({fAnchor, fCaret, value.size()}), b = std::min(std::max(fAnchor, fCaret), value.size());
+                        UINT32 count = 0;
+                        L->HitTestTextRange((UINT32)a, (UINT32)(b - a), 0, 0, nullptr, 0, &count);
+                        std::vector<DWRITE_HIT_TEST_METRICS> rects(count);
+                        if (count && SUCCEEDED(L->HitTestTextRange((UINT32)a, (UINT32)(b - a), 0, 0, rects.data(), count, &count))) {
+                            brush->SetColor(hexc(0xb4d5fe));
+                            for (auto& r : rects) rt->FillRectangle(D2D1::RectF(il + r.left, top + r.top, il + r.left + std::max(r.width, 4.f), top + r.top + r.height), brush.Get());
+                        }
+                    }
+                    brush->SetColor(ph ? colf(n->placeholder->style->color) : colf(st.color));
+                    rt->DrawTextLayout(D2D1::Point2F(il, top), L.Get(), brush.Get(), opt);
+                    if (focused && caretOn) rt->FillRectangle(D2D1::RectF(il + cx, top + cy, il + cx + 1.2f, top + cy + th), brush.Get());
+                    rt->PopAxisAlignedClip();
                 }
                 break;
             }
@@ -5233,12 +5382,19 @@ public:
     int selTabId = 0, pressCount = 0;
     double lastPressAt = -1e9;
     float lastPressX = 0, lastPressY = 0;
-    void beginSelection(Tab& t, Page& p, float dx, float dy) {
+    // A left press on the page whose mousedown was not cancelled: in a text control, its caret or selection; elsewhere
+    // the page's selection
+    void pressAt(Tab& t, Page& p, float dx, float dy) {
         double now = now_ms();
         pressCount = now - lastPressAt < GetDoubleClickTime() && std::fabs(dx - lastPressX) < 4 && std::fabs(dy - lastPressY) < 4 ? pressCount + 1 : 1;
         lastPressAt = now;
         lastPressX = dx;
         lastPressY = dy;
+        fieldDragging = false;
+        if (int wi = widgetAt(dx, dy); wi >= 0) fieldPress(t, wi, dx, dy, pressCount);
+        else beginSelection(t, p, dx, dy);
+    }
+    void beginSelection(Tab& t, Page& p, float dx, float dy) {
         const Node* n;
         uint32_t off;
         Node* host = p.doc ? editingHostOf(*p.doc, nodeAt(p, dx, dy)) : nullptr;
@@ -5271,6 +5427,17 @@ public:
             if (blk) select(p, blk, 0, blk, (uint32_t)blk->kids.size());
         }
         selectionChanged(t);
+    }
+    void dragTo(Tab& t, float dx, float dy) {  // (the page's selection, or the focused text control's)
+        int wi = fieldDragging ? widgetIndex(focus) : -1;
+        if (wi >= 0 && focusText()) {
+            if (size_t at = textHit(t.page->lo.widgets[wi], dx, dy); at != fCaret) {
+                fCaret = at;
+                invalidate();
+            }
+        } else if (!fieldDragging) {
+            extendSelection(t, *t.page, dx, dy);
+        }
     }
     void extendSelection(Tab& t, Page& p, float dx, float dy) {
         const Node* n;
@@ -6044,16 +6211,26 @@ public:
         L->HitTestPoint(x - tx + addrScroll(caretX), a.h() / 2, &trailing, &inside, &m);
         return std::min(addrText.size(), (size_t)m.textPosition + (trailing ? 1 : 0));
     }
-    // A word step in a text field (Ctrl+Left and Ctrl+Right): a character over, then on over the letters and digits
+    // A character's class for moving by words: 0 white space, 1 a word's (letters, digits, marks and _), 2 any other
+    static int charClass(wchar_t c) {
+        if (iswspace(c)) return 0;
+        return iswalnum(c) || c == L'_' || (c >= 0xD800 && c <= 0xDFFF) || (c >= 0x300 && c <= 0x36F) ? 1 : 2;
+    }
+    // A word step in a text field (Ctrl+Left and Ctrl+Right, as other engines do it on Windows): forward over a run of
+    // one class and the white space after it (not past a line's end), or over white space only; back over the white
+    // space before (to a line's end) and then a run of one class
     static size_t wordStep(const std::wstring& v, size_t at, bool forward) {
-        auto isWord = [](wchar_t c) { return iswalnum(c) != 0; };
         if (forward) {
-            if (at < v.size()) ++at;
-            while (at < v.size() && isWord(v[at])) ++at;
-        } else {
-            if (at > 0) --at;
-            while (at > 0 && isWord(v[at - 1])) --at;
+            if (at >= v.size()) return at;
+            int k = charClass(v[at]);
+            while (at < v.size() && charClass(v[at]) == k) ++at;
+            while (k && at < v.size() && v[at] != L'\n' && charClass(v[at]) == 0) ++at;
+            return at;
         }
+        while (at > 0 && v[at - 1] != L'\n' && charClass(v[at - 1]) == 0) --at;
+        if (at == 0 || v[at - 1] == L'\n') return at - (at > 0);
+        int k = charClass(v[at - 1]);
+        while (at > 0 && charClass(v[at - 1]) == k) --at;
         return at;
     }
     size_t addrLo() const { return std::min(addrAnchor, caret); }
@@ -6433,7 +6610,7 @@ public:
             }
         }
         if (middle || !p.script) {
-            if (!middle && widgetAt(dx, dy) < 0) beginSelection(*t, p, dx, dy);
+            if (!middle) pressAt(*t, p, dx, dy);
             clickAt(*t, p, x, y, dx, dy, middle, ctrl);
             return;
         }
@@ -6444,7 +6621,7 @@ public:
         press.mouseEvents = firePointer(*t, target, "pointerdown", x, y, 0, 1, ctrl);
         bool go = true;
         if (t->page.get() == &p && press.mouseEvents) go = firePointer(*t, target, "mousedown", x, y, 0, 1, ctrl);
-        if (go && t->page.get() == &p && widgetAt(dx, dy) < 0) beginSelection(*t, p, dx, dy);
+        if (go && t->page.get() == &p) pressAt(*t, p, dx, dy);
         invalidate();
     }
     // The release of a left-button press: pointerup and mouseup, then the click and what it does, when the release is
@@ -6461,7 +6638,7 @@ public:
             invalidate();
             return;
         }
-        if (!routeTab) selTabId = 0;
+        if (!routeTab) selTabId = 0, fieldDragging = false;
         RectF fr;
         if (!routeTab && !dragSb)
             if (Tab* f = frameAt(x, y, fr)) {
@@ -6567,11 +6744,11 @@ public:
             if (s && s->parent && frameRect(*s, fr)) {
                 FrameRoute route(*this, s, fr);
                 float dx, dy;
-                if (s->page && toDoc(x, y, dx, dy)) extendSelection(*s, *s->page, dx, dy);
+                if (s->page && toDoc(x, y, dx, dy)) dragTo(*s, dx, dy);
                 return;
             }
             float dx, dy;
-            if (s && s == cur() && s->page && toDoc(x, y, dx, dy)) extendSelection(*s, *s->page, dx, dy);
+            if (s && s == cur() && s->page && toDoc(x, y, dx, dy)) dragTo(*s, dx, dy);
         } else if (selTabId && !routeTab)
             selTabId = 0;
         if (!routeTab && !dragSb)
@@ -6875,41 +7052,74 @@ public:
             }
             return;
         }
-        bool secret = k == WidgetKind::Password;
+        bool secret = k == WidgetKind::Password, area = k == WidgetKind::TextArea;
+        Node* n = focus;
         size_t a = std::min(fAnchor, fCaret), b = std::max(fAnchor, fCaret);
         switch (ch) {
             case 1:  // Ctrl+A
                 fAnchor = 0;
                 fCaret = v->size();
                 break;
-            case 3:  // Ctrl+C
-                if (!secret && a != b) setClipboard(v->substr(a, b - a));
-                break;
-            case 24:  // Ctrl+X
-                if (!secret && a != b) {
+            case 3:   // Ctrl+C and Ctrl+X: what is selected (not of a password), after a copy or cut event at the control
+            case 24:  // that does not cancel it
+                if (!secret && a != b && fieldClipboardEvent(ch == 3 ? "copy" : "cut") && focus == n && (v = focusText())) {
+                    a = std::min(fAnchor, fCaret), b = std::max(fAnchor, fCaret);  // (as its listeners left it)
                     setClipboard(v->substr(a, b - a));
-                    deleteSelection(*v);
+                    if (ch == 24) fieldEdit("deleteByCut", a, b, L"");
                 }
                 break;
-            case 22: insertText(k == WidgetKind::TextArea ? clipboard() : oneLine(clipboard())); break;
-            case 8:
-                if (!deleteSelection(*v) && fCaret > 0) {
-                    v->erase(--fCaret, 1);
-                    fAnchor = fCaret;
-                }
+            case 22: {  // Ctrl+V: what is on the clipboard, after a paste event that does not cancel it
+                std::wstring text = clipboard();  // (as it is in the event's clipboardData)
+                if (!n->attr("readonly") && fieldClipboardEvent("paste", text) && focus == n && focusText())
+                    fieldEdit("insertFromPaste", std::min(fAnchor, fCaret), std::max(fAnchor, fCaret), pastedText(text, area));
+                break;
+            }
+            case 8: fieldEdit("deleteContentBackward", a == b ? charStep(*v, a, false) : a, b, L""); break;
+            case 127:  // Ctrl+Backspace (a password has no words: to its start), what is selected as Backspace deletes it
+                if (a != b) fieldEdit("deleteContentBackward", a, b, L"");
+                else fieldEdit("deleteWordBackward", secret ? 0 : wordStep(*v, a, false), b, L"");
                 break;
             case 13:
-                if (k == WidgetKind::TextArea) insertText(L"\n");
+                if (area) fieldEdit("insertLineBreak", a, b, L"\n");
                 else submitForm(focus, nullptr);
                 break;
-            case 27:
-                changeFocus(nullptr);
-                break;
+            case 26:  // Ctrl+Z undoes; Ctrl+Y and Ctrl+Shift+Z redo
+            case 25: fieldHistory(ch == 25 || charMods.shift); break;
+            case 27:  // (Escape leaves the control as it is, and the focus in it, as in other engines)
             case 9: break;
-            default:
-                if (ch >= 32) insertText(std::wstring(1, ch));
+            default:  // (the two halves of a character outside the BMP together)
+                if (IS_HIGH_SURROGATE(ch)) {
+                    typedHigh = ch;
+                    return;
+                }
+                if (ch >= 32) fieldEdit("insertText", a, b, IS_LOW_SURROGATE(ch) && typedHigh ? std::wstring{typedHigh, ch} : std::wstring(1, ch));
         }
+        typedHigh = 0;
         invalidate();
+    }
+    // Text pasted into a text control: each line break in it (CR LF, CR or LF) a newline in a textarea, and a space in
+    // an input, as other engines make it
+    static std::wstring pastedText(const std::wstring& s, bool area) {
+        std::wstring out;
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == L'\r' && i + 1 < s.size() && s[i + 1] == L'\n') ++i;
+            out += s[i] == L'\r' || s[i] == L'\n' ? (area ? L'\n' : L' ') : s[i];
+        }
+        return out;
+    }
+    // A copy, cut or paste event at the focused text control (Clipboard API 5.1), a paste's with what is pasted: false
+    // when its listeners cancelled it, and then a copy or cut puts on the clipboard what they put on its clipboardData
+    bool fieldClipboardEvent(const char* type, const std::wstring& pasted = {}) {
+        Tab* t = focus ? tabOfNode(focus) : nullptr;
+        if (!t || !t->page || !t->page->script) return true;
+        bool paste = !strcmp(type, "paste");
+        std::optional<std::string> given;
+        std::string givenHtml, html = paste ? clipboardHtml() : std::string();
+        t->page->script->editAction(type, narrow(pasted), &given, paste ? &html : nullptr, &givenHtml, focus);
+        afterScript(*t);
+        if (!given) return true;
+        if (!paste && (!given->empty() || !givenHtml.empty())) setClipboard(widen(*given), givenHtml);
+        return false;
     }
 
     // ---- keyboard events (UI Events 5.2): keydown and keyup at the focused element (the body when none), keypress
@@ -7091,15 +7301,7 @@ public:
         }
         if (!addrFocus) {
             if (!focusText() && editChar(ch)) return;
-            Node* typedInto = focus;
-            Tab* typedTab = cur();
-            // (an input event when a text control's value changed: not for a key that only moves, selects or copies)
-            std::optional<std::wstring> before;
-            if (const std::wstring* v = focusText()) before = *v;
             onFormChar(ch);
-            const std::wstring* after = focusText();
-            if (before && after && typedInto && typedTab && typedTab == cur() && focus == typedInto && *after != *before)
-                fireEvent(*typedTab, typedInto, "input", true, false);
             return;
         }
         switch (ch) {
@@ -7148,27 +7350,79 @@ public:
         }
         std::wstring* v = focusText();
         if (!v) return false;
+        bool secret = k == WidgetKind::Password, area = k == WidgetKind::TextArea;
+        // (a password has no words: a word step goes to its start or end, as other engines do it)
+        auto word = [&](size_t at, bool forward) { return secret ? (forward ? v->size() : 0) : wordStep(*v, at, forward); };
+        size_t goal = SIZE_MAX;
         switch (vk) {
             case VK_LEFT:
-                if (!shift && fAnchor != fCaret) fCaret = std::min(fAnchor, fCaret);
-                else fCaret = ctrl ? wordStep(*v, fCaret, false) : fCaret - (fCaret > 0);
+            case VK_RIGHT: {  // (a character over; without Shift, a selection goes to its start or end instead)
+                bool forward = vk == VK_RIGHT;
+                if (!shift && !ctrl && fAnchor != fCaret) fCaret = forward ? std::max(fAnchor, fCaret) : std::min(fAnchor, fCaret);
+                else fCaret = ctrl ? word(fCaret, forward) : charStep(*v, fCaret, forward);
                 break;
-            case VK_RIGHT:
-                if (!shift && fAnchor != fCaret) fCaret = std::max(fAnchor, fCaret);
-                else fCaret = ctrl ? wordStep(*v, fCaret, true) : fCaret + (fCaret < v->size());
+            }
+            case VK_HOME:  // (in a textarea, of the line; with Ctrl, of all of it)
+            case VK_END: {
+                bool end = vk == VK_END;
+                size_t to = area && !ctrl ? areaLineMove(*v, end ? 1 : 0) : SIZE_MAX;
+                fCaret = to != SIZE_MAX ? to : end ? v->size() : 0;
                 break;
-            case VK_HOME: fCaret = 0; break;
-            case VK_END: fCaret = v->size(); break;
-            case VK_DELETE:
-                if (!deleteSelection(*v) && fCaret < v->size()) v->erase(fCaret, 1);
-                fAnchor = fCaret;
-                invalidate();
+            }
+            case VK_UP:  // (in a textarea, a line up or down; in an input, as other engines do it on Windows, to its start or end)
+            case VK_DOWN: {
+                bool down = vk == VK_DOWN;
+                size_t to = area ? areaLineMove(*v, down ? 3 : 2) : SIZE_MAX;
+                fCaret = goal = to != SIZE_MAX ? to : down ? v->size() : 0;
+                break;
+            }
+            case VK_DELETE: {  // (with Ctrl, to the start of the next word)
+                size_t a = std::min(fAnchor, fCaret), b = std::max(fAnchor, fCaret);
+                fieldEdit(ctrl && a == b ? "deleteWordForward" : "deleteContentForward", a, a != b ? b : ctrl ? word(b, true) : charStep(*v, b, true), L"");
+                fGoalAt = SIZE_MAX;
                 return true;
+            }
             default: return false;
         }
         if (!shift) fAnchor = fCaret;
+        fGoalAt = goal;
         invalidate();
         return true;
+    }
+    // Where Home, End, Up and Down take the caret in the focused textarea, as its lines are laid out: to its line's
+    // start (how 0) or end (1), or a line up (2) or down (3) at the x where the first of a run of those started (up from
+    // the first line to the start, down from the last to the end). SIZE_MAX when it is not laid out.
+    size_t areaLineMove(const std::wstring& v, int how) {
+        Page* p = curPage();
+        int wi = widgetIndex(focus);
+        if (!p || wi < 0) return SIZE_MAX;
+        auto L = widgetTextLayout(p->lo.widgets[wi], v, true);
+        UINT32 count = 0;
+        if (!L || L->GetLineMetrics(nullptr, 0, &count) != E_NOT_SUFFICIENT_BUFFER || !count) return SIZE_MAX;
+        std::vector<DWRITE_LINE_METRICS> lines(count);
+        if (FAILED(L->GetLineMetrics(lines.data(), count, &count))) return SIZE_MAX;
+        std::vector<size_t> starts(count + 1, 0);
+        for (UINT32 i = 0; i < count; ++i) starts[i + 1] = starts[i] + lines[i].length;
+        // a line's end: before its line break; on a line that wraps, before the white space it wraps at
+        auto endOf = [&](size_t i) {
+            const auto& m = lines[i];
+            return starts[i + 1] - m.newlineLength - (i + 1 < count && !m.newlineLength && m.trailingWhitespaceLength ? 1 : 0);
+        };
+        size_t line = 0;
+        while (line + 1 < count && fCaret >= starts[line + 1]) ++line;
+        if (how == 0) return starts[line];
+        if (how == 1) return endOf(line);
+        float y = 0;
+        DWRITE_HIT_TEST_METRICS m{};
+        if (fGoalAt != fCaret) L->HitTestTextPosition((UINT32)fCaret, FALSE, &fGoalX, &y, &m);
+        if (how == 2 && line == 0) return 0;
+        if (how == 3 && line + 1 >= count) return v.size();
+        size_t to = how == 2 ? line - 1 : line + 1;
+        float top = 0;
+        for (size_t i = 0; i < to; ++i) top += lines[i].height;
+        BOOL trailing = FALSE, inside = FALSE;
+        L->HitTestPoint(fGoalX, top + lines[to].height / 2, &trailing, &inside, &m);
+        return std::clamp<size_t>(m.textPosition + (trailing ? 1 : 0), starts[to], endOf(to));
     }
 
     bool onKey(WPARAM vk, bool alt, KeyMods m) {
@@ -7222,7 +7476,7 @@ public:
             }
             if (addrFocus) return addrKey(vk, shift, true);
             if (t && !focusText() && editKey(*t, vk, shift, true)) return true;
-            if (focus && (vk == VK_LEFT || vk == VK_RIGHT)) return onFormKey(vk, shift, true);
+            if (focus && (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_HOME || vk == VK_END || vk == VK_DELETE)) return onFormKey(vk, shift, true);
             if (!addrFocus && !focus) {
                 if (vk == VK_HOME && t) { t->scroll = 0; invalidate(); return true; }
                 if (vk == VK_END && t) { t->scroll = maxScroll(*t); invalidate(); return true; }

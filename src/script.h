@@ -265,6 +265,9 @@ public:
         bool repeat = false, ctrl = false, shift = false, alt = false, meta = false;
     };
     bool keyEvent(Node* target, const std::string& type, const KeyInfo& info);  // false when cancelled
+    // A beforeinput or input event (Input Events 2, an InputEvent) at a text control the user edits: its inputType, and
+    // its data (none: null). False when cancelled.
+    bool inputEvent(Node* target, const std::string& type, const std::string& inputType, const std::string* data);
     // Editing (HTML 6.8, Input Events 2): what a key does where the selection is in an editable region. kind is an
     // inputType (insertText with `data`, deleteContentBackward, deleteContentForward, insertParagraph, insertLineBreak)
     // or a caret move a character left or right (`data` "extend": the selection's focus moves, its anchor stays);
@@ -272,8 +275,10 @@ public:
     // (result: where the editing code answered with a string, that string)
     // An editing action in the page's script (typing, a command, the clipboard's events). extra: a second piece of data
     // (a paste's markup); result: what the action gave back, and resultExtra its second piece (a copy's markup).
+    // control: a text control whose copy, cut or paste event it is (kind "copy", "cut" or "paste"), which gives back
+    // [text, markup] of its clipboardData when cancelled.
     bool editAction(const std::string& kind, const std::string& data = {}, std::optional<std::string>* result = nullptr,
-                    const std::string* extra = nullptr, std::string* resultExtra = nullptr);
+                    const std::string* extra = nullptr, std::string* resultExtra = nullptr, Node* control = nullptr);
     // The ranges of the highlights CSS.highlights names (CSS Custom Highlight API 1), each with its name and priority,
     // in the order they were registered; none when there are none (no script runs then)
     struct HighlightRange {

@@ -1773,7 +1773,13 @@ function editHook(kind, data, scripted, extra) {
   }
   return result;
 }
-G.__editHook(function (kind, data, extra) { return editHook(kind, data, false, extra); });
+G.__editHook(function (kind, data, extra, control) {
+  if (control) {  // a text control's copy, cut or paste (Clipboard API 5.2): [text, markup] of its clipboardData when cancelled
+    var c = clipboardEvent(kind, control, kind === 'paste' ? data : undefined, kind === 'paste' ? extra : undefined);
+    return c[0] || [c[1].getData('text/plain'), c[1].getData('text/html')];
+  }
+  return editHook(kind, data, false, extra);
+});
 delete G.__editHook;
 // execCommand (Editing APIs draft, 7): the commands above where the selection is in an editing host, true when done
 var commands = { bold: 'formatBold', italic: 'formatItalic', underline: 'formatUnderline', strikethrough: 'formatStrikeThrough',
