@@ -952,6 +952,10 @@ public:
         bool scripting = !(sandbox & SB_Scripts);
         FetchOpts o = req ? *req : FetchOpts{};
         o.topLevel = !t.parent;
+        // a frame's document that names no encoding takes its parent's, when of its origin (HTML 13.2.3.2, step 9)
+        if (t.parent && t.parent->page && t.parent->page->doc && urlOrigin(url) == originOf(*t.parent) &&
+            !istarts(t.parent->page->doc->characterSet, "UTF-16"))
+            o.fallbackEncoding = t.parent->page->doc->characterSet;
         const std::string* from = source                       ? source
                                   : fromPage && t.page          ? &t.page->url
                                   : t.parent && t.parent->page ? &t.parent->page->url
@@ -970,12 +974,27 @@ public:
         if (&t == cur()) addrFocus = false;
         std::string html;
         bool preset = istarts(url, "about:");
+        // a blob: URL's Blob (HTML 7.4.2.3.3, fetching a blob URL): asked of this window, its ancestors, then the others
+        std::unique_ptr<FetchResult> given;
+        if (istarts(url, "blob:")) {
+            given = std::make_unique<FetchResult>();
+            given->finalUrl = url;
+            bool found = false;
+            auto ask = [&](Tab& x) {
+                if (!found && x.page && x.page->script) found = x.page->script->objectURL(strip_fragment(url), given->body, given->contentType);
+            };
+            for (Tab* x = &t; x && !found; x = x->parent) ask(*x);
+            for (auto& other : tabs)
+                if (!found) eachTab(*other, ask);
+            if (found) given->status = 200;
+            else given->error = "The blob URL is not one of a Blob (it was revoked, or never made here).";
+        }
         if (t.parent && preset)  // a frame's about:blank, or its srcdoc (HTML 7.4.2.2)
             html = url == "about:srcdoc" ? t.srcdoc : "<!DOCTYPE html><html><head></head><body></body></html>";
         else if (preset)
             html = aboutHtml(url);
         if (headless) {
-            auto r = load_page(url, preset ? &html : nullptr, &o, scripting);
+            auto r = load_page(url, preset ? &html : nullptr, &o, scripting, given.get());
             r->sandbox = sandbox;
             installPage(t, std::move(r));
             return;
@@ -983,9 +1002,10 @@ public:
         int id = t.id;
         uint64_t gen = t.gen;
         HWND h = hwnd;
+        std::shared_ptr<FetchResult> givenCopy(given.release());
         std::thread([=, html = std::move(html)] {
             CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-            auto r = load_page(url, preset ? &html : nullptr, &o, scripting);
+            auto r = load_page(url, preset ? &html : nullptr, &o, scripting, givenCopy.get());
             r->tabId = id;
             r->gen = gen;
             r->sandbox = sandbox;
@@ -1553,8 +1573,12 @@ public:
         if (t.page && (t.page->sandbox & SB_Origin)) return "null:" + std::to_string((uintptr_t)t.page.get());
         std::string url = t.page ? t.page->url : t.frameSrc;
         if (istarts(url, "about:") && t.parent) return originOf(*t.parent);
+        return urlOrigin(url);
+    }
+    static std::string urlOrigin(const std::string& url) {
         Url u = Url::parse(url);
-        if (!u.valid) return "null:" + url;
+        if (u.valid && u.scheme == "blob") u = Url::parse(u.path);  // (a blob: URL's origin is its maker's: URL 4.?, origin)
+        if (!u.valid || (u.scheme != "http" && u.scheme != "https" && u.scheme != "file")) return "null:" + url;
         return u.scheme + "://" + u.host + ":" + u.port;
     }
     // The script host of a frame: in its parent's engine when they are of the same origin (and the parent has one)

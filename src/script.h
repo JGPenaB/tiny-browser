@@ -173,6 +173,8 @@ public:
     ScriptHost(Document& doc, const std::string& url, Client& client, const WorkerLink& worker);
     void workerMessage(const std::string& data);  // a message the page posted to this worker (serialized)
     bool scriptsPending() const;  // deferred scripts and modules have not all run yet
+    // The object a blob: URL of this window's stands for, when it is a Blob (File API 8.3): its bytes and type
+    bool objectURL(const std::string& url, std::string& bytes, std::string& type);
     bool loadOutstanding() const;  // its scripts ran and its window's load event is still to come
     ~ScriptHost();
 

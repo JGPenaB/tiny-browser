@@ -240,6 +240,7 @@ struct ScriptHost::Impl {
     Value fullscreenGoneFn;
     Value detailsHook;  // the prelude's: called with a details element and whether it was open, when that changes
     Value attrHook;     // the prelude's: an element that has Attr nodes lost an attribute (element, namespace, local name, value)
+    Value blobHook;     // the prelude's: a blob: URL's Blob as [bytes, type], or null
     Value validityHook;  // the prelude's: interactively validates a form's controls (HTML 4.10.20.2), true when all are valid
     Value overlayHooks;  // the prelude's dialogs and popovers: {closeRequest(), activated(button), closeDialog(dialog, result)}
     Value entryListHook;  // the prelude's construct-the-entry-list: (form, submitter) -> [[name, value], ...] or null
@@ -2539,6 +2540,10 @@ JSFN(attrInfoFn) {
 }
 JSFN(attrHookSet) {
     I(ci.vm).attrHook = ci.arg(0);
+    return Value::undef();
+}
+JSFN(blobHookSet) {
+    I(ci.vm).blobHook = ci.arg(0);
     return Value::undef();
 }
 JSFN(xmlDocumentFn) {  // __xmlDocument(document): it is of an XML type (DOM 4.5), so names keep their case in it
@@ -5230,6 +5235,10 @@ JSFN(docContentType) {  // (DOM 4.5; XML documents' answered by the prelude)
     return val8(ci.vm, thisNode(ci) == im.doc.root.get() ? im.doc.contentType : "text/html");
 }
 JSFN(docUrlGet) { return val8(ci.vm, I(ci.vm).url); }
+JSFN(docCharacterSet) {  // (DOM 4.5; charset and inputEncoding are the same, legacy names)
+    Impl& im = I(ci.vm);
+    return val8(ci.vm, thisNode(ci) == im.doc.root.get() ? im.doc.characterSet : std::string("UTF-8"));
+}
 JSFN(docReferrer) {  // (a document of its own, DOMParser's and the like, has none)
     Impl& im = I(ci.vm);
     return val8(ci.vm, thisNode(ci) == im.doc.root.get() ? im.doc.referrer : std::string());
@@ -6590,6 +6599,7 @@ void ScriptHost::Impl::setup() {
         g.mark(sheetHook);
         g.mark(detailsHook);
         g.mark(attrHook);
+        g.mark(blobHook);
         g.mark(validityHook);
         g.mark(overlayHooks);
         g.mark(entryListHook);
@@ -6722,6 +6732,7 @@ void ScriptHost::Impl::setup() {
     method(elementProto, "getAttributeNames", getAttributeNames, 0);
     vm.defFn(G, "__attrInfo", attrInfoFn, 2);
     vm.defFn(G, "__attrHook", attrHookSet, 1);
+    vm.defFn(G, "__blobHook", blobHookSet, 1);
     vm.defFn(G, "__xmlDocument", xmlDocumentFn, 1);
     getter(elementProto, "innerHTML", innerHTMLGet, ce<innerHTMLSet>);
     getter(elementProto, "outerHTML", outerHTMLGet, ce<outerHTMLSet>);
@@ -6877,7 +6888,7 @@ void ScriptHost::Impl::setup() {
     method(documentProto, "write", ce<docWrite>, 1);
     method(documentProto, "writeln", docWrite, 1);
     method(documentProto, "hasFocus", trueFn, 0);
-    vm.def(documentProto, "characterSet", vm.strv("UTF-8"), PF_ALL);
+    for (const char* name : {"characterSet", "charset", "inputEncoding"}) getter(documentProto, name, docCharacterSet);
     getter(documentProto, "compatMode", docCompatMode);
     getter(documentProto, "contentType", docContentType);
     vm.def(documentProto, "visibilityState", vm.strv("visible"), PF_ALL);
@@ -7352,10 +7363,10 @@ void ScriptHost::Impl::setup() {
     vm.def(nav, "languages", V(langs), PF_ALL);
     vm.def(nav, "cookieEnabled", Value::boolean(true), PF_ALL);
     vm.def(nav, "onLine", Value::boolean(true), PF_ALL);
-    vm.def(nav, "hardwareConcurrency", Value::i32(4), PF_ALL);
+    vm.def(nav, "hardwareConcurrency", Value::i32((int32_t)std::max(1u, std::thread::hardware_concurrency())), PF_ALL);
     vm.def(nav, "maxTouchPoints", Value::i32(0), PF_ALL);
     vm.def(nav, "doNotTrack", vm.strv("1"), PF_ALL);
-    method(nav, "sendBeacon", trueFn, 2);
+
     method(nav, "javaEnabled", confirmFn, 0)->fn = [](CallInfo&) { return Value::boolean(false); };
 
     // location: one object for window.location and document.location; assigning to either navigates
@@ -7505,6 +7516,25 @@ ScriptHost::ScriptHost(Document& doc, const std::string& url, Client& client, co
     impl_->setup();
 }
 bool ScriptHost::scriptsPending() const { return impl_->loadPending; }
+bool ScriptHost::objectURL(const std::string& url, std::string& bytes, std::string& type) {
+    Impl& im = *impl_;
+    if (im.dead || !im.vm.isCallable(im.blobHook)) return false;
+    RealmScope realmScope(im.vm, im.realm, true);
+    Value found;
+    try {
+        Value arg = im.val8(url);
+        found = im.vm.call(im.blobHook, Value::undef(), &arg, 1);
+    } catch (JSThrow&) {
+        return false;
+    }
+    if (!found.isObject() || found.asObject()->cls != Cls::Array) return false;
+    JSArray* a = (JSArray*)found.asObject();
+    if (a->elems.size() < 2) return false;
+    std::vector<uint8_t> b = bytesArg(a->elems[0]);
+    bytes.assign(b.begin(), b.end());
+    type = str8(im.vm, a->elems[1]);
+    return true;
+}
 bool ScriptHost::loadOutstanding() const { return !impl_->dead && (impl_->loadPending || impl_->loadDue || impl_->windowLoadDue); }
 void ScriptHost::workerMessage(const std::string& data) {
     Impl& im = *impl_;

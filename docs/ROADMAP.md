@@ -311,6 +311,13 @@ and the new pages pass in a reference browser too.
   first page; `document.referrer` is the referrer the document's request carried (it was always ""), and a script
   element's code runs in its own document's realm as the entry and incumbent one, whoever inserted it.
   `referrer.html` passes in Chrome too.
+- **Document state** (DOM 4.5, HTML 13.2.3.2, WHATWG Encoding, Beacon): `document.characterSet` (with `charset` and
+  `inputEncoding`) is the encoding the document was decoded as (it was always UTF-8): a BOM, the type's charset, a
+  `<meta>`, else a same-origin parent's encoding, else the locale's default (windows-1252, or UTF-8 when the bytes
+  are); named UTF-8 that is not valid decodes its bad bytes as U+FFFD (it fell back to windows-1252), and a label
+  names its encoding (iso-8859-9 is windows-1254). A `blob:` URL's Blob can be navigated to, in a frame or a
+  window, with its maker's origin (it could not be loaded). `navigator.sendBeacon` POSTs its data with keepalive
+  (it sent nothing) and `hardwareConcurrency` is the real count. `documentstate.html` passes in Chrome too.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,

@@ -1181,8 +1181,8 @@ static UINT codepage_for(const std::string& label) {
                             {"gb2312", 936},        {"gb18030", 54936},       {"big5", 950},            {"euc-kr", 949},
                             {"koi8-r", 20866},      {"koi8-u", 21866},        {"windows-1251", 1251},   {"windows-1250", 1250},
                             {"windows-1253", 1253}, {"windows-1254", 1254},   {"windows-1255", 1255},   {"windows-1256", 1256},
-                            {"iso-8859-2", 28592},  {"iso-8859-5", 28595},    {"iso-8859-7", 28597},    {"iso-8859-9", 28599},
-                            {"iso-8859-15", 28605}};
+                            {"iso-8859-2", 28592},  {"iso-8859-5", 28595},    {"iso-8859-7", 28597},    {"iso-8859-9", 1254},
+                            {"iso-8859-15", 28605}};  // (iso-8859-9 is a label of windows-1254: WHATWG Encoding 4.2)
     for (auto& m : map)
         if (l == m.n) return m.cp;
     return 0;
@@ -1198,19 +1198,45 @@ static std::string find_charset(std::string_view s) {
     return std::string(s.substr(p, e - p));
 }
 
-std::string bytes_to_utf8(const std::string& body, const std::string& contentType) {
+// The name of the encoding a code page decodes (WHATWG Encoding 4.2)
+static const char* encoding_name(UINT cp) {
+    static const std::pair<UINT, const char*> names[] = {
+        {CP_UTF8, "UTF-8"}, {1252, "windows-1252"}, {932, "Shift_JIS"}, {20932, "EUC-JP"}, {936, "GBK"}, {54936, "gb18030"},
+        {950, "Big5"}, {949, "EUC-KR"}, {20866, "KOI8-R"}, {21866, "KOI8-U"}, {1250, "windows-1250"}, {1251, "windows-1251"},
+        {1253, "windows-1253"}, {1254, "windows-1254"}, {1255, "windows-1255"}, {1256, "windows-1256"}, {28592, "ISO-8859-2"},
+        {28595, "ISO-8859-5"}, {28597, "ISO-8859-7"}, {28605, "ISO-8859-15"}};
+    for (auto& [c, n] : names)
+        if (c == cp) return n;
+    return "windows-1252";
+}
+std::string bytes_to_utf8(const std::string& body, const std::string& contentType, std::string* encoding, const std::string& fallback) {
     const std::string& s = body;
-    if (s.size() >= 3 && (uint8_t)s[0] == 0xEF && (uint8_t)s[1] == 0xBB && (uint8_t)s[2] == 0xBF) return s.substr(3);
+    auto named = [&](const char* n) {
+        if (encoding) *encoding = n;
+    };
+    if (s.size() >= 3 && (uint8_t)s[0] == 0xEF && (uint8_t)s[1] == 0xBB && (uint8_t)s[2] == 0xBF) {
+        named("UTF-8");
+        return s.substr(3);
+    }
     if (s.size() >= 2 && (uint8_t)s[0] == 0xFF && (uint8_t)s[1] == 0xFE) {
+        named("UTF-16LE");
         std::wstring w((const wchar_t*)(s.data() + 2), (s.size() - 2) / 2);
         return narrow(w);
     }
     UINT cp = codepage_for(find_charset(lower(contentType)));
     if (!cp) cp = codepage_for(find_charset(lower(std::string_view(s).substr(0, std::min<size_t>(s.size(), 2048)))));
-    if (!cp || cp == CP_UTF8) {
-        if (s.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), nullptr, 0) > 0) return s;
-        cp = 1252;  // invalid UTF-8: fall back to Windows-1252 like browsers do
+    if (!cp) cp = codepage_for(fallback);  // (none named: the fallback, a same-origin parent's encoding)
+    if (!cp) {  // (else UTF-8 when the bytes are, ASCII as windows-1252, the locale's default; else windows-1252)
+        bool ascii = std::all_of(s.begin(), s.end(), [](char c) { return (uint8_t)c < 0x80; });
+        if (s.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), nullptr, 0) > 0) {
+            named(ascii ? "windows-1252" : "UTF-8");
+            return s;
+        }
+        cp = 1252;
     }
+    named(encoding_name(cp));
+    if (cp == CP_UTF8 && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), nullptr, 0) > 0) return s;
+    // (UTF-8 that is not valid: each bad sequence a U+FFFD, the decoder's replacement: Encoding 4.1)
     int n = MultiByteToWideChar(cp, 0, s.data(), (int)s.size(), nullptr, 0);
     if (n <= 0) return s;
     std::wstring w(n, L'\0');
@@ -1248,11 +1274,12 @@ static void parallel_for(size_t n, size_t threads, F&& fn) {
 
 bool (*script_policy)(const std::string& pageUrl) = nullptr;
 
-std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string* preset, const FetchOpts* nav, bool scripting) {
+std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string* preset, const FetchOpts* nav, bool scripting, const FetchResult* given) {
     auto R = std::make_unique<LoadResult>();
     R->url = url;
     std::string html, pictureBody, pictureType;  // (a picture shown in its own document: its bytes are here already)
     std::string fileType;  // a text, picture or media file's type, for the document made to show it
+    std::string encoding = "UTF-8";  // the encoding the document was decoded as (a made one's: UTF-8)
     double t0 = now_ms();
     if (preset) {
         html = *preset;
@@ -1261,7 +1288,7 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
         o.topLevel = true;
         o.firstPartySite.clear();
         o.skipMediaBody = true;
-        FetchResult f = fetch(url, o);
+        FetchResult f = given ? *given : fetch(url, o);
         R->tFetch = now_ms() - t0;
         R->net.push_back({url, f.contentType, f.error, f.status, f.body.size(), f.ms});
         if (!f.error.empty()) {
@@ -1290,10 +1317,10 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
                        "\" style=\"max-width:100%;max-height:100vh\"></video></body></html>";
                 fileType = essence;
             } else if (contains(ct, "html") || contains(ct, "xml") || ct.empty()) {
-                html = bytes_to_utf8(f.body, f.contentType);
+                html = bytes_to_utf8(f.body, f.contentType, &encoding, nav ? nav->fallbackEncoding : std::string());
             } else if (istarts(ct, "text/") || contains(ct, "json") || contains(ct, "javascript")) {
                 html = "<!doctype html><html><body style=\"margin:8px\"><pre style=\"white-space:pre-wrap\">" +
-                       escape_html(bytes_to_utf8(f.body, f.contentType)) + "</pre></body></html>";
+                       escape_html(bytes_to_utf8(f.body, f.contentType, &encoding, nav ? nav->fallbackEncoding : std::string())) + "</pre></body></html>";
                 fileType = essence;
             } else {
                 html = message_page("Can't display this file",
@@ -1307,6 +1334,7 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
     bool wantScripts = scripting && (!script_policy || script_policy(R->url));
     R->doc = parse_html(html, R->url, wantScripts);
     if (!fileType.empty()) R->doc->contentType = fileType;
+    R->doc->characterSet = encoding;
     if (!preset && nav) R->doc->referrer = referer_for(nav->referrer, Url::parse(R->url));  // (the Referer the request carried)
     R->tParse = now_ms() - t1;
 

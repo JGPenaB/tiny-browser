@@ -22,6 +22,7 @@ struct FetchOpts {
     std::string referrer;        // URL of the document that initiated the request
     std::string firstPartySite;  // set for subresources: registrable domain of the top-level page
     std::string initiatorSite;   // set for top-level navigations started from page content
+    std::string fallbackEncoding;  // (a document) the encoding when it names none: a same-origin parent's (HTML 13.2.3.2)
     bool topLevel = false;
     // (a navigation) the body of a video or audio file is not read: its document shows it in a media element, which
     // fetches it itself
@@ -49,7 +50,9 @@ struct FetchOpts {
 FetchResult fetch(const std::string& url, const FetchOpts& opts = {});
 // WIC: PNG, JPEG, GIF, BMP, ICO, TIFF, WebP. An SVG file is kept as text in out.svgSource, for the UI thread to draw.
 bool decode_image(const std::string& bytes, ImageRes& out);
-std::string bytes_to_utf8(const std::string& body, const std::string& contentType);
+// The bytes decoded (a BOM, the charset the type or a <meta> in the first 2 KB names, else UTF-8 when they are, else
+// windows-1252); `encoding`: the name of the encoding (WHATWG Encoding) they were decoded as
+std::string bytes_to_utf8(const std::string& body, const std::string& contentType, std::string* encoding = nullptr, const std::string& fallback = {});
 std::string file_content_type(const std::string& path);  // by its extension; application/octet-stream when unknown
 std::string site_of(const std::string& host);  // approximate registrable domain (eTLD+1)
 
@@ -104,6 +107,8 @@ extern bool (*script_policy)(const std::string& pageUrl);
 
 // Without `scripting` the document is parsed and loaded as with scripting disabled (HTML 13.2): its noscript content
 // is markup, and its scripts are not fetched.
-std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string* presetHtml, const FetchOpts* nav = nullptr, bool scripting = true);
+// `given`: the response, when it does not come from the network (a blob: URL's object: its bytes and type)
+std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string* presetHtml, const FetchOpts* nav = nullptr, bool scripting = true,
+                                      const FetchResult* given = nullptr);
 
 }  // namespace tb

@@ -1814,6 +1814,29 @@ function fetch(input, init) {
     if (sig) sig.addEventListener('abort', function () { netAbort(id); reject(sig.reason); });
   });
 }
+// navigator.sendBeacon (Beacon 3.1): the data POSTed to an http(s) URL with keepalive and credentials, in no-cors
+// mode unless its type is not a CORS-safelisted one; true once it is queued, false when it is more than the
+// keepalive quota of 64 KiB (FormData's length is only known once it is sent: it is not held back)
+navigator.sendBeacon = function sendBeacon(url, data) {
+  if (arguments.length < 1) throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': 1 argument required, but only 0 present.");
+  var u;
+  try { u = new URL(String(url), document.baseURI); } catch (e) { throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': The URL argument is ill-formed or unsupported."); }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S).");
+  var size = 0, type = null;
+  if (data !== undefined && data !== null) {
+    if (typeof data === 'string' || (typeof data !== 'object')) { data = String(data); size = new TextEncoder().encode(data).length; type = 'text/plain'; }
+    else if (data instanceof Blob) { size = data.size; type = data.type || null; }
+    else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) size = data.byteLength;
+    else if (data instanceof URLSearchParams) { size = data.toString().length; type = 'application/x-www-form-urlencoded'; }
+    else if (data instanceof FormData) type = 'multipart/form-data';
+  }
+  if (size > 65536) return false;
+  var safe = type === null || /^(text\/plain|application\/x-www-form-urlencoded|multipart\/form-data)(;|$)/i.test(type);
+  var init = { method: 'POST', keepalive: true, credentials: 'include', mode: safe ? 'no-cors' : 'cors' };
+  if (data !== undefined && data !== null) init.body = data;
+  fetch(u.href, init).catch(function () {});
+  return true;
+};
 class XMLHttpRequest extends EventTarget {
   constructor() {
     super();
@@ -3721,6 +3744,9 @@ URL.createObjectURL = function (obj) {
   return u;
 };
 URL.revokeObjectURL = function (u) { objectURLs.delete(String(u)); };
+// (a navigation to a blob: URL: the Blob's bytes and type, for the document made of them)
+G.__blobHook(function (u) { var b = objectURLs.get(String(u).replace(/#.*$/, '')); return b instanceof Blob ? [b._d, b.type] : null; });
+delete G.__blobHook;
 [['TimeRanges', TimeRanges], ['MediaError', MediaError], ['MediaSource', MediaSource], ['SourceBuffer', SourceBuffer], ['SourceBufferList', SourceBufferList],
  ['ManagedMediaSource', undefined]].forEach(function (e) {
   if (e[1]) Object.defineProperty(G, e[0], { value: e[1], writable: true, configurable: true });

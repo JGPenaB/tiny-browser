@@ -1,0 +1,54 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Document state test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:40px;height:20px}</style></head>
+<body><div id="results"></div>
+<script>
+// What a document and the navigator say of themselves. document.characterSet (and its legacy names charset and
+// inputEncoding) is the encoding the document was decoded as (DOM 4.5; HTML 13.2.3.2 and WHATWG Encoding): a BOM, the
+// response type's charset, else a <meta> in its first bytes, else a same-origin parent's encoding (else the locale's
+// default, windows-1252, or UTF-8 when the bytes are); UTF-8 that is not valid decodes its bad bytes as
+// U+FFFD; labels name their encoding (iso-8859-9: windows-1254). The documents here are blob: URLs' Blobs, navigated
+// to in frames (HTML 7.4.2.3.3), of the page's origin. navigator.hardwareConcurrency is a count of logical
+// processors, and navigator.sendBeacon (Beacon 3.1) POSTs its data, queued at once: here a form to /login, whose
+// response sets a cookie of the fields it got.
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function e(f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } }
+function framed(bytes, type) {  // the frame's document of a Blob of these bytes and type: [its characterSet, its body's text, its URL is the blob's]
+  return new Promise(function (resolve) {
+    var f = document.createElement('iframe'), u = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: type }));
+    f.onload = function () { var d = f.contentDocument; resolve([d.characterSet, d.body ? d.body.textContent : null, d.URL === u].join(' ')); f.remove(); };
+    f.src = u;
+    document.body.appendChild(f);
+  });
+}
+function ascii(s) { return Array.from(s, function (c) { return c.charCodeAt(0); }); }
+(async function () {
+  t('this page', [document.characterSet, document.charset, document.inputEncoding].join(), 'UTF-8,UTF-8,UTF-8');
+  t('the type names it', await framed(ascii('<p>').concat([0xcf, 0xf0, 0xe8]), 'text/html;charset=windows-1251'), 'windows-1251 При true');
+  t('a meta names it', await framed(ascii('<meta charset="shift_jis"><p>').concat([0x82, 0xa0]), 'text/html'), 'Shift_JIS あ true');
+  t('a label of another encoding', await framed(ascii('<p>').concat([0xfd]), 'text/html;charset=iso-8859-9'), 'windows-1254 ı true');
+  t('UTF-8 that is', await framed(ascii('<p>').concat([0xc3, 0xa9]), 'text/html'), 'UTF-8 é true');
+  t('nothing named: the parent page encoding', await framed(ascii('<p>abc'), 'text/html'), 'UTF-8 abc true');
+  t('nothing named, not UTF-8: so is the parent page encoding', await framed(ascii('<p>').concat([0xe9]), 'text/html'), 'UTF-8 � true');
+  t('UTF-8 named that is not', await framed(ascii('<p>a').concat([0xff]).concat(ascii('b')), 'text/html;charset=utf-8'), 'UTF-8 a�b true');
+  t('a BOM', await framed([0xef, 0xbb, 0xbf].concat(ascii('<p>x')), 'text/html;charset=windows-1251'), 'UTF-8 x true');
+  t('hardwareConcurrency', [Number.isInteger(navigator.hardwareConcurrency), navigator.hardwareConcurrency >= 1].join(), 'true,true');
+  var key = 'beacon' + Math.floor(Math.random() * 1e9);
+  t('sendBeacon', [navigator.sendBeacon('/login', new URLSearchParams(key + '=1')), navigator.sendBeacon('/login', 'x'.repeat(65537)), navigator.sendBeacon('/api/echo'),
+    e(function () { return navigator.sendBeacon('ftp://example.com/'); }), e(function () { return navigator.sendBeacon('http://[bad'); }), e(function () { return navigator.sendBeacon(); })].join(),
+    'true,false,true,TypeError,TypeError,TypeError');
+  await new Promise(function (r) { setTimeout(r, 1500); });
+  t('the beacon went', document.cookie.indexOf('fields=' + key) >= 0, true);
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Document state test: ' + pass + ' passed, ' + fail + ' failed';
+})();
+</script></body></html>
