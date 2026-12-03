@@ -2007,50 +2007,240 @@ function esParser(es, origin) {
   };
 }
 
-// ---- TreeWalker / NodeIterator
-var NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_ATTRIBUTE: 2, SHOW_TEXT: 4, SHOW_COMMENT: 128, SHOW_DOCUMENT: 256, SHOW_DOCUMENT_FRAGMENT: 1024 };
-class TreeWalker {
-  constructor(root, show, filter) { this.root = root; this.whatToShow = show == null ? 0xFFFFFFFF : show >>> 0; this.filter = filter || null; this.currentNode = root; }
-  _accept(n) {
-    if (!((1 << (n.nodeType - 1)) & this.whatToShow)) return 3;
-    var f = this.filter;
-    return !f ? 1 : typeof f === 'function' ? f(n) : f.acceptNode(n);
+// ---- Traversal (DOM 6): a NodeIterator or a TreeWalker walks the tree under its root, stopping at the nodes its
+// whatToShow lets through and its filter accepts. The filter is a NodeFilter: a function, or an object whose acceptNode
+// is looked up again for each node (WebIDL 3.11, call a user object's operation); a filter that runs the same walker
+// again throws. document.createNodeIterator() and createTreeWalker() make them; neither can be constructed. Each keeps
+// its state in a plain object, which a NodeIterator's removal steps (with the live ranges, below) reach weakly.
+var NodeFilter = { NodeFilter() { throw new TypeError('Illegal constructor'); } }.NodeFilter;  // (WebIDL 3.11.1: a legacy callback interface object)
+[['FILTER_ACCEPT', 1], ['FILTER_REJECT', 2], ['FILTER_SKIP', 3], ['SHOW_ALL', 0xFFFFFFFF], ['SHOW_ELEMENT', 0x1], ['SHOW_ATTRIBUTE', 0x2],
+ ['SHOW_TEXT', 0x4], ['SHOW_CDATA_SECTION', 0x8], ['SHOW_ENTITY_REFERENCE', 0x10], ['SHOW_ENTITY', 0x20], ['SHOW_PROCESSING_INSTRUCTION', 0x40],
+ ['SHOW_COMMENT', 0x80], ['SHOW_DOCUMENT', 0x100], ['SHOW_DOCUMENT_TYPE', 0x200], ['SHOW_DOCUMENT_FRAGMENT', 0x400], ['SHOW_NOTATION', 0x800]]
+  .forEach(function (c) { Object.defineProperty(NodeFilter, c[0], { value: c[1], enumerable: true }); });
+var FILTER_ACCEPT = 1, FILTER_REJECT = 2, FILTER_SKIP = 3, traversalKey = {};
+// WebIDL 3.7.6, 3.7.7: an interface's attributes and operations are enumerable (a class's own members are not)
+function enumerableMembers(cls) {
+  for (var k of Object.getOwnPropertyNames(cls.prototype)) {
+    if (k === 'constructor') continue;
+    var d = Object.getOwnPropertyDescriptor(cls.prototype, k);
+    d.enumerable = true;
+    Object.defineProperty(cls.prototype, k, d);
   }
-  nextNode() {
-    var n = this.currentNode, r = 1;
-    for (;;) {
-      while (r !== 2 && n.firstChild) { n = n.firstChild; r = this._accept(n); if (r === 1) return this.currentNode = n; }
-      var s = null;
-      for (var t = n; t; t = t.parentNode) { if (t === this.root) return null; s = t.nextSibling; if (s) break; }
-      if (!s) return null;
-      n = s; r = this._accept(n);
-      if (r === 1) return this.currentNode = n;
+}
+// filter a node within a traverser t: FILTER_ACCEPT, FILTER_REJECT, FILTER_SKIP, or what else the filter answers
+// (its result is an unsigned short)
+function filterNode(t, node) {
+  if (t.active) throw domError('InvalidStateError', "The filter function can't be recursive.");
+  if (!(t.whatToShow & (1 << (node.nodeType - 1)))) return FILTER_SKIP;
+  if (t.filter === null) return FILTER_ACCEPT;
+  t.active = true;
+  try {
+    var f = t.filter, self;
+    if (typeof f !== 'function') {
+      self = f;
+      f = self.acceptNode;
+      if (typeof f !== 'function') throw new TypeError("Failed to execute 'acceptNode' on 'NodeFilter': The provided callback is not callable.");
+    }
+    return Reflect.apply(f, self, [node]) & 0xFFFF;
+  } finally {
+    t.active = false;
+  }
+}
+// a new traverser's state from createNodeIterator's or createTreeWalker's arguments
+function traverser(method, args) {
+  var fail = "Failed to execute '" + method + "' on 'Document': ";
+  if (args.length < 1) throw new TypeError(fail + '1 argument required, but only 0 present.');
+  var root = args[0], whatToShow = args[1], filter = args[2];
+  if (!(root instanceof Node)) throw new TypeError(fail + "parameter 1 is not of type 'Node'.");
+  whatToShow = whatToShow === undefined ? 0xFFFFFFFF : whatToShow >>> 0;
+  if (filter === undefined) filter = null;
+  else if (filter !== null && Object(filter) !== filter) throw new TypeError(fail + "parameter 3 is not of type 'Object'.");
+  return { root: root, whatToShow: whatToShow, filter: filter, active: false };
+}
+// the node after n, and the node before it, among root's inclusive descendants in tree order
+function followingIn(root, n) {
+  if (n.firstChild !== null) return n.firstChild;
+  for (; n !== root && n !== null; n = n.parentNode) if (n.nextSibling !== null) return n.nextSibling;
+  return null;
+}
+function precedingIn(root, n) {
+  if (n === root) return null;
+  var p = n.previousSibling;
+  if (p === null) return n.parentNode;
+  while (p.lastChild !== null) p = p.lastChild;
+  return p;
+}
+// adjust a node pointer ({node, before}) of an iterator's state for a node about to be removed (earlierGone: its
+// previous siblings are being removed before it, by replace all, though still there)
+function adjustNodePointer(pointer, it, gone, earlierGone) {
+  if (!gone.contains(pointer.node) || gone.contains(it.root)) return pointer;
+  if (pointer.before)
+    for (var n = gone; n !== it.root && n !== null; n = n.parentNode) if (n.nextSibling !== null) return { node: n.nextSibling, before: true };
+  var last = earlierGone ? null : gone.previousSibling;
+  if (last === null) return { node: gone.parentNode, before: false };
+  while (last.lastChild !== null) last = last.lastChild;
+  return { node: last, before: false };
+}
+// the NodeIterator pre-remove steps
+function iteratorPreRemove(it, gone, earlierGone) {
+  it.reference = adjustNodePointer(it.reference, it, gone, earlierGone);
+  if (it.candidate !== null) it.candidate = adjustNodePointer(it.candidate, it, gone, earlierGone);
+}
+function traverseIterator(it, next) {
+  it.candidate = it.reference;
+  var result = null;
+  for (;;) {
+    var c = it.candidate;
+    if (next ? !c.before : c.before) {
+      var n = next ? followingIn(it.root, c.node) : precedingIn(it.root, c.node);
+      if (n === null) break;
+      it.candidate = { node: n, before: !next };
+    } else {
+      it.candidate = { node: c.node, before: !next };
+    }
+    var node = it.candidate.node, filtered;
+    try { filtered = filterNode(it, node); } catch (x) { it.candidate = null; throw x; }
+    if (filtered === FILTER_ACCEPT) { it.reference = it.candidate; result = node; break; }
+  }
+  it.candidate = null;
+  return result;
+}
+class NodeIterator {
+  #it;
+  constructor() {  // (no parameters: an interface object without a constructor has length 0)
+    if (arguments[0] !== traversalKey) throw new TypeError('Illegal constructor');
+    this.#it = arguments[1];
+  }
+  get root() { return this.#it.root; }
+  get referenceNode() { return this.#it.reference.node; }
+  get pointerBeforeReferenceNode() { return this.#it.reference.before; }
+  get whatToShow() { return this.#it.whatToShow; }
+  get filter() { return this.#it.filter; }
+  nextNode() { return traverseIterator(this.#it, true); }
+  previousNode() { return traverseIterator(this.#it, false); }
+  detach() { this.#it; }
+}
+// a TreeWalker's traverse children and traverse siblings, first/next or last/previous
+function traverseChildren(t, first) {
+  var node = first ? t.current.firstChild : t.current.lastChild;
+  while (node !== null) {
+    var result = filterNode(t, node);
+    if (result === FILTER_ACCEPT) { t.current = node; return node; }
+    if (result === FILTER_SKIP) {
+      var child = first ? node.firstChild : node.lastChild;
+      if (child !== null) { node = child; continue; }
+    }
+    while (node !== null) {
+      var sibling = first ? node.nextSibling : node.previousSibling;
+      if (sibling !== null) { node = sibling; break; }
+      var parent = node.parentNode;
+      if (parent === null || parent === t.root || parent === t.current) return null;
+      node = parent;
     }
   }
-  previousNode() {
-    var n = this.currentNode;
-    while (n !== this.root) {
-      var s = n.previousSibling;
-      while (s) {
-        n = s; var r = this._accept(n);
-        while (r !== 2 && n.lastChild) { n = n.lastChild; r = this._accept(n); }
-        if (r === 1) return this.currentNode = n;
-        s = n.previousSibling;
-      }
-      if (n === this.root || !n.parentNode) return null;
-      n = n.parentNode;
-      if (this._accept(n) === 1) return this.currentNode = n;
+  return null;
+}
+function traverseSiblings(t, next) {
+  var node = t.current;
+  if (node === t.root) return null;
+  for (;;) {
+    var sibling = next ? node.nextSibling : node.previousSibling;
+    while (sibling !== null) {
+      node = sibling;
+      var result = filterNode(t, node);
+      if (result === FILTER_ACCEPT) { t.current = node; return node; }
+      sibling = next ? node.firstChild : node.lastChild;
+      if (result === FILTER_REJECT || sibling === null) sibling = next ? node.nextSibling : node.previousSibling;
+    }
+    node = node.parentNode;
+    if (node === null || node === t.root) return null;
+    if (filterNode(t, node) === FILTER_ACCEPT) return null;
+  }
+}
+class TreeWalker {
+  #t;
+  constructor() {  // (length 0, as NodeIterator's)
+    if (arguments[0] !== traversalKey) throw new TypeError('Illegal constructor');
+    this.#t = arguments[1];
+  }
+  get root() { return this.#t.root; }
+  get whatToShow() { return this.#t.whatToShow; }
+  get filter() { return this.#t.filter; }
+  get currentNode() { return this.#t.current; }
+  set currentNode(node) {
+    var t = this.#t;
+    if (!(node instanceof Node)) throw new TypeError("Failed to set the 'currentNode' property on 'TreeWalker': Failed to convert value to 'Node'.");
+    t.current = node;
+  }
+  parentNode() {
+    var t = this.#t, node = t.current;
+    while (node !== null && node !== t.root) {
+      node = node.parentNode;
+      if (node !== null && filterNode(t, node) === FILTER_ACCEPT) { t.current = node; return node; }
     }
     return null;
   }
-  parentNode() { var n = this.currentNode; while (n && n !== this.root) { n = n.parentNode; if (n && this._accept(n) === 1) return this.currentNode = n; } return null; }
-  firstChild() { for (var c = this.currentNode.firstChild; c; c = c.nextSibling) if (this._accept(c) === 1) return this.currentNode = c; return null; }
-  lastChild() { for (var c = this.currentNode.lastChild; c; c = c.previousSibling) if (this._accept(c) === 1) return this.currentNode = c; return null; }
-  nextSibling() { for (var c = this.currentNode.nextSibling; c; c = c.nextSibling) if (this._accept(c) === 1) return this.currentNode = c; return null; }
-  previousSibling() { for (var c = this.currentNode.previousSibling; c; c = c.previousSibling) if (this._accept(c) === 1) return this.currentNode = c; return null; }
+  firstChild() { return traverseChildren(this.#t, true); }
+  lastChild() { return traverseChildren(this.#t, false); }
+  previousSibling() { return traverseSiblings(this.#t, false); }
+  nextSibling() { return traverseSiblings(this.#t, true); }
+  previousNode() {
+    var t = this.#t, node = t.current;
+    while (node !== t.root) {
+      var sibling = node.previousSibling;
+      while (sibling !== null) {
+        node = sibling;
+        var result = filterNode(t, node);
+        while (result !== FILTER_REJECT && node.firstChild !== null) {
+          node = node.lastChild;
+          result = filterNode(t, node);
+        }
+        if (result === FILTER_ACCEPT) { t.current = node; return node; }
+        sibling = node.previousSibling;
+      }
+      if (node === t.root || node.parentNode === null) return null;
+      node = node.parentNode;
+      if (filterNode(t, node) === FILTER_ACCEPT) { t.current = node; return node; }
+    }
+    return null;
+  }
+  nextNode() {
+    var t = this.#t, node = t.current, result = FILTER_ACCEPT;
+    for (;;) {
+      while (result !== FILTER_REJECT && node.firstChild !== null) {
+        node = node.firstChild;
+        result = filterNode(t, node);
+        if (result === FILTER_ACCEPT) { t.current = node; return node; }
+      }
+      var sibling = null;
+      for (var temporary = node; temporary !== null; temporary = temporary.parentNode) {
+        if (temporary === t.root) return null;
+        sibling = temporary.nextSibling;
+        if (sibling !== null) break;
+      }
+      if (sibling === null) return null;
+      node = sibling;
+      result = filterNode(t, node);
+      if (result === FILTER_ACCEPT) { t.current = node; return node; }
+    }
+  }
 }
-Document.prototype.createTreeWalker = function (root, show, filter) { return new TreeWalker(root, show, filter); };
-Document.prototype.createNodeIterator = function (root, show, filter) { var w = new TreeWalker(root, show, filter); w.referenceNode = root; w.detach = function () {}; return w; };
+enumerableMembers(NodeIterator);
+enumerableMembers(TreeWalker);
+Document.prototype.createNodeIterator = function createNodeIterator(root) {
+  if (!(this instanceof Document)) throw new TypeError('Illegal invocation');
+  var it = traverser('createNodeIterator', arguments);
+  it.reference = { node: it.root, before: true };
+  it.candidate = null;
+  holdLive(liveIterators, it);
+  return new NodeIterator(traversalKey, it);
+};
+Document.prototype.createTreeWalker = function createTreeWalker(root) {
+  if (!(this instanceof Document)) throw new TypeError('Illegal invocation');
+  var t = traverser('createTreeWalker', arguments);
+  t.current = t.root;
+  return new TreeWalker(traversalKey, t);
+};
 )JS"
 R"JS(
 // ---- smaller pieces pages expect to find
@@ -4213,17 +4403,20 @@ Document.parseHTMLUnsafe = function (html) { return new DOMParser().parseFromStr
 )JS"
 R"JS(
 // ---- Range and StaticRange (DOM 5): boundary points in the tree. Every Range is live (5.5): a change to the tree
-// moves its boundary points as insert, remove and replace data say. They are held weakly; the engine tells of the
-// changes (__rangeHook) while there are any.
-var liveRanges = [], rangeHook = G.__rangeHook, rangesTold = false, rangeDataMuted = false;
+// moves its boundary points as insert, remove and replace data say; a NodeIterator's reference moves on removal too
+// (DOM 6.1). Both are held weakly (a NodeIterator's by its state); the engine tells of the changes (__rangeHook) while
+// there are any.
+var liveRanges = [], liveIterators = [], rangeHook = G.__rangeHook, changesTold = false, rangeDataMuted = false;
 delete G.__rangeHook;
-function liveRange(r) { liveRanges.push(new WeakRef(r)); if (!rangesTold) { rangesTold = true; rangeHook(null, true); } }
-function eachLiveRange(f) {
+function holdLive(list, o) { list.push(new WeakRef(o)); if (!changesTold) { changesTold = true; rangeHook(null, true); } }
+function eachLive(list, f) {
   var kept = 0;
-  for (var i = 0; i < liveRanges.length; i++) { var r = liveRanges[i].deref(); if (r) { liveRanges[kept++] = liveRanges[i]; f(r); } }
-  liveRanges.length = kept;
-  if (!kept && rangesTold) { rangesTold = false; rangeHook(null, false); }
+  for (var i = 0; i < list.length; i++) { var o = list[i].deref(); if (o) { list[kept++] = list[i]; f(o); } }
+  list.length = kept;
+  if (changesTold && !liveRanges.length && !liveIterators.length) { changesTold = false; rangeHook(null, false); }
 }
+function liveRange(r) { holdLive(liveRanges, r); }
+function eachLiveRange(f) { eachLive(liveRanges, f); }
 // replace data's steps for live ranges (4.10): `length` is the new data's
 function rangesReplaceData(node, offset, count, length) {
   eachLiveRange(function (r) {
@@ -4233,7 +4426,7 @@ function rangesReplaceData(node, offset, count, length) {
     if (r._ec === node && r._eo > offset + count) r._eo += length - count;
   });
 }
-rangeHook(function (kind, a, b, index) {
+rangeHook(function (kind, a, b, index, earlierGone) {
   if (kind === 0) {  // inserted into a at index (4.2.3, insert)
     eachLiveRange(function (r) { if (r._sc === a && r._so > index) r._so++; if (r._ec === a && r._eo > index) r._eo++; });
   } else if (kind === 1) {  // a is about to leave b, where it is at index (4.2.3, remove)
@@ -4243,6 +4436,7 @@ rangeHook(function (kind, a, b, index) {
       if (r._sc === b && r._so > index) r._so--;
       if (r._ec === b && r._eo > index) r._eo--;
     });
+    eachLive(liveIterators, function (it) { iteratorPreRemove(it, a, earlierGone); });
   } else if (!rangeDataMuted) {  // a's whole data replaced: replace data from 0 over all of it
     eachLiveRange(function (r) { if (r._sc === a) r._so = 0; if (r._ec === a) r._eo = 0; });
   }
@@ -6930,7 +7124,7 @@ Object.defineProperty(windowProto, 'constructor', { value: Window, writable: tru
 Object.defineProperty(windowNamesObject, Symbol.toStringTag, { value: 'WindowProperties', configurable: true });  // (WebIDL 3.7.4)
 ['XMLDocument', 'MediaQueryList',
  'CSSRuleList', 'StyleSheetList', 'MutationRecord', 'Touch',
- 'DOMStringMap', 'NodeIterator', 'Plugin', 'MimeType', 'PluginArray', 'MimeTypeArray'].forEach(function (n) { named(n); });
+ 'DOMStringMap', 'Plugin', 'MimeType', 'PluginArray', 'MimeTypeArray'].forEach(function (n) { named(n); });
 G.__datasetProto(DOMStringMap.prototype);  // (an element's dataset is a DOMStringMap)
 delete G.__datasetProto;
 // ImageData (HTML 4.12.5.1.15): width by height RGBA pixels in a Uint8ClampedArray
@@ -12850,7 +13044,7 @@ var exported = { IntersectionObserver: IntersectionObserver, IntersectionObserve
   CSSImportRule: CSSImportRule, CSSNamespaceRule: CSSNamespaceRule, CSSFontFaceRule: CSSFontFaceRule, CSSPageRule: CSSPageRule,
   CSSKeyframeRule: CSSKeyframeRule, CSSKeyframesRule: CSSKeyframesRule, DOMException: DOMException, EventTarget: EventTarget, AbortController: AbortController, AbortSignal: AbortSignal, URL: URL, URLSearchParams: URLSearchParams,
   Blob: Blob, File: File, FileList: FileList, FormData: FormData, DataTransfer: DataTransfer, DataTransferItemList: DataTransferItemList, DataTransferItem: DataTransferItem, Headers: Headers, Request: Request, Response: Response, fetch: fetch, XMLHttpRequest: XMLHttpRequest, EventSource: EventSource,
-  NodeFilter: NodeFilter, TreeWalker: TreeWalker, MessageChannel: MessageChannel, DOMParser: DOMParser, XMLSerializer: XMLSerializer,
+  NodeFilter: NodeFilter, NodeIterator: NodeIterator, TreeWalker: TreeWalker, MessageChannel: MessageChannel, DOMParser: DOMParser, XMLSerializer: XMLSerializer,
   Navigation: Navigation, NavigateEvent: NavigateEvent, NavigationHistoryEntry: NavigationHistoryEntry, NavigationDestination: NavigationDestination,
   NavigationTransition: NavigationTransition, NavigationCurrentEntryChangeEvent: NavigationCurrentEntryChangeEvent };
 for (var name of Object.keys(exported)) Object.defineProperty(G, name, { value: exported[name], writable: true, configurable: true, enumerable: false });

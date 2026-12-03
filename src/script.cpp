@@ -463,26 +463,41 @@ struct ScriptHost::Impl {
         n->text = text;
         return adopt(std::move(n));
     }
-    // Live ranges (DOM 5.5): while script holds any Range, the changes that move boundary points are told to it, so it
-    // can apply the steps of insert, remove and replace data: rangeChange(0, parent, null, index) a child inserted
-    // there, (1, node, parent, index) a child about to be removed, (2, node) the whole data of a Text or Comment
-    // replaced. Script keeps the ranges; this only says what happened.
+    // Live ranges (DOM 5.5) and NodeIterators (DOM 6.1): while script holds any, the changes that move boundary points
+    // and references are told to it, so it can apply the steps of insert, remove and replace data: rangeChange(0,
+    // parent, null, index) a child inserted there, (1, node, parent, index) a child about to be removed, (2, node) the
+    // whole data of a Text or Comment replaced. A child that replace all removes is told of while its siblings are all
+    // still there, with earlierGone: those before it count as removed already. Script keeps the ranges and
+    // iterators; this only says what happened.
+    //   The hook runs in the middle of a change, so the tree must not change under it: it reads the tree through
+    // getters and methods a page can replace, and a page's code that changed the tree there would leave insert, take
+    // and clearChildren holding stale positions. Changing the tree while it runs throws (treeMayChange).
     Value rangeHook;
     bool liveRanges = false;
+    int inRangeHook = 0;
     Node* dataTold = nullptr;  // (a Text whose replaced data script told of exactly: its whole replacement is not)
-    void rangeChange(int kind, Node* a, Node* b, int index) {
+    void rangeChange(int kind, Node* a, Node* b, int index, bool earlierGone = false) {
         if (kind != 2 || a != dataTold) client.selectionAdjust(kind, a, b, index, kind == 2 ? UINT32_MAX : 0, 0);
         if (kind == 2) dataTold = nullptr;
         if (!liveRanges || !rangeHook.isObject()) return;
-        Value args[4] = {Value::i32(kind), wrap(a), b ? wrap(b) : Value::null(), Value::i32(index)};
+        Value args[5] = {Value::i32(kind), wrap(a), b ? wrap(b) : Value::null(), Value::i32(index), Value::boolean(earlierGone)};
+        struct Inside {
+            int& depth;
+            explicit Inside(int& d) : depth(d) { ++depth; }
+            ~Inside() { --depth; }
+        } inside(inRangeHook);
         try {
-            vm.call(rangeHook, Value::undef(), args, 4);
+            vm.call(rangeHook, Value::undef(), args, 5);
         } catch (JSThrow&) {
             reportError();
         }
     }
+    void treeMayChange() {
+        if (inRangeHook) vm.throwError(Err::Error, "InvalidStateError: the tree cannot change while live ranges and iterators are being updated");
+    }
     std::unique_ptr<Node> take(Node* n) {
         if (Node* p = n->parent) {
+            treeMayChange();
             for (size_t i = 0; i < p->kids.size(); ++i)
                 if (p->kids[i].get() == n) {
                     rangeChange(1, n, p, (int)i);
@@ -504,6 +519,7 @@ struct ScriptHost::Impl {
     // DOM 4.2.3 insert. quiet: 1, no record of the insertion (the suppress observers flag: the caller makes one), 2,
     // nor of leaving a fragment (its children). A fragment's children leave it in one record and come in another.
     void insert(Node* parent, Node* child, Node* before, int quiet = 0) {
+        treeMayChange();
         for (Node* a = parent; a; a = a->parent)
             if (a == child) vm.throwError(Err::Error, "HierarchyRequestError: the new child contains the parent");
         if (isFragment(child)) {
@@ -589,8 +605,9 @@ struct ScriptHost::Impl {
     }
     // (silent: the caller makes one record of all that goes and comes, as replace all does: DOM 4.2.3)
     void clearChildren(Node* el, std::vector<Node*>* silent = nullptr) {
+        treeMayChange();
         bool wasConnected = connected(el);
-        for (auto& k : el->kids) rangeChange(1, k.get(), el, 0);  // (each goes from the front, in tree order)
+        for (auto& k : el->kids) rangeChange(1, k.get(), el, 0, true);  // (each goes from the front, in tree order)
         std::vector<Node*> gone;
         for (auto& k : el->kids) {
             Node* raw = k.get();

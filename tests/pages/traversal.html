@@ -1,0 +1,179 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Traversal test</title>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style></head>
+<body><p>Traversal</p><div id="results"></div>
+<script>
+// DOM 6: NodeIterator and TreeWalker walk the tree under their root, stopping at the nodes whatToShow lets through and
+// the filter accepts. The filter is a function or an object whose acceptNode is looked up for each node, its answer an
+// unsigned short; a filter that runs its own walker again throws InvalidStateError. A NodeIterator's reference (and the
+// candidate it is looking at) moves when its node is removed. NodeFilter is a legacy callback interface object (WebIDL).
+// Replace all (innerHTML, textContent) removes the children one at a time, in tree order (DOM 4.2.3), so each child's
+// pre-remove steps see the ones before it gone; Chromium tells its iterators of all of them before removing any, and
+// fails that test (its reference ends in the removed subtree).
+var pass = 0, fail = 0;
+var t = function (name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+};
+var e = function (f) { try { var r = f(); return r === undefined ? 'ok' : String(r); } catch (x) { return x.name; } };
+var nm = function (n) {
+  return n === null ? 'null' : n.nodeType === 1 ? n.id || n.localName : n.nodeType === 3 ? '#' + n.data : n.nodeType === 8 ? '!' + n.data : n.nodeType === 4 ? 'cdata' :
+    n.nodeType === 7 ? '?' + n.target : n.nodeType === 9 ? 'document' : n.nodeType === 10 ? 'doctype' : n.nodeType === 11 ? 'fragment' : n.nodeType === 2 ? '@' + n.name : '?';
+};
+var at2 = function (i) { return nm(i.referenceNode) + (i.pointerBeforeReferenceNode ? '<' : '>'); };
+var steps = function (f, count) { var out = []; for (var i = 0; i < count; i++) out.push(nm(f())); return out.join(' '); };
+var tree = function (html) { var d = document.createElement('div'); d.id = 'root'; d.innerHTML = html; return d; };
+var desc = function (o, k) { var d = Object.getOwnPropertyDescriptor(o, k); return d ? ['value' in d ? typeof d.value : 'get:' + typeof d.get + ' set:' + typeof d.set, d.writable, d.enumerable, d.configurable].join(' ') : 'none'; };
+
+t('NodeFilter: a function that only holds the constants', [typeof NodeFilter, NodeFilter.prototype, NodeFilter.length, NodeFilter.name, Object.getPrototypeOf(NodeFilter) === Function.prototype,
+  e(function () { NodeFilter(); }), e(function () { new NodeFilter(); }), desc(window, 'NodeFilter')].join(), 'function,,0,NodeFilter,true,TypeError,TypeError,function true false true');
+t('its constants', [Object.getOwnPropertyNames(NodeFilter).join(' '), desc(NodeFilter, 'SHOW_ALL'), NodeFilter.SHOW_ALL, NodeFilter.SHOW_CDATA_SECTION, NodeFilter.SHOW_ENTITY_REFERENCE,
+  NodeFilter.SHOW_ENTITY, NodeFilter.SHOW_PROCESSING_INSTRUCTION, NodeFilter.SHOW_DOCUMENT_TYPE, NodeFilter.SHOW_NOTATION, NodeFilter.FILTER_SKIP].join(),
+  'length name FILTER_ACCEPT FILTER_REJECT FILTER_SKIP SHOW_ALL SHOW_ELEMENT SHOW_ATTRIBUTE SHOW_TEXT SHOW_CDATA_SECTION SHOW_ENTITY_REFERENCE SHOW_ENTITY ' +
+  'SHOW_PROCESSING_INSTRUCTION SHOW_COMMENT SHOW_DOCUMENT SHOW_DOCUMENT_TYPE SHOW_DOCUMENT_FRAGMENT SHOW_NOTATION,number false true false,4294967295,8,16,32,64,512,2048,3');
+
+var div = tree('<a></a>'), walker = document.createTreeWalker(div), iterator = document.createNodeIterator(div);
+t('the interfaces: not constructible, members on the prototype', [e(function () { new TreeWalker(); }), e(function () { new NodeIterator(); }), TreeWalker.length, NodeIterator.length,
+  Object.getOwnPropertyNames(walker).length, Object.getOwnPropertyNames(iterator).length, desc(TreeWalker.prototype, 'root'), desc(TreeWalker.prototype, 'currentNode'),
+  desc(TreeWalker.prototype, 'nextNode'), desc(NodeIterator.prototype, 'pointerBeforeReferenceNode'), desc(NodeIterator.prototype, 'detach'),
+  Object.getPrototypeOf(TreeWalker.prototype) === Object.prototype, String(walker), String(iterator)].join(' | '),
+  'TypeError | TypeError | 0 | 0 | 0 | 0 | get:function set:undefined  true true | get:function set:function  true true | function true true true | get:function set:undefined  true true | ' +
+  'function true true true | true | [object TreeWalker] | [object NodeIterator]');
+t('their members check what they are called on', [e(function () { return Object.getOwnPropertyDescriptor(TreeWalker.prototype, 'root').get.call({}); }),
+  e(function () { return TreeWalker.prototype.nextNode.call(iterator); }), e(function () { return NodeIterator.prototype.nextNode.call(walker); }),
+  e(function () { return NodeIterator.prototype.detach.call({}); }), e(function () { Object.getOwnPropertyDescriptor(TreeWalker.prototype, 'currentNode').set.call(iterator, div); }),
+  e(function () { return Document.prototype.createTreeWalker.call({}, div); }), e(function () { return Document.prototype.createNodeIterator.call({}, div); })].join(),
+  'TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError');
+t('creating: the arguments converted', [document.createTreeWalker.length, document.createNodeIterator.length, e(function () { document.createTreeWalker(); }), e(function () { document.createNodeIterator(null); }),
+  e(function () { document.createTreeWalker(div, 1, 5); }), e(function () { document.createNodeIterator(div, 1, 'f'); }), e(function () { document.createTreeWalker({}); }),
+  [undefined, null, -1, NaN, 2.9, 4294967297, '5', { valueOf: function () { return 4; } }].map(function (v) { return document.createTreeWalker(div, v).whatToShow; }).join(' '),
+  document.createTreeWalker(div, 1, undefined).filter, document.createNodeIterator(div, 1, null).filter, e(function () { document.createTreeWalker(div, Symbol()); })].join(),
+  '1,1,TypeError,TypeError,TypeError,TypeError,TypeError,4294967295 0 4294967295 0 2 1 5 4,,,TypeError');
+var filterObject = {};
+var made = document.createTreeWalker(div, NodeFilter.SHOW_ELEMENT, filterObject), madeIterator = document.createNodeIterator(div, NodeFilter.SHOW_TEXT, filterObject);
+t('what they hold', [made.root === div, made.root === made.root, made.filter === filterObject, made.whatToShow, made.currentNode === div, madeIterator.root === div, madeIterator.filter === filterObject,
+  madeIterator.whatToShow, madeIterator.referenceNode === div, madeIterator.pointerBeforeReferenceNode, document.createTreeWalker(div) !== document.createTreeWalker(div)].join(),
+  'true,true,true,1,true,true,true,4,true,true,true');
+t('currentNode takes any node, and only a node', [e(function () { walker.currentNode = null; }), e(function () { walker.currentNode = {}; }), (walker.currentNode = document.body, walker.currentNode === document.body),
+  walker.root === div].join(), 'TypeError,TypeError,true,true');
+
+// the tree for walking: b is rejected (its subtree with it), ul skipped (its children still seen)
+var html = '<p id="a">t1<b id="b"><i id="i">x</i></b></p><!--c--><ul id="u"><li id="l1">1</li><li id="l2">2</li></ul><span id="s"></span>';
+var choose = function (n) { return n.id === 'b' ? NodeFilter.FILTER_REJECT : n.id === 'u' ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_ACCEPT; };
+var root = tree(html), w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, choose);
+t('TreeWalker: nextNode and previousNode', [steps(function () { return w.nextNode(); }, 5), nm(w.currentNode), steps(function () { return w.previousNode(); }, 5), nm(w.currentNode)].join(' | '),
+  'a l1 l2 s null | s | l2 l1 a root null | root');
+w.currentNode = root;
+t('firstChild and lastChild: a skipped node\'s children count, a rejected one\'s do not', [nm(w.firstChild()), nm(w.firstChild()), nm(w.currentNode), (w.currentNode = root, nm(w.lastChild())),
+  (w.currentNode = root.querySelector('#u'), nm(w.firstChild())), (w.currentNode = root.querySelector('#u'), nm(w.lastChild()))].join(), 'a,null,a,s,l1,l2');
+var at = function (id) { w.currentNode = root.querySelector('#' + id); return w; };
+t('nextSibling and previousSibling go through a skipped parent', [nm(at('s').previousSibling()), nm(w.previousSibling()), nm(w.previousSibling()), nm(w.previousSibling()), nm(at('a').nextSibling()),
+  nm(at('l2').nextSibling()), nm(at('s').nextSibling()), (w.currentNode = root, nm(w.nextSibling())), nm(at('i').nextSibling())].join(), 'l2,l1,a,null,l1,s,null,null,null');
+t('parentNode: the nearest accepted ancestor, up to the root', [nm(at('l1').parentNode()), nm(w.parentNode()), nm(at('i').parentNode()), nm(at('s').parentNode())].join(), 'root,null,a,root');
+var outside = document.createTreeWalker(root.querySelector('#a'), NodeFilter.SHOW_ELEMENT);
+outside.currentNode = root.querySelector('#l1');
+t('a current node outside the root', [nm(outside.parentNode()), nm(outside.parentNode()), nm(outside.parentNode()), (outside.currentNode = root.querySelector('#s'), nm(outside.nextNode())),
+  (outside.currentNode = root.querySelector('#l2'), nm(outside.previousNode()))].join(), 'u,root,null,null,l1');
+
+var it = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT, choose), track = function () { return nm(it.referenceNode) + (it.pointerBeforeReferenceNode ? '<' : '>'); };
+t('NodeIterator: the root first; rejecting is skipping', [steps(function () { return it.nextNode(); }, 3), track(), steps(function () { return it.nextNode(); }, 5), track(),
+  steps(function () { return it.previousNode(); }, 3), track(), steps(function () { return it.previousNode(); }, 5), track(), nm(it.nextNode())].join(' | '),
+  'root a i | i> | l1 l2 s null null | s> | s l2 l1 | l1< | i a root null null | root< | root');
+it.detach();
+t('detach() does nothing', [nm(it.nextNode()), nm(it.nextNode())].join(), 'a,i');
+
+var shown = function (rootNode, bits) { var i = document.createNodeIterator(rootNode, bits), out = [], n; while ((n = i.nextNode())) out.push(nm(n)); return out.join(' '); };
+var mixed = tree('<b id="e">t</b><!--c-->');
+mixed.appendChild(document.createProcessingInstruction('pi', 'd'));
+var xml = document.implementation.createDocument(null, 'r');
+xml.documentElement.append(xml.createCDATASection('d'), xml.createTextNode('x'));
+var frag = document.createDocumentFragment();
+frag.append(document.createElement('hr'));
+t('whatToShow, one bit for each kind of node', [shown(mixed, NodeFilter.SHOW_ELEMENT), shown(mixed, NodeFilter.SHOW_TEXT), shown(mixed, NodeFilter.SHOW_COMMENT),
+  shown(mixed, NodeFilter.SHOW_PROCESSING_INSTRUCTION), shown(mixed, 0), shown(xml, NodeFilter.SHOW_CDATA_SECTION), shown(xml, NodeFilter.SHOW_TEXT),
+  shown(document.implementation.createHTMLDocument('x'), NodeFilter.SHOW_DOCUMENT | NodeFilter.SHOW_DOCUMENT_TYPE), shown(frag, NodeFilter.SHOW_DOCUMENT_FRAGMENT | NodeFilter.SHOW_ELEMENT),
+  shown(document.createAttribute('z'), NodeFilter.SHOW_ATTRIBUTE)].join(' | '),
+  'root e | #t | !c | ?pi |  | cdata | #x | document doctype | fragment hr | @z');
+
+// what a filter is, how it is called, and what its answer means
+var three = tree('<a></a><b></b><c></c>');
+var first = function (filter) { return nm(document.createTreeWalker(three, NodeFilter.SHOW_ELEMENT, filter).firstChild()); };
+var answer = function (v) { return first(function () { return v; }); };
+t('the answer is an unsigned short', [answer(true), answer('1'), answer(65537), answer(-65535), answer({ valueOf: function () { return 1; } }), answer(undefined), answer(0), answer(2), answer(3),
+  e(function () { answer(Symbol()); }), e(function () { answer(1n); })].join(), 'a,a,a,a,a,null,null,null,null,TypeError,TypeError');
+var thisSeen = [], strictFilter = function () { 'use strict'; thisSeen.push(this); return 1; };
+strictFilter.acceptNode = function () { return 2; };
+var objectFilter = { acceptNode: function () { thisSeen.push(this === objectFilter); return 1; } };
+var looked = 0, lookedUp = { get acceptNode() { looked++; return function () { return looked === 2 ? 1 : 3; }; } };
+t('a function is called itself, without a this; an object\'s acceptNode with it, looked up each time',
+  [first(strictFilter), String(thisSeen[0]), first(objectFilter), thisSeen[1], first(lookedUp), looked, e(function () { first({}); }), e(function () { first({ acceptNode: 5 }); }),
+   first(Object.assign(Object.create({ acceptNode: function () { return 1; } })))].join(), 'a,undefined,a,true,b,2,TypeError,TypeError,a');
+var recursive = document.createTreeWalker(three, NodeFilter.SHOW_ELEMENT, function () { recursive.nextNode(); return 1; });
+var inner = null, tolerant = document.createTreeWalker(three, NodeFilter.SHOW_ELEMENT, function () { inner = e(function () { tolerant.firstChild(); }); return 1; });
+var other = document.createTreeWalker(three), nested = document.createTreeWalker(three, NodeFilter.SHOW_ELEMENT, function () { other.nextNode(); return 1; });
+var selfIterator = document.createNodeIterator(three, NodeFilter.SHOW_ELEMENT, function () { selfIterator.nextNode(); return 1; });
+t('a filter must not run its own walker', [e(function () { recursive.nextNode(); }), nm(tolerant.nextNode()), inner, nm(nested.nextNode()), nm(other.currentNode),
+  e(function () { selfIterator.nextNode(); })].join(), 'InvalidStateError,a,InvalidStateError,a,a,InvalidStateError');
+var hidden = tree('<a><e></e></a>t'), hiddenWalker, hiddenInner;
+hiddenWalker = document.createTreeWalker(hidden, NodeFilter.SHOW_TEXT, function () { hiddenWalker.currentNode = hidden.firstChild; hiddenInner = e(function () { return nm(hiddenWalker.firstChild()); }); return 1; });
+t('even for a node whatToShow leaves out', [nm(hiddenWalker.nextNode()), hiddenInner].join(), '#t,InvalidStateError');
+var throws = 0, thrower = document.createTreeWalker(three, NodeFilter.SHOW_ELEMENT, function () { if (++throws === 1) throw new RangeError('once'); return 1; });
+var throwingIterator = document.createNodeIterator(three, NodeFilter.SHOW_ELEMENT, function (n) { if (n.localName === 'a') throw new SyntaxError('a'); return 1; });
+t('a filter\'s exception comes out, and the walker can be used again', [e(function () { thrower.nextNode(); }), nm(thrower.nextNode()), nm(throwingIterator.nextNode()),
+  e(function () { throwingIterator.nextNode(); }), at2(throwingIterator), e(function () { throwingIterator.nextNode(); }), nm(throwingIterator.previousNode()), at2(throwingIterator)].join(),
+  'RangeError,a,root,SyntaxError,root>,SyntaxError,root,root<');
+
+// a NodeIterator's reference when nodes are removed (the pre-remove steps)
+var fresh = function () { return tree('<p id="x"><em id="y"></em></p><q id="z"></q>'); };
+var iterate = function (r, next, previous) { var i = document.createNodeIterator(r); for (var k = 0; k < next; k++) i.nextNode(); for (k = 0; k < (previous || 0); k++) i.previousNode(); return i; };
+var r1 = fresh(), i1 = iterate(r1, 3);
+var before1 = at2(i1);
+r1.querySelector('#y').remove();
+var r2 = fresh(), i2 = iterate(r2, 2, 1), before2 = at2(i2);
+r2.querySelector('#x').remove();
+var r3 = fresh(), i3 = iterate(r3, 4, 1), before3 = at2(i3);
+r3.querySelector('#z').remove();
+t('its node removed: the node before it, or the one after if the pointer is before it', [before1, at2(i1), nm(i1.nextNode()), before2, at2(i2), nm(i2.nextNode()), before3, at2(i3), nm(i3.nextNode())].join(),
+  'y>,x>,z,x<,z<,z,z<,y>,null');
+var r4 = fresh(), i4 = iterate(r4, 3);
+r4.querySelector('#x').remove();
+var r5 = fresh(), i5 = iterate(r5, 3);
+r5.querySelector('#z').remove();
+var holder = document.createElement('section'), r6 = fresh();
+holder.appendChild(r6);
+var i6 = iterate(r6, 3);
+r6.remove();
+var i7 = iterate(r6, 3);
+holder.appendChild(r6);
+var outer = document.createElement('main');
+outer.appendChild(holder);
+holder.remove();
+t('an ancestor removed; something else; the root or above it', [at2(i4), nm(i4.nextNode()), at2(i5), at2(i6), at2(i7)].join(), 'root>,z,y>,y>,y>');
+var r8 = fresh(), i8 = iterate(r8, 3), r9 = fresh(), i9 = iterate(r9, 4, 1), r10 = fresh(), i10 = iterate(r10, 3);
+r8.textContent = '';
+r9.innerHTML = '<s></s>';
+r10.appendChild(r10.querySelector('#x'));
+t('all children replaced, each removed in turn, and a node moved', [at2(i8), nm(i8.nextNode()), at2(i9), nm(i9.nextNode()), at2(i10), nm(i10.nextNode())].join(), 'root>,null,root>,s,root>,z');
+var r11 = tree('<a id="a2"></a><b id="b2"></b><c id="c2"></c>');
+var i11 = document.createNodeIterator(r11, NodeFilter.SHOW_ELEMENT, function (n) { if (n.id === 'b2') n.remove(); return 1; });
+t('the node the filter is looking at removed by the filter', [steps(function () { return i11.nextNode(); }, 3), at2(i11), nm(i11.nextNode()), at2(i11)].join(), 'root a2 b2,a2>,c2,c2>');
+var gone = [], r12 = tree('<a id="a3"></a><b id="b3"></b>'), i12 = document.createNodeIterator(r12, NodeFilter.SHOW_ELEMENT, function (n) { if (n.id === 'a3') { n.remove(); return 2; } return 1; });
+i12.nextNode();
+t('and not accepted: the walk goes on from where it was moved to', [nm(i12.nextNode()), at2(i12), r12.children.length].join(), 'b3,b3>,1');
+// The pre-remove steps run no page code, so nothing changes the tree in the middle of a removal. A page can replace
+// the methods this browser's steps use; changing the tree from one of them then throws, and the removal finishes.
+var guarded = tree('<a></a><b></b><c></c>'), guardIterator = iterate(guarded, 4), contains = Node.prototype.contains, tried = 'not tried';
+Node.prototype.contains = function (other) {
+  if (tried === 'not tried') { try { guarded.firstChild.remove(); tried = 'changed'; } catch (x) { tried = 'refused'; } }
+  return contains.call(this, other);
+};
+try { guarded.lastChild.remove(); } finally { Node.prototype.contains = contains; }
+t('a page\'s code cannot change the tree in the middle of a removal', [Array.prototype.map.call(guarded.childNodes, nm).join(' '), at2(guardIterator), tried !== 'changed'].join(), 'a b,b>,true');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Traversal test: ' + pass + ' passed, ' + fail + ' failed';
+</script></body></html>

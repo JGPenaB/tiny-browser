@@ -29,10 +29,10 @@ var tagOf = function (o) {
 t('objects of interfaces', [new Blob([]), new File([], 'f'), new FormData(), new URL('http://a/'), new URLSearchParams(), new Headers(), new Request('http://a/'), new Response(),
   new AbortController(), new AbortController().signal, new DOMException(), new EventTarget(), new Range(), getSelection(), new TextEncoder(), new TextDecoder(),
   new ReadableStream(), new WritableStream(), new TransformStream(), new XMLHttpRequest(), new DOMParser(), new XMLSerializer(),
-  document.createTreeWalker(document), document.implementation, navigator, location, screen, performance, document.body.dataset, new MessageChannel(),
+  document.createTreeWalker(document), document.createNodeIterator(document), document.implementation, navigator, location, screen, performance, document.body.dataset, new MessageChannel(),
   new MessageChannel().port1, document.body.getClientRects(), customElements, new CSSStyleSheet(), document.timeline].map(cls).join(' '),
   'Blob File FormData URL URLSearchParams Headers Request Response AbortController AbortSignal DOMException EventTarget Range Selection TextEncoder TextDecoder ' +
-  'ReadableStream WritableStream TransformStream XMLHttpRequest DOMParser XMLSerializer TreeWalker DOMImplementation Navigator Location Screen ' +
+  'ReadableStream WritableStream TransformStream XMLHttpRequest DOMParser XMLSerializer TreeWalker NodeIterator DOMImplementation Navigator Location Screen ' +
   'Performance DOMStringMap MessageChannel MessagePort DOMRectList CustomElementRegistry CSSStyleSheet DocumentTimeline');
 t('an Event subclass has its own', [new FormDataEvent('formdata', { formData: new FormData() }), new AnimationPlaybackEvent('finish'), new PromiseRejectionEvent('x', { promise: Promise.resolve() })].map(cls).join(' '),
   'FormDataEvent AnimationPlaybackEvent PromiseRejectionEvent');

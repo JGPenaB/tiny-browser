@@ -407,6 +407,16 @@ and the new pages pass in a reference browser too.
   `DOMImplementation` for each document, which makes doctypes of that document (it was a new plain object each
   time); an element's `dataset` is a `DOMStringMap` and `getClientRects()` gives a `DOMRectList` (it gave an array).
   `classstrings.html` passes in Chromium too.
+- **Traversal** (DOM 6): `NodeIterator` and `TreeWalker` follow the spec's algorithms. They cannot be constructed,
+  their members are on the prototype, and the filter is a function or an object whose `acceptNode` is looked up
+  for each node. The filter's answer is an unsigned short, and a filter that runs its own walker throws
+  InvalidStateError. A `NodeIterator`'s reference, and the node it is looking at, move when a node is removed (the
+  pre-remove steps). Before this, `createNodeIterator()` gave a `TreeWalker`, which never moved, and `NodeFilter`
+  was a plain object. When replace all removes the children (`innerHTML`, `textContent`), each child counts as
+  removed in turn, as the spec says. Chromium tells its iterators about all of them first, so its reference can end
+  up in a removed subtree. Also fixed: a page that replaced a DOM method used by these steps (or the live-range
+  steps) could change the tree in the middle of a removal and crash the browser. Changing the tree while they run
+  now throws. `traversal.html`.
 - **ElementInternals** (HTML 4.13.7): `attachInternals()` with its checks, the internals' shadow root, custom
   states and `:state()`, ARIA, and form-associated custom elements: their value in entry lists, `setValidity()` and
   the validity API (`:invalid` and the form's checks see it), `form`, `labels`, `form.elements` and `:disabled`,
