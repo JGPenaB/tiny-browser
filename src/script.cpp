@@ -1560,12 +1560,12 @@ struct Entry {
                 im.client.consoleMessage(1, std::wstring(out.begin(), out.end()));
             }
             if (!im.vm.nativeTime.empty()) {  // TB_PROFILE: the natives that took longest, and the collector
-                std::vector<std::pair<const JSNative*, std::pair<double, uint32_t>>> t(im.vm.nativeTime.begin(), im.vm.nativeTime.end());
+                std::vector<std::pair<std::u16string, std::pair<double, uint32_t>>> t(im.vm.nativeTime.begin(), im.vm.nativeTime.end());
                 std::sort(t.begin(), t.end(), [](auto& a, auto& b) { return a.second.first > b.second.first; });
                 std::string out = "native time (ms, calls), collector " + std::to_string((int)im.vm.gcTime) + " ms:";
                 for (size_t k = 0; k < t.size() && k < 25; ++k)
                     out += std::string(1, (char)10) + "  " + std::to_string((int)t[k].second.first) + "  " + std::to_string(t[k].second.second) + "  " +
-                           (t[k].first->name ? utf16to8(t[k].first->name->s) : std::string("?"));
+                           utf16to8(t[k].first);
                 im.client.consoleMessage(1, std::wstring(out.begin(), out.end()));
             }
         }

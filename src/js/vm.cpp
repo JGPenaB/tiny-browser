@@ -1926,9 +1926,9 @@ bool Vm::profiling = getenv("TB_PROFILE") != nullptr;
 Value Vm::callNativeTimed(JSNative* n, CallInfo& ci) {
     double t0 = nowMs();
     struct Done {
-        Vm& vm; JSNative* n; double t0;
-        ~Done() { auto& e = vm.nativeTime[n]; e.first += nowMs() - t0; ++e.second; }
-    } done{*this, n, t0};
+        Vm& vm; std::u16string name; double t0;
+        ~Done() { auto& e = vm.nativeTime[name]; e.first += nowMs() - t0; ++e.second; }
+    } done{*this, n->name ? n->name->s : u"?", t0};
     return n->fn(ci);
 }
 void Vm::profileSample(const JSNative* native) {

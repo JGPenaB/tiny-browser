@@ -870,7 +870,8 @@ public:
     std::unordered_map<std::u16string, uint32_t> profileHits;
     void profileSample(const struct JSNative* native);
     static bool profiling;  // TB_PROFILE: native calls and collections are also timed
-    std::unordered_map<const struct JSNative*, std::pair<double, uint32_t>> nativeTime;  // ms, calls (time includes what they call)
+    // by the native's name (taken when it is called: the collector may free it before the time is reported)
+    std::unordered_map<std::u16string, std::pair<double, uint32_t>> nativeTime;  // ms, calls (time includes what they call)
     double gcTime = 0;
     Value callNativeTimed(struct JSNative* n, struct CallInfo& ci);
     bool traceThrows = false;  // debugging aid: report every exception to the console when it is thrown
