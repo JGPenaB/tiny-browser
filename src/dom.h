@@ -121,6 +121,9 @@ struct Node {
     std::shared_ptr<const GridUsed> gridUsed;  // a grid container's tracks as last laid out
     // Border box from the last layout (document coordinates), used by devtools.
     float bx = 0, by = 0, bw = 0, bh = 0;
+    // The padding that box was laid out with (top, right, bottom, left), where it is a block container, flex, grid or
+    // table box of its own; 0 for other boxes. ResizeObserver takes the content box from it.
+    float pad[4] = {0, 0, 0, 0};
     bool hasBox = false;
     int16_t layer = 0;  // the paint layer of that box (DItem::layer): of two boxes at a point, the higher one is on top
     // A scroll container (CSS Overflow 3): how far its content is scrolled down, and how far it can be. Layout sets

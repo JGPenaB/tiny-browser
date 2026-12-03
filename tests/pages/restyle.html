@@ -17,12 +17,13 @@ body:has(.modal) .probe { color: rgb(10, 20, 30); }
 <div class="inner" id="inner"><span id="innerSpan">span</span></div>
 <p class="probe" id="probe">probe</p>
 <div id="host"></div><div id="host2"></div><div id="host3"></div>
+<div id="host4"><b id="slotted" style="display:block">slotted</b></div>
 <script>
 // Styles after a script's changes, as a full restyle would give them, where only part of the page is styled again:
 // :has() matches that change with what an element holds or with the siblings after it, at the anchor itself, in the
 // middle of a selector, and at <body>; the top of a shadow tree, which inherits from its host (CSS Scoping 3.3); and a
-// shadow root that adopts sheets (CSSOM 6.1), and those sheets changing. Each check styles the page first, so that the
-// change is the only one to style again.
+// shadow root that adopts sheets (CSSOM 6.1), and those sheets changing; an element in a slot, and a slot's own
+// content. Each check styles the page first, so that the change is the only one to style again.
 var pass = 0, fail = 0;
 var t = function (name, got, want) {
   var ok = String(got) === String(want);
@@ -105,6 +106,15 @@ r2.adoptedStyleSheets = [];
 seen.push(color(p2) + ' ' + color(p3));
 t('a shadow root adopts a sheet, another one too, the sheet changes, and the first lets it go',
   seen.join(' | '), [black + ' 0px', 'rgb(1, 2, 3) 3px ' + black, 'rgb(1, 2, 3)', 'rgb(4, 5, 6) 0px rgb(4, 5, 6)', black + ' rgb(4, 5, 6)'].join(' | '));
+
+var r4 = $('host4').attachShadow({ mode: 'open' });
+r4.innerHTML = '<div><slot></slot></div><p><slot name="none">fallback <i>here</i></slot></p>';
+var fallback = r4.querySelector('i');
+seen = [color($('slotted')) + ' ' + color(fallback)];
+$('slotted').style.color = 'rgb(3, 3, 3)';
+fallback.style.color = 'rgb(7, 8, 9)';
+seen.push(color($('slotted')) + ' ' + color(fallback));
+t("an element assigned to a slot, and a slot's own content, changed", seen.join(' | '), black + ' ' + black + ' | rgb(3, 3, 3) rgb(7, 8, 9)');
 
 console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
 document.title = 'Styles after changes test: ' + pass + ' passed, ' + fail + ' failed';

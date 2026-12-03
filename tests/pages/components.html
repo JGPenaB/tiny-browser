@@ -269,7 +269,7 @@
   ro.observe(near); ro.observe(gone);
   setTimeout(function () {
     eq('IntersectionObserver reports each target once', sightings.join(' '), 'near=true/1 far=false/0 gone=false/0');
-    eq('ResizeObserver reports what has a size', sizes.join(' '), '50x20/50');
+    eq('ResizeObserver reports each element at first, with a size or not', sizes.join(' '), '50x20/50 0x0/0');
     sightings.length = 0; sizes.length = 0;
     near.style.width = '80px'; far.style.marginTop = '0px'; document.body.insertBefore(far, near);
     setTimeout(function () {

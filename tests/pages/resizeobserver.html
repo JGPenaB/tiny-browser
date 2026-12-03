@@ -1,0 +1,277 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>ResizeObserver test</title>
+<style>body{font:14px sans-serif;margin:8px}.ok{color:#080}.bad{color:#c00;font-weight:bold}
+#stage{width:300px}
+#stage > *{margin:0 0 4px}
+#boxed{width:50px;height:20px;padding:5px 6px 7px 8px;border:solid #89c;border-width:1px 2px 3px 4px}
+#none{display:none;width:10px;height:5px}
+#vertical{writing-mode:vertical-rl;width:30px;height:60px;padding:1px 2px 3px 4px;background:#eee}
+#sized{box-sizing:border-box;width:100px;height:40px;padding:10px;border:2px solid #c98}
+#fraction{width:50.5px;height:10px;background:#9c8}
+#svg{display:block;padding:2px}
+#outer{width:120px}#leaf{width:10px;height:10px;background:#c9c}
+#grow{width:10px;height:5px;background:#99c}</style></head>
+<body><div id="results"></div>
+<div id="stage">
+<div id="boxed"></div>
+<div id="none"></div>
+<span id="inline">text</span>
+<div id="contents" style="display:contents"><b>x</b></div>
+<div id="vertical"></div>
+<div id="sized"></div>
+<div id="fraction"></div>
+<svg id="svg" width="40" height="30"><rect id="rect" x="5" y="6" width="30" height="20" fill="#89c"/></svg>
+<div id="outer"><div id="mid"><div id="leaf"></div></div></div>
+<div id="grow"></div>
+<div id="a1" style="width:3px;height:3px"></div><div id="a2" style="width:4px;height:4px"></div>
+<div id="host"><b id="light" style="display:block;width:5px;height:5px;background:#c98"></b></div>
+</div>
+<script>
+// ResizeObserver (Resize Observer 1, W3C): what an entry holds for each kind of box, which boxes are observed, the
+// changes that are reported and those that are not, and the loop of "update the rendering" (HTML 8.1.7.3) that
+// broadcasts observations deeper and deeper in the tree, reporting what it had to leave for the next frame as an
+// ErrorEvent at the window, whose onerror takes five arguments (HTML 8.1.8.1). The values are Chromium's, at a
+// devicePixelRatio of 1, but for one known difference (docs/ROADMAP.md): observing an element that is observed already
+// starts its observation over, so that it is reported again (Resize Observer 1, 3.2), where Chromium keeps it when the
+// box is the same.
+var pass = 0, fail = 0;
+var t = function (name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+};
+var $ = function (id) { return document.getElementById(id); };
+var thrown = function (f) { try { f(); return 'none'; } catch (e) { return e.name; } };
+var label = function (el) { return el.id; };
+var size = function (s) { return s.length + ':' + s[0].inlineSize + 'x' + s[0].blockSize; };
+// an entry: target cr=contentRect b=borderBoxSize c=contentBoxSize d=devicePixelContentBoxSize
+var describe = function (e) {
+  var r = e.contentRect;
+  return label(e.target) + ' cr=' + [r.x, r.y, r.width, r.height].join(',') + ' b=' + size(e.borderBoxSize) + ' c=' + size(e.contentBoxSize) + ' d=' + size(e.devicePixelContentBoxSize);
+};
+// the updates of the rendering seen: a task between two callbacks moves the count on
+var update = 0, updateQueued = false;
+var noteUpdate = function () {
+  if (updateQueued) return update;
+  updateQueued = true;
+  setTimeout(function () { updateQueued = false; update++; }, 0);
+  return update;
+};
+var steps = [], step = function (wait, f) { steps.push([wait, f]); };
+var next = function () { var s = steps.shift(); if (s) setTimeout(function () { s[1](); next(); }, s[0]); else done(); };
+
+// ---- the interfaces
+t('the interface objects', [typeof ResizeObserver, typeof ResizeObserverEntry, typeof ResizeObserverSize, ResizeObserver.length,
+  ResizeObserver.prototype.observe.length, ResizeObserver.prototype.unobserve.length, ResizeObserver.prototype.disconnect.length].join(),
+  'function,function,function,1,1,1,0');
+t('what constructing them takes', [thrown(function () { ResizeObserver(function () {}); }), thrown(function () { new ResizeObserver(); }),
+  thrown(function () { new ResizeObserver({ handleEvent: function () {} }); }), thrown(function () { new ResizeObserver(null); }),
+  thrown(function () { new ResizeObserverEntry($('boxed')); }), thrown(function () { new ResizeObserverSize(); })].join(),
+  'TypeError,TypeError,TypeError,TypeError,TypeError,TypeError');
+var spare = new ResizeObserver(function () {});
+t('what observe() and unobserve() take', [thrown(function () { spare.observe(); }), thrown(function () { spare.observe(document); }),
+  thrown(function () { spare.observe(document.createTextNode('x')); }), thrown(function () { spare.observe($('a1'), { box: 'padding-box' }); }),
+  thrown(function () { spare.observe($('a1'), 5); }), thrown(function () { spare.unobserve(); }), thrown(function () { spare.unobserve(document); }),
+  thrown(function () { spare.unobserve($('a2')); }), thrown(function () { spare.observe($('a1'), null); spare.observe($('a1'), { box: undefined }); spare.disconnect(); }),
+  thrown(function () { spare.disconnect(); })].join(),
+  'TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,none,none,none');
+t('their members', [Object.getOwnPropertyNames(ResizeObserver.prototype).sort(), Object.getOwnPropertyNames(ResizeObserverEntry.prototype).sort(),
+  Object.getOwnPropertyNames(ResizeObserverSize.prototype).sort(), Object.getOwnPropertyNames(spare).length, Object.prototype.toString.call(spare)].join(' | '),
+  'constructor,disconnect,observe,unobserve | borderBoxSize,constructor,contentBoxSize,contentRect,devicePixelContentBoxSize,target | blockSize,constructor,inlineSize | 0 | [object ResizeObserver]');
+var getter = function (proto, name) { return Object.getOwnPropertyDescriptor(proto, name); };
+t('their attributes are getters that check what they are called on', [getter(ResizeObserverEntry.prototype, 'target').enumerable, typeof getter(ResizeObserverEntry.prototype, 'target').set,
+  thrown(function () { getter(ResizeObserverEntry.prototype, 'contentRect').get.call({}); }), thrown(function () { getter(ResizeObserverSize.prototype, 'inlineSize').get.call(spare); }),
+  thrown(function () { ResizeObserver.prototype.observe.call({}, $('a1')); })].join(),
+  'true,undefined,TypeError,TypeError,TypeError');
+
+var handled = [];
+window.onerror = function () { handled.push(arguments.length + ':' + [].map.call(arguments, function (a) { return typeof a === 'object' ? (a instanceof Event ? 'event' : String(a && a.code)) : a; }).join()); return true; };
+var errorObject = { code: 7 };
+handled.push(dispatchEvent(new ErrorEvent('error', { message: 'm', filename: 'f', lineno: 3, colno: 4, error: errorObject, cancelable: true })));
+handled.push(dispatchEvent(new Event('error', { cancelable: true })));
+handled.push(dispatchEvent(new ErrorEvent('other', { message: 'm', cancelable: true })));
+$('a1').onerror = function () { handled.push('element:' + arguments.length); return true; };
+handled.push($('a1').dispatchEvent(new ErrorEvent('error', { message: 'm', cancelable: true })));
+$('a1').onerror = window.onerror = null;
+t('window.onerror is given an ErrorEvent named error as five arguments, and true cancels it (HTML 8.1.8.1); other events, and other targets, are given the event',
+  handled.join(' | '), '5:m,f,3,4,7 | false | 1:event | true | true | element:1 | true');
+
+// ---- the first observations: each kind of box
+var first = [], firstCall = '', firstEntry = null;
+var ro = new ResizeObserver(function (entries, observer) {
+  if (!first.length) {
+    firstCall = [arguments.length, observer === ro, this === ro, Array.isArray(entries)].join();
+    firstEntry = entries[0];
+  }
+  entries.forEach(function (e) { first.push(describe(e)); });
+});
+var detached = document.createElement('div');
+detached.id = 'detached';
+detached.style.cssText = 'width:7px;height:3px';
+['boxed', 'none', 'inline', 'contents', 'vertical', 'sized', 'fraction', 'svg', 'rect'].forEach(function (id) { ro.observe($(id)); });
+ro.observe(detached);
+var byBorder = [], roBorder = new ResizeObserver(function (entries) { entries.forEach(function (e) { byBorder.push(describe(e)); }); });
+roBorder.observe($('boxed'), { box: 'border-box' });
+var byPixel = [], roPixel = new ResizeObserver(function (entries) { entries.forEach(function (e) { byPixel.push(describe(e)); }); });
+roPixel.observe($('fraction'), { box: 'device-pixel-content-box' });
+var gone = new ResizeObserver(function () { first.push('an observer that let go was called'); });
+gone.observe($('boxed'));
+gone.unobserve($('boxed'));
+var cut = new ResizeObserver(function () { first.push('a disconnected observer was called'); });
+cut.observe($('boxed'));
+cut.disconnect();
+step(200, function () {
+  t('the callback gets the entries and the observer, which is also this', firstCall, '2,true,true,true');
+  t('every observed element is reported once at first, in the order observed, even with no box (Resize Observer 3.4.2)', first.join(' | '), [
+    'boxed cr=8,5,50,20 b=1:70x36 c=1:50x20 d=1:50x20', 'none cr=0,0,0,0 b=1:0x0 c=1:0x0 d=1:0x0', 'inline cr=0,0,0,0 b=1:0x0 c=1:0x0 d=1:0x0',
+    'contents cr=0,0,0,0 b=1:0x0 c=1:0x0 d=1:0x0', 'vertical cr=4,1,30,60 b=1:64x36 c=1:60x30 d=1:60x30', 'sized cr=10,10,76,16 b=1:100x40 c=1:76x16 d=1:76x16',
+    'fraction cr=0,0,50.5,10 b=1:50.5x10 c=1:50.5x10 d=1:51x10', 'svg cr=2,2,40,30 b=1:44x34 c=1:40x30 d=1:40x30', 'rect cr=0,0,30,20 b=1:30x20 c=1:30x20 d=1:30x20',
+    'detached cr=0,0,0,0 b=1:0x0 c=1:0x0 d=1:0x0'].join(' | '));
+  t('the observed box does not change what an entry holds', byBorder.concat(byPixel).join(' | '),
+    'boxed cr=8,5,50,20 b=1:70x36 c=1:50x20 d=1:50x20 | fraction cr=0,0,50.5,10 b=1:50.5x10 c=1:50.5x10 d=1:51x10');
+  var e = firstEntry;
+  t('an entry\'s sizes are frozen arrays of ResizeObserverSize, the same each time, and its rect a DOMRectReadOnly',
+    [e instanceof ResizeObserverEntry, Object.getOwnPropertyNames(e).length, Array.isArray(e.borderBoxSize), Object.isFrozen(e.borderBoxSize), e.borderBoxSize === e.borderBoxSize,
+      e.contentBoxSize[0] instanceof ResizeObserverSize, Object.getOwnPropertyNames(e.contentBoxSize[0]).length, e.contentRect === e.contentRect,
+      Object.prototype.toString.call(e.contentRect), Object.prototype.toString.call(e), Object.prototype.toString.call(e.borderBoxSize[0])].join(),
+    'true,0,true,true,true,true,0,true,[object DOMRectReadOnly],[object ResizeObserverEntry],[object ResizeObserverSize]');
+  first.length = byBorder.length = byPixel.length = 0;
+  // changes: some reported, some not
+  $('boxed').style.padding = '9px';           // the content box is the same, the border box is not
+  $('svg').style.transform = 'scale(2)';      // transforms are not observed
+  $('none').style.display = 'block';          // it gets a box
+  $('stage').appendChild(detached);           // it gets a box
+  $('inline').textContent = 'more text here'; // an inline box is never observed
+  $('fraction').style.width = '50.75px';      // in device pixels it is still 51 wide
+});
+step(200, function () {
+  t('a change to the observed box is reported; transforms, inline boxes and other boxes are not', first.join(' | '), [
+    'none cr=0,0,10,5 b=1:10x5 c=1:10x5 d=1:10x5', 'fraction cr=0,0,50.75,10 b=1:50.75x10 c=1:50.75x10 d=1:51x10', 'detached cr=0,0,7,3 b=1:7x3 c=1:7x3 d=1:7x3'].join(' | '));
+  t('a border box observed', byBorder.join(' | '), 'boxed cr=9,9,50,20 b=1:74x42 c=1:50x20 d=1:50x20');
+  t('the device pixels of a content box observed, rounded to the pixels they cover', byPixel.join(' | '), '');
+  first.length = byBorder.length = byPixel.length = 0;
+  $('fraction').style.width = '51.75px';
+  detached.remove();
+});
+step(200, function () {
+  t('device pixels, again', byPixel.join(' | '), 'fraction cr=0,0,51.75,10 b=1:51.75x10 c=1:51.75x10 d=1:52x10');
+  t('an element taken out of the document is reported at 0 by 0', first.join(' | '), [
+    'fraction cr=0,0,51.75,10 b=1:51.75x10 c=1:51.75x10 d=1:52x10', 'detached cr=0,0,0,0 b=1:0x0 c=1:0x0 d=1:0x0'].join(' | '));
+  first.length = byPixel.length = 0;
+  ro.observe($('boxed'));                       // observed again: reported again, last (not in Chromium)
+  ro.unobserve($('sized'));
+  $('sized').style.width = '90px';              // no longer observed
+  ro.observe($('vertical'), { box: 'border-box' });
+});
+step(200, function () {
+  t('observing again starts over, at the end of the list; what was let go is not reported', first.join(' | '), [
+    'boxed cr=9,9,50,20 b=1:74x42 c=1:50x20 d=1:50x20', 'vertical cr=4,1,30,60 b=1:64x36 c=1:60x30 d=1:60x30'].join(' | '));
+  ro.disconnect(); roBorder.disconnect(); roPixel.disconnect();
+});
+
+// ---- depth: what a callback changes deeper in the tree is reported in the same update; what it changes higher up
+// waits for the next, with a loop error
+var log = [], errors = [], onerrorArgs = [], noisy = false;
+var outerObserver = new ResizeObserver(function (entries) {
+  log.push('outer@' + noteUpdate() + ':' + entries[0].contentRect.width);
+  if (noisy) $('leaf').style.width = '20px';
+});
+var leafObserver = new ResizeObserver(function (entries) {
+  log.push('leaf@' + noteUpdate() + ':' + entries[0].contentRect.width);
+  if (noisy === 'up') { noisy = false; $('outer').style.width = '140px'; }
+});
+step(0, function () {
+  window.onerror = function (message, source, line, column, error) {
+    log.push('onerror@' + noteUpdate());
+    onerrorArgs.push([arguments.length, message, JSON.stringify(source), line, column, String(error)].join());
+    return true;  // (cancels it)
+  };
+  addEventListener('error', function (e) {
+    errors.push([e instanceof ErrorEvent, e.isTrusted, e.cancelable, e.defaultPrevented, e.bubbles, e.target === window, e.message, JSON.stringify(e.filename), e.lineno, e.colno, String(e.error)].join());
+  });
+  outerObserver.observe($('outer'));
+  leafObserver.observe($('leaf'));
+});
+step(200, function () {
+  t('the first observations of a parent and a child come in one update', log.join(' '), 'outer@0:120 leaf@0:10');
+  log.length = 0;
+  update = 10;
+  noisy = true;
+  $('outer').style.width = '130px';
+});
+step(200, function () {
+  t('a callback that resizes a deeper element: it is reported in the same update', log.join(' '), 'outer@10:130 leaf@10:20');
+  t('with no loop error', errors.length + ' ' + onerrorArgs.length, '0 0');
+  log.length = 0;
+  update = 20;
+  noisy = 'up';
+  $('leaf').style.width = '25px';
+});
+step(200, function () {
+  t('a callback that resizes a higher element: a loop error, and the next update reports it', log.join(' '), 'leaf@20:25 onerror@20 outer@21:140');
+  t('the loop error is an ErrorEvent at the window, with five arguments for onerror, whose true cancels it',
+    onerrorArgs.concat(errors).join(' | '), ['5,ResizeObserver loop completed with undelivered notifications.,' + JSON.stringify(location.href) + ',0,0,null',
+      'true,true,true,true,false,true,ResizeObserver loop completed with undelivered notifications.,' + JSON.stringify(location.href) + ',0,0,null'].join(' | '));
+  outerObserver.disconnect(); leafObserver.disconnect();
+  log.length = errors.length = onerrorArgs.length = 0;
+  // depth is taken in the flat tree: an element assigned to a slot is deeper than the slot, which is deeper than the
+  // shadow tree's top, though in the node tree the element is a child of the host, like that top
+  var root = $('host').attachShadow({ mode: 'open' });
+  root.innerHTML = '<div id="inner"><slot></slot></div>';
+  var flat = false;
+  innerObserver = new ResizeObserver(function () {
+    log.push('inner@' + noteUpdate());
+    if (flat) { flat = false; $('light').style.width = '15px'; }
+  });
+  lightObserver = new ResizeObserver(function () { log.push('light@' + noteUpdate()); });
+  innerObserver.observe(root.getElementById('inner'));
+  lightObserver.observe($('light'));
+  setTimeout(function () {
+    log.length = 0;
+    update = 40;
+    flat = true;
+    root.getElementById('inner').style.width = '200px';
+  }, 100);
+});
+var innerObserver, lightObserver;
+step(300, function () {
+  t('an element in a slot is deeper than the shadow tree that shows it', log.join(' ') + ' ' + errors.length, 'inner@40 light@40 0');
+  innerObserver.disconnect(); lightObserver.disconnect();
+  log.length = errors.length = onerrorArgs.length = 0;
+  update = 30;
+  // a callback that resizes its own element each time it is called: one call and one loop error an update
+  var calls = 0, growObserver = new ResizeObserver(function () {
+    log.push('grow@' + noteUpdate());
+    if (++calls < 4) $('grow').style.width = 10 + calls + 'px';
+    else growObserver.disconnect();
+  });
+  growObserver.observe($('grow'));
+});
+step(300, function () {
+  t('a callback that resizes its own element: called once an update, with a loop error each time until it stops',
+    log.join(' '), 'grow@30 onerror@30 grow@31 onerror@31 grow@32 onerror@32 grow@33');
+  window.onerror = null;
+  log.length = 0;
+  // a callback that throws is reported, and the observers after it are still called
+  var thrower = new ResizeObserver(function () { log.push('thrower'); throw new Error('thrown on purpose'); });
+  var after = new ResizeObserver(function (entries, observer) { log.push('after'); observer.disconnect(); thrower.disconnect(); });
+  thrower.observe($('a1'));
+  after.observe($('a2'));
+});
+step(200, function () {
+  t('a callback that throws does not keep the next observer from being called', log.join(' '), 'thrower after');
+});
+
+var reported = false;
+function done() {
+  if (reported) return;
+  reported = true;
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'ResizeObserver test: ' + pass + ' passed, ' + fail + ' failed';
+}
+next();
+</script></body></html>

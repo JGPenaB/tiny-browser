@@ -721,6 +721,7 @@ void setBox(Ctx& c, Node* n, float x, float y, float w, float h) {
     if (!n->hasBox) {
         n->hasBox = true;
         c.boxed.push_back(n);
+        for (float& p : n->pad) p = 0;
     }
     n->bx = x;
     n->by = y;
@@ -730,6 +731,7 @@ void setBox(Ctx& c, Node* n, float x, float y, float w, float h) {
 }
 
 void unionBox(Ctx& c, Node* n, float x, float y, float w, float h) {
+    if (n->style && n->style->display == Display::Contents) return;  // (it makes no box: CSS Display 3, 2.5)
     if (!n->hasBox) {
         setBox(c, n, x, y, w, h);
         return;
@@ -1087,10 +1089,14 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
         c.out.svgs.push_back(std::move(drawn));
         it.aspect = svg_aspect(n);
         // an auto width with a fixed height follows the viewBox's ratio (CSS 2 10.3.2), also where no line settles it
-        // (as a flex or grid item)
-        it.w = s->width.u == Len::Px ? s->width.v : s->height.u == Len::Px && it.aspect > 0 ? s->height.v * it.aspect : 0;
-        it.h = s->height.u == Len::Px ? s->height.v : -1;
-        if (it.h < 0 && s->width.u == Len::Px) it.h = it.aspect > 0 ? it.w / it.aspect : 150;
+        // (as a flex or grid item); its border and padding go round those sizes, as round any replaced element's
+        replacedEdges(s, it.edge);
+        float eH = it.edge[1] + it.edge[3], eV = it.edge[0] + it.edge[2];
+        float w = replacedSize(s, s->width, eH), h = replacedSize(s, s->height, eV);
+        if (w < 0 && h >= 0 && it.aspect > 0) w = h * it.aspect;
+        it.w = w >= 0 ? w + eH : 0;
+        it.h = h >= 0 ? h + eV : -1;
+        if (it.h < 0 && s->width.u == Len::Px) it.h = (it.aspect > 0 ? w / it.aspect : 150) + eV;
         b.items.push_back(std::move(it));
         return;
     }
@@ -2610,8 +2616,9 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                     if (it.k == Item::Image && it.st->height.u == Len::Pct && c.lineBlockH >= 0)
                         it.h = it.st->height.resolve(c.lineBlockH) + (it.st->borderBox ? 0 : eV);
                     if (it.svg >= 0) {
-                        if (it.st->width.u == Len::Auto && !b.fillItem) it.w = it.st->height.definite() && it.h >= 0 && it.aspect > 0 ? it.h * it.aspect : avail;
-                        if (it.h < 0) it.h = it.aspect > 0 ? it.w / it.aspect : 150;
+                        if (it.st->width.u == Len::Auto && !b.fillItem)
+                            it.w = (it.st->height.definite() && it.h >= 0 && it.aspect > 0 ? (it.h - eV) * it.aspect : avail) + eH;
+                        if (it.h < 0) it.h = (it.aspect > 0 ? std::max(0.f, it.w - eH) / it.aspect : 150) + eV;
                     }
                 }
                 ensureW(c, it);
@@ -4150,7 +4157,10 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         d.w = b.w;
         d.h = b.h;
     }
-    if (own && b.node && !b.replaced) setBox(c, b.node, b.x, b.y, b.w, b.h);
+    if (own && b.node && !b.replaced) {
+        setBox(c, b.node, b.x, b.y, b.w, b.h);
+        std::copy(b.p, b.p + 4, b.node->pad);
+    }
 
     if (b.kind == BK::Block && own && s->display == Display::ListItem && !s->hidden && b.node && b.node->outsideMarker &&
         !b.node->outsideMarker->kids.empty()) {
@@ -4351,7 +4361,10 @@ void layoutTurned(Ctx& c, Box& b, float cx, float top, float cw) {
     }
     for (size_t i = m0.l; i < m1.l && i < c.out.links.size(); ++i) place(c.out.links[i].x, c.out.links[i].y, c.out.links[i].w, c.out.links[i].h);
     for (size_t i = m0.w; i < m1.w && i < c.out.widgets.size(); ++i) place(c.out.widgets[i].x, c.out.widgets[i].y, c.out.widgets[i].w, c.out.widgets[i].h);
-    for (size_t i = m0.b; i < m1.b && i < c.boxed.size(); ++i) place(c.boxed[i]->bx, c.boxed[i]->by, c.boxed[i]->bw, c.boxed[i]->bh);
+    for (size_t i = m0.b; i < m1.b && i < c.boxed.size(); ++i) {
+        place(c.boxed[i]->bx, c.boxed[i]->by, c.boxed[i]->bw, c.boxed[i]->bh);
+        sides(c.boxed[i]->pad);
+    }
     b.x = X0, b.y = Y0, b.w = h, b.h = w;
     for (int k = 0; k < 4; ++k) b.m[k] = outer[k];
     b.firstBaseline = -1;

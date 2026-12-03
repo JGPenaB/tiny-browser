@@ -71,8 +71,11 @@ attributes run on pages that have no `<script>` (`tests/pages/handlers.html`). T
 `tests/pages/components.html`, whose expectations were compared with a reference browser. Style sheets and pictures
 that a script adds after the page was loaded are fetched in the background and applied when they arrive, with `load`
 and `error` events for every stylesheet link, also when its sheet was already loaded for another; sheets and fonts are
-fetched before pictures (`tests/pages/late.html`, served by `tests/server.py`), and IntersectionObserver and
-ResizeObserver report for real. The Navigation API (`window.navigation`: entries, keys and ids, its own state,
+fetched before pictures (`tests/pages/late.html`, served by `tests/server.py`), and IntersectionObserver reports for
+real. ResizeObserver follows Resize Observer 1: at each update of the rendering, after the frame's other steps, the
+observations whose box (border, content, or content in device pixels) changed are broadcast, deeper and deeper in the
+flat tree, and what had to wait for the next update is reported as a loop error, an ErrorEvent at the window whose
+`onerror` takes five arguments (`tests/pages/resizeobserver.html`). The Navigation API (`window.navigation`: entries, keys and ids, its own state,
 `navigate()`, `reload()`, `traverseTo()`, `back()`, `forward()`, `updateCurrentEntry()`, the navigate event with
 `intercept()` for links, location changes, `pushState` and fragments, `currententrychange`, `navigatesuccess`,
 `navigateerror`; `tests/pages/navigation.html`, served by `tests/server.py`) lists this document's entries only.
@@ -1014,8 +1017,15 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **File API.** Each window and worker has a blob URL store of its own, so a worker cannot fetch its page's `blob:`
   URLs or the page a worker's. A file chosen in a picker that changed on disk since is read as it is now, not failed
   with NotReadableError. `stream()` enqueues all of a Blob's chunks in one task.
-- **ResizeObserver.** It looks at each target's border box, polling, and has no `box` option: `contentRect` (at 0, 0),
-  `contentBoxSize` and `devicePixelContentBoxSize` are that box too.
+- **ResizeObserver.** Observing an element that is observed already starts its observation over (Resize Observer 1,
+  3.2), so it is reported again at the next update; Chromium keeps the observation when the box is the same, and
+  reports nothing. Animation frame callbacks run as timers rather than in the update of the rendering, so they are
+  not sure to come before the resize observer steps of the same frame.
+- **Errors.** An uncaught exception is printed in the console, but not fired as an error event at the window first
+  (HTML 8.1.4.6, report an exception), so `window.onerror` sees only the ResizeObserver loop error and events a
+  script fires.
+- **Shadow DOM.** What is assigned to a slot inherits from the element round the slot rather than from the slot
+  itself (CSS Scoping 1, 3.3: the slot is its parent in the flat tree), so a style on a `<slot>` does not reach it.
 - **Rendering.** SVG text has no `textPath`, per-character positions or stroke, and of its DOM methods only
   `getComputedTextLength()`, `getNumberOfChars()` and `getSubStringLength()`.
 

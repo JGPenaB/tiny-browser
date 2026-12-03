@@ -275,6 +275,7 @@ struct ScriptHost::Impl {
     Value resourceHook;  // the prelude's: makes a Resource Timing entry of what reportResource gives it
     Value paintHook;     // the prelude's: makes a Paint Timing entry of a name and a time
     Value mediaHook;     // the prelude's: evaluates its MediaQueryLists again and reports those that changed
+    Value resizeHook;    // the prelude's resize observer steps, while a ResizeObserver observes something
     float mediaSeenW = -1, mediaSeenH = -1;  // (the viewport when they were last evaluated)
     Value datasetProto;  // DOMStringMap.prototype, which an element's dataset has (HTML 3.2.6.8)
     int reportedPaints = 0;  // the paints reported (Paint Timing's previously reported paints): 1 first paint, 2 first contentful
@@ -1394,8 +1395,8 @@ struct ScriptHost::Impl {
         return f;
     }
     Value handlerFor(const void* key, Value, const std::string& type) { return handlerValue(key, "on" + type); }
-    bool isBeforeUnloadEvent(JSObject* e) {
-        auto it = eventProtos.find("BeforeUnloadEvent");
+    bool isEventOf(JSObject* e, const char* kind) {  // whether the event implements that interface
+        auto it = eventProtos.find(kind);
         for (JSObject* p = e->proto; p && it != eventProtos.end(); p = p->proto)
             if (p == it->second) return true;
         return false;
@@ -1445,8 +1446,19 @@ struct ScriptHost::Impl {
                 Value h = handlerFor(key, cur, type);
                 if (vm.isCallable(h)) {
                     try {
-                        Value r = vm.call(h, cur, &ev, 1);
-                        if (type == "beforeunload" && isBeforeUnloadEvent(e)) {
+                        // (HTML 8.1.8.1: an ErrorEvent named error at the global object is given to its handler as
+                        // the event's message, filename, lineno, colno and error, and true given back cancels it)
+                        bool specialError = type == "error" && key == (const void*)this && isEventOf(e, "ErrorEvent");
+                        std::vector<Value> args{ev};
+                        RootScope keepArgs(vm, args);
+                        if (specialError) {
+                            args.clear();
+                            for (const char* name : {"message", "filename", "lineno", "colno", "error"}) args.push_back(vm.get(ev, name));
+                        }
+                        Value r = vm.call(h, cur, args.data(), (int)args.size());
+                        if (specialError) {
+                            if (r.isTrue()) e->flagC = true;
+                        } else if (type == "beforeunload" && isEventOf(e, "BeforeUnloadEvent")) {
                             // (HTML 8.1.8.1, the event handler processing algorithm: a value given back, but null
                             // or undefined, cancels it and is its returnValue when that is still empty)
                             if (!r.isUndef() && !r.isNull()) {
@@ -2855,10 +2867,13 @@ JSFN(insertAdjacent) {  // data: 0 HTML, 1 element, 2 text
 struct Box {
     float x = 0, y = 0, w = 0, h = 0;
 };
+// Whether an element has a box from the last layout: one that has left the document has none, though it keeps the
+// box it had, as layout no longer reaches it
+bool laidOut(Impl& im, const Node* n) { return n->hasBox && im.connected(n); }
 Box boxOf(Impl& im, Node* n) {
     layoutForScript(im);
     Box b;
-    if (n->hasBox) b = {n->bx, n->by, n->bw, n->bh};
+    if (laidOut(im, n)) b = {n->bx, n->by, n->bw, n->bh};
     return b;
 }
 JSFN(getBoundingClientRect) {
@@ -2917,6 +2932,55 @@ JSFN(getBBoxFn) {  // SVGGraphicsElement.getBBox() (SVG 2, 8.10)
     for (int i = 0; i < 4; ++i) vm.def(r, names[i], Value::num(box[i]), PF_ALL);
     return V(r);
 }
+// __boxSizes(element): what a ResizeObserver needs of an element (Resize Observer 1, 3.4.3 and 3.4.6): [its depth in
+// the flat tree, its border box's inline and block size, its content box's, the content box's in device pixels, and
+// the x, y, width and height of its contentRect]. An element with no box, or a non-replaced inline one, has 0 for
+// each; an SVG element inside an <svg>, which has no CSS box, its bounding box (getBBox) for each size, its contentRect
+// at 0, 0. In device pixels the content box covers the pixels between its edges rounded, so that it depends on where
+// the box is as well as on its size.
+JSFN(boxSizesFn) {
+    Vm& vm = ci.vm;
+    Impl& im = I(vm);
+    Node* n = toNode(ci.arg(0));
+    JSArray* a = vm.newArray();
+    Value keep = V(a);
+    if (!n) return keep;
+    layoutForScript(im);
+    int depth = 0;
+    for (const Node* p = n; p; p = flat_parent(p))
+        if (p->type == Node::T::Element) ++depth;
+    float dpr = im.client.windowGeometry().dpr;
+    float border[2] = {0, 0}, content[2] = {0, 0}, device[2] = {0, 0}, rect[4] = {0, 0, 0, 0};
+    const Node* up = flat_parent(n);
+    const Style* s = n->style.get();
+    if (n->ns == 1 && up && up->type == Node::T::Element && up->ns == 1) {
+        float box[4] = {0, 0, 0, 0};
+        if (im.client.svgBBox(n, box)) {
+            border[0] = content[0] = rect[2] = box[2];
+            border[1] = content[1] = rect[3] = box[3];
+            device[0] = std::round(box[2] * dpr), device[1] = std::round(box[3] * dpr);
+        }
+    } else if (laidOut(im, n) && s && !(s->display == Display::Inline && !replaced_like(n))) {
+        // (a replaced element's padding is laid out against 0, as layout's replacedEdges() does)
+        float pad[4];
+        for (int i = 0; i < 4; ++i) pad[i] = replaced_like(n) ? std::max(0.f, s->padding[i].resolve(0)) : n->pad[i];
+        float w = std::max(0.f, n->bw - s->border[1] - s->border[3] - pad[1] - pad[3]);
+        float h = std::max(0.f, n->bh - s->border[0] - s->border[2] - pad[0] - pad[2]);
+        float x = n->bx + s->border[3] + pad[3], y = n->by + s->border[0] + pad[0];
+        float dw = std::round((x + w) * dpr) - std::round(x * dpr), dh = std::round((y + h) * dpr) - std::round(y * dpr);
+        bool vertical = s->writingMode != 0;  // (the inline axis is vertical)
+        border[0] = vertical ? n->bh : n->bw, border[1] = vertical ? n->bw : n->bh;
+        content[0] = vertical ? h : w, content[1] = vertical ? w : h;
+        device[0] = vertical ? dh : dw, device[1] = vertical ? dw : dh;
+        rect[0] = pad[3], rect[1] = pad[0], rect[2] = w, rect[3] = h;
+    }
+    a->elems.push_back(Value::i32(depth));
+    for (float v : border) a->elems.push_back(Value::num(v));
+    for (float v : content) a->elems.push_back(Value::num(v));
+    for (float v : device) a->elems.push_back(Value::num(v));
+    for (float v : rect) a->elems.push_back(Value::num(v));
+    return keep;
+}
 // SVGTextContentElement (SVG 2, 11.13): getComputedTextLength(), getNumberOfChars() and getSubStringLength(charnum,
 // nchars) (data 0, 1, 2), of what the element draws (0 when it draws nothing)
 JSFN(svgTextContentFn) {
@@ -2945,7 +3009,7 @@ JSFN(getClientRects) {  // one rectangle per box; none for an element that is no
     layoutForScript(I(ci.vm));
     JSArray* a = ci.vm.newArray();
     Value keep = V(a);
-    if (n->hasBox) a->elems.push_back(getBoundingClientRect(ci));
+    if (laidOut(I(ci.vm), n)) a->elems.push_back(getBoundingClientRect(ci));
     return keep;
 }
 JSFN(metric) {  // data: 0 width, 1 height, 2 left, 3 top (offset*), 5 scrollHeight, 6 scrollWidth, 7 clientWidth,
@@ -2966,7 +3030,7 @@ JSFN(metric) {  // data: 0 width, 1 height, 2 left, 3 top (offset*), 5 scrollHei
         // the padding box (no box, or an inline one: 0), the border widths, and the scrolling area: the padding box
         // and what overflows it
         const Style* s = n->style.get();
-        if (!n->hasBox || !s || (s->display == Display::Inline && !replaced_like(n))) return Value::i32(0);
+        if (!laidOut(im, n) || !s || (s->display == Display::Inline && !replaced_like(n))) return Value::i32(0);
         float padW = std::max(0.f, b.w - s->border[1] - s->border[3]), padH = std::max(0.f, b.h - s->border[0] - s->border[2]);
         switch (w) {
             case 5: return Value::num(std::round(padH + n->scrollRange));
@@ -4793,6 +4857,10 @@ JSFN(mediaMatchesFn) {  // __mediaMatches(list): whether a media query list matc
 JSFN(mediaSerializeFn) { return val8(ci.vm, media_serialize(str8(ci.vm, ci.arg(0)))); }  // __mediaSerialize(list)
 JSFN(mediaHookSet) {
     I(ci.vm).mediaHook = ci.arg(0);
+    return Value::undef();
+}
+JSFN(resizeHookSet) {  // __resizeHook(steps or null)
+    I(ci.vm).resizeHook = ci.arg(0);
     return Value::undef();
 }
 static const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -6805,6 +6873,7 @@ void ScriptHost::Impl::setup() {
         g.mark(resourceHook);
         g.mark(paintHook);
         g.mark(mediaHook);
+        g.mark(resizeHook);
         g.mark(datasetProto);
         g.mark(localObj);
         g.mark(sessionObj);
@@ -7568,6 +7637,8 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__mediaMatches", mediaMatchesFn, 1);
     vm.defFn(G, "__mediaSerialize", mediaSerializeFn, 1);
     vm.defFn(G, "__mediaHook", mediaHookSet, 1);
+    vm.defFn(G, "__resizeHook", resizeHookSet, 1);
+    vm.defFn(G, "__boxSizes", boxSizesFn, 1);
     vm.defFn(G, "__datasetProto", datasetProtoSet, 1);
     for (const char* n : {"mark", "measure", "clearMarks", "clearMeasures"}) method(perf, n, noopFn, 1);
     for (const char* n : {"getEntries", "getEntriesByName", "getEntriesByType"}) method(perf, n, emptyArrayFn, 1);
@@ -8015,6 +8086,20 @@ bool ScriptHost::evaluateMediaQueries() {
     Entry entry(im);
     try {
         im.vm.call(im.mediaHook, Value::undef(), nullptr, 0);
+    } catch (JSThrow&) {
+        im.reportError();
+    }
+    return true;
+}
+// The resize observer steps of updating the rendering (HTML 8.1.7.3), where a ResizeObserver observes something; true
+// when they called a script
+bool ScriptHost::resizeObservations() {
+    Impl& im = *impl_;
+    if (im.dead || !im.vm.isCallable(im.resizeHook)) return false;
+    RealmScope realmScope(im.vm, im.realm, true);
+    Entry entry(im);
+    try {
+        return im.vm.toBool(im.vm.call(im.resizeHook, Value::undef(), nullptr, 0));
     } catch (JSThrow&) {
         im.reportError();
     }

@@ -224,6 +224,9 @@ public:
     // which is all the media features here depend on, has another size than when they were last evaluated, the
     // document's MediaQueryLists whose answer changed get a change event. True when they were evaluated (scripts ran).
     bool evaluateMediaQueries();
+    // The resize observer steps (HTML 8.1.7.3, update the rendering; Resize Observer 1, 3.4): the ResizeObservers'
+    // observations whose box changed are broadcast, deeper and deeper in the tree. True when a script was called.
+    bool resizeObservations();
     // Whether a canvas has a rendering context (HTML 4.12.5: its context mode is not none)
     bool canvasHasContext(Node* canvas);
     // Firing beforeunload (HTML 7.4.?, checking if unloading is canceled): true when the page asks that the user

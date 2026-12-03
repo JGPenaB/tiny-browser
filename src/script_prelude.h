@@ -13371,8 +13371,8 @@ Document.prototype.createElement = function createElement(name) {
 
 )JS"
 R"JS(
-// ---- IntersectionObserver and ResizeObserver. The browser has no rendering steps to hang them on yet, so both
-// look at their targets on a timer for as long as there is something to watch.
+// ---- IntersectionObserver. It looks at its targets on a timer for as long as there is something to watch, rather than
+// at each update of the rendering.
 var setIntervalOwn = G.setInterval, clearIntervalOwn = G.clearInterval;
 var watchers = new Set(), watchTimer = 0;
 function checkWatchers() {
@@ -13390,7 +13390,6 @@ function unwatch(w) {
 function rectOf(left, top, width, height) { return makeRect(left, top, width, height, true); }  // (a DOMRectReadOnly)
 function hidden(object, name, value) { Object.defineProperty(object, name, { value: value, writable: true }); }
 function IntersectionObserverEntry() { throw new TypeError('Illegal constructor'); }
-function ResizeObserverEntry() { throw new TypeError('Illegal constructor'); }
 // rootMargin: one to four lengths in px or %, as in the CSS margin shorthand
 function marginsOf(text) {
   var parts = String(text === undefined ? '0px' : text).trim().split(/\s+/);
@@ -13450,32 +13449,133 @@ class IntersectionObserver {
     if (this._queue.length) reflectApply(this._callback, this, [this.takeRecords(), this]);
   }
 }
+// ---- ResizeObserver (Resize Observer 1, W3C). Each observation keeps the size of its box it last reported, at first
+// -1 by -1 so that the first is always reported (3.3). The resize observer steps run at each update of the rendering
+// (HTML 8.1.7.3, the shell's frame steps): the observations whose box changed are broadcast to their observers in the
+// order these were made; then those deeper in the flat tree than the shallowest just broadcast, which a callback
+// changed, in the same update, and so on; what changed no deeper is left for the next update, and reported as a loop
+// error (3.4). __boxSizes(element) gives [the depth, the border box's inline and block size, the content box's, the
+// content box's in device pixels, and contentRect's x, y, width and height].
+var boxSizesOf = G.__boxSizes, setResizeHook = G.__resizeHook, errorEventProto = ErrorEvent.prototype;
+delete G.__boxSizes; delete G.__resizeHook;
+var resizeObserverState = new WeakMap(), resizeEntryState = new WeakMap(), resizeSizeState = new WeakMap();
+var resizeObservers = [], resizeObserversMade = 0;  // (those that observe something, in the order they were made)
+var resizeBoxes = ['border-box', 'content-box', 'device-pixel-content-box'];  // (and where __boxSizes has each: 1, 3, 5)
+function boxAt(box) { return 1 + 2 * resizeBoxes.indexOf(box); }
+function ResizeObserverEntry() { throw new TypeError('Illegal constructor'); }
+function ResizeObserverSize() { throw new TypeError('Illegal constructor'); }
+function resizeGetters(Interface, states, names) {  // readonly attributes, kept in each object's state
+  names.forEach(function (name) {
+    Object.defineProperty(Interface.prototype, name, { get: function () { return internalState(states, this)[name]; }, enumerable: true, configurable: true });
+  });
+  Object.defineProperty(Interface.prototype, Symbol.toStringTag, { value: Interface.name, configurable: true });
+}
+resizeGetters(ResizeObserverEntry, resizeEntryState, ['target', 'contentRect', 'borderBoxSize', 'contentBoxSize', 'devicePixelContentBoxSize']);
+resizeGetters(ResizeObserverSize, resizeSizeState, ['inlineSize', 'blockSize']);
+function resizeSizes(inline, block) {  // a FrozenArray<ResizeObserverSize>: one size, as there are no fragments here
+  var size = Object.create(ResizeObserverSize.prototype);
+  resizeSizeState.set(size, { inlineSize: inline, blockSize: block });
+  return Object.freeze([size]);
+}
+function resizeEntry(target, s) {  // create and populate a ResizeObserverEntry (3.4.6), from target's __boxSizes
+  var entry = Object.create(ResizeObserverEntry.prototype);
+  resizeEntryState.set(entry, { target: target, contentRect: rectOf(s[7], s[8], s[9], s[10]), borderBoxSize: resizeSizes(s[1], s[2]),
+    contentBoxSize: resizeSizes(s[3], s[4]), devicePixelContentBoxSize: resizeSizes(s[5], s[6]) });
+  return entry;
+}
+function resizeObserving(observer, state) {  // it observes something: it takes its place in the list
+  if (resizeObservers.indexOf(observer) >= 0) return;
+  var at = 0;
+  while (at < resizeObservers.length && resizeObserverState.get(resizeObservers[at]).made < state.made) at++;
+  resizeObservers.splice(at, 0, observer);
+  if (resizeObservers.length === 1) setResizeHook(resizeObserverSteps);
+}
+function resizeIdle(observer) {  // it observes nothing
+  var at = resizeObservers.indexOf(observer);
+  if (at < 0) return;
+  resizeObservers.splice(at, 1);
+  if (!resizeObservers.length) setResizeHook(null);
+}
+function gatherResizeObservations(depth) {  // 3.4.1
+  resizeObservers.forEach(function (observer) {
+    var state = resizeObserverState.get(observer);
+    state.active = []; state.skipped = [];
+    state.targets.forEach(function (observation) {
+      var s = boxSizesOf(observation.target), at = boxAt(observation.box);
+      if (s[at] === observation.inlineSize && s[at + 1] === observation.blockSize) return;
+      (s[0] > depth ? state.active : state.skipped).push(observation);
+    });
+  });
+}
+function hasResizeObservations(list) { return resizeObservers.some(function (o) { return resizeObserverState.get(o)[list].length > 0; }); }
+function broadcastResizeObservations() {  // 3.4.4: the depth of the shallowest observation broadcast
+  var shallowest = Infinity;
+  resizeObservers.slice().forEach(function (observer) {
+    var state = resizeObserverState.get(observer);
+    if (!state.active.length) return;
+    var entries = state.active.map(function (observation) {
+      var s = boxSizesOf(observation.target), at = boxAt(observation.box);
+      observation.inlineSize = s[at]; observation.blockSize = s[at + 1];
+      if (s[0] < shallowest) shallowest = s[0];
+      return resizeEntry(observation.target, s);
+    });
+    try { reflectApply(state.callback, observer, [entries, observer]); } catch (e) { reportError(e); }
+    state.active = [];
+  });
+  return shallowest;
+}
+// The resize observer steps (HTML 8.1.7.3; the layout they read is brought up to date first): whether a script was
+// called. A loop error is reported as an exception is (HTML 8.1.4.6): an ErrorEvent at the window, then, unless that
+// was canceled, the console; its filename, which is up to the browser, is the document's address, as in Chromium.
+function resizeObserverSteps() {
+  var depth = 0, called = false;
+  for (;;) {
+    gatherResizeObservations(depth);
+    if (!hasResizeObservations('active')) break;
+    depth = broadcastResizeObservations();
+    called = true;
+  }
+  if (!hasResizeObservations('skipped')) return called;
+  var message = 'ResizeObserver loop completed with undelivered notifications.', event = trustedEvent('error', false, true);
+  Object.setPrototypeOf(event, errorEventProto);
+  [['message', message], ['filename', document.URL], ['lineno', 0], ['colno', 0], ['error', null]].forEach(function (p) {
+    Object.defineProperty(event, p[0], { value: p[1], enumerable: true });
+  });
+  if (dispatchTo.call(G, event)) reportError(message);
+  return true;
+}
 class ResizeObserver {
   constructor(callback) {
-    if (typeof callback !== 'function') throw new TypeError('ResizeObserver needs a callback function');
-    hidden(this, '_callback', callback); hidden(this, '_targets', new Map());
+    if (typeof callback !== 'function') throw new TypeError("Failed to construct 'ResizeObserver': parameter 1 is not of type 'ResizeObserverCallback'.");
+    resizeObserverState.set(this, { callback: callback, made: ++resizeObserversMade, targets: [], active: [], skipped: [] });
   }
   observe(target) {
-    if (!(target instanceof Element)) throw new TypeError('ResizeObserver.observe needs an element');
-    this._targets.set(target, { width: 0, height: 0 });  // the size last reported (Resize Observer 3.3)
-    watch(this);
+    var state = internalState(resizeObserverState, this), options = arguments[1], box = 'content-box';
+    if (!(target instanceof Element)) throw new TypeError("Failed to execute 'observe' on 'ResizeObserver': parameter 1 is not of type 'Element'.");
+    if (options !== undefined && options !== null) {
+      if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError("Failed to execute 'observe' on 'ResizeObserver': The provided value is not of type 'ResizeObserverOptions'.");
+      if (options.box !== undefined) box = String(options.box);
+      if (resizeBoxes.indexOf(box) < 0) throw new TypeError("Failed to execute 'observe' on 'ResizeObserver': The provided value '" + box + "' is not a valid enum value of type ResizeObserverBoxOptions.");
+    }
+    // (observed already: it is let go and observed anew, so that it is reported again; Chromium keeps the observation
+    // when the box is the same)
+    state.targets = state.targets.filter(function (o) { return o.target !== target; });
+    state.targets.push({ target: target, box: box, inlineSize: -1, blockSize: -1 });
+    resizeObserving(this, state);
   }
-  unobserve(target) { this._targets.delete(target); unwatch(this); }
-  disconnect() { this._targets.clear(); unwatch(this); }
-  _check() {
-    var entries = [];
-    this._targets.forEach(function (state, target) {
-      var r = target.getBoundingClientRect();
-      if (r.width === state.width && r.height === state.height) return;
-      state.width = r.width; state.height = r.height;
-      var entry = Object.create(ResizeObserverEntry.prototype), size = [{ inlineSize: r.width, blockSize: r.height }];
-      entry.target = target; entry.contentRect = rectOf(0, 0, r.width, r.height);
-      entry.borderBoxSize = size; entry.contentBoxSize = size; entry.devicePixelContentBoxSize = size;
-      entries.push(entry);
-    });
-    if (entries.length) reflectApply(this._callback, this, [entries, this]);
+  unobserve(target) {
+    var state = internalState(resizeObserverState, this);
+    if (!(target instanceof Element)) throw new TypeError("Failed to execute 'unobserve' on 'ResizeObserver': parameter 1 is not of type 'Element'.");
+    state.targets = state.targets.filter(function (o) { return o.target !== target; });
+    if (!state.targets.length) resizeIdle(this);
+  }
+  disconnect() {
+    var state = internalState(resizeObserverState, this);
+    state.targets = []; state.active = [];
+    resizeIdle(this);
   }
 }
+Object.defineProperty(ResizeObserver.prototype, Symbol.toStringTag, { value: 'ResizeObserver', configurable: true });
 
 // ---- scrollTop (CSSOM View): the scroll event is not fired from inside the setter but in a task of its own, once
 // for however many times the element scrolled until then
@@ -15183,7 +15283,7 @@ framesNative.hook({
 )JS"
 R"JS(
 var exported = { IntersectionObserver: IntersectionObserver, IntersectionObserverEntry: IntersectionObserverEntry, ResizeObserver: ResizeObserver,
-  ResizeObserverEntry: ResizeObserverEntry, CSSStyleSheet: CSSStyleSheet, StyleSheet: StyleSheet, CSSRule: CSSRule,
+  ResizeObserverEntry: ResizeObserverEntry, ResizeObserverSize: ResizeObserverSize, CSSStyleSheet: CSSStyleSheet, StyleSheet: StyleSheet, CSSRule: CSSRule,
   CSSStyleRule: CSSStyleRule, CSSGroupingRule: CSSGroupingRule, CSSConditionRule: CSSConditionRule, CSSMediaRule: CSSMediaRule,
   CSSSupportsRule: CSSSupportsRule, CSSContainerRule: CSSContainerRule, CSSLayerBlockRule: CSSLayerBlockRule, CSSLayerStatementRule: CSSLayerStatementRule, CSSPropertyRule: CSSPropertyRule,
   CSSImportRule: CSSImportRule, CSSNamespaceRule: CSSNamespaceRule, CSSFontFaceRule: CSSFontFaceRule, CSSPageRule: CSSPageRule,

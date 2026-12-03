@@ -2236,6 +2236,15 @@ public:
             if (Tab* x = findTab(id); x && x->page && x->page->script && x->page->script->evaluateMediaQueries())
                 if ((x = findTab(id))) afterScript(*x);  // (only when scripts ran: it asks for a repaint)
     }
+    // The resize observer steps (HTML 8.1.7.3, update the rendering, after the animation frame callbacks) of the tab's
+    // document and its frames'
+    void noticeResizeObservations(Tab& t) {
+        std::vector<int> ids;
+        eachTab(t, [&](Tab& x) { ids.push_back(x.id); });
+        for (int id : ids)  // (a script may take a frame away)
+            if (Tab* x = findTab(id); x && x->page && x->page->script && x->page->script->resizeObservations())
+                if ((x = findTab(id))) afterScript(*x);
+    }
     // The page was scrolled since its scripts were last told: the document gets a scroll event, which bubbles to the
     // window (CSSOM View, scrolling events), and fixed boxes are laid out again where the viewport is now. Called
     // between tasks and before a frame is painted, never from inside a script.
@@ -2472,13 +2481,14 @@ public:
         if (p.script && (p.script->paintsToReport() & had)) p.script->markPaintTiming(p.paintMs[0], p.paintMs[1]);
     }
     // The steps of updating the rendering (HTML 8.1.7.3) that run scripts, before a frame is painted: resize, scroll,
-    // then media queries
+    // media queries, then resize observers (animation frame callbacks run as timers here, not among these steps)
     void frameSteps(Tab& t) {
         int id = t.id;
         noticeResize(t);
         Tab* x = findTab(id);
         if (x) noticeScroll(*x);
         if ((x = findTab(id))) noticeMedia(*x);
+        if ((x = findTab(id))) noticeResizeObservations(*x);
     }
     // The part of updating the rendering (HTML 8.1.7.3) this browser does at each frame (a window, after it paints):
     // the documents of the tab in front that have a rendering opportunity (its own, and those of its frames whose
@@ -3012,6 +3022,13 @@ public:
         p.rules = p.styles.ruleCount();
         p.tStyle = now_ms() - t0;
     }
+    // Where styling starts again for a changed element: its parent in the flat tree; but a <slot> in a shadow tree is
+    // not styled on its own, as it stands for what it shows (FlatKids), so then the element round that slot
+    static Node* restyleRootOf(Node* e) {
+        Node* r = flat_parent(e);
+        while (r && r->type == Node::T::Element && r->name == "slot" && shadow_root_of(r)) r = flat_parent(r);
+        return r;
+    }
     // Styles again only round the nodes marked as changed: the subtree of each one's parent, with the sheets and the
     // rule index of the last full restyle. False when it has to be the whole page (the style engine says when).
     bool restyleChanged(Page& p) {
@@ -3023,7 +3040,7 @@ public:
             st.pop_back();
             if (n->styleDirty) {
                 Node* e = n->type == Node::T::Element ? n : n->parent;  // a text node's change is its element's
-                Node* r = e && e->type == Node::T::Element ? flat_parent(e) : nullptr;
+                Node* r = e && e->type == Node::T::Element ? restyleRootOf(e) : nullptr;
                 if (r) changed.push_back(e);
                 // a changed <style> or <link> changes the rules themselves
                 bool sheet = e && e->type == Node::T::Element && e->ns == 0 && (e->name == "style" || e->name == "link");
@@ -3042,7 +3059,7 @@ public:
         userState(p, true);
         // an element whose :has() matches changed with them is styled again, with its subtree and later siblings
         for (Node* a : p.styles.hasAnchorsChanged(changed)) {
-            Node* r = flat_parent(a);
+            Node* r = restyleRootOf(a);
             if (!r || r->type != Node::T::Element || r == p.doc->html) return false;
             roots.push_back(r);
         }
