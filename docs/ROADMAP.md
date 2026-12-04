@@ -33,7 +33,7 @@ sizing algorithm, and box alignment of tracks and items; `tests/pages/grid.html`
 for style sheets, their imports and pictures (`tests/pages/cascade.html`), and media queries evaluated by the
 Media Queries 4 grammar (types, `not`/`only`, `and`/`or`/`not` conditions, ranges, the viewport, resolution and
 preference features) in `@media`, `@import`, the `media` attribute and `matchMedia()` (`tests/pages/media.html`),
-`box-shadow` (outer and inset, blur approximated by layers), `text-shadow` and `outline` (`tests/pages/shadows.html`,
+`box-shadow` (outer and inset), `text-shadow` and `outline` (`tests/pages/shadows.html`,
 checked by eye), `letter-spacing`, `word-spacing`, `text-indent`, `overflow-wrap`, `word-break: break-all`,
 `text-overflow: ellipsis`, `aspect-ratio` and `object-fit`/`object-position` (`tests/pages/text.html`), and the colours of CSS Color 4 and 5
 (`lab()`, `lch()`, `oklab()`, `oklch()`, `hwb()`, `color()` in sRGB, linear sRGB, Display P3 and its linear form,
@@ -1096,6 +1096,10 @@ and the new pages pass in a reference browser too.
   that does not fit goes to the next line with its first word, spaces at the end of a line inside a box are not part
   of it, and `sub` and `super` sit where Chrome puts them (a fifth of the parent's font size and a pixel lower, a third
   and a pixel higher). `tests/pages/inline-boxes.html` matches Edge.
+- **Blurred shadows** (CSS Backgrounds 3, 7.1.1; CSS Text Decoration 3, 4): a `box-shadow` or `text-shadow` blur is a
+  Gaussian blur with a standard deviation of half the blur radius, a Direct2D effect on a picture of the shadow (made
+  at a lower resolution when larger than 2048 pixels on a side), where it was stacked layers that came out darker,
+  wider and in steps. Outer and inset shadows match Edge's within a few levels of each colour channel.
 - **Transitions start from the before-change style** (CSS Transitions 1, 3; CSS Transitions 2, 3): a change starts a
   transition when the style that brings the new value names it too (a class that sets both, or both set together by
   script); it was missed when no transition was named at the element's last styling. None starts on an element that
@@ -1140,8 +1144,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   hit testing and scrolling ignore every transform but a translation. A transform in vertical writing keeps its
   horizontal sense.
 - **Borders and shadows.** Every border style but `none` and `hidden` is painted solid (`dashed`, `dotted`,
-  `double`, `groove`, `ridge`, `inset` and `outset` too). A shadow's blur is approximated by layers, so its edge
-  fades in steps rather than as a Gaussian. The background colour covers the border box whatever `background-clip`
+  `double`, `groove`, `ridge`, `inset` and `outset` too). The background colour covers the border box whatever `background-clip`
   says (images are clipped). A style declaration keeps `-webkit-border-radius` under its own name (Chrome keeps
   the `border-radius` it stands for), and a computed `clip-path` is read from the style attribute only.
 - **Frames.** Of the permissions policy only fullscreen is applied. A frame's `contentWindow` is a proxy, not the

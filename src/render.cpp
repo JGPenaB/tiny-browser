@@ -1,5 +1,6 @@
 // GPU painter: walks the display list and issues Direct2D draw calls.
 #include <cmath>
+#include <functional>
 
 #include <d2d1_1.h>
 #include <d2d1effects.h>
@@ -681,14 +682,7 @@ void paintBox(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DItem& it) 
     }
 }
 
-// ---- shadows (CSS Backgrounds 3, 7.1; CSS Text Decoration 3, 4). The blur is approximated by layers: the shape
-// drawn a few times, grown and shrunk across the blur radius, each layer faint, so that the edge fades from the full
-// colour inside to nothing outside as a Gaussian blur of half the radius roughly does.
-int blurLayers(float blur) { return blur < 0.5f ? 1 : std::clamp((int)std::ceil(blur * 0.75f), 2, 24); }
-// the alpha of each layer, so that where all of them overlap the shadow has its own colour
-float layerAlpha(float a, int n) { return n == 1 ? a : 1 - std::pow(1 - std::min(a, 0.999f), 1.f / (float)n); }
-// how far layer i of n is grown: from +blur (the faintest edge, outside) to -blur (inside)
-float layerGrowth(float blur, int i, int n) { return n == 1 ? 0 : blur * (1 - 2 * ((float)i + 0.5f) / (float)n); }
+// ---- shadows (CSS Backgrounds 3, 7.1; CSS Text Decoration 3, 4)
 
 // A shadow's radius at a corner (7.1.1): the box's, grown by the spread (shrunk when it is negative, not below 0); a
 // radius smaller than the spread grows by less, the spread times 1 + (r - 1)^3 for r the radius over the spread, so
@@ -702,18 +696,6 @@ float spreadRadius(float r, float spread) {
     }
     return std::max(0.f, r + spread);
 }
-// The corners of one layer of a blurred shadow, e further out than the shadow's shape: a corner of the shape grows by
-// e; a square one gets a radius of e, the blur rounding it (square stays square: e below 0 or no blur)
-CornerRadii layerRadii(const CornerRadii& shape, const CornerRadii& box, float e, float square) {
-    CornerRadii c;
-    for (int k = 0; k < 4; ++k) {
-        bool round = box.x[k] > 0 && box.y[k] > 0;
-        c.x[k] = std::max(0.f, round ? shape.x[k] + e : square + e);
-        c.y[k] = std::max(0.f, round ? shape.y[k] + e : square + e);
-        if (c.x[k] <= 0 || c.y[k] <= 0) c.x[k] = c.y[k] = 0;
-    }
-    return c;
-}
 // a outside b: a path geometry of the area of a that b does not cover
 Microsoft::WRL::ComPtr<ID2D1Geometry> without(ID2D1Factory* f, ID2D1Geometry* a, ID2D1Geometry* b) {
     Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
@@ -724,6 +706,39 @@ Microsoft::WRL::ComPtr<ID2D1Geometry> without(ID2D1Factory* f, ID2D1Geometry* a,
     return path;
 }
 D2D1_RECT_F grow(D2D1_RECT_F r, float e) { return D2D1::RectF(r.left - e, r.top - e, r.right + e, r.bottom + e); }
+
+// A blurred shadow (7.1.1; CSS Text Decoration 3, 4): what `draw` paints over `area`, in the shadow's colour, softened by
+// a Gaussian blur whose standard deviation is half the blur radius, as a Direct2D effect on a picture of the area and
+// three deviations round it. A picture larger than 2048 on a side is made at a lower resolution, which costs a blur
+// next to nothing. False if the target runs no effects (the caller then paints the shadow sharp).
+bool paintBlurred(ID2D1RenderTarget* rt, D2D1_RECT_F area, float blur, const std::function<void(ID2D1RenderTarget*)>& draw) {
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc;
+    if (FAILED(rt->QueryInterface(IID_PPV_ARGS(&dc)))) return false;
+    float sigma = blur / 2;
+    D2D1_RECT_F r = grow(area, std::ceil(3 * sigma) + 1);
+    r = D2D1::RectF(std::floor(r.left), std::floor(r.top), std::ceil(r.right), std::ceil(r.bottom));
+    float w = r.right - r.left, h = r.bottom - r.top;
+    if (w <= 0 || h <= 0) return true;
+    float k = std::min(1.f, 2048.f / std::max(w, h));
+    Microsoft::WRL::ComPtr<ID2D1BitmapRenderTarget> brt;
+    if (FAILED(rt->CreateCompatibleRenderTarget(D2D1::SizeF(std::ceil(w * k), std::ceil(h * k)), &brt))) return false;
+    brt->BeginDraw();
+    brt->Clear(D2D1::ColorF(0, 0, 0, 0));
+    brt->SetTransform(D2D1::Matrix3x2F::Translation(-r.left, -r.top) * D2D1::Matrix3x2F::Scale(k, k));
+    draw(brt.Get());
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> picture;
+    Microsoft::WRL::ComPtr<ID2D1Effect> effect;
+    if (FAILED(brt->EndDraw()) || FAILED(brt->GetBitmap(&picture)) || FAILED(dc->CreateEffect(CLSID_D2D1GaussianBlur, &effect))) return false;
+    effect->SetInput(0, picture.Get());
+    effect->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, sigma * k);
+    effect->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_SOFT);
+    D2D1_MATRIX_3X2_F was;
+    dc->GetTransform(&was);
+    dc->SetTransform(D2D1::Matrix3x2F::Scale(1 / k, 1 / k) * D2D1::Matrix3x2F::Translation(r.left, r.top) * was);
+    dc->DrawImage(effect.Get(), D2D1_INTERPOLATION_MODE_LINEAR);
+    dc->SetTransform(was);
+    return true;
+}
 
 void paintBoxShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DItem& it, bool inset) {
     Microsoft::WRL::ComPtr<ID2D1Factory> f;
@@ -750,14 +765,9 @@ void paintBoxShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DIte
             if (shape.right <= shape.left || shape.bottom <= shape.top) continue;
             CornerRadii spread;
             for (int c = 0; c < 4; ++c) spread.x[c] = spreadRadius(rad.x[c], s.spread), spread.y[c] = spreadRadius(rad.y[c], s.spread);
-            int n = blurLayers(s.blur);
-            br->SetColor(cf(Color{s.c.r, s.c.g, s.c.b, layerAlpha(s.c.a, n)}));
-            for (int i = 0; i < n; ++i) {
-                float e = layerGrowth(s.blur, i, n);
-                D2D1_RECT_F r = grow(shape, e);
-                if (r.right <= r.left || r.bottom <= r.top) continue;
-                fill_rounded(rt, br, r, layerRadii(spread, rad, e, 0));
-            }
+            br->SetColor(cf(s.c));
+            auto fill = [&](ID2D1RenderTarget* t) { fill_rounded(t, br, shape, spread); };
+            if (s.blur <= 0 || !paintBlurred(rt, shape, s.blur, fill)) fill(rt);
         }
         if (mask) rt->PopLayer();
         return;
@@ -777,40 +787,33 @@ void paintBoxShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DIte
         auto outer = rect(grow(pad, reach));
         CornerRadii spread;  // (the hole's corners: the padding box's, shrunk by the spread)
         for (int c = 0; c < 4; ++c) spread.x[c] = spreadRadius(padRad.x[c], -s.spread), spread.y[c] = spreadRadius(padRad.y[c], -s.spread);
-        int n = blurLayers(s.blur);
-        br->SetColor(cf(Color{s.c.r, s.c.g, s.c.b, layerAlpha(s.c.a, n)}));
-        for (int i = 0; i < n; ++i) {
-            float e = -layerGrowth(s.blur, i, n);  // the faintest layer has the largest hole
-            D2D1_RECT_F h = grow(hole, -e);
-            if (h.right <= h.left || h.bottom <= h.top) {
-                rt->FillRectangle(grow(pad, 1), br);
-                continue;
+        br->SetColor(cf(s.c));
+        auto fill = [&](ID2D1RenderTarget* t) {  // (the area round the padding box that the blur reads, but the hole)
+            if (hole.right <= hole.left || hole.bottom <= hole.top) {
+                t->FillRectangle(grow(pad, reach), br);
+                return;
             }
-            auto holeGeo = rounded_rect_geometry(f.Get(), h, layerRadii(spread, padRad, e, -s.spread));
+            auto holeGeo = rounded_rect_geometry(f.Get(), hole, spread);
             auto area = outer && holeGeo ? without(f.Get(), outer.Get(), holeGeo.Get()) : nullptr;
-            if (area) rt->FillGeometry(area.Get(), br);
-        }
+            if (area) t->FillGeometry(area.Get(), br);
+        };
+        if (s.blur <= 0 || !paintBlurred(rt, pad, s.blur, fill)) fill(rt);
     }
     rt->PopLayer();
 }
 
 void paintTextShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DItem& it, float ox, float oy) {
+    DWRITE_OVERHANG_METRICS over{};  // (where the glyphs reach, round the layout's box)
+    it.tl->GetOverhangMetrics(&over);
     for (size_t k = it.shadows->size(); k-- > 0;) {
         const Shadow& s = (*it.shadows)[k];
         if (s.c.a <= 0) continue;
-        // a blurred shadow: the text drawn faintly in the middle and round two circles inside the blur radius, which
-        // spreads it about as far as the blur does and fades it outwards
-        int n = s.blur < 0.5f ? 1 : 17;
-        br->SetColor(cf(Color{s.c.r, s.c.g, s.c.b, layerAlpha(s.c.a, n) * (n > 1 ? 0.6f : 1.f)}));
-        for (int i = 0; i < n; ++i) {
-            float bx = 0, by = 0;
-            if (i > 0) {
-                float t = (float)((i - 1) % 8) * 3.14159265f / 4 + (i > 8 ? 0.39f : 0), r = s.blur * (i > 8 ? 0.6f : 0.3f);
-                bx = std::cos(t) * r;
-                by = std::sin(t) * r;
-            }
-            rt->DrawTextLayout(D2D1::Point2F(ox + s.dx + bx, oy + s.dy + by), it.tl.Get(), br, D2D1_DRAW_TEXT_OPTIONS_NONE);
-        }
+        br->SetColor(cf(s.c));
+        D2D1_POINT_2F at = D2D1::Point2F(ox + s.dx, oy + s.dy);
+        auto draw = [&](ID2D1RenderTarget* t) { t->DrawTextLayout(at, it.tl.Get(), br, D2D1_DRAW_TEXT_OPTIONS_NONE); };
+        D2D1_RECT_F ink = D2D1::RectF(at.x - over.left - 1, at.y - over.top - 1, at.x + it.tl->GetMaxWidth() + over.right + 1,
+                                      at.y + it.tl->GetMaxHeight() + over.bottom + 1);
+        if (s.blur <= 0 || !paintBlurred(rt, ink, s.blur, draw)) draw(rt);
     }
 }
 
@@ -1410,7 +1413,7 @@ static bool paint_filtered(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, Layo
             float out = 0;  // (and the shadows that fall outside it)
             if (d.shadows)
                 for (const Shadow& sh : *d.shadows)
-                    if (!sh.inset) out = std::max(out, std::max(std::fabs(sh.dx), std::fabs(sh.dy)) + sh.blur + std::max(sh.spread, 0.f));
+                    if (!sh.inset) out = std::max(out, std::max(std::fabs(sh.dx), std::fabs(sh.dy)) + 1.5f * sh.blur + std::max(sh.spread, 0.f));
             x0 = std::min(x0, d.x - out), y0 = std::min(y0, d.y - out), x1 = std::max(x1, d.x + d.w + out), y1 = std::max(y1, d.y + d.h + out);
         }
     }
@@ -1509,7 +1512,7 @@ static bool paint_projected(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, Lay
             float out = 0;  // (and the shadows that fall outside it)
             if (d.shadows)
                 for (const Shadow& sh : *d.shadows)
-                    if (!sh.inset) out = std::max(out, std::max(std::fabs(sh.dx), std::fabs(sh.dy)) + sh.blur + std::max(sh.spread, 0.f));
+                    if (!sh.inset) out = std::max(out, std::max(std::fabs(sh.dx), std::fabs(sh.dy)) + 1.5f * sh.blur + std::max(sh.spread, 0.f));
             x0 = std::min(x0, d.x - out), y0 = std::min(y0, d.y - out), x1 = std::max(x1, d.x + d.w + out), y1 = std::max(y1, d.y + d.h + out);
         }
     }
