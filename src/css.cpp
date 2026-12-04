@@ -4656,13 +4656,9 @@ bool parse_bw(std::string_view s, float fs, float& w) {
     return true;
 }
 
-int parse_bs(std::string_view s) {
-    if (s == "none" || s == "hidden") return 0;
-    if (s == "solid") return 1;
-    if (s == "dashed") return 2;
-    if (s == "dotted") return 3;
-    if (s == "double") return 4;
-    if (s == "groove" || s == "ridge" || s == "inset" || s == "outset") return 5;
+int parse_bs(std::string_view s) {  // a border's line style (LineStyle), or -1
+    for (int i = LS_None; i <= LS_Hidden; ++i)
+        if (s == kLineStyles[i]) return i;
     return -1;
 }
 
@@ -5398,7 +5394,7 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
             Color c;
             if (prop != "outline-width" && prop != "outline-color" &&
                 in(t, {"none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset", "auto"}))
-                s.outlineStyle = t == "none" || t == "hidden" ? 0 : t == "auto" ? 2 : 1;
+                s.outlineStyle = t == "auto" ? LS_Auto : t == "hidden" ? LS_None : (uint8_t)parse_bs(t);
             else if (prop != "outline-style" && prop != "outline-color" && (t == "thin" || t == "medium" || t == "thick"))
                 s.outlineWidth = t == "thin" ? 1.f : t == "medium" ? 3.f : 5.f;
             else if (prop != "outline-style" && prop != "outline-color" && parse_len(t, fs, len, false) && len.u == Len::Px)
@@ -7119,6 +7115,19 @@ void StyleEngine::computeRegistered(Style& s, const Style& parent, const std::un
     if (!computed.empty()) s.vars = VarMap::over(s.vars, std::move(computed));
 }
 
+// A border or outline width "snapped as a border width" (CSS Backgrounds 3, 3.2, by CSS Values 4's rule): one under a
+// device pixel is one, a wider one is cut to whole pixels. (A device pixel is a CSS pixel here: styles are computed at a pixel ratio of 1.)
+static float snappedBorderWidth(float w) { return w > 0 && w < 1 ? 1.f : std::floor(w + 1e-4f); }
+// The computed border and outline widths and colours (CSS Backgrounds 3, 3.2 and 3.3; CSS UI 4, 4.1): a side with no
+// border (none or hidden) is 0 wide, the widths are snapped, and currentcolor is the element's colour
+static void computeBorders(Style& s) {
+    for (int i = 0; i < 4; ++i) {
+        s.border[i] = s.borderStyle[i] == LS_None || s.borderStyle[i] == LS_Hidden ? 0 : snappedBorderWidth(s.border[i]);
+        if (s.borderColor[i].a < 0) s.borderColor[i] = s.color;
+    }
+    s.outlineWidth = snappedBorderWidth(s.outlineWidth);
+}
+
 void StyleEngine::computeElem(Node* e, const Style& parent) {
     auto s = std::make_unique<Style>();
     inherit(*s, parent);
@@ -7231,12 +7240,10 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         const std::string& pr = p.second->prop;
         if (!istarts(pr, "font") && pr != "direction" && !(pr.size() > 1 && pr[0] == '-' && pr[1] == '-')) apply(*s, parent, pr, p.second->val);
     }
-    for (int i = 0; i < 4; ++i) {
-        if (s->borderStyle[i] == 0) s->border[i] = 0;
-        if (s->borderColor[i].a < 0) s->borderColor[i] = s->color;
-    }
+    computeBorders(*s);
     // No compositor yet: fully transparent elements are simply not painted (unless an animation would reveal them).
     resolveAnimations(e, *s, parent);
+    computeBorders(*s);  // (an animated width is snapped too)
     if (s->opacity0 && !s->animOpacity) s->hidden = true;  // (an animation of something else leaves it unseen)
     // an element whose opacity runs is painted with it (anim.h), and one that is a box as a group with its opacity
     bool box = s->display != Display::Inline && s->display != Display::None && s->display != Display::Contents;
@@ -7642,10 +7649,7 @@ std::unique_ptr<Style> StyleEngine::pseudoStyleOf(uint8_t kind, Cascade& L, cons
         const std::string& pr = p.second->prop;
         if (!istarts(pr, "font") && !(pr.size() > 1 && pr[0] == '-' && pr[1] == '-')) apply(*s, parent, pr, p.second->val);
     }
-    for (int i = 0; i < 4; ++i) {
-        if (s->borderStyle[i] == 0) s->border[i] = 0;
-        if (s->borderColor[i].a < 0) s->borderColor[i] = s->color;
-    }
+    computeBorders(*s);
     // the animations of ::before and ::after do not run yet, so they show their own opacity
     if (s->opacity0) s->hidden = true;
     s->alpha = parent.alpha * s->opacity;

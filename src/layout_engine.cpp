@@ -1000,6 +1000,7 @@ size_t pushDecoration(Ctx& c, const Style& s, const float bw[4], const float pad
     for (int i = 0; i < 4; ++i) {
         d.bw[i] = layers ? 0 : bw[i];  // with images over the colour, the borders come after them
         d.bc[i] = faded(s.borderColor[i], s);
+        d.bs[i] = s.borderStyle[i];
     }
     size_t first = push(c, std::move(d));
     bgFirst = bgEnd = SIZE_MAX;
@@ -1036,6 +1037,7 @@ size_t pushDecoration(Ctx& c, const Style& s, const float bw[4], const float pad
     for (int i = 0; i < 4; ++i) {
         borders.bw[i] = bw[i];
         borders.bc[i] = faded(s.borderColor[i], s);
+        borders.bs[i] = s.borderStyle[i];
     }
     push(c, std::move(borders));
     return first;
@@ -2709,6 +2711,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                             for (int k = 0; k < 4; ++k) {
                                 deco.bw[k] = is.border[k];
                                 deco.bc[k] = faded(is.borderColor[k], is);
+                                deco.bs[k] = is.borderStyle[k];
                             }
                             push(c, std::move(deco));
                         }
@@ -4531,8 +4534,9 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         e.y = d.y;
         push(c, std::move(e));
     }
-    if (own && !s->hidden && s->outlineStyle && s->outlineWidth > 0 && &b != c.root) {  // CSS UI 4, 4
-        float w = s->outlineStyle == 2 ? std::max(2.f, s->outlineWidth) : s->outlineWidth, out = s->outlineOffset + w;
+    if (own && !s->hidden && s->outlineStyle != LS_None && s->outlineWidth > 0 && &b != c.root) {  // CSS UI 4, 4
+        bool focusRing = s->outlineStyle == LS_Auto;
+        float w = focusRing ? std::max(2.f, s->outlineWidth) : s->outlineWidth, out = s->outlineOffset + w;
         DItem d;
         d.k = DItem::K::Box;
         d.x = b.x - out;
@@ -4541,10 +4545,11 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         d.h = std::max(0.f, b.h + 2 * out);
         d.radii = s->radii;
         d.radiiOut = out;
-        Color oc = s->outlineColor.a < 0 ? (s->outlineStyle == 2 ? Color{0.1f, 0.45f, 0.9f, 1} : s->color) : s->outlineColor;
+        Color oc = s->outlineColor.a < 0 ? (focusRing ? Color{0.1f, 0.45f, 0.9f, 1} : s->color) : s->outlineColor;
         for (int i = 0; i < 4; ++i) {
             d.bw[i] = w;
             d.bc[i] = faded(oc, *s);
+            d.bs[i] = focusRing ? LS_Solid : s->outlineStyle;  // (drawn as a border of that style)
         }
         b.outlineIdx = push(c, std::move(d));
     }

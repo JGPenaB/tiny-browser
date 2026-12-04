@@ -12,7 +12,9 @@ static HTML/CSS rendering on the GPU, tabs, history, bookmarks, DPAPI vault, dev
 flexbox, inline-block, positioning, overflow clipping, rounded corners (CSS Backgrounds 3, 5: each corner its own
 radii, elliptical ones, the overlap scaling, the background, overflow and pictures clipped to the curve of their box,
 shadows and outlines following it, and border sides of different colours divided on the corners' diagonals, square
-corners mitred; `tests/pages/radius.html`), interactive forms with
+corners mitred; `tests/pages/radius.html`), border and outline styles (CSS Backgrounds 3, 4.2, which leaves their look to
+the browser: dashed, dotted, double, groove, ridge, inset and outset drawn as Chrome draws them, round rounded corners
+too; widths snapped to whole pixels, an animated one as well; `tests/pages/borders.html`), interactive forms with
 GET/POST, own cookie jar, password save + autofill, meta refresh, `::before` and `::after` with `content` (strings, escapes,
 `attr()`, quotes; `tests/pages/generated.html`), background images and gradients in layers (linear, radial, conic and
 repeating; position, size, repeat, origin, clip; mixed with premultiplied alpha, in the colour space of `in <space>`
@@ -1143,10 +1145,11 @@ What the audit found still missing or approximate, roughly by how often pages me
   and two `matrix3d()`s, interpolate entry by entry rather than by decomposing the matrices. `getBoundingClientRect()`,
   hit testing and scrolling ignore every transform but a translation. A transform in vertical writing keeps its
   horizontal sense.
-- **Borders and shadows.** Every border style but `none` and `hidden` is painted solid (`dashed`, `dotted`,
-  `double`, `groove`, `ridge`, `inset` and `outset` too). The background colour covers the border box whatever `background-clip`
-  says (images are clipped). A style declaration keeps `-webkit-border-radius` under its own name (Chrome keeps
-  the `border-radius` it stands for), and a computed `clip-path` is read from the style attribute only.
+- **Borders and shadows.** Dashes and dots round a rounded border are laid out from the other end than Chrome's, and
+  border widths snap to whole CSS pixels rather than device pixels (styles are computed at a pixel ratio of 1). The
+  background colour covers the border box whatever `background-clip` says (images are clipped). A style declaration
+  keeps `-webkit-border-radius` under its own name (Chrome keeps the `border-radius` it stands for), and a computed
+  `clip-path` is read from the style attribute only.
 - **Frames.** Of the permissions policy only fullscreen is applied. A frame's `contentWindow` is a proxy, not the
   `defaultView` of its `contentDocument` (they are the same window in other browsers), so inside the frame
   `parent.frames[0] === window` is false. An iframe with a `src` has no window until its page loads (others give it

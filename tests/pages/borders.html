@@ -1,0 +1,71 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Border styles test</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; margin: 16px; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+  .b { display: inline-block; width: 150px; height: 60px; margin: 8px; vertical-align: top; font-size: 12px; box-sizing: border-box; padding: 4px; }
+  /* CSS Backgrounds 3, 4.2 and CSS UI 4, 4.3: each box says what it should show, drawn as a reference browser draws
+     it (the standard leaves the look to the browser). Checked by eye or against a reference screenshot. */
+  @keyframes widen { from { border-top-width: 1px; outline-width: 1px; } to { border-top-width: 10px; outline-width: 10px; } }
+  #halfway { border: 1px solid; outline: 1px solid; animation: widen 10s -5s linear paused; visibility: hidden; }
+</style>
+</head>
+<body>
+<div class="b" style="border: 2px dashed #000">dashes, one at each end of a side</div>
+<div class="b" style="border: 8px dashed #06c">wide dashes over solid corners</div>
+<div class="b" style="border: 2px dotted #000">small square dots</div>
+<div class="b" style="border: 8px dotted #c06">round dots, one in each corner</div>
+<div class="b" style="border: 3px double #000">two thin lines</div>
+<div class="b" style="border: 10px double #080">two 3px lines, 4px apart</div>
+<div class="b" style="border: 10px groove rgb(200, 100, 50)">groove: dark outer half on top</div>
+<div class="b" style="border: 10px ridge rgb(200, 100, 50)">ridge: light outer half on top</div>
+<div class="b" style="border: 10px inset #888">inset: dark top and left</div>
+<div class="b" style="border: 10px outset #888">outset: light top and left</div>
+<div class="b" style="border: 10px inset #000">inset black: greys</div>
+<div class="b" style="border: 10px outset #fff">outset white: white and grey</div>
+<div class="b" style="border: 8px solid; border-color: red green blue orange; border-style: dashed solid dotted double">four styles meeting on the diagonals</div>
+<div class="b" style="border: 6px dashed #000; border-radius: 20px">dashes round rounded corners</div>
+<div class="b" style="border: 6px dotted #06c; border-radius: 30px">dots round rounded corners</div>
+<div class="b" style="border: 1px solid #ccc; outline: 6px dashed #c06; outline-offset: 4px">a dashed outline 4px out</div>
+<div id="probe"></div>
+<div id="halfway"></div>
+<div id="results"></div>
+<script>
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+var probe = document.getElementById('probe');
+function computed(css, prop) { probe.style.cssText = css; return getComputedStyle(probe)[prop]; }
+var styles = ['none', 'hidden', 'solid', 'dashed', 'dotted', 'double', 'groove', 'ridge', 'inset', 'outset'];
+// Computed values (CSS Backgrounds 3, 3.2 and 3.3; CSS UI 4, 4.1 and 4.3), as a reference browser gives them
+t('border-style keeps each keyword', styles.map(function (s) { return computed('border: 5px ' + s, 'borderTopStyle'); }).join(),
+  'none,hidden,solid,dashed,dotted,double,groove,ridge,inset,outset');
+t('border-width is 0 with none or hidden', styles.map(function (s) { return computed('border: 5px ' + s, 'borderLeftWidth'); }).join(),
+  '0px,0px,5px,5px,5px,5px,5px,5px,5px,5px');
+t('each side its own', computed('border-style: groove ridge inset outset', 'borderStyle') + ' | ' + computed('border: 3px outset red', 'border'),
+  'groove ridge inset outset | 3px outset rgb(255, 0, 0)');
+t('outline-style keeps each keyword but hidden', ['auto'].concat(styles).map(function (s) { return computed('outline: 4px ' + s, 'outlineStyle'); }).join(),
+  'auto,none,none,solid,dashed,dotted,double,groove,ridge,inset,outset');
+t('outline-width stays with none', ['none', 'dashed', 'groove'].map(function (s) { return computed('outline: 4px ' + s, 'outlineWidth'); }).join(), '4px,4px,4px');
+// "snapped as a border width" (CSS Backgrounds 3, 3.2; CSS UI 4, 4.2): under a pixel is one, wider is cut to whole pixels
+t('widths snap to whole pixels', ['border: 2.5px solid', 'border: 0.5px solid', 'border: 0.1px solid', 'border: 1.9px dashed', 'border: 0 solid',
+    'border: thin solid', 'border: thick solid', 'border: 0.25em solid; font-size: 10px'].map(function (c) { return computed(c, 'borderTopWidth'); }).join() + ' | ' +
+  ['outline: 2.7px solid', 'outline: 0.4px dashed', 'outline: 0 solid', 'outline: medium none'].map(function (c) { return computed(c, 'outlineWidth'); }).join(),
+  '2px,1px,1px,1px,0px,1px,5px,2px | 2px,1px,0px,3px');
+var halfway = getComputedStyle(document.getElementById('halfway'));
+t('an animated width snaps too', halfway.borderTopWidth + ' ' + halfway.outlineWidth, '5px 5px');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Border styles test: ' + pass + ' passed, ' + fail + ' failed';
+</script>
+</body>
+</html>

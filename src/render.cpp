@@ -595,14 +595,23 @@ Microsoft::WRL::ComPtr<ID2D1Geometry> rounded_rect_geometry(ID2D1Factory* f, D2D
     if (FAILED(sink->Close())) return nullptr;
     return path;
 }
-Microsoft::WRL::ComPtr<ID2D1Geometry> border_ring_geometry(ID2D1Factory* f, D2D1_RECT_F r, const CornerRadii& c, const float* bw) {
-    D2D1_RECT_F in = D2D1::RectF(r.left + bw[3], r.top + bw[0], std::max(r.left + bw[3], r.right - bw[1]), std::max(r.top + bw[0], r.bottom - bw[2]));
-    auto outer = rounded_rect_geometry(f, r, c), inner = rounded_rect_geometry(f, in, moved_radii(c, bw[0], bw[1], bw[2], bw[3]));
+// The ring of a border between two depths into it, each side's own (from and to, top right bottom left), its corners
+// following the border's curves
+Microsoft::WRL::ComPtr<ID2D1Geometry> ring_between(ID2D1Factory* f, D2D1_RECT_F r, const CornerRadii& c, const float* from, const float* to) {
+    auto at = [&](const float* d) {
+        D2D1_RECT_F q = D2D1::RectF(r.left + d[3], r.top + d[0], std::max(r.left + d[3], r.right - d[1]), std::max(r.top + d[0], r.bottom - d[2]));
+        return rounded_rect_geometry(f, q, moved_radii(c, d[0], d[1], d[2], d[3]));
+    };
+    auto outer = at(from), inner = at(to);
     if (!outer || !inner) return nullptr;
     ID2D1Geometry* both[2] = {outer.Get(), inner.Get()};
     Microsoft::WRL::ComPtr<ID2D1GeometryGroup> ring;  // (the inner shape lies inside the outer: alternate filling leaves it out)
     if (FAILED(f->CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, both, 2, &ring))) return nullptr;
     return ring;
+}
+Microsoft::WRL::ComPtr<ID2D1Geometry> border_ring_geometry(ID2D1Factory* f, D2D1_RECT_F r, const CornerRadii& c, const float* bw) {
+    const float none[4] = {};
+    return ring_between(f, r, c, none, bw);
 }
 void fill_rounded(ID2D1RenderTarget* rt, ID2D1Brush* br, D2D1_RECT_F r, const CornerRadii& c) {
     if (!c.any()) {
@@ -616,8 +625,216 @@ void fill_rounded(ID2D1RenderTarget* rt, ID2D1Brush* br, D2D1_RECT_F r, const Co
     }
 }
 
+// ---- border styles (CSS Backgrounds 3, 4.2, which leaves how they look to the UA): drawn as Chrome draws them
+
+// A side's style as drawn: double narrower than 3px, and groove or ridge 1px wide or less, are drawn solid
+static uint8_t drawnStyle(uint8_t style, float w) {
+    if (style == LS_Double && w < 3) return LS_Solid;
+    if ((style == LS_Groove || style == LS_Ridge) && w <= 1) return LS_Solid;
+    return style;
+}
+// Whether a side of an inset border is the darker one (its top and left; an outset border's bottom and right; a groove
+// or ridge is inset in one half and outset in the other)
+static bool darkerSide(int side, bool inset) { return (side == 0 || side == 3) == inset; }
+// Chrome's lighter and darker shades: each channel scaled so that the largest goes up or down by a third (black lightens
+// to a grey of 84 and white darkens to 171), and kept to 8 bits
+static float shadeChannel(float v) { return std::floor(std::clamp(v, 0.f, 1.f) * 255.99998f) / 255.f; }
+static Color lighter(Color c) {
+    float v = std::max({c.r, c.g, c.b});
+    if (v <= 0) return Color{84 / 255.f, 84 / 255.f, 84 / 255.f, c.a};
+    float k = std::min(1.f, v + 0.33f) / v;
+    return Color{shadeChannel(c.r * k), shadeChannel(c.g * k), shadeChannel(c.b * k), c.a};
+}
+static Color darker(Color c) {
+    if (c.r >= 1 && c.g >= 1 && c.b >= 1) return Color{171 / 255.f, 171 / 255.f, 171 / 255.f, c.a};
+    float v = std::max({c.r, c.g, c.b}), k = v <= 0 ? 0 : std::max(0.f, (v - 0.33f) / v);
+    return Color{shadeChannel(c.r * k), shadeChannel(c.g * k), shadeChannel(c.b * k), c.a};
+}
+// The colour of an inset or outset side, or of a groove's or ridge's half: the darker side darker, the other lighter;
+// a colour about as dark as rgb(32, 32, 32) or darker lightens on both (the darker side less), and one about as light
+// as rgb(235, 235, 235) or lighter stays as it is on the lighter side
+static Color shadedColour(Color c, bool darkerOne) {
+    auto linear = [](float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
+    float luminance = 0.2126f * linear(c.r) + 0.7152f * linear(c.g) + 0.0722f * linear(c.b);
+    if (luminance <= 0.014443844f) return darkerOne ? lighter(c) : lighter(lighter(c));
+    if (darkerOne) return darker(c);
+    return luminance > 0.83077f ? c : lighter(c);
+}
+// Chrome's fitting of marks `mark` long, `gap` apart, to a length: of the two counts round the one the gap asks for,
+// the one whose gap, stretched or shrunk so that marks start and end the length (or go round it, closed), is nearer it
+static float fittedGap(float length, float mark, float gap, bool closed, int& count) {
+    int fewer = std::max(1, (int)std::floor((closed ? length : length + gap) / (mark + gap))), more = fewer + 1;
+    auto gapFor = [&](int n) {
+        int gaps = closed ? n : n - 1;
+        return gaps > 0 ? (length - n * mark) / gaps : 0.f;
+    };
+    float a = gapFor(fewer), b = gapFor(more);
+    count = b <= 0 || std::fabs(a - gap) <= std::fabs(b - gap) ? fewer : more;
+    return count == fewer ? a : b;
+}
+// A dashed or dotted side, in its part of the border (the caller clips to it). Dashes are three times as long as the
+// width and two apart below 3px, else twice as long and one apart; dots are as wide as the side, about one apart. Both
+// run the side's whole outer length, gaps fitted so that one starts and one ends it (a side too short for two dashes
+// is solid, and one too short for two dots has one); a wide dot is round, a dot of 3px or less square. With rounded
+// corners they go round the middle of the border instead, as one closed line.
+static void paintBrokenSide(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, D2D1_RECT_F r, const CornerRadii& rad, const float* w, int side, bool dotted) {
+    float t = w[side];
+    Microsoft::WRL::ComPtr<ID2D1Factory> f;
+    rt->GetFactory(&f);
+    if (rad.any()) {
+        float h[4];
+        for (int k = 0; k < 4; ++k) h[k] = w[k] / 2;
+        D2D1_RECT_F mid = D2D1::RectF(r.left + h[3], r.top + h[0], std::max(r.left + h[3], r.right - h[1]), std::max(r.top + h[0], r.bottom - h[2]));
+        auto line = rounded_rect_geometry(f.Get(), mid, moved_radii(rad, h[0], h[1], h[2], h[3]));
+        float length = 0;
+        if (!line || FAILED(line->ComputeLength(nullptr, &length)) || length <= 0) return;
+        int n = 0;
+        float mark = dotted ? t : (t < 3 ? 3 * t : 2 * t), gap = fittedGap(length, mark, dotted ? t : (t < 3 ? 2 * t : t), true, n);
+        float dashes[2] = {dotted ? 0.f : mark / t, (dotted ? mark + gap : gap) / t};  // (in widths; a dot is a dash of none, round)
+        D2D1_CAP_STYLE cap = dotted ? D2D1_CAP_STYLE_ROUND : D2D1_CAP_STYLE_FLAT;
+        Microsoft::WRL::ComPtr<ID2D1StrokeStyle> style;
+        if (FAILED(f->CreateStrokeStyle(D2D1::StrokeStyleProperties(cap, cap, cap, D2D1_LINE_JOIN_ROUND, 10, D2D1_DASH_STYLE_CUSTOM, 0), dashes, 2,
+                                        &style)))
+            return;
+        rt->DrawGeometry(line.Get(), br, t, style.Get());
+        return;
+    }
+    bool across = side == 0 || side == 2;  // (the side runs across the box: top or bottom)
+    float from = across ? r.left : r.top, length = across ? r.right - r.left : r.bottom - r.top;
+    float edge = side == 0 ? r.top : side == 1 ? r.right - t : side == 2 ? r.bottom - t : r.left;  // (where it starts across)
+    auto piece = [&](float at, float len) {  // a dash, or a square dot, from `at` along the side
+        rt->FillRectangle(across ? D2D1::RectF(at, edge, at + len, edge + t) : D2D1::RectF(edge, at, edge + t, at + len), br);
+    };
+    int n = 0;
+    if (dotted) {
+        float gap = 0;
+        if (length < 2 * t) n = 1, from += (length - t) / 2;
+        else gap = fittedGap(length, t, t, false, n);
+        for (int k = 0; k < n; ++k) {
+            float at = from + k * (t + gap);
+            if (t <= 3) {
+                piece(at, t);
+                continue;
+            }
+            float c = at + t / 2, m = edge + t / 2;
+            rt->FillEllipse(D2D1::Ellipse(across ? D2D1::Point2F(c, m) : D2D1::Point2F(m, c), t / 2, t / 2), br);
+        }
+        return;
+    }
+    float dash = t < 3 ? 3 * t : 2 * t, gap = t < 3 ? 2 * t : t;
+    if (length <= 2 * dash) {
+        piece(from, length);
+        return;
+    }
+    if (length <= 2 * dash + gap) {
+        float k = length / (2 * dash + gap);
+        dash *= k, gap *= k, n = 2;
+    } else {
+        gap = fittedGap(length, dash, gap, false, n);
+    }
+    for (int k = 0; k < n; ++k) piece(from + k * (dash + gap), dash);
+}
+// The part of a square-cornered border (r outside, in inside) that side i paints: its trapezoid, cut on the diagonal
+// from each outer corner to the inner one, or the whole of a corner where `whole` says so (at its start, the corner it
+// shares with the side before it, and at its end): where the side painted after it there covers its own half, so that
+// no seam of two antialiased edges shows on the diagonal
+static std::vector<D2D1_POINT_2F> sidePart(D2D1_RECT_F r, D2D1_RECT_F in, int i, const bool whole[2]) {
+    const D2D1_POINT_2F o[4] = {{r.left, r.top}, {r.right, r.top}, {r.right, r.bottom}, {r.left, r.bottom}};
+    const D2D1_POINT_2F n[4] = {{in.left, in.top}, {in.right, in.top}, {in.right, in.bottom}, {in.left, in.bottom}};
+    // (where the side's inner edge meets the outer edge of the side before it, and of the side after it)
+    const D2D1_POINT_2F atStart[4] = {{r.left, in.top}, {in.right, r.top}, {r.right, in.bottom}, {in.left, r.bottom}};
+    const D2D1_POINT_2F atEnd[4] = {{r.right, in.top}, {in.right, r.bottom}, {r.left, in.bottom}, {in.left, r.top}};
+    int j = (i + 1) % 4;
+    std::vector<D2D1_POINT_2F> part = {o[i], o[j]};
+    if (whole[1]) part.push_back(atEnd[i]);
+    part.push_back(n[j]);
+    part.push_back(n[i]);
+    if (whole[0]) part.push_back(atStart[i]);
+    return part;
+}
+// A border with a side that is not solid, inset or outset: each side in its own part of the border, drawn by its
+// style. A double side is two lines, a third of the width each (rounded) with the rest between; a groove's outer half
+// is inset and its inner half outset (a ridge's the other way round), the outer half the larger by a pixel when the
+// width is odd. As in Chrome, the dotted, dashed and double sides are painted first, then the grooves, ridges, insets
+// and outsets, then the solid ones. With square corners and opaque colours a side paints the whole of a corner where
+// the side after it fills its own half (or where the two are alike in style and colour); otherwise, and with rounded
+// corners (sideRegion), the sides meet on the diagonals.
+static void paintStyledBorder(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DItem& it, const uint8_t* style, D2D1_RECT_F r, const CornerRadii& rad) {
+    const float* w = it.bw;
+    Microsoft::WRL::ComPtr<ID2D1Factory> f;
+    rt->GetFactory(&f);
+    auto rank = [&](int i) {
+        uint8_t s = style[i];
+        int group = s == LS_Dotted || s == LS_Dashed || s == LS_Double ? 0 : s == LS_Solid ? 2 : 1;
+        static const int sideOrder[4] = {0, 2, 1, 3};  // (top, bottom, right, left)
+        return group * 4 + sideOrder[i];
+    };
+    auto fills = [&](int i) { return style[i] != LS_Dotted && style[i] != LS_Dashed && style[i] != LS_Double; };
+    auto paints = [&](int i) { return w[i] > 0 && !it.bc[i].transparent(); };
+    bool opaque = true;
+    for (int i = 0; i < 4; ++i)
+        if (paints(i) && it.bc[i].a < 1) opaque = false;
+    D2D1_RECT_F in = D2D1::RectF(r.left + w[3], r.top + w[0], std::max(r.left + w[3], r.right - w[1]), std::max(r.top + w[0], r.bottom - w[2]));
+    int order[4] = {0, 1, 2, 3};
+    std::sort(order, order + 4, [&](int a, int b) { return rank(a) < rank(b); });
+    // four sides alike that make one line round the box (double, or dotted or dashed with rounded corners): painted
+    // once, as a whole (a side's part would cut it on the diagonals)
+    bool once = !fills(0) && (rad.any() || style[0] == LS_Double);
+    for (int k = 0; k < 4; ++k) once = once && paints(k) && style[k] == style[0] && w[k] == w[0] && sameColour(it.bc[k], it.bc[0]);
+    float none[4] = {}, third[4], twoThirds[4], half[4];
+    for (int k = 0; k < 4; ++k) third[k] = std::round(w[k] / 3), twoThirds[k] = std::round(w[k] * 2 / 3), half[k] = std::floor((w[k] + 1) / 2);
+    auto band = [&](const float* from, const float* to, Color c) {
+        if (c.transparent()) return;
+        if (auto g = ring_between(f.Get(), r, rad, from, to)) {
+            br->SetColor(cf(c));
+            rt->FillGeometry(g.Get(), br);
+        }
+    };
+    for (int i : order) {
+        const Color& c = it.bc[i];
+        if (!paints(i)) continue;
+        if (!once) {
+            bool whole[2];
+            for (int end = 0; end < 2; ++end) {
+                int a = end ? (i + 1) % 4 : (i + 3) % 4;  // (the side it shares that corner with)
+                bool alike = !fills(i) && style[a] == style[i] && sameColour(it.bc[a], c);
+                whole[end] = opaque && paints(a) && (alike || (rank(a) > rank(i) && fills(a)));
+            }
+            auto part = polygonGeometry(f.Get(), rad.any() ? sideRegion(r, w, i) : sidePart(r, in, i, whole));
+            if (!part) continue;
+            rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), part.Get()), nullptr);
+        }
+        switch (style[i]) {
+            case LS_Dashed:
+            case LS_Dotted:
+                br->SetColor(cf(c));
+                paintBrokenSide(rt, br, r, rad, w, i, style[i] == LS_Dotted);
+                break;
+            case LS_Double:
+                band(none, third, c);
+                band(twoThirds, w, c);
+                break;
+            case LS_Groove:
+            case LS_Ridge: {
+                bool insetOuter = style[i] == LS_Groove;
+                band(none, half, shadedColour(c, darkerSide(i, insetOuter)));
+                band(half, w, shadedColour(c, darkerSide(i, !insetOuter)));
+                break;
+            }
+            case LS_Inset:
+            case LS_Outset:
+                band(none, w, shadedColour(c, darkerSide(i, style[i] == LS_Inset)));
+                break;
+            default:
+                band(none, w, c);
+        }
+        if (once) break;
+        rt->PopLayer();
+    }
+}
+
 // A box's background colour inside its corners, then its border: the sides that are as wide and of one colour as a
-// whole, sides of different colours each in its own part (sideRegion)
+// whole, sides of different colours each in its own part (sideRegion), and sides of other styles by paintStyledBorder
 void paintBox(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DItem& it) {
     D2D1_RECT_F r = D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h);
     const float* w = it.bw;
@@ -626,12 +843,25 @@ void paintBox(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DItem& it) 
         br->SetColor(cf(it.c));
         fill_rounded(rt, br, r, rad);
     }
+    uint8_t style[4];
+    Color bc[4];  // (an inset or outset side in its own shade)
+    bool plain = true;
+    for (int i = 0; i < 4; ++i) {
+        style[i] = drawnStyle(it.bs[i], w[i]);
+        bool shaded = style[i] == LS_Inset || style[i] == LS_Outset;
+        bc[i] = shaded ? shadedColour(it.bc[i], darkerSide(i, style[i] == LS_Inset)) : it.bc[i];
+        if (w[i] > 0 && style[i] != LS_Solid && !shaded) plain = false;
+    }
+    if (!plain) {
+        paintStyledBorder(rt, br, it, style, r, rad);
+        return;
+    }
     const Color* colour = nullptr;
     bool oneColour = true;
     for (int i = 0; i < 4; ++i)
         if (w[i] > 0) {
-            if (!colour) colour = &it.bc[i];
-            else if (!sameColour(*colour, it.bc[i])) oneColour = false;
+            if (!colour) colour = &bc[i];
+            else if (!sameColour(*colour, bc[i])) oneColour = false;
         }
     if (!colour || (oneColour && colour->transparent())) return;
     D2D1_RECT_F in = D2D1::RectF(r.left + w[3], r.top + w[0], std::max(r.left + w[3], r.right - w[1]), std::max(r.top + w[0], r.bottom - w[2]));
@@ -651,14 +881,16 @@ void paintBox(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DItem& it) 
         return;
     }
     rt->GetFactory(&f);
-    if (!rad.any()) {  // square corners: each side a trapezoid, its ends cut from the outer corners to the inner ones
-        const D2D1_POINT_2F o[4] = {{r.left, r.top}, {r.right, r.top}, {r.right, r.bottom}, {r.left, r.bottom}};
-        const D2D1_POINT_2F n[4] = {{in.left, in.top}, {in.right, in.top}, {in.right, in.bottom}, {in.left, in.bottom}};
+    if (!rad.any()) {  // square corners: each side its part (sidePart), the one painted first at a corner the whole of it
+        bool opaque = true;
+        for (int i = 0; i < 4; ++i)
+            if (w[i] > 0 && bc[i].a < 1) opaque = false;
         for (int i = 0; i < 4; ++i) {
-            if (w[i] <= 0 || it.bc[i].transparent()) continue;
-            int j = (i + 1) % 4;
-            if (auto g = polygonGeometry(f.Get(), {o[i], o[j], n[j], n[i]})) {
-                br->SetColor(cf(it.bc[i]));
+            if (w[i] <= 0 || bc[i].transparent()) continue;
+            int before = (i + 3) % 4, after = (i + 1) % 4;
+            bool whole[2] = {opaque && before > i && w[before] > 0, opaque && after > i && w[after] > 0};
+            if (auto g = polygonGeometry(f.Get(), sidePart(r, in, i, whole))) {
+                br->SetColor(cf(bc[i]));
                 rt->FillGeometry(g.Get(), br);
             }
         }
@@ -672,11 +904,11 @@ void paintBox(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DItem& it) 
         return;
     }
     for (int i = 0; i < 4; ++i) {
-        if (w[i] <= 0 || it.bc[i].transparent()) continue;
+        if (w[i] <= 0 || bc[i].transparent()) continue;
         auto part = polygonGeometry(f.Get(), sideRegion(r, w, i));
         if (!part) continue;
         rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), part.Get()), nullptr);
-        br->SetColor(cf(it.bc[i]));
+        br->SetColor(cf(bc[i]));
         rt->FillGeometry(ring.Get(), br);
         rt->PopLayer();
     }
@@ -711,7 +943,7 @@ D2D1_RECT_F grow(D2D1_RECT_F r, float e) { return D2D1::RectF(r.left - e, r.top 
 // a Gaussian blur whose standard deviation is half the blur radius, as a Direct2D effect on a picture of the area and
 // three deviations round it. A picture larger than 2048 on a side is made at a lower resolution, which costs a blur
 // next to nothing. False if the target runs no effects (the caller then paints the shadow sharp).
-bool paintBlurred(ID2D1RenderTarget* rt, D2D1_RECT_F area, float blur, const std::function<void(ID2D1RenderTarget*)>& draw) {
+static bool paintBlurred(ID2D1RenderTarget* rt, D2D1_RECT_F area, float blur, const std::function<void(ID2D1RenderTarget*)>& draw) {
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc;
     if (FAILED(rt->QueryInterface(IID_PPV_ARGS(&dc)))) return false;
     float sigma = blur / 2;

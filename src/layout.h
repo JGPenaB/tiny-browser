@@ -64,6 +64,7 @@ struct DItem {
     Color c;
     float bw[4] = {};
     Color bc[4];
+    uint8_t bs[4] = {LS_Solid, LS_Solid, LS_Solid, LS_Solid};  // Box: each side's style (LineStyle); an outline's, its own
     Microsoft::WRL::ComPtr<IDWriteTextLayout> tl;
     std::shared_ptr<const struct BgPaint> bg;
     std::shared_ptr<const ClipShape> shape;  // PushClip of clip-path: the shape, in the reference box x y w h

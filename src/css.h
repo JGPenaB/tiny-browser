@@ -302,6 +302,10 @@ struct Style;
 // The style of an element's pseudo-element (Compound::pseudoElement's kinds) that no rule styles: what it inherits,
 // and its kind's display (inline; a ::placeholder block, a ::marker inline-block, as other browsers compute them)
 std::unique_ptr<Style> pseudo_style_without_rules(const Style& parent, uint8_t kind);
+// The line styles of border-style and outline-style (CSS Backgrounds 3, 3.2; CSS UI 4, 4.3), as Style keeps them;
+// auto is outline-style's only. kLineStyles has their keywords, by value.
+enum LineStyle : uint8_t { LS_None, LS_Solid, LS_Dashed, LS_Dotted, LS_Double, LS_Groove, LS_Ridge, LS_Inset, LS_Outset, LS_Hidden, LS_Auto };
+inline constexpr const char* kLineStyles[LS_Auto + 1] = {"none", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset", "hidden", "auto"};
 struct Style {
     Display display = Display::Inline;
     // which of the LineProp properties the element's own rules set (not to inherit or unset): what it keeps on a
@@ -373,7 +377,7 @@ struct Style {
     uint8_t widthKw = 0, heightKw = 0;
     Len maxWidth{Len::None, 0}, maxHeight{Len::None, 0};
     float border[4] = {3, 3, 3, 3};
-    uint8_t borderStyle[4] = {0, 0, 0, 0};
+    uint8_t borderStyle[4] = {LS_None, LS_None, LS_None, LS_None};
     Color borderColor[4] = {{0, 0, 0, -1}, {0, 0, 0, -1}, {0, 0, 0, -1}, {0, 0, 0, -1}};
     std::shared_ptr<const VarMap> vars;
     std::shared_ptr<const TransformList> transform;              // null for `none`
@@ -453,8 +457,8 @@ struct Style {
     std::shared_ptr<const FilterOps> filter;  // filter (Filter Effects 1, 5): its functions in order; null for none
     std::shared_ptr<const FilterOps> backdropFilter;  // backdrop-filter (Filter Effects 2, 3), the same; null for none
     std::shared_ptr<const Shadows> boxShadow, textShadow;  // null: none; text-shadow is inherited
-    // outline (CSS UI 4, 4): style 0 none, 1 drawn (solid, dashed and the rest are drawn solid), 2 auto
-    uint8_t outlineStyle = 0;
+    // outline (CSS UI 4, 4): its style a LineStyle (LS_None, a line style but hidden, or LS_Auto)
+    uint8_t outlineStyle = LS_None;
     float outlineWidth = 3, outlineOffset = 0;
     Color outlineColor{0, 0, 0, -1};  // alpha < 0: currentcolor
     GridLine gridRow[2], gridCol[2];           // grid-row-start / -end, grid-column-start / -end

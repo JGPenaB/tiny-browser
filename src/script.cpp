@@ -4061,7 +4061,7 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
         if (name == std::string("padding-") + sides[i]) return length(s.padding[i], "0px");
         if (name == std::string("border-") + sides[i] + "-width") return number(s.border[i], "px");
         if (name == std::string("border-") + sides[i] + "-color") return rgb(s.borderColor[i]);
-        if (name == std::string("border-") + sides[i] + "-style") return oneOf(s.borderStyle[i], {"none", "solid", "dashed", "dotted", "double", "groove"});
+        if (name == std::string("border-") + sides[i] + "-style") return kLineStyles[std::min<int>(s.borderStyle[i], LS_Hidden)];
     }
     // Shorthands (CSSOM 6.7.3): serialized from their longhands, in the shortest form that gives them all back
     auto fourSides = [&](const std::string& prefix, const std::string& suffix) {
@@ -4378,9 +4378,9 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
         }
         return out;
     }
+    if (name == "outline-style") return kLineStyles[std::min<int>(s.outlineStyle, LS_Auto)];
     if (name == "clip-path") return s.clipPath ? styleValue(n, name) : "none";
-    if (name == "outline-style") return oneOf(s.outlineStyle, {"none", "solid", "auto"});
-    if (name == "outline-width") return number(s.outlineStyle ? s.outlineWidth : 0, "px");
+    if (name == "outline-width") return number(s.outlineWidth, "px");  // (CSS UI 4, 4.2: not 0 with no outline)
     if (name == "outline-color") return rgb(s.outlineColor);
     return styleValue(n, name);
 }
