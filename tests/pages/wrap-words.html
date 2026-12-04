@@ -1,0 +1,69 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Words across inline boxes test</title>
+<style>
+  body { margin: 16px; font: 16px/20px Arial, sans-serif; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+  .p { width: 150px; margin: 0 0 20px; background: #eee; }
+  #g::first-line { font-size: 20px; }
+</style>
+</head>
+<body>
+<!-- CSS Text 3, 5.1: the edges of inline boxes are no soft wrap opportunity, so a word made of pieces in different
+     elements wraps as one, moving down whole with the starts of the boxes it opens -->
+<div class="p" id="a">some text here <b>and</b>after</div>
+<div class="p" id="b">read more at the <a href="#">link</a>.</div>
+<div class="p" id="c">some more text <span style="padding-left: 10px; background: #fcc">here</span>and</div>
+<div class="p" id="d">x <i>one</i><b>two</b><u>three</u><s>four</s>five</div>
+<div class="p" id="e">short <b>averyveryvery</b>longword after</div>
+<div class="p" id="f">some words <span style="white-space: nowrap">kept as one</span>, then</div>
+<div class="p" id="g">some text here <b>and</b>after the first line</div>
+<div class="p" id="h">text text <span style="display: inline-block; width: 70px; background: #cfc">ib</span>.after</div>
+<div id="results"></div>
+<script>
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function box(e) { return e.getBoundingClientRect(); }
+// the line (0 the first) and left edge of each piece of text that starts with one of `words`, in the box `id`
+function words(id, list) {
+  var p = document.getElementById(id), a = box(p);
+  return list.map(function (w) {
+    var walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT), n;
+    while ((n = walker.nextNode())) {
+      var i = n.data.indexOf(w);
+      if (i < 0) continue;
+      var r = document.createRange();
+      r.setStart(n, i);
+      r.setEnd(n, i + w.length);
+      var q = r.getClientRects()[0];
+      return w + ' ' + Math.round((q.top - a.top) / 20) + '@' + Math.round(q.left - a.left);
+    }
+    return w + ' missing';
+  }).join(', ');
+}
+function height(id) { return Math.round(box(document.getElementById(id)).height); }
+t('a word in two elements moves down whole', words('a', ['here', 'and', 'after']) + ' | ' + height('a'), 'here 0@74, and 1@0, after 1@28 | 40');
+t('a full stop after a link goes with it', words('b', ['the', 'link', '.']), 'the 0@95, link 1@0, . 1@24');
+t('the start of a box goes with its word', words('c', ['text', 'here', 'and']) + ' | ' + Math.round(box(document.querySelector('#c span')).left - box(document.getElementById('c')).left), 'text 0@84, here 1@10, and 1@42 | 0');
+t('a word in five elements', words('d', ['x', 'one', 'five']), 'x 0@0, one 1@0, five 1@118');
+t('a word too long for any line goes on a line of its own', words('e', ['short', 'averyveryvery', 'longword', 'after']), 'short 0@0, averyveryvery 1@0, longword 1@108, after 2@0');
+t('a comma after a nowrap span goes with it', words('f', ['words', 'kept', ',', 'then']), 'words 0@44, kept 1@0, , 1@83, then 1@92');
+t('a word moved off the first line takes the styles of the line it goes on', words('g', ['here', 'and', 'after']) + ' | ' +
+  Math.round(box(document.querySelector('#g b')).width), 'here 0@92, and 1@0, after 1@28 | 28');
+// (a reference browser breaks after an inline-block, even before a full stop)
+t('after an inline-block', Math.round((box(document.querySelector('#h span')).top - box(document.getElementById('h')).top) / 20) + ' | ' + words('h', ['.after']), '0 | .after 1@0');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Words across inline boxes test: ' + pass + ' passed, ' + fail + ' failed';
+</script>
+</body>
+</html>

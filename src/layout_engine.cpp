@@ -1449,6 +1449,21 @@ void ensureW(Ctx& c, Item& it) {
 }
 
 bool wraps(const Style* s) { return s->whiteSpace == 0 || s->whiteSpace == 3 || s->whiteSpace == 4; }
+// Whether a line of b may break between its items p and q, q being a break opportunity: the white-space of the nearest
+// element holding both of them says (CSS Text 3, 3: "the white-space property on the nearest common ancestor of the two
+// characters controls breaking")
+bool wrapsBetween(const Box& b, const Item& p, const Item& q) {
+    auto holder = [&](const Item& it) -> const Node* {
+        const Node* n = it.inl;
+        if (n && atomicLike(it.k)) n = n->parent;  // (an atomic item's inl is its own element)
+        return n == b.node ? nullptr : n;
+    };
+    const Node* a = holder(p);
+    for (const Node* e = holder(q); e && e != b.node; e = e->parent)
+        for (const Node* n = a; n && n != b.node; n = n->parent)
+            if (n == e) return wraps(e->style.get());
+    return wraps(b.st);
+}
 
 // ---------------------------------------------------------------- intrinsic sizes
 
@@ -2458,6 +2473,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
     // already, and the line is shortened round it; one that does not fit waits, as do the floats after it, and goes
     // below the line, at the top of the next one
     std::vector<Box*> waiting;
+    size_t lastBreak = 0;  // the item of the line before which the line last may break (0: none)
     auto placeWaiting = [&] {
         for (Box* f : waiting) placeFloat(c, *f, x0, avail, y);
         waiting.clear();
@@ -2887,21 +2903,47 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
         lastLineY = y;
         y += lineH;
         line.clear();
+        lastBreak = 0;
         x = 0;
         placeWaiting();
         band();
     };
     // The line ends before the item at hand: the starts of the inline boxes it opens go on with it to the next line
-    auto wrap = [&] {
-        size_t keep = line.size();
+    // or before its item `from`, which goes on to the next line with what follows it: a word whose pieces are in
+    // different inline boxes moves down whole (CSS Text 3, 5.1: their edges are no soft wrap opportunity)
+    auto wrap = [&](size_t from) {
+        size_t keep = from;
         while (keep > 0 && line[keep - 1].it->k == Item::Gap && line[keep - 1].it->gapSide == (line[keep - 1].it->st->rtl ? 1 : 3)) --keep;
         std::vector<Placed> carried(line.begin() + (std::ptrdiff_t)keep, line.end());
         line.erase(line.begin() + (std::ptrdiff_t)keep, line.end());
+        // (words moved off the first line take the styles of the line they go on)
+        size_t at0 = at;
+        for (const Placed& p : carried)
+            if (p.it >= b.items.data() && p.it < b.items.data() + b.items.size()) at = std::min(at, (size_t)(p.it - b.items.data()));
         commit(false);
+        at = at0;
         for (const Placed& p : carried) {
             line.push_back({p.it, x});
             x += p.it->w;
         }
+    };
+    // The item at hand does not fit on the line: the line ends at the last place it may, before this item or before
+    // an earlier one (lastBreak); with none, the item overflows the line
+    auto breaksBefore = [&](const Item& it) {
+        for (size_t k = line.size(); k-- > 0;)
+            if (line[k].it->k != Item::Gap) return it.brk && wrapsBetween(b, *line[k].it, it);
+        return false;
+    };
+    auto makeBreak = [&](const Item& it) {
+        if (!lineHasContent() || x + it.w <= lineAvail + 0.01f) return;
+        if (breaksBefore(it)) wrap(line.size());
+        else if (lastBreak > 0) wrap(lastBreak);
+    };
+    // an item goes on the line, noting whether the line may break before it
+    auto place = [&](Item& it) {
+        if (lineHasContent() && breaksBefore(it)) lastBreak = line.size();
+        line.push_back({&it, x});
+        x += it.w;
     };
     // A word too long for any line breaks where it has to (overflow-wrap: anywhere) or anywhere (word-break:
     // break-all): the part that fits goes on this line, the rest on the next ones
@@ -2914,7 +2956,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
             if (n > 0 && n < rest.size() && (rest[n - 1] & 0xFC00) == 0xD800) --n;  // not inside a surrogate pair
             if (n == 0 && !lineHasContent()) n = rest.size() > 1 && (rest[0] & 0xFC00) == 0xD800 ? 2 : 1;
             if (n == 0) {
-                wrap();
+                wrap(line.size());
                 continue;
             }
             Item part = it;
@@ -2991,10 +3033,9 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                 // 3, 4.2); one that has none, or is a scroll container, by its bottom margin edge (9.1)
                 float base = ab.kind == BK::Block && !ab.replaced ? ab.lastBaseline : ab.firstBaseline;
                 it.base = (base >= 0 && !ab.st->scrollContainer()) ? base : it.h;
-                if (lineHasContent() && x + it.w > lineAvail + 0.01f && wraps(&bs)) wrap();
+                makeBreak(it);
                 makeRoom(it.w);
-                line.push_back({&it, x});
-                x += it.w;
+                place(it);
                 break;
             }
             default: {
@@ -3023,14 +3064,13 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                     breakWord(it);
                     break;
                 }
-                if (lineHasContent() && x + it.w > lineAvail + 0.01f && it.brk && wraps(it.st)) wrap();
+                makeBreak(it);
                 if (breakable && (it.st->overflowWrap != 0 || it.st->wordBreak == 3) && !lineHasContent() && x + it.w > lineAvail + 0.01f) {
                     breakWord(it);
                     break;
                 }
                 if (it.k == Item::Word || atomicLike(it.k)) makeRoom(it.w);
-                line.push_back({&it, x});
-                x += it.w;
+                place(it);
             }
         }
     }

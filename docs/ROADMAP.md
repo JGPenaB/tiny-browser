@@ -39,7 +39,9 @@ Media Queries 4 grammar (types, `not`/`only`, `and`/`or`/`not` conditions, range
 preference features) in `@media`, `@import`, the `media` attribute and `matchMedia()` (`tests/pages/media.html`),
 `box-shadow` (outer and inset), `text-shadow` and `outline` (`tests/pages/shadows.html`,
 checked by eye), `letter-spacing`, `word-spacing`, `text-indent`, `overflow-wrap`, `word-break: break-all`,
-`text-overflow: ellipsis`, `aspect-ratio` and `object-fit`/`object-position` (`tests/pages/text.html`), and the colours of CSS Color 4 and 5
+`text-overflow: ellipsis`, `aspect-ratio` and `object-fit`/`object-position` (`tests/pages/text.html`), words whose
+pieces are in different elements wrapping as one, the white space of the element holding both sides of a break
+deciding it (CSS Text 3, 3 and 5.1; `tests/pages/wrap-words.html`), and the colours of CSS Color 4 and 5
 (`lab()`, `lch()`, `oklab()`, `oklch()`, `hwb()`, `color()` in sRGB, linear sRGB, Display P3 and its linear form,
 A98 RGB, ProPhoto RGB, Rec. 2020 and XYZ, `color-mix()` with or without a method, a grey's hue taken as missing,
 system colours, hue units; `tests/pages/colors.html`), and the math functions of CSS Values 4
@@ -1222,7 +1224,8 @@ What the audit found still missing or approximate, roughly by how often pages me
   its pieces, and percentage padding and margins on it count as 0. Table captions are not shown, a row group has no box
   of its own (its `getBoundingClientRect()` is all zeros), and a positioned child of a table or a row is left out.
   `line-height: normal` is 1.2 times the font size whatever the font (other browsers take the font's ascent, descent
-  and line gap, 15px rather than 16px for 13px Arial).
+  and line gap, 15px rather than 16px for 13px Arial). Text is shaped a word at a time, so there is no kerning between
+  the pieces of a word in different elements (Chrome kerns `<span>r</span>,` as it does `r,`: a fraction of a pixel).
 - **XMLHttpRequest.** The upload object's events all come when the response's head arrives, not as the body is
   sent. `blob:` URLs cannot be requested. A document response takes the page's base URL. In a worker a synchronous
   request ignores `timeout`, and `open()` does not check that the document is fully active.
