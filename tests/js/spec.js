@@ -390,4 +390,18 @@ test("spread goes through the array iterator as it is", function () {
   Array.prototype[Symbol.iterator] = function* () { yield "replaced"; };
   try { eq([[...[1, 2]], ((...r) => r)(...[1, 2])], [["replaced"], ["replaced"]]); } finally { Array.prototype[Symbol.iterator] = saved; }
 });
+test("for-of, destructuring and collection constructors go through an array's own iterator", function () {
+  const own = () => { const a = [1, 2]; a[Symbol.iterator] = function* () { yield 9; }; return a; };
+  const seen = []; for (const x of own()) seen.push(x);
+  const [first] = own();
+  eq([seen, first, [...new Set(own())]], [[9], 9, [9]]);
+  const pairs = [["a", 1]]; pairs[Symbol.iterator] = function* () { yield ["k", "v"]; };
+  eq([...new Map(pairs)], [["k", "v"]]);
+  const key = {}; const keys = []; keys[Symbol.iterator] = function* () { yield key; };
+  eq(new WeakSet(keys).has(key), true);
+  const getter = [["a", 1]]; Object.defineProperty(getter, 0, { get() { return ["g", 2]; } });
+  eq([...new Map(getter)], [["g", 2]]);
+  Array.prototype[1] = "proto";
+  try { eq([...new Set([0, , 2])], [0, "proto", 2]); } finally { delete Array.prototype[1]; }
+});
 done();

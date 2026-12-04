@@ -2166,9 +2166,15 @@ bool Vm::iterStep(JSIter* it, Value& out) {
     }
 }
 
+// The built-in iteration of an array that has no iterator of its own, no index getters (OF_SLOWIDX) and no holes a
+// prototype could fill: its elements, read straight off it, are what iterating it gives
+bool Vm::plainArray(Value v) {
+    return v.isObject() && v.asObject()->cls == Cls::Array && v.asObject()->proto == arrayProto && !(v.asObject()->oflags & OF_SLOWIDX) &&
+           !v.asObject()->find(PropKey::of(symIterator)) && !protoIndexProps && plainArrayIteration();
+}
+
 bool Vm::iterate(Value iterable, const std::function<bool(Value)>& each, const Ins* site) {
-    if (iterable.isObject() && iterable.asObject()->cls == Cls::Array && iterable.asObject()->proto == arrayProto &&
-        !(iterable.asObject()->oflags & OF_SLOWIDX) && !iterable.asObject()->find(PropKey::of(symIterator)) && !protoIndexProps && plainArrayIteration()) {
+    if (plainArray(iterable)) {
         JSArray* arr = (JSArray*)iterable.asObject();
         for (size_t i = 0; i < arr->elems.size(); ++i) {
             Value v = arr->elems[i];
@@ -3677,7 +3683,8 @@ Value Vm::runFrames(size_t base) {
                     case OP_GetIter: {
                         Value src = R(i.b);
                         fr->pc = pc;
-                        if (src.isObject() && src.asObject()->cls == Cls::Array && src.asObject()->proto == arrayProto && plainArrayIteration()) {
+                        if (src.isObject() && src.asObject()->cls == Cls::Array && src.asObject()->proto == arrayProto &&
+                            !src.asObject()->find(PropKey::of(symIterator)) && plainArrayIteration()) {  // the built-in iterator, without the call
                             R(i.a) = Value::cell(newIter(Cls::ArrayIter, src, 0));
                             R(i.a + 1) = Value::empty();
                         } else if (src.isString()) {

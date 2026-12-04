@@ -885,6 +885,7 @@ public:
     Value resumeGenerator(JSGenerator* g, Value sent, int mode, bool& done);  // mode 0 next, 1 throw, 2 return
     Value startGenerator(JSFunction* f, Value thisv, const Value* args, int argc);
     bool plainArrayIteration();
+    bool plainArray(Value v);  // an array that iterating gives its stored elements, with nothing able to tell the iterator was skipped
     Value startAsyncGenerator(JSFunction* f, Value thisv, const Value* args, int argc);
     Value getAsyncIterator(Value src, Value& next, const Ins* site = nullptr);  // site: as for throwNotIterable
     Value asyncFromSyncIterator(Value syncIterator);
