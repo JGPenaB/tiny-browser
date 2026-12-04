@@ -12,7 +12,8 @@ which `--screenshot` writes into `<out.png>.txt`:
 Most of them also pass in a reference browser, which is how their expectations were checked.
 
 Opened as `file:` URLs: `dom.html`, `components.html`, `layout.html`, `svg.html`, `generated.html`, `floats.html`,
-`selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`, `values.html`,
+`selectors.html`, `counters.html`, `grid.html`, `cascade.html`, `media.html`, `text.html`, `colors.html`,
+`gradients.html` (parsing and serialization; its bands are checked by eye or against a reference screenshot), `values.html`,
 `fonts.html`, `sticky.html`, `animations.html`, `webgl.html`, `canvas.html`, `replaced.html`, `apis.html`,
 `streams.html`, `logical.html`, `video.html`, `fullscreen.html`, `handlers.html`, `parser.html`, `cssom.html`,
 `forms.html` (constraint validation, input values as numbers and dates, select, tables, progress and meter),

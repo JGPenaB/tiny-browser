@@ -22,7 +22,14 @@
     ['color-mix(in srgb, red, blue)', [128, 0, 128]], ['color-mix(in srgb, red 30%, blue)', [77, 0, 179]],
     ['color-mix(in oklab, white, black)', [99, 99, 99]], ['color-mix(in oklch, red, blue)', [186, 0, 194]],
     ['color-mix(in hsl, red 25%, lime)', [128, 255, 0]], ['color-mix(in lab, red, yellow)', [255, 162, 0]],
-    ['Canvas', [255, 255, 255]], ['CanvasText', [0, 0, 0]], ['oklch(70% 0.1 200)', [64, 177, 183]], ['lab(80 -20 20)', [170, 209, 160]]];
+    ['Canvas', [255, 255, 255]], ['CanvasText', [0, 0, 0]], ['oklch(70% 0.1 200)', [64, 177, 183]], ['lab(80 -20 20)', [170, 209, 160]],
+    ['color(a98-rgb 0.5 0.2 0.7)', [147, 48, 183]], ['color(prophoto-rgb 0.5 0.2 0.7)', [166, 2, 204]], ['color(display-p3-linear 0.2 0.3 0.4)', [117, 150, 172]],
+    ['color(xyz-d50 0.3 0.2 0.4)', [173, 90, 194]], ['color(rec2020 0.480177 0.141018 0.510213)', [162, 19, 147]],
+    ['color-mix(in a98-rgb, red, blue)', [128, 0, 128]], ['color-mix(in prophoto-rgb, red, blue)', [186, 3, 157]], ['color-mix(in xyz-d50, red, blue)', [188, 0, 188]],
+    ['color-mix(in display-p3, red, blue)', [128, 10, 145]], ['color-mix(in rec2020, red, blue)', [162, 19, 147]], ['color-mix(in hwb, black, red)', [128, 0, 0]],
+    // a grey's hue is missing, and the other colour's is taken (CSS Color 4, 13.4); without a method, Oklab
+    ['color-mix(in oklch, white, blue)', [115, 163, 255]], ['color-mix(in hsl, white, blue)', [159, 159, 223]], ['color-mix(red, blue)', [140, 83, 162]],
+    ['color-mix(in lch decreasing hue, red, blue)', [245, 0, 134]]];
   var pass = 0, fail = 0;
   var results = document.getElementById('results');
   function log(name, ok, detail) {
@@ -45,6 +52,13 @@
     if (off) bad.push(c[0] + ' gave ' + got.join(',') + ', want ' + c[1].join(','));
   });
   log('colour spaces, color-mix() and system colours come out as the reference does (within 2)', bad.length === 0, bad.join('; '));
+  var accepted = ['color-mix(in srgb longer hue, red, blue)', 'color-mix(in srgb, red -10%, blue)', 'color-mix(in srgb, red 110%, blue)',
+    'color-mix(in oklab, red, blue, lime)', 'color-mix(in srgb, red 10% 20%, blue)', 'color-mix(in oklch longer, red, blue)', 'color(lab 50 0 0)', 'color(foo 1 0 0)'].filter(function (v) {
+    var d = document.createElement('div');
+    d.style.color = v;
+    return d.style.color !== '';
+  });
+  log('malformed color-mix() and color() are refused', accepted.length === 0, accepted.join('; '));
 
   window.addEventListener('load', function () {
     document.title = 'Colors test: ' + pass + ' passed, ' + fail + ' failed';

@@ -1,0 +1,109 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Gradients test</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; margin: 16px; font-size: 14px; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+  .g { width: 400px; height: 24px; margin: 4px 0; font-size: 12px; line-height: 24px; padding-left: 4px; color: black; }
+</style>
+</head>
+<body>
+<!-- CSS Images 4, 3.5: each band says what it should show -->
+<div class="g" style="background: linear-gradient(to right, red, transparent)">red fading out to white, no dark middle</div>
+<div class="g" style="background: linear-gradient(to right in oklch, red, blue)">red through magenta and purple to blue</div>
+<div class="g" style="background: linear-gradient(to right in hsl longer hue, red, red)">a whole rainbow, red at both ends</div>
+<div class="g" style="background: linear-gradient(to right in oklch, white, blue)">white to blue, no purple or cyan</div>
+<div class="g" style="background: linear-gradient(to right, red, 20%, blue)">red gone to purple by a fifth of the way</div>
+<div class="g" style="background: linear-gradient(to right, red, 0%, blue)">all blue</div>
+<div class="g" style="background: linear-gradient(to right in hsl decreasing hue, red, blue)">red, magenta, blue</div>
+<div class="g" style="background: conic-gradient(in hsl longer hue, red, red)"></div>
+<div id="results"></div>
+<script>
+  var pass = 0, fail = 0;
+  var results = document.getElementById('results');
+  function log(name, ok, detail) {
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' (' + detail + ')' : '');
+    results.appendChild(row);
+    console.log(row.textContent);
+  }
+  function computed(value) {
+    var d = document.createElement('div');
+    d.style.backgroundImage = value;
+    document.body.appendChild(d);
+    var out = getComputedStyle(d).backgroundImage;
+    d.remove();
+    return out;
+  }
+  function check(name, cases) {
+    var bad = [];
+    cases.forEach(function (c) {
+      var got = computed(c[0]);
+      if (got !== c[1]) bad.push(c[0] + ' gave ' + got + ', want ' + c[1]);
+    });
+    log(name, bad.length === 0, bad.join('; '));
+  }
+  var R = 'rgb(255, 0, 0)', B = 'rgb(0, 0, 255)';
+  // what a reference browser gives for each
+  check('a colour interpolation method goes before or after the rest, and is written back unless it is the default', [
+    ['linear-gradient(to right in oklab, red, blue)', 'linear-gradient(to right in oklab, ' + R + ', ' + B + ')'],
+    ['linear-gradient(in oklch to right, red, blue)', 'linear-gradient(to right in oklch, ' + R + ', ' + B + ')'],
+    ['linear-gradient(to right in oklch longer hue, red, blue)', 'linear-gradient(to right in oklch longer hue, ' + R + ', ' + B + ')'],
+    ['linear-gradient(in hsl longer hue 45deg, red, blue)', 'linear-gradient(45deg in hsl longer hue, ' + R + ', ' + B + ')'],
+    ['linear-gradient(90deg in hsl decreasing hue, red, blue)', 'linear-gradient(90deg in hsl decreasing hue, ' + R + ', ' + B + ')'],
+    ['linear-gradient(in hsl shorter hue, red, blue)', 'linear-gradient(in hsl, ' + R + ', ' + B + ')'],
+    ['linear-gradient(in srgb, red, blue)', 'linear-gradient(' + R + ', ' + B + ')'],
+    ['linear-gradient(in oklab, red, blue)', 'linear-gradient(in oklab, ' + R + ', ' + B + ')'],
+    ['linear-gradient(to right in xyz, red, blue)', 'linear-gradient(to right in xyz-d65, ' + R + ', ' + B + ')'],
+    ['linear-gradient(in xyz-d50, red, blue)', 'linear-gradient(in xyz-d50, ' + R + ', ' + B + ')'],
+    ['linear-gradient(in display-p3-linear, red, blue)', 'linear-gradient(in display-p3-linear, ' + R + ', ' + B + ')'],
+    ['linear-gradient(in a98-rgb, red, blue)', 'linear-gradient(in a98-rgb, ' + R + ', ' + B + ')'],
+    ['linear-gradient(in prophoto-rgb, red, blue)', 'linear-gradient(in prophoto-rgb, ' + R + ', ' + B + ')'],
+    ['linear-gradient(to right in rec2020, red, blue)', 'linear-gradient(to right in rec2020, ' + R + ', ' + B + ')'],
+    ['linear-gradient(in srgb, red)', 'linear-gradient(' + R + ')'],
+    ['radial-gradient(in oklch, red, blue)', 'radial-gradient(in oklch, ' + R + ', ' + B + ')'],
+    ['radial-gradient(circle in oklch, red, blue)', 'radial-gradient(circle in oklch, ' + R + ', ' + B + ')'],
+    ['radial-gradient(in oklch circle at left, red, blue)', 'radial-gradient(circle at 0% 50% in oklch, ' + R + ', ' + B + ')'],
+    ['conic-gradient(in hsl longer hue, red, red)', 'conic-gradient(in hsl longer hue, ' + R + ', ' + R + ')'],
+    ['conic-gradient(from 90deg in oklab, red, blue)', 'conic-gradient(from 90deg in oklab, ' + R + ', ' + B + ')']]);
+  check('transition hints are kept and written back', [
+    ['linear-gradient(to right, red, 20%, blue)', 'linear-gradient(to right, ' + R + ', 20%, ' + B + ')'],
+    ['linear-gradient(to right, red 10%, blue 10%, 50%, lime)', 'linear-gradient(to right, ' + R + ' 10%, ' + B + ' 10%, 50%, rgb(0, 255, 0))'],
+    ['conic-gradient(red, 20%, blue)', 'conic-gradient(' + R + ', 20%, ' + B + ')']]);
+  check('the direction, shape and centre are written back as a reference browser does', [
+    ['linear-gradient(to bottom, red, blue)', 'linear-gradient(' + R + ', ' + B + ')'],
+    ['linear-gradient(180deg, red, blue)', 'linear-gradient(' + R + ', ' + B + ')'],
+    ['linear-gradient(to top right, red, blue)', 'linear-gradient(to right top, ' + R + ', ' + B + ')'],
+    ['linear-gradient(to left, red, blue)', 'linear-gradient(to left, ' + R + ', ' + B + ')'],
+    ['linear-gradient(0.25turn, red, blue)', 'linear-gradient(90deg, ' + R + ', ' + B + ')'],
+    ['linear-gradient(0, red, blue)', 'linear-gradient(0deg, ' + R + ', ' + B + ')'],
+    ['radial-gradient(red, blue)', 'radial-gradient(' + R + ', ' + B + ')'],
+    ['radial-gradient(circle, red, blue)', 'radial-gradient(circle, ' + R + ', ' + B + ')'],
+    ['radial-gradient(ellipse farthest-corner, red, blue)', 'radial-gradient(' + R + ', ' + B + ')'],
+    ['radial-gradient(circle at 10px 20px, red, blue)', 'radial-gradient(circle at 10px 20px, ' + R + ', ' + B + ')'],
+    ['radial-gradient(closest-side, red, blue)', 'radial-gradient(closest-side, ' + R + ', ' + B + ')'],
+    ['radial-gradient(10px 20px at left, red, blue)', 'radial-gradient(10px 20px at 0% 50%, ' + R + ', ' + B + ')'],
+    ['radial-gradient(at top left, red, blue)', 'radial-gradient(at 0% 0%, ' + R + ', ' + B + ')'],
+    ['radial-gradient(circle 10px, red, blue)', 'radial-gradient(10px, ' + R + ', ' + B + ')'],
+    ['radial-gradient(farthest-side circle, red, blue)', 'radial-gradient(circle farthest-side, ' + R + ', ' + B + ')'],
+    ['conic-gradient(from 0deg, red, blue)', 'conic-gradient(' + R + ', ' + B + ')'],
+    ['conic-gradient(at left, red, blue)', 'conic-gradient(at 0% 50%, ' + R + ', ' + B + ')']]);
+  check('malformed gradients are refused', [
+    ['linear-gradient(to in srgb right, red, blue)', 'none'], ['linear-gradient(in srgb longer hue, red, blue)', 'none'],
+    ['linear-gradient(in oklch longer, red, blue)', 'none'], ['linear-gradient(in foo, red, blue)', 'none'],
+    ['linear-gradient(in srgb in srgb, red, blue)', 'none'], ['linear-gradient(to right, 30%, red, blue)', 'none'],
+    ['linear-gradient(to right, red, blue, 30%)', 'none'], ['linear-gradient(to right, red, 30%, 40%, blue)', 'none'],
+    ['linear-gradient(to right, red 10% 20% 30%, blue)', 'none'], ['linear-gradient(to, red, blue)', 'none'],
+    ['linear-gradient(to top bottom, red, blue)', 'none'], ['linear-gradient(to left left, red, blue)', 'none'],
+    ['linear-gradient(to top left right, red, blue)', 'none'], ['radial-gradient(circle in oklch at left, red, blue)', 'none']]);
+  window.addEventListener('load', function () {
+    document.title = 'Gradients test: ' + pass + ' passed, ' + fail + ' failed';
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  });
+</script>
+</body>
+</html>

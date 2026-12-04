@@ -65,20 +65,30 @@ struct VarMap {
 };
 
 // Background images (CSS Backgrounds 3, section 2), one entry per layer in each list; a shorter list repeats.
+// The colour spaces colours are mixed in (CSS Color 4, 13.3), and the ways a hue can go round (13.6)
+enum class MixSpace : uint8_t { Srgb, SrgbLinear, DisplayP3, DisplayP3Linear, A98, ProPhoto, Rec2020, Lab, Oklab, XyzD65, XyzD50, Lch, Oklch, Hsl, Hwb };
+enum class HueMethod : uint8_t { Shorter, Longer, Increasing, Decreasing };
+// The colour t of the way from a to b, mixed in that space with premultiplied alpha (CSS Color 4, 13)
+Color interpolate_color(MixSpace sp, HueMethod hue, const Color& a, const Color& b, double t);
+const char* mix_space_name(MixSpace sp);
 struct GradientStop {
     Color c;
     Len pos;  // Len::Auto: between the stops around it (CSS Images 3, 3.5.3)
+    bool hint = false;  // a transition hint between two stops (CSS Images 4, 3.5.2): only its position counts
 };
 struct BgImage {  // none, a picture, or a gradient (CSS Images 3, section 3)
     enum K : uint8_t { None, Url, Linear, Radial, Conic } k = None;
     bool repeating = false;
     std::string url;
     float angle = 180;     // linear: degrees clockwise from "to top"; conic: where it starts, clockwise from the top
-    uint8_t toCorner = 0;  // linear "to" a corner: 1 top, 2 right, 4 bottom, 8 left (0: the angle says)
+    uint8_t toCorner = 0;  // linear "to" a side or corner: 1 top, 2 right, 4 bottom, 8 left (0: an angle); a side sets angle too
     bool circle = false;   // radial
     uint8_t extent = 0;    // radial: 0 farthest-corner, 1 closest-side, 2 closest-corner, 3 farthest-side, 4 rx and ry
     Len rx, ry, cx{Len::Pct, 50}, cy{Len::Pct, 50};  // radial and conic: the centre
     std::vector<GradientStop> stops;  // conic: positions as percentages of a turn
+    MixSpace space = MixSpace::Srgb;  // where the stops are mixed: as written, else Oklab unless all are legacy sRGB colours
+    HueMethod hue = HueMethod::Shorter;
+    bool spaceWritten = false;
 };
 struct BgPos {
     Len x{Len::Pct, 0}, y{Len::Pct, 0};  // a percentage aligns that point of the image with that point of the area

@@ -12,7 +12,9 @@ static HTML/CSS rendering on the GPU, tabs, history, bookmarks, DPAPI vault, dev
 flexbox, inline-block, positioning, overflow clipping, rounded corners, interactive forms with
 GET/POST, own cookie jar, password save + autofill, meta refresh, `::before` and `::after` with `content` (strings, escapes,
 `attr()`, quotes; `tests/pages/generated.html`), background images and gradients in layers (linear, radial, conic and
-repeating; position, size, repeat, origin, clip; `tests/pages/backgrounds.html` is checked by eye), floats with
+repeating; position, size, repeat, origin, clip; mixed with premultiplied alpha, in the colour space of `in <space>`
+(sRGB for legacy colours, else Oklab), with transition hints; `tests/pages/backgrounds.html` is checked by eye,
+`tests/pages/gradients.html` checks parsing and serialization), floats with
 `clear` and block formatting contexts (CSS 2 9.5; `tests/pages/floats.html`), the Selectors 4 pseudo-classes: `:is()`,
 `:where()`, `:not()` and `:has()` with selector lists, the of-type ones, `:hover`, `:active`, `:focus`,
 `:focus-within`, `:focus-visible`, `:target`, `:lang()` and the form states (`tests/pages/selectors.html`); a page is
@@ -31,8 +33,9 @@ preference features) in `@media`, `@import`, the `media` attribute and `matchMed
 `box-shadow` (outer and inset, blur approximated by layers), `text-shadow` and `outline` (`tests/pages/shadows.html`,
 checked by eye), `letter-spacing`, `word-spacing`, `text-indent`, `overflow-wrap`, `word-break: break-all`,
 `text-overflow: ellipsis`, `aspect-ratio` and `object-fit`/`object-position` (`tests/pages/text.html`), and the colours of CSS Color 4 and 5
-(`lab()`, `lch()`, `oklab()`, `oklch()`, `hwb()`, `color()` in sRGB, linear sRGB, Display P3, Rec. 2020 and XYZ,
-`color-mix()`, system colours, hue units; `tests/pages/colors.html`), and the math functions of CSS Values 4
+(`lab()`, `lch()`, `oklab()`, `oklch()`, `hwb()`, `color()` in sRGB, linear sRGB, Display P3 and its linear form,
+A98 RGB, ProPhoto RGB, Rec. 2020 and XYZ, `color-mix()` with or without a method, a grey's hue taken as missing,
+system colours, hue units; `tests/pages/colors.html`), and the math functions of CSS Values 4
 (`calc()` with proper precedence, `min()`, `max()`, `clamp()`, `round()`, `mod()`, `rem()`, `abs()`, `sign()`, the
 trigonometric and exponential ones; percentages resolved when the basis is known; `tests/pages/values.html`), and web fonts (`@font-face`
 with TrueType, OpenType, WOFF and WOFF2 files unpacked by DirectWrite, variable fonts at each weight, the faces
@@ -1082,6 +1085,13 @@ and the new pages pass in a reference browser too.
 
 What the audit found still missing or approximate, roughly by how often pages meet it.
 
+- **Colours and gradients.** A colour is kept as sRGB, so a computed value writes `lab()`, `oklch()`, `color()` and
+  what `color-mix()` makes as `rgb()` (other browsers keep their form), and a colour outside sRGB is clipped channel
+  by channel rather than gamut mapped. A gradient stop of `currentcolor` is not taken, and a conic gradient's stops
+  at angles come back as percentages. Two differences from Chrome follow the standards: a transition hint follows
+  the curve of CSS Images 4 exactly (Chrome approximates it with nine stops), and mixing in a polar space gives a
+  grey the other colour's hue, as CSS Color 4 says (Chrome's `color-mix()` does, its gradients do not: white to blue
+  in `oklch` goes through cyan there).
 - **Frames.** Of the permissions policy only fullscreen is applied. A frame's `contentWindow` is a proxy, not the
   `defaultView` of its `contentDocument` (they are the same window in other browsers), so inside the frame
   `parent.frames[0] === window` is false. An iframe with a `src` has no window until its page loads (others give it

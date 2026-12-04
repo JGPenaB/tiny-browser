@@ -694,7 +694,82 @@ const double kXyz65ToLms[9] = {0.8190224379967030, 0.3619062600528904, -0.128873
                                0.0361446663506424, 0.0481771893596242, 0.2642395317527308, 0.6335478284694309};
 const double kLmsToOklab[9] = {0.2104542683093140, 0.7936177747023054, -0.0040720430116193, 1.9779985324311684, -2.4285922420485799,
                                0.4505937096174110, 0.0259040424655478, 0.7827717124575296, -0.8086757549230774};
+const double kLinA98ToXyz65[9] = {0.5766690429101305, 0.1855582379065463, 0.1882286462349947, 0.29734497525053605, 0.6273635662554661,
+                                  0.0752914584939978, 0.02703136138641234, 0.07068885253582723, 0.9913375368376388};
+const double kLinProPhotoToXyz50[9] = {0.7977666449006423, 0.13518129740053308, 0.0313477341283922, 0.2880748288194013, 0.711835234241873,
+                                       0.00008993693872564, 0.0, 0.0, 0.8251046025104602};
 const double kD50White[3] = {0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585};
+std::array<double, 9> mul(const double a[9], const double b[9]) {
+    std::array<double, 9> m{};
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) m[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
+    return m;
+}
+std::array<double, 9> invert(const std::array<double, 9>& m) {
+    double a = m[0], b = m[1], c = m[2], d = m[3], e = m[4], f = m[5], g = m[6], h = m[7], i = m[8];
+    double det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    return {(e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det, (f * g - d * i) / det, (a * i - c * g) / det,
+            (c * d - a * f) / det, (d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det};
+}
+// The transfer functions of the RGB spaces that are not sRGB's (CSS Color 4, 10): a98-rgb is a pure power,
+// prophoto-rgb a power with a short straight part, rec2020 its own curve
+double linearIdentity(double c) { return c; }
+double a98ToLinear(double c) { return std::copysign(std::pow(std::fabs(c), 563.0 / 256), c); }
+double linearToA98(double c) { return std::copysign(std::pow(std::fabs(c), 256.0 / 563), c); }
+double prophotoToLinear(double c) { return std::fabs(c) <= 16.0 / 512 ? c / 16 : std::copysign(std::pow(std::fabs(c), 1.8), c); }
+double linearToProphoto(double c) { return std::fabs(c) >= 1.0 / 512 ? std::copysign(std::pow(std::fabs(c), 1 / 1.8), c) : c * 16; }
+const double kRec2020A = 1.09929682680944, kRec2020B = 0.018053968510807;
+double rec2020ToLinear(double c) {
+    double x = std::fabs(c);
+    return std::copysign(x < kRec2020B * 4.5 ? x / 4.5 : std::pow((x + kRec2020A - 1) / kRec2020A, 1 / 0.45), c);
+}
+double linearToRec2020(double c) {
+    double x = std::fabs(c);
+    return std::copysign(x < kRec2020B ? x * 4.5 : kRec2020A * std::pow(x, 0.45) - (kRec2020A - 1), c);
+}
+// An RGB space of color() and of mixing: its transfer function both ways, and its primaries as a matrix from linear
+// light to XYZ D65 and back
+struct RgbSpace {
+    double (*toLinear)(double);
+    double (*fromLinear)(double);
+    std::array<double, 9> toXyz, fromXyz;
+};
+const RgbSpace* rgb_space(MixSpace sp) {
+    auto make = [](double (*to)(double), double (*from)(double), std::array<double, 9> m) { return RgbSpace{to, from, m, invert(m)}; };
+    static const RgbSpace srgb = make(srgbToLinear, linearToSrgb, std::to_array(kLinSrgbToXyz65)),
+                          srgbLinear = make(linearIdentity, linearIdentity, std::to_array(kLinSrgbToXyz65)),
+                          p3 = make(srgbToLinear, linearToSrgb, std::to_array(kLinP3ToXyz65)),
+                          p3Linear = make(linearIdentity, linearIdentity, std::to_array(kLinP3ToXyz65)),
+                          a98 = make(a98ToLinear, linearToA98, std::to_array(kLinA98ToXyz65)),
+                          prophoto = make(prophotoToLinear, linearToProphoto, mul(kD50ToD65, kLinProPhotoToXyz50)),
+                          rec2020 = make(rec2020ToLinear, linearToRec2020, std::to_array(kLin2020ToXyz65));
+    switch (sp) {
+        case MixSpace::Srgb: return &srgb;
+        case MixSpace::SrgbLinear: return &srgbLinear;
+        case MixSpace::DisplayP3: return &p3;
+        case MixSpace::DisplayP3Linear: return &p3Linear;
+        case MixSpace::A98: return &a98;
+        case MixSpace::ProPhoto: return &prophoto;
+        case MixSpace::Rec2020: return &rec2020;
+        default: return nullptr;
+    }
+}
+// The names of the colour spaces of color() and of <color-interpolation-method> (CSS Color 4, 10 and 13.3); the first
+// name of a space is the one it is written back with
+const std::pair<const char*, MixSpace> kMixSpaces[] = {
+    {"srgb", MixSpace::Srgb},       {"srgb-linear", MixSpace::SrgbLinear}, {"display-p3", MixSpace::DisplayP3},
+    {"display-p3-linear", MixSpace::DisplayP3Linear}, {"a98-rgb", MixSpace::A98}, {"prophoto-rgb", MixSpace::ProPhoto},
+    {"rec2020", MixSpace::Rec2020}, {"lab", MixSpace::Lab},  {"oklab", MixSpace::Oklab}, {"xyz-d65", MixSpace::XyzD65},
+    {"xyz", MixSpace::XyzD65},      {"xyz-d50", MixSpace::XyzD50},         {"lch", MixSpace::Lch},
+    {"oklch", MixSpace::Oklch},     {"hsl", MixSpace::Hsl},                {"hwb", MixSpace::Hwb}};
+bool mix_space(const std::string& name, MixSpace& sp) {
+    for (auto& [n, v] : kMixSpaces)
+        if (name == n) {
+            sp = v;
+            return true;
+        }
+    return false;
+}
 
 Vec3 labToXyz50(Vec3 lab) {
     const double k = 24389.0 / 27, e = 216.0 / 24389;
@@ -781,11 +856,10 @@ bool channel(const std::string& t, double full, double& out) {
     return true;
 }
 
-// The colour spaces color-mix() can interpolate in
-enum class MixSpace { Srgb, SrgbLinear, Lab, Oklab, Xyz, Lch, Oklch, Hsl, Hwb };
 Vec3 toSpace(MixSpace sp, const Color& c);
 Color fromSpace(MixSpace sp, Vec3 v, float alpha);
 }  // namespace
+bool parse_interpolation(const std::vector<std::string>& T, size_t& i, MixSpace& sp, HueMethod& hue);
 
 // lab(), lch(), oklab(), oklch(), hwb() and color() (CSS Color 4, 8-10), color-mix() (CSS Color 5, 2)
 bool parse_color_function(const std::string& s, Color& out) {
@@ -793,70 +867,39 @@ bool parse_color_function(const std::string& s, Color& out) {
     if (open == std::string::npos || s.back() != ')') return false;
     std::string fn = s.substr(0, open), inner = s.substr(open + 1, s.size() - open - 2);
     if (fn == "color-mix") {
+        // color-mix(<color-interpolation-method>?, [<color> && <percentage [0,100]>?]#{2}): without a method, Oklab
         auto args = split_top(inner, ',');
-        if (args.size() != 3) return false;
-        auto how = tokens(lower(trim(args[0])));
-        if (how.size() < 2 || how[0] != "in") return false;
-        static const std::pair<const char*, MixSpace> spaces[] = {
-            {"srgb", MixSpace::Srgb}, {"srgb-linear", MixSpace::SrgbLinear}, {"lab", MixSpace::Lab}, {"oklab", MixSpace::Oklab},
-            {"xyz", MixSpace::Xyz}, {"xyz-d65", MixSpace::Xyz}, {"xyz-d50", MixSpace::Xyz}, {"lch", MixSpace::Lch},
-            {"oklch", MixSpace::Oklch}, {"hsl", MixSpace::Hsl}, {"hwb", MixSpace::Hwb}};
-        MixSpace sp{};
-        bool found = false;
-        for (auto& [n, v] : spaces)
-            if (how[1] == n) sp = v, found = true;
-        if (!found) return false;
-        std::string hueMethod = how.size() >= 4 ? how[2] : "shorter";
+        if (args.size() != 2 && args.size() != 3) return false;
+        MixSpace sp = MixSpace::Oklab;
+        HueMethod hue = HueMethod::Shorter;
+        if (args.size() == 3) {
+            auto how = tokens(lower(trim(args[0])));
+            size_t at = 0;
+            if (!parse_interpolation(how, at, sp, hue) || at != how.size()) return false;
+        }
         Color c[2];
-        double p[2] = {-1, -1};
-        for (int i = 0; i < 2; ++i) {  // <color> && <percentage>?
-            auto T = tokens(trim(args[i + 1]));
+        double p[2] = {NAN, NAN};
+        for (int i = 0; i < 2; ++i) {
+            auto T = tokens(trim(args[args.size() - 2 + i]));
             std::string color;
             for (auto& t : T) {
                 float v;
                 std::string_view u;
-                if (parse_num(t, v, u) && u == "%") p[i] = v;
-                else color += (color.empty() ? "" : " ") + t;
+                if (parse_num(t, v, u) && u == "%") {
+                    if (!std::isnan(p[i]) || v < 0 || v > 100) return false;
+                    p[i] = v;
+                } else color += (color.empty() ? "" : " ") + t;
             }
             if (!parse_color(color, c[i])) return false;
         }
-        if (p[0] < 0 && p[1] < 0) p[0] = p[1] = 50;
-        else if (p[0] < 0) p[0] = 100 - p[1];
-        else if (p[1] < 0) p[1] = 100 - p[0];
+        if (std::isnan(p[0]) && std::isnan(p[1])) p[0] = p[1] = 50;
+        else if (std::isnan(p[0])) p[0] = 100 - p[1];
+        else if (std::isnan(p[1])) p[1] = 100 - p[0];
         double sum = p[0] + p[1];
         if (sum <= 0) return false;
         double t = p[1] / sum, alphaScale = std::min(1.0, sum / 100);
-        Vec3 a = toSpace(sp, c[0]), b = toSpace(sp, c[1]);
-        bool polar = sp == MixSpace::Lch || sp == MixSpace::Oklch || sp == MixSpace::Hsl || sp == MixSpace::Hwb;
-        // premultiplied by alpha (CSS Color 4, 12.3); the hue is not
-        auto pre = [&](Vec3 v, float al) {
-            if (polar) return sp == MixSpace::Hsl || sp == MixSpace::Hwb ? Vec3{v.x, v.y * al, v.z * al} : Vec3{v.x * al, v.y * al, v.z};
-            return Vec3{v.x * al, v.y * al, v.z * al};
-        };
-        float al = (float)(c[0].a * (1 - t) + c[1].a * t);
-        Vec3 pa = pre(a, c[0].a), pb = pre(b, c[1].a);
-        Vec3 m{pa.x + (pb.x - pa.x) * t, pa.y + (pb.y - pa.y) * t, pa.z + (pb.z - pa.z) * t};
-        if (polar) {  // the hue (x for hsl and hwb, z for lch and oklch) goes the way the method says (12.4)
-            double h1 = sp == MixSpace::Hsl || sp == MixSpace::Hwb ? a.x : a.z, h2 = sp == MixSpace::Hsl || sp == MixSpace::Hwb ? b.x : b.z;
-            double d = h2 - h1;
-            if (hueMethod == "shorter") {
-                if (d > 180) h1 += 360;
-                else if (d < -180) h2 += 360;
-            } else if (hueMethod == "longer") {
-                if (0 < d && d < 180) h1 += 360;
-                else if (-180 < d && d <= 0) h2 += 360;
-            } else if (hueMethod == "increasing" && d < 0) h2 += 360;
-            else if (hueMethod == "decreasing" && d > 0) h1 += 360;
-            double h = std::fmod(h1 + (h2 - h1) * t, 360.0);
-            if (sp == MixSpace::Hsl || sp == MixSpace::Hwb) m.x = h;
-            else m.z = h;
-        }
-        if (al > 0) {
-            if (polar && (sp == MixSpace::Hsl || sp == MixSpace::Hwb)) m = {m.x, m.y / al, m.z / al};
-            else if (polar) m = {m.x / al, m.y / al, m.z};
-            else m = {m.x / al, m.y / al, m.z / al};
-        }
-        out = fromSpace(sp, m, (float)(al * alphaScale));
+        out = interpolate_color(sp, hue, c[0], c[1], t);
+        out.a = (float)(out.a * alphaScale);
         return true;
     }
     std::vector<std::string> ch;
@@ -867,25 +910,13 @@ bool parse_color_function(const std::string& s, Color& out) {
         double v[3];
         for (int i = 0; i < 3; ++i)
             if (!channel(ch[i + 1], 1, v[i])) return false;
-        const std::string& space = ch[0];
+        MixSpace sp;
+        if (!mix_space(ch[0], sp)) return false;
         Vec3 xyz;
-        if (space == "srgb" || space == "srgb-linear" || space == "display-p3" || space == "rec2020") {
-            Vec3 lin = space == "srgb-linear" ? Vec3{v[0], v[1], v[2]} : Vec3{srgbToLinear(v[0]), srgbToLinear(v[1]), srgbToLinear(v[2])};
-            if (space == "rec2020") {  // its own transfer function
-                auto f = [](double c) {
-                    const double a = 1.09929682680944, b = 0.018053968510807;
-                    double x = std::fabs(c);
-                    return std::copysign(x < b * 4.5 ? x / 4.5 : std::pow((x + a - 1) / a, 1 / 0.45), c);
-                };
-                lin = {f(v[0]), f(v[1]), f(v[2])};
-            }
-            xyz = space == "display-p3" ? mul(kLinP3ToXyz65, lin) : space == "rec2020" ? mul(kLin2020ToXyz65, lin) : mul(kLinSrgbToXyz65, lin);
-        } else if (space == "xyz" || space == "xyz-d65") {
-            xyz = {v[0], v[1], v[2]};
-        } else if (space == "xyz-d50") {
-            xyz = mul(kD50ToD65, {v[0], v[1], v[2]});
-        } else
-            return false;
+        if (const RgbSpace* rs = rgb_space(sp)) xyz = mul(rs->toXyz.data(), {rs->toLinear(v[0]), rs->toLinear(v[1]), rs->toLinear(v[2])});
+        else if (sp == MixSpace::XyzD65) xyz = {v[0], v[1], v[2]};
+        else if (sp == MixSpace::XyzD50) xyz = mul(kD50ToD65, {v[0], v[1], v[2]});
+        else return false;  // (lab(), oklch() and the others are functions of their own)
         out = srgbFromXyz65(xyz, alpha);
         return true;
     }
@@ -925,7 +956,17 @@ Vec3 toSpace(MixSpace sp, const Color& c) {
     switch (sp) {
         case MixSpace::Srgb: return {c.r, c.g, c.b};
         case MixSpace::SrgbLinear: return {srgbToLinear(c.r), srgbToLinear(c.g), srgbToLinear(c.b)};
-        case MixSpace::Xyz: return xyz65FromSrgb(c);
+        case MixSpace::DisplayP3:
+        case MixSpace::DisplayP3Linear:
+        case MixSpace::A98:
+        case MixSpace::ProPhoto:
+        case MixSpace::Rec2020: {
+            const RgbSpace* rs = rgb_space(sp);
+            Vec3 lin = mul(rs->fromXyz.data(), xyz65FromSrgb(c));
+            return {rs->fromLinear(lin.x), rs->fromLinear(lin.y), rs->fromLinear(lin.z)};
+        }
+        case MixSpace::XyzD65: return xyz65FromSrgb(c);
+        case MixSpace::XyzD50: return mul(kD65ToD50, xyz65FromSrgb(c));
         case MixSpace::Lab: return xyz50ToLab(mul(kD65ToD50, xyz65FromSrgb(c)));
         case MixSpace::Lch: return labToPolar(xyz50ToLab(mul(kD65ToD50, xyz65FromSrgb(c))));
         case MixSpace::Oklab: return xyz65ToOklab(xyz65FromSrgb(c));
@@ -952,7 +993,16 @@ Color fromSpace(MixSpace sp, Vec3 v, float alpha) {
     switch (sp) {
         case MixSpace::Srgb: return {clip(v.x), clip(v.y), clip(v.z), alpha};
         case MixSpace::SrgbLinear: return {clip(linearToSrgb(v.x)), clip(linearToSrgb(v.y)), clip(linearToSrgb(v.z)), alpha};
-        case MixSpace::Xyz: return srgbFromXyz65(v, alpha);
+        case MixSpace::DisplayP3:
+        case MixSpace::DisplayP3Linear:
+        case MixSpace::A98:
+        case MixSpace::ProPhoto:
+        case MixSpace::Rec2020: {
+            const RgbSpace* rs = rgb_space(sp);
+            return srgbFromXyz65(mul(rs->toXyz.data(), {rs->toLinear(v.x), rs->toLinear(v.y), rs->toLinear(v.z)}), alpha);
+        }
+        case MixSpace::XyzD65: return srgbFromXyz65(v, alpha);
+        case MixSpace::XyzD50: return srgbFromXyz65(mul(kD50ToD65, v), alpha);
         case MixSpace::Lab: return srgbFromXyz65(mul(kD50ToD65, labToXyz50(v)), alpha);
         case MixSpace::Lch: return srgbFromXyz65(mul(kD50ToD65, labToXyz50(polarToLab(v))), alpha);
         case MixSpace::Oklab: return srgbFromXyz65(oklabToXyz65(v), alpha);
@@ -984,6 +1034,70 @@ Color fromSpace(MixSpace sp, Vec3 v, float alpha) {
     return {};
 }
 }  // namespace
+
+Color interpolate_color(MixSpace sp, HueMethod method, const Color& c0, const Color& c1, double t) {
+    Vec3 a = toSpace(sp, c0), b = toSpace(sp, c1);
+    bool hsx = sp == MixSpace::Hsl || sp == MixSpace::Hwb, polar = hsx || sp == MixSpace::Lch || sp == MixSpace::Oklch;
+    int hueAt = !polar ? -1 : hsx ? 0 : 2;
+    double va[3] = {a.x, a.y, a.z}, vb[3] = {b.x, b.y, b.z};
+    if (polar) {
+        // a grey's hue is powerless and so missing (13.4): it takes the other colour's, so white to blue stays blue
+        auto grey = [](const Color& c) { return std::fabs(c.r - c.g) < 1e-4f && std::fabs(c.g - c.b) < 1e-4f; };
+        double &h1 = va[hueAt], &h2 = vb[hueAt];
+        if (grey(c0) && !grey(c1)) h1 = h2;
+        else if (grey(c1) && !grey(c0)) h2 = h1;
+        double d = h2 - h1;  // the hue goes the way the method says (13.6)
+        switch (method) {
+            case HueMethod::Shorter:
+                if (d > 180) h1 += 360;
+                else if (d < -180) h2 += 360;
+                break;
+            case HueMethod::Longer:
+                if (0 < d && d < 180) h1 += 360;
+                else if (-180 < d && d <= 0) h2 += 360;
+                break;
+            case HueMethod::Increasing:
+                if (d < 0) h2 += 360;
+                break;
+            case HueMethod::Decreasing:
+                if (d > 0) h1 += 360;
+                break;
+        }
+    }
+    // premultiplied by alpha, the hue not (13.5); undone after, unless the alpha comes out zero
+    double al = c0.a + (c1.a - c0.a) * t, m[3];
+    for (int k = 0; k < 3; ++k) {
+        if (k == hueAt) m[k] = va[k] + (vb[k] - va[k]) * t;
+        else {
+            double v = va[k] * c0.a + (vb[k] * c1.a - va[k] * c0.a) * t;
+            m[k] = al > 0 ? v / al : v;
+        }
+    }
+    return fromSpace(sp, {m[0], m[1], m[2]}, (float)al);
+}
+const char* mix_space_name(MixSpace sp) {
+    for (auto& [n, v] : kMixSpaces)
+        if (v == sp) return n;
+    return "";
+}
+// <color-interpolation-method> at T[i] (CSS Color 4, 13.3): "in", a space, and after a polar space a hue method and
+// "hue"; i moves past it
+bool parse_interpolation(const std::vector<std::string>& T, size_t& i, MixSpace& sp, HueMethod& hue) {
+    if (i + 1 >= T.size() || T[i] != "in" || !mix_space(T[i + 1], sp)) return false;
+    i += 2;
+    hue = HueMethod::Shorter;
+    static const std::pair<const char*, HueMethod> kHues[] = {
+        {"shorter", HueMethod::Shorter}, {"longer", HueMethod::Longer}, {"increasing", HueMethod::Increasing}, {"decreasing", HueMethod::Decreasing}};
+    bool polar = sp == MixSpace::Lch || sp == MixSpace::Oklch || sp == MixSpace::Hsl || sp == MixSpace::Hwb;
+    if (polar && i + 1 < T.size() && T[i + 1] == "hue")
+        for (auto& [n, v] : kHues)
+            if (T[i] == n) {
+                hue = v;
+                i += 2;
+                break;
+            }
+    return true;
+}
 
 bool parse_color(std::string_view sv, Color& out) {
     std::string s = lower(trim(sv));
@@ -2564,7 +2678,18 @@ bool parse_url_token(std::string_view raw, std::string& out) {
     return true;
 }
 // angular: the positions are angles or percentages of a turn (a conic gradient's), kept as percentages
-bool parse_stops(const std::vector<std::string_view>& args, size_t first, float fs, std::vector<GradientStop>& out, bool angular = false) {
+// Whether a colour is written in a legacy sRGB form: hex, a name, rgb(), hsl() or hwb() (CSS Color 4, 13.3)
+bool legacy_color(const std::string& t) {
+    size_t open = t.find('(');
+    if (open == std::string::npos) return true;
+    std::string fn = lower(t.substr(0, open));
+    return fn == "rgb" || fn == "rgba" || fn == "hsl" || fn == "hsla" || fn == "hwb";
+}
+// A gradient's colour stops and transition hints from args[first] on (CSS Images 4, 3.5.1); without a space of its
+// own, the gradient mixes in sRGB when every colour is a legacy one, else in Oklab (3.5.2, CSS Color 4, 13.3)
+bool parse_stops(const std::vector<std::string_view>& args, size_t first, float fs, BgImage& g, bool angular = false) {
+    std::vector<GradientStop>& out = g.stops;
+    bool legacy = true;
     auto position = [&](const std::string& t, Len& l) {
         if (!angular) return parse_len(t, fs, l, false);
         double rad;
@@ -2580,13 +2705,16 @@ bool parse_stops(const std::vector<std::string_view>& args, size_t first, float 
     };
     for (size_t i = first; i < args.size(); ++i) {
         auto T = tokens(trim(args[i]));
-        if (T.empty()) return false;
+        if (T.empty() || T.size() > 3) return false;
         Color c;
         if (!parse_color(T[0], c)) {
-            Len hint;  // a colour hint (CSS Images 4, 3.5.3) between two stops: the midpoint is not moved
-            if (T.size() == 1 && position(T[0], hint)) continue;
-            return false;
+            GradientStop hint;  // a transition hint: one position, between two colour stops
+            hint.hint = true;
+            if (T.size() != 1 || !position(T[0], hint.pos) || out.empty() || out.back().hint) return false;
+            out.push_back(hint);
+            continue;
         }
+        legacy = legacy && legacy_color(T[0]);
         GradientStop st;
         st.c = c;
         if (T.size() >= 2 && !position(T[1], st.pos)) return false;
@@ -2597,7 +2725,24 @@ bool parse_stops(const std::vector<std::string_view>& args, size_t first, float 
             out.push_back(second);
         }
     }
-    return out.size() >= 1;
+    if (out.empty() || out.back().hint) return false;
+    MixSpace fallback = legacy ? MixSpace::Srgb : MixSpace::Oklab;
+    if (!g.spaceWritten) g.space = fallback;
+    else if (g.space == fallback && g.hue == HueMethod::Shorter) g.spaceWritten = false;  // (it goes unsaid, as in Chrome)
+    return true;
+}
+// A gradient's <color-interpolation-method> (CSS Images 4, 3.1-3.3), taken out of the tokens of its first argument:
+// it comes before or after what else is there, not in the middle
+bool take_interpolation(std::vector<std::string>& T, BgImage& g) {
+    for (size_t i = 0; i < T.size(); ++i) {
+        if (T[i] != "in") continue;
+        size_t end = i;
+        if (!parse_interpolation(T, end, g.space, g.hue) || (i != 0 && end != T.size())) return false;
+        T.erase(T.begin() + (std::ptrdiff_t)i, T.begin() + (std::ptrdiff_t)end);
+        g.spaceWritten = true;
+        return std::find(T.begin(), T.end(), "in") == T.end();
+    }
+    return true;
 }
 // <position> for background-position and gradient centres (CSS Values 4, 9.2): keywords, lengths, percentages, and
 // edge offsets such as "right 10px bottom 20%"
@@ -2662,6 +2807,7 @@ bool parse_position(const std::vector<std::string>& T, float fs, Len& x, Len& y)
     return i == T.size();
 }
 bool parse_gradient(std::string_view raw, float fs, BgImage& g) {
+    g = BgImage{};
     std::string lv = lower(trim(raw));
     std::string_view args;
     std::string_view t = lv;
@@ -2675,28 +2821,29 @@ bool parse_gradient(std::string_view raw, float fs, BgImage& g) {
         auto parts = split_top(args, ',');
         size_t first = 0;
         auto T = tokens(trim(parts[0]));
-        if (!T.empty() && T[0] == "to") {
-            g.toCorner = 0;
+        if (!take_interpolation(T, g)) return false;
+        double rad;
+        if (!T.empty() && T[0] == "to") {  // to [left | right] || [top | bottom]
+            if (T.size() < 2 || T.size() > 3) return false;
+            uint8_t across = 0, down = 0;
             for (size_t i = 1; i < T.size(); ++i) {
-                if (T[i] == "top") g.toCorner |= 1;
-                else if (T[i] == "right") g.toCorner |= 2;
-                else if (T[i] == "bottom") g.toCorner |= 4;
-                else if (T[i] == "left") g.toCorner |= 8;
-                else return false;
+                bool horizontal = T[i] == "left" || T[i] == "right";
+                if (!horizontal && T[i] != "top" && T[i] != "bottom") return false;
+                uint8_t& side = horizontal ? across : down;
+                if (side) return false;
+                side = T[i] == "top" ? 1 : T[i] == "right" ? 2 : T[i] == "bottom" ? 4 : 8;
             }
-            if (g.toCorner == 1) g.angle = 0, g.toCorner = 0;
-            else if (g.toCorner == 2) g.angle = 90, g.toCorner = 0;
-            else if (g.toCorner == 4) g.angle = 180, g.toCorner = 0;
-            else if (g.toCorner == 8) g.angle = 270, g.toCorner = 0;
+            g.toCorner = across | down;  // (a side keeps its name for serialization; its angle is the one used)
+            g.angle = g.toCorner == 1 ? 0.f : g.toCorner == 2 ? 90.f : g.toCorner == 8 ? 270.f : 180.f;
             first = 1;
-        } else if (T.size() == 1) {
-            double rad;
-            if (parse_angle(T[0], rad)) {
-                g.angle = (float)(rad * 180.0 / 3.14159265358979323846);
-                first = 1;
-            }
+        } else if (T.size() == 1 && parse_angle(T[0], rad)) {
+            g.angle = (float)(rad * 180.0 / 3.14159265358979323846);
+            first = 1;
+        } else if (g.spaceWritten) {
+            if (!T.empty()) return false;
+            first = 1;
         }
-        return parse_stops(parts, first, fs, g.stops);
+        return parse_stops(parts, first, fs, g);
     }
     if (!(args = strip_fn(t, "radial-gradient")).empty()) {
         g.k = BgImage::Radial;
@@ -2704,7 +2851,8 @@ bool parse_gradient(std::string_view raw, float fs, BgImage& g) {
         auto T = tokens(trim(parts[0]));
         size_t first = 0;
         Color probe;
-        if (!T.empty() && !parse_color(T[0], probe)) {
+        if (!take_interpolation(T, g)) return false;
+        if (g.spaceWritten || (!T.empty() && !parse_color(T[0], probe))) {
             first = 1;
             size_t at = T.size();
             for (size_t i = 0; i < T.size(); ++i)
@@ -2732,7 +2880,7 @@ bool parse_gradient(std::string_view raw, float fs, BgImage& g) {
                 if (!parse_position(pos, fs, g.cx, g.cy)) return false;
             }
         }
-        return parse_stops(parts, first, fs, g.stops);
+        return parse_stops(parts, first, fs, g);
     }
     if (!(args = strip_fn(t, "conic-gradient")).empty()) {
         // CSS Images 4, 3.3: conic-gradient([from <angle>]? [at <position>]?, <angular-color-stop-list>)
@@ -2741,10 +2889,11 @@ bool parse_gradient(std::string_view raw, float fs, BgImage& g) {
         auto parts = split_top(args, ',');
         auto T = tokens(lower(trim(parts[0])));
         size_t first = 0;
-        if (!T.empty() && (T[0] == "from" || T[0] == "at")) {
+        if (!take_interpolation(T, g)) return false;
+        if (g.spaceWritten || (!T.empty() && (T[0] == "from" || T[0] == "at"))) {
             first = 1;
             size_t i = 0;
-            if (T[0] == "from") {
+            if (!T.empty() && T[0] == "from") {
                 double rad;
                 if (T.size() < 2 || !parse_angle(T[1], rad)) return false;
                 g.angle = (float)(rad * 180 / 3.14159265358979323846);
@@ -2755,7 +2904,7 @@ bool parse_gradient(std::string_view raw, float fs, BgImage& g) {
                 if (!parse_position(std::vector<std::string>(T.begin() + i + 1, T.end()), fs, g.cx, g.cy)) return false;
             }
         }
-        return parse_stops(parts, first, fs, g.stops, true);
+        return parse_stops(parts, first, fs, g, true);
     }
     return false;
 }

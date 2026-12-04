@@ -34,7 +34,7 @@ middle of their box; nothing; a black 10 px square.</p>
   function eq(name, actual, expected) { log(name, actual === expected, actual === expected ? '' : 'got ' + JSON.stringify(actual) + ', want ' + JSON.stringify(expected)); }
   var cs = function (id) { return getComputedStyle(document.getElementById(id)); };
   eq('mask-image reads back', /^url\(".*pic\.svg"\)$/.test(cs('m1').maskImage), true);
-  eq('the mask shorthand and its -webkit- form', [cs('m2').maskImage.indexOf('linear-gradient(to') < 0 && cs('m2').maskImage.indexOf('linear-gradient(') === 0, /pic\.svg/.test(cs('m3').webkitMaskImage), cs('m3').maskSize].join(), 'true,true,contain');
+  eq('the mask shorthand and its -webkit- form', [cs('m2').maskImage === 'linear-gradient(to right, rgb(0, 0, 0), rgba(0, 0, 0, 0))', /pic\.svg/.test(cs('m3').webkitMaskImage), cs('m3').maskSize].join(), 'true,true,contain');
   eq('mask-size and mask-position', [cs('m5').maskSize, cs('m5').maskPosition].join(), '10px 10px,5px 5px');
   eq('a masked element keeps its background colour', cs('m1').backgroundColor, 'rgb(255, 0, 0)');
   eq('@supports knows masks', [CSS.supports('mask-image', 'none'), CSS.supports('-webkit-mask-image', 'none')].join(), 'true,true');

@@ -79,19 +79,21 @@ RectF4 boxOf(RectF4 border, const BgPaint& p, int which) {  // 0 border-box, 1 p
 template <class T>
 const T& cyclic(const std::vector<T>& v, size_t i, const T& fallback) { return v.empty() ? fallback : v[i % v.size()]; }
 
-// The gradient stops of a gradient line of the given length, as positions in pixels (CSS Images 3, 3.5.3)
-std::vector<std::pair<float, Color>> resolveStops(const std::vector<GradientStop>& stops, float length) {
-    std::vector<std::pair<float, Color>> out;
+// The colour stops of a gradient line of the given length, at positions in pixels, after the fixup of CSS Images 4,
+// 3.5.3. Where the colours between two stops are not the ones mixing them in sRGB gives (a transition hint, or another
+// colour space), stops are put in close enough together that mixing between them in sRGB comes out the same.
+std::vector<std::pair<float, Color>> resolveStops(const BgImage& g, float length) {
+    const std::vector<GradientStop>& stops = g.stops;
     size_t n = stops.size();
     std::vector<float> pos(n, NAN);
     for (size_t i = 0; i < n; ++i)
         if (stops[i].pos.u == Len::Px || stops[i].pos.u == Len::Pct) pos[i] = stops[i].pos.resolve(length);
-    if (n && std::isnan(pos[0])) pos[0] = 0;
+    if (n && std::isnan(pos[0])) pos[0] = 0;  // (the first and the last are colour stops: the parser sees to it)
     if (n > 1 && std::isnan(pos[n - 1])) pos[n - 1] = length;
     float most = n ? pos[0] : 0;
     for (size_t i = 0; i < n; ++i)
         if (!std::isnan(pos[i])) {
-            if (pos[i] < most) pos[i] = most;  // a stop before an earlier one moves up to it
+            if (pos[i] < most) pos[i] = most;  // a stop or hint before an earlier one moves up to it
             most = pos[i];
         }
     for (size_t i = 0; i < n;) {  // the stops without a position share the space between their neighbours evenly
@@ -102,7 +104,27 @@ std::vector<std::pair<float, Color>> resolveStops(const std::vector<GradientStop
         for (size_t k = i; k < j; ++k) pos[k] = a + (b - a) * (float)(k - i + 1) / (float)(j - i + 1);
         i = j;
     }
-    for (size_t i = 0; i < n; ++i) out.push_back({pos[i], stops[i].c});
+    std::vector<std::pair<float, Color>> out;
+    const int kSteps = 32;
+    size_t prev = SIZE_MAX;  // the colour stop before this one
+    for (size_t i = 0; i < n; ++i) {
+        if (stops[i].hint) continue;
+        if (prev != SIZE_MAX && pos[i] > pos[prev]) {
+            float p0 = pos[prev], p1 = pos[i];
+            const Color &c0 = stops[prev].c, &c1 = stops[i].c;
+            bool hinted = i - prev == 2;
+            double h = hinted ? std::clamp((pos[i - 1] - p0) / (p1 - p0), 0.f, 1.f) : 0.5;  // the hint, 0 at c0 and 1 at c1
+            if (h <= 0) out.push_back({p0, c1});  // (the limits of the curve below: all c1 at once, all c0 to the end)
+            else if (h >= 1) out.push_back({p1, c0});
+            else if (h != 0.5 || g.space != MixSpace::Srgb)
+                for (int k = 1; k < kSteps; ++k) {
+                    double p = (double)k / kSteps, w = h == 0.5 ? p : std::pow(p, std::log(0.5) / std::log(h));  // (3.5.2)
+                    out.push_back({p0 + (p1 - p0) * (float)p, interpolate_color(g.space, g.hue, c0, c1, w)});
+                }
+        }
+        out.push_back({pos[i], stops[i].c});
+        prev = i;
+    }
     return out;
 }
 Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> stopCollection(ID2D1RenderTarget* rt, const std::vector<std::pair<float, Color>>& stops,
@@ -110,14 +132,24 @@ Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> stopCollection(ID2D1RenderTa
     std::vector<D2D1_GRADIENT_STOP> s;
     float span = to - from;
     for (auto& [p, c] : stops) s.push_back({span > 0 ? (p - from) / span : 0.f, cf(Color{c.r, c.g, c.b, c.a * alpha})});
+    D2D1_EXTEND_MODE extend = repeating ? D2D1_EXTEND_MODE_WRAP : D2D1_EXTEND_MODE_CLAMP;
     Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> coll;
-    rt->CreateGradientStopCollection(s.data(), (UINT32)s.size(), D2D1_GAMMA_2_2, repeating ? D2D1_EXTEND_MODE_WRAP : D2D1_EXTEND_MODE_CLAMP, &coll);
+    // mixed with premultiplied alpha (CSS Images 4, 3.5.2), which only a device context offers: red to transparent
+    // fades out red rather than going through a dark red
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc;
+    Microsoft::WRL::ComPtr<ID2D1GradientStopCollection1> coll1;
+    if (SUCCEEDED(rt->QueryInterface(IID_PPV_ARGS(&dc))) &&
+        SUCCEEDED(dc->CreateGradientStopCollection(s.data(), (UINT32)s.size(), D2D1_COLOR_SPACE_SRGB, D2D1_COLOR_SPACE_SRGB,
+                                                   D2D1_BUFFER_PRECISION_8BPC_UNORM, extend, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, &coll1)))
+        coll = coll1;
+    else
+        rt->CreateGradientStopCollection(s.data(), (UINT32)s.size(), D2D1_GAMMA_2_2, extend, &coll);
     return coll;
 }
 // A conic gradient's tile of w by h (CSS Images 4, 3.3) as a bitmap: each pixel takes the colour at its angle around
 // the centre, clockwise from the start angle, the stops mixed with premultiplied alpha
 Microsoft::WRL::ComPtr<ID2D1Bitmap> conicBitmap(ID2D1RenderTarget* rt, const BgImage& g, float w, float h, int pw, int ph) {
-    auto stops = resolveStops(g.stops, 360);
+    auto stops = resolveStops(g, 360);
     float first = stops.front().first, last = stops.back().first, period = last - first;
     float cx = g.cx.resolve(w), cy = g.cy.resolve(h);
     std::vector<uint8_t> px((size_t)pw * ph * 4);
@@ -194,7 +226,7 @@ Microsoft::WRL::ComPtr<ID2D1Brush> gradientBrush(ID2D1RenderTarget* rt, const Bg
         else if (g.toCorner == (1 | 8)) deg = 360 - corner;
         double t = deg * kPi / 180, sx = std::sin(t), sy = -std::cos(t);
         float length = (float)(std::fabs(w * std::sin(t)) + std::fabs(h * std::cos(t)));
-        auto stops = resolveStops(g.stops, length);
+        auto stops = resolveStops(g, length);
         // the line the brush spans: the whole gradient line, or past it to the outer stops; a repeating gradient
         // repeats the span from its first stop to its last
         float from = g.repeating ? stops.front().first : std::min(0.f, stops.front().first);
@@ -241,7 +273,7 @@ Microsoft::WRL::ComPtr<ID2D1Brush> gradientBrush(ID2D1RenderTarget* rt, const Bg
         solid = g.stops.back().c;
         return brush;
     }
-    auto stops = resolveStops(g.stops, rx);
+    auto stops = resolveStops(g, rx);
     float to = g.repeating ? std::max(stops.back().first, 1e-3f) : std::max(rx, stops.back().first);
     for (auto& s : stops) s.first = std::max(0.f, s.first);
     auto coll = stopCollection(rt, stops, 0, to, g.repeating, alpha);

@@ -4278,9 +4278,42 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
                 if (im.k == BgImage::None) out += "none";
                 else if (im.k == BgImage::Url) out += "url(\"" + im.url + "\")";
                 else {
-                    out += std::string(im.repeating ? "repeating-" : "") + kinds[im.k] + "(";
-                    if (im.k == BgImage::Linear && im.angle != 180) out += number(im.angle, "deg") + ", ";  // to bottom goes unsaid
-                    for (size_t j = 0; j < im.stops.size(); ++j) out += (j ? ", " : "") + rgb(im.stops[j].c) + (im.stops[j].pos.u == Len::Auto ? "" : " " + length(im.stops[j].pos, ""));
+                    // what Chrome writes: the direction, shape and centre where they are not the defaults, then the
+                    // colour space where it is not the one the colours would be mixed in anyway
+                    std::vector<std::string> prelude;
+                    auto centre = [&] {
+                        if (!(im.cx.u == Len::Pct && im.cx.v == 50 && im.cx.off == 0 && im.cy.u == Len::Pct && im.cy.v == 50 && im.cy.off == 0))
+                            prelude.push_back("at " + length(im.cx, "") + " " + length(im.cy, ""));
+                    };
+                    if (im.k == BgImage::Linear) {
+                        if (im.toCorner && im.toCorner != 4)  // (to bottom goes unsaid)
+                            prelude.push_back(std::string("to") + (im.toCorner & 8 ? " left" : im.toCorner & 2 ? " right" : "") +
+                                              (im.toCorner & 1 ? " top" : im.toCorner & 4 ? " bottom" : ""));
+                        else if (!im.toCorner && im.angle != 180) prelude.push_back(number(im.angle, "deg"));
+                    } else if (im.k == BgImage::Radial) {
+                        std::string shape = im.circle && !(im.extent == 4) ? "circle" : "";
+                        static const char* const extents[] = {"", "closest-side", "closest-corner", "farthest-side"};
+                        std::string size = im.extent == 4 ? length(im.rx, "") + (im.circle ? "" : " " + length(im.ry, "")) : extents[im.extent];
+                        std::string both = shape + (!shape.empty() && !size.empty() ? " " : "") + size;
+                        if (!both.empty()) prelude.push_back(both);
+                        centre();
+                    } else {
+                        if (im.angle != 0) prelude.push_back("from " + number(im.angle, "deg"));
+                        centre();
+                    }
+                    if (im.spaceWritten)
+                        prelude.push_back(std::string("in ") + mix_space_name(im.space) +
+                                          (im.hue == HueMethod::Longer ? " longer hue" : im.hue == HueMethod::Increasing ? " increasing hue"
+                                                                        : im.hue == HueMethod::Decreasing ? " decreasing hue" : ""));
+                    std::string head;
+                    for (auto& p : prelude) head += (head.empty() ? "" : " ") + p;
+                    out += std::string(im.repeating ? "repeating-" : "") + kinds[im.k] + "(" + (head.empty() ? "" : head + ", ");
+                    for (size_t j = 0; j < im.stops.size(); ++j) {
+                        const GradientStop& st = im.stops[j];
+                        out += j ? ", " : "";
+                        if (st.hint) out += length(st.pos, "");
+                        else out += rgb(st.c) + (st.pos.u == Len::Auto ? "" : " " + length(st.pos, ""));
+                    }
                     out += ")";
                 }
             } else if (what == "size") {
