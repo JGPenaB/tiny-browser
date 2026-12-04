@@ -1,0 +1,260 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>3D transforms test</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; margin: 16px; font-size: 14px; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+  .row { display: flex; gap: 40px; align-items: flex-start; margin: 0 0 30px; }
+  .row > * { flex: none; }
+  .b { width: 100px; height: 50px; background: #08f; }
+  .b > span { display: block; width: 20px; height: 20px; background: #f80; }
+</style>
+</head>
+<body>
+<!-- CSS Transforms 2: each box as a reference browser draws it (checked against its screenshot) -->
+<div class="row">
+  <div class="b" style="rotate: 45deg" title="rotate: 45deg, as transform: rotate(45deg)"><span></span></div>
+  <div class="b" style="scale: 1.5 0.5" title="scale: 1.5 0.5 about the centre"><span></span></div>
+  <div class="b" style="translate: 10px 20%" title="translate: 10px 20% (of the box's height)"><span></span></div>
+  <div class="b" style="transform: rotateY(60deg)" title="rotateY(60deg) seen flat: half as wide"><span></span></div>
+  <div class="b" style="transform: perspective(200px) rotateY(45deg)" title="perspective(): the near side larger"><span></span></div>
+  <div style="perspective: 200px; width: 100px" title="the parent's perspective, on its transformed child"><div class="b" style="transform: rotateY(-45deg)"><span></span></div></div>
+</div>
+<div class="row">
+  <div class="b" style="translate: 10px 0; rotate: 90deg; scale: 0.5; transform: translateX(40px)" title="translate, rotate, scale, then transform"><span></span></div>
+  <div class="b" style="transform: matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,30,5,0,1)" title="a matrix3d() that is 2D"><span></span></div>
+  <div class="b" style="transform: rotateX(180deg); backface-visibility: hidden; outline: 1px dashed #999" title="its back to the viewer: hidden (the outline too)"><span></span></div>
+  <div class="b" style="transform: rotateX(180deg)" title="its back, shown: upside down"><span></span></div>
+  <div style="perspective: 100px; perspective-origin: left top; width: 100px" title="perspective-origin at the top left"><div class="b" style="transform: translateZ(-50px)"><span></span></div></div>
+  <div class="b" style="transform: perspective(300px) rotateX(40deg); transform-origin: 50% 100%" title="tilted back about its bottom edge"><span></span></div>
+</div>
+<div id="results"></div>
+<script>
+  var pass = 0, fail = 0;
+  var results = document.getElementById('results');
+  function log(name, ok, detail) {
+    ok ? pass++ : fail++;
+    var row = document.createElement('div');
+    row.className = ok ? 'ok' : 'bad';
+    row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' (' + detail + ')' : '');
+    results.appendChild(row);
+    console.log(row.textContent);
+  }
+  // each case: the value set, then what a reference browser gives as its specified value, its computed value on a
+  // 100px x 50px box with a 16px font, and CSS.supports()
+  function check(name, prop, cases) {
+    var bad = [];
+    cases.forEach(function (c) {
+      var d = document.createElement('div');
+      d.style.cssText = 'width:100px;height:50px;font-size:16px';
+      d.style.setProperty(prop, c[0]);
+      document.body.appendChild(d);
+      var got = [d.style.getPropertyValue(prop), getComputedStyle(d).getPropertyValue(prop), CSS.supports(prop, c[0])];
+      d.remove();
+      if (got[0] !== c[1] || got[1] !== c[2] || got[2] !== c[3]) bad.push(c[0] + ' gave ' + JSON.stringify(got) + ', want ' + JSON.stringify(c.slice(1)));
+    });
+    log(name, bad.length === 0, bad.join('; '));
+  }
+  check("translate takes one to three lengths (the third no percentage) and computes to the shortest form", "translate", [
+    ["10px", "10px", "10px", true],
+    ["10px 20px", "10px 20px", "10px 20px", true],
+    ["10px 0", "10px", "10px", true],
+    ["10px 0px 0px", "10px", "10px", true],
+    ["50% 10px 5px", "50% 10px 5px", "50% 10px 5px", true],
+    ["1em", "1em", "16px", true],
+    ["0", "0px", "0px", true],
+    ["none", "none", "none", true],
+    ["10px 20px 0", "10px 20px", "10px 20px", true],
+    ["10px 0 5px", "10px 0px 5px", "10px 0px 5px", true],
+    ["0 0 5px", "0px 0px 5px", "0px 0px 5px", true],
+    ["10px 20px 30%", "", "none", false],
+    ["10px auto", "", "none", false],
+    ["calc(10px + 5%) 2em", "calc(5% + 10px) 2em", "calc(5% + 10px) 32px", true],
+    ["-5px", "-5px", "-5px", true],
+    ["1in 2pt 3mm", "1in 2pt 3mm", "96px 2.66667px 11.3386px", true],
+    ["10px,20px", "", "none", false]
+  ]);
+  check("rotate takes an angle, with an axis by name or as three numbers, and computes to the shortest form", "rotate", [
+    ["45deg", "45deg", "45deg", true],
+    ["0.5turn", "0.5turn", "180deg", true],
+    ["x 45deg", "x 45deg", "x 45deg", true],
+    ["45deg x", "x 45deg", "x 45deg", true],
+    ["y 90deg", "y 90deg", "y 90deg", true],
+    ["z 45deg", "45deg", "45deg", true],
+    ["0 0 1 45deg", "45deg", "45deg", true],
+    ["1 1 0 45deg", "1 1 0 45deg", "1 1 0 45deg", true],
+    ["0 0 2 45deg", "45deg", "45deg", true],
+    ["2 0 0 45deg", "x 45deg", "x 45deg", true],
+    ["0 0 0 45deg", "0 0 0 45deg", "0 0 0 45deg", true],
+    ["none", "none", "none", true],
+    ["45", "", "none", false],
+    ["x y 45deg", "", "none", false],
+    ["0", "", "none", false],
+    ["0deg", "0deg", "0deg", true],
+    ["-90deg", "-90deg", "-90deg", true],
+    ["400deg", "400deg", "400deg", true],
+    ["1 1 45deg", "", "none", false],
+    ["calc(45deg * 2)", "calc(90deg)", "90deg", true],
+    ["100grad", "100grad", "90deg", true],
+    ["0 -1 0 30deg", "y -30deg", "y -30deg", true]
+  ]);
+  check("scale takes one to three numbers or percentages and computes to numbers, as short as they say the same", "scale", [
+    ["2", "2", "2", true],
+    ["2 3", "2 3", "2 3", true],
+    ["2 2", "2", "2", true],
+    ["50%", "0.5", "0.5", true],
+    ["1 2 3", "1 2 3", "1 2 3", true],
+    ["2 2 1", "2", "2", true],
+    ["2 2 2", "2 2 2", "2 2 2", true],
+    ["-1", "-1", "-1", true],
+    ["none", "none", "none", true],
+    ["2 3 4 5", "", "none", false],
+    ["1 1", "1", "1", true],
+    ["1", "1", "1", true],
+    ["0", "0", "0", true],
+    ["200% 50%", "2 0.5", "2 0.5", true],
+    ["2 calc(1 + 1)", "2 calc(2)", "2", true],
+    ["2px", "", "none", false]
+  ]);
+  check("the 3D transform functions parse, and compute to matrix() when 2D, else matrix3d()", "transform", [
+    ["rotateY(60deg)", "rotateY(60deg)", "matrix3d(0.5, 0, -0.866025, 0, 0, 1, 0, 0, 0.866025, 0, 0.5, 0, 0, 0, 0, 1)", true],
+    ["translateZ(10px)", "translateZ(10px)", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 10, 1)", true],
+    ["perspective(500px)", "perspective(500px)", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.002, 0, 0, 0, 1)", true],
+    ["translate3d(1px, 2px, 0)", "translate3d(1px, 2px, 0px)", "matrix(1, 0, 0, 1, 1, 2)", true],
+    ["rotate3d(0, 0, 1, 90deg)", "rotate3d(0, 0, 1, 90deg)", "matrix(0, 1, -1, 0, 0, 0)", true],
+    ["matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,10,20,0,1)", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 10, 20, 0, 1)", "matrix(1, 0, 0, 1, 10, 20)", true],
+    ["scale3d(2,2,1)", "scale3d(2, 2, 1)", "matrix(2, 0, 0, 2, 0, 0)", true],
+    ["scale3d(2,2,2)", "scale3d(2, 2, 2)", "matrix3d(2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1)", true],
+    ["rotateX(180deg)", "rotateX(180deg)", "matrix3d(1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1)", true],
+    ["perspective(none)", "perspective(none)", "matrix(1, 0, 0, 1, 0, 0)", true],
+    ["perspective(0)", "perspective(0px)", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -1, 0, 0, 0, 1)", true],
+    ["translate3d(0,0,5px)", "translate3d(0px, 0px, 5px)", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 5, 1)", true],
+    ["rotateZ(30deg)", "rotateZ(30deg)", "matrix(0.866025, 0.5, -0.5, 0.866025, 0, 0)", true],
+    ["scaleZ(2)", "scaleZ(2)", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1)", true],
+    ["translateX(10px) rotateY(30deg)", "translateX(10px) rotateY(30deg)", "matrix3d(0.866025, 0, -0.5, 0, 0, 1, 0, 0, 0.5, 0, 0.866025, 0, 10, 0, 0, 1)", true],
+    ["matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,2)", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2)", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2)", true],
+    ["perspective(100px) rotateY(45deg)", "perspective(100px) rotateY(45deg)", "matrix3d(0.707107, 0, -0.707107, 0.00707107, 0, 1, 0, 0, 0.707107, 0, 0.707107, -0.00707107, 0, 0, 0, 1)", true],
+    ["rotate3d(1,1,0,45deg)", "rotate3d(1, 1, 0, 45deg)", "matrix3d(0.853553, 0.146447, -0.5, 0, 0.146447, 0.853553, 0.5, 0, 0.5, -0.5, 0.707107, 0, 0, 0, 0, 1)", true],
+    ["translateZ(1em)", "translateZ(1em)", "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 16, 1)", true],
+    ["translate3d(10%, 0, 0)", "translate3d(10%, 0px, 0px)", "matrix(1, 0, 0, 1, 10, 0)", true],
+    ["skew(10deg) rotateX(10deg)", "skew(10deg) rotateX(10deg)", "matrix3d(1, 0, 0, 0, 0.173648, 0.984808, 0.173648, 0, -0.0306189, -0.173648, 0.984808, 0, 0, 0, 0, 1)", true]
+  ]);
+  check("perspective takes none or a length that is not negative", "perspective", [
+    ["500px", "500px", "500px", true],
+    ["none", "none", "none", true],
+    ["0", "0px", "0px", true],
+    ["-10px", "", "none", false],
+    ["2em", "2em", "32px", true],
+    ["50%", "", "none", false]
+  ]);
+  check("perspective-origin is a position, computed as lengths of the border box", "perspective-origin", [
+    ["left", "left center", "0px 25px", true],
+    ["right bottom", "right bottom", "100px 50px", true],
+    ["10px 20px", "10px 20px", "10px 20px", true],
+    ["50% 50%", "50% 50%", "50px 25px", true],
+    ["center", "center center", "50px 25px", true],
+    ["top left", "left top", "0px 0px", true]
+  ]);
+  check("transform-style is flat or preserve-3d", "transform-style", [
+    ["flat", "flat", "flat", true],
+    ["preserve-3d", "preserve-3d", "preserve-3d", true],
+    ["auto", "", "flat", false]
+  ]);
+  check("backface-visibility is visible or hidden", "backface-visibility", [
+    ["hidden", "hidden", "hidden", true],
+    ["visible", "visible", "visible", true],
+    ["auto", "", "visible", false]
+  ]);
+  check("transform-origin takes a third length, no percentage, along z", "transform-origin", [
+    ["left top", "left top", "0px 0px", true],
+    ["10px 20px 30px", "10px 20px 30px", "10px 20px 30px", true],
+    ["50% 50% 0", "50% 50% 0px", "50px 25px", true],
+    ["right 10px", "right 10px", "100px 10px", true],
+    ["center bottom 5px", "center bottom 5px", "50px 50px 5px", true],
+    ["10px 20px 30%", "", "50px 25px", false]
+  ]);
+  check("transform-box takes the five boxes", "transform-box", [
+    ["border-box", "border-box", "border-box", true],
+    ["view-box", "view-box", "view-box", true],
+    ["fill-box", "fill-box", "fill-box", true],
+    ["content-box", "content-box", "content-box", true],
+    ["stroke-box", "stroke-box", "stroke-box", true]
+  ]);
+
+  // the -webkit- names are aliases (CSS Transforms 2 and Compat)
+  (function () {
+    var d = document.createElement('div');
+    d.style.cssText = '-webkit-transform: rotateY(60deg); -webkit-perspective: 10px; -webkit-transform-style: preserve-3d; -webkit-backface-visibility: hidden';
+    document.body.appendChild(d);
+    var cs = getComputedStyle(d), got = [d.style.transform, cs.perspective, cs.transformStyle, cs.backfaceVisibility].join(' | ');
+    d.remove();
+    log('the -webkit- names set the same properties', got === 'rotateY(60deg) | 10px | preserve-3d | hidden', got);
+  })();
+  // inherit, initial and the cascade
+  (function () {
+    var p = document.createElement('div'), k = document.createElement('div');
+    p.style.cssText = 'translate: 5px 6px; rotate: y 20deg; scale: 2; perspective: 40px; transform-style: preserve-3d';
+    k.style.cssText = 'translate: inherit; rotate: inherit; scale: inherit; perspective: inherit';
+    p.appendChild(k);
+    document.body.appendChild(p);
+    var cs = getComputedStyle(k), got = [cs.translate, cs.rotate, cs.scale, cs.perspective, cs.transformStyle].join(' | ');
+    p.remove();
+    log('none of them inherits, but each can be inherited', got === '5px 6px | y 20deg | 2 | 40px | flat', got);
+  })();
+  // a translation moves the box itself (its client rect and what is hit)
+  (function () {
+    var d = document.createElement('div');
+    d.style.cssText = 'position:absolute;left:300px;top:20px;width:100px;height:50px;translate:10px 20%';
+    document.body.appendChild(d);
+    var r = d.getBoundingClientRect(), got = [r.left, r.top + scrollY, r.width, r.height].join(',');
+    var hit = document.elementFromPoint(405, 35 - scrollY) === d && document.elementFromPoint(305, 25 - scrollY) !== d;
+    d.remove();
+    log('translate moves the box: its client rect and hit testing follow', got === '310,30,100,50' && hit, got + (hit ? '' : ', hit testing missed it'));
+  })();
+  // transitions of translate, rotate and scale (CSS Transforms 2, 16), and of 3D transform lists
+  (function () {
+    var boxes = [
+      ['translate: none', 'translate', '100px 50%'],
+      ['translate: 20px', 'translate', '50%'],
+      ['rotate: none', 'rotate', 'x 90deg'],
+      ['rotate: 30deg', 'rotate', '90deg'],
+      ['rotate: x 90deg', 'rotate', 'y 90deg'],
+      ['scale: none', 'scale', '3 2'],
+      ['transform: rotateY(0deg)', 'transform', 'rotateY(90deg)'],
+      ['transform: perspective(100px)', 'transform', 'perspective(200px)']
+    ];
+    var els = boxes.map(function (b) {
+      var d = document.createElement('div');
+      d.style.cssText = 'width:100px;height:50px;transition:all 1s linear;' + b[0];
+      document.body.appendChild(d);
+      return d;
+    });
+    getComputedStyle(els[0]).translate;
+    requestAnimationFrame(function () {
+      setTimeout(function () {
+        var names = [];
+        els.forEach(function (d, i) {
+          d.style.setProperty(boxes[i][1], boxes[i][2]);
+          var anims = d.getAnimations();
+          names.push(anims.map(function (a) { return a.transitionProperty; }).join(','));
+          anims.forEach(function (a) { a.pause(); a.currentTime = 500; });
+        });
+        log('each starts a transition, by its own name', names.join(' ') === 'translate translate rotate rotate rotate scale transform transform', names.join(' '));
+        var got = els.map(function (d, i) { return getComputedStyle(d).getPropertyValue(boxes[i][1]); });
+        var want = ['50px 25%', 'calc(25% + 10px)', 'x 45deg', '60deg', '0.707107 0.707107 0 70.5288deg', '2 1.5',
+                    'matrix3d(0.707107, 0, -0.707107, 0, 0, 1, 0, 0, 0.707107, 0, 0.707107, 0, 0, 0, 0, 1)',
+                    'matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.0075, 0, 0, 0, 1)'];
+        var bad = [];
+        got.forEach(function (g, i) { if (g !== want[i]) bad.push(boxes[i][0] + ' to ' + boxes[i][2] + ' gave ' + g + ', want ' + want[i]); });
+        log('half way: lengths and percentages apart, one axis or the shortest arc between two, perspective by its reciprocal', bad.length === 0, bad.join('; '));
+        els.forEach(function (d) { d.remove(); });
+        document.title = '3D transforms test: ' + pass + ' passed, ' + fail + ' failed';
+        console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+      }, 50);
+    });
+  })();
+</script>
+</body>
+</html>

@@ -92,6 +92,52 @@ void animation_phase(const AnimationDecl& d, double start, double now, int& phas
     elapsed = local / 1000;
 }
 
+// Two rotations (CSS Transforms 2, 16): about one axis (or with one of them by no angle, about the other's), by the
+// angle in between; about two axes, along the shortest arc between them as unit quaternions (spherical linear
+// interpolation), which is what interpolating their matrices comes to
+TransformFn mix_rotation(const TransformFn& a, const TransformFn& b, double t) {
+    TransformFn r = TransformFn::identity(TransformFn::Rotate);
+    auto unit = [](const TransformFn& f, double u[3]) {
+        double len = std::sqrt((double)f.x * f.x + (double)f.y * f.y + (double)f.z * f.z);
+        if (len == 0) return false;
+        u[0] = f.x / len, u[1] = f.y / len, u[2] = f.z / len;
+        return true;
+    };
+    double ua[3] = {0, 0, 1}, ub[3] = {0, 0, 1};
+    bool ha = unit(a, ua), hb = unit(b, ub);
+    if (a.angle == 0 || !ha) std::copy(ub, ub + 3, ua);
+    if (b.angle == 0 || !hb) std::copy(ua, ua + 3, ub);
+    if (std::fabs(ua[0] - ub[0]) < 1e-6 && std::fabs(ua[1] - ub[1]) < 1e-6 && std::fabs(ua[2] - ub[2]) < 1e-6) {
+        const TransformFn& axis = a.angle != 0 && ha ? a : b;
+        r.x = axis.x, r.y = axis.y, r.z = axis.z;
+        if (!ha && !hb) r.x = 0, r.y = 0, r.z = 1;
+        r.angle = (float)(a.angle + (b.angle - a.angle) * t);
+        return r;
+    }
+    const double rad = 3.14159265358979323846 / 360;  // (half the angle, in radians)
+    double qa[4], qb[4];
+    double sa = std::sin(a.angle * rad), sb = std::sin(b.angle * rad);
+    for (int i = 0; i < 3; ++i) qa[i] = ua[i] * sa, qb[i] = ub[i] * sb;
+    qa[3] = std::cos(a.angle * rad), qb[3] = std::cos(b.angle * rad);
+    double dot = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+    if (dot < 0) {  // (the shorter way round)
+        for (double& q : qb) q = -q;
+        dot = -dot;
+    }
+    double wa = 1 - t, wb = t;
+    if (dot < 1 - 1e-9) {
+        double theta = std::acos(std::min(dot, 1.0)), s = std::sin(theta);
+        wa = std::sin((1 - t) * theta) / s, wb = std::sin(t * theta) / s;
+    }
+    double q[4];
+    for (int i = 0; i < 4; ++i) q[i] = wa * qa[i] + wb * qb[i];
+    double sinHalf = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]);
+    if (sinHalf < 1e-12) return r;  // (no rotation)
+    r.x = (float)(q[0] / sinHalf), r.y = (float)(q[1] / sinHalf), r.z = (float)(q[2] / sinHalf);
+    r.angle = (float)(2 * std::atan2(sinHalf, q[3]) * 180 / 3.14159265358979323846);
+    return r;
+}
+
 namespace {
 
 // The progress through the current iteration of an animation, with its direction (CSS Animations 1, 4.2), or
@@ -123,8 +169,8 @@ bool animation_progress(const AnimationDecl& d, double start, double now, double
     return true;
 }
 
-// Interpolation of transform lists (CSS Transforms 1, 9): function by function when the two lists have the same
-// functions, else through their matrices
+// Interpolation of transform lists (CSS Transforms 1, 9; CSS Transforms 2, 16): function by function when the two
+// lists have the same functions, else through their matrices
 std::shared_ptr<const TransformList> mix(const std::shared_ptr<const TransformList>& a, const std::shared_ptr<const TransformList>& b, double t) {
     static const TransformList empty;
     const TransformList& A = a ? *a : empty;
@@ -139,29 +185,36 @@ std::shared_ptr<const TransformList> mix(const std::shared_ptr<const TransformLi
         else r.v = lerp(xo, yo);
         return r;
     };
+    // a perspective depth as its reciprocal, which is what the matrix holds (none: 0)
+    auto inverse = [](float depth) { return depth < 0 ? 0.0 : 1.0 / std::max(depth, 1.f); };
     auto out = std::make_shared<TransformList>();
     bool same = A.size() == B.size() || A.empty() || B.empty();
     for (size_t i = 0; same && i < std::max(A.size(), B.size()); ++i)
         if (i < A.size() && i < B.size() && A[i].k != B[i].k) same = false;
     if (same) {
         for (size_t i = 0; i < std::max(A.size(), B.size()); ++i) {
-            TransformFn ident;  // the identity of the other's kind fills in for a missing function
+            // the identity of the other's kind fills in for a missing function (a rotation about the other's axis)
             const TransformFn* fa = i < A.size() ? &A[i] : nullptr;
             const TransformFn* fb = i < B.size() ? &B[i] : nullptr;
-            TransformFn x = fa ? *fa : ident, y = fb ? *fb : ident;
-            if (!fa) x.k = y.k, x.tx = Len{Len::Px, 0}, x.ty = Len{Len::Px, 0}, x.angle = 0, x.ax = x.k == TransformFn::Scale ? 1.f : 0.f, x.ay = x.ax;
-            if (!fb) y.k = x.k, y.tx = Len{Len::Px, 0}, y.ty = Len{Len::Px, 0}, y.angle = 0, y.ax = y.k == TransformFn::Scale ? 1.f : 0.f, y.ay = y.ax;
+            TransformFn x = fa ? *fa : TransformFn::identity(fb->k), y = fb ? *fb : TransformFn::identity(fa->k);
+            if (!fa && y.k == TransformFn::Rotate) x.x = y.x, x.y = y.y, x.z = y.z;
+            if (!fb && x.k == TransformFn::Rotate) y.x = x.x, y.y = x.y, y.z = x.z;
             TransformFn r = x;
             switch (x.k) {
                 case TransformFn::Translate:
-                    r.tx = lerpLen(x.tx, y.tx);
-                    r.ty = lerpLen(x.ty, y.ty);
+                    r.tx = lerpLen(x.tx, y.tx), r.ty = lerpLen(x.ty, y.ty), r.tz = lerp(x.tz, y.tz);
                     break;
-                case TransformFn::Rotate: r.angle = lerp(x.angle, y.angle); r.set_rotate(r.angle); break;
-                case TransformFn::Scale: r.ax = lerp(x.ax, y.ax), r.ay = lerp(x.ay, y.ay); r.set_scale(r.ax, r.ay); break;
-                case TransformFn::Skew: r.ax = lerp(x.ax, y.ax), r.ay = lerp(x.ay, y.ay); r.set_skew(r.ax, r.ay); break;
-                default:
-                    for (int k = 0; k < 6; ++k) r.v[k] = lerp(x.v[k], y.v[k]);
+                case TransformFn::Scale: r.x = lerp(x.x, y.x), r.y = lerp(x.y, y.y), r.z = lerp(x.z, y.z); break;
+                case TransformFn::Rotate: r = mix_rotation(x, y, t); break;
+                case TransformFn::Skew: r.x = lerp(x.x, y.x), r.y = lerp(x.y, y.y); break;
+                case TransformFn::Perspective: {
+                    double d = inverse(x.x) + (inverse(y.x) - inverse(x.x)) * t;
+                    r.x = d <= 0 ? -1.f : (float)(1 / d);
+                    break;
+                }
+                case TransformFn::Matrix:  // (entry by entry: an approximation of decomposing the matrices)
+                    for (int k = 0; k < 16; ++k) r.m.m[k] = x.m.m[k] + (y.m.m[k] - x.m.m[k]) * t;
+                    break;
             }
             out->push_back(r);
         }
@@ -169,10 +222,8 @@ std::shared_ptr<const TransformList> mix(const std::shared_ptr<const TransformLi
     }
     // different functions: the matrices, entry by entry (an approximation of decomposing them)
     TransformFn r;
-    float ma[6], mb[6];
-    transform_matrix(A, 0, 0, ma);
-    transform_matrix(B, 0, 0, mb);
-    for (int k = 0; k < 6; ++k) r.v[k] = lerp(ma[k], mb[k]);
+    Matrix4 ma = transform_matrix(A, 0, 0), mb = transform_matrix(B, 0, 0);
+    for (int k = 0; k < 16; ++k) r.m.m[k] = ma.m[k] + (mb.m[k] - ma.m[k]) * t;
     out->push_back(r);
     return out;
 }

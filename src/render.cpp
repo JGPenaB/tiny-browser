@@ -1485,6 +1485,55 @@ static bool paint_backdrop(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, Layo
     return running;
 }
 
+// The item that closes the group `at` opens (or `to`, when none does)
+static size_t closing(const LayoutOut& lo, size_t at, size_t to, DItem::K open, DItem::K close) {
+    size_t end = at + 1;
+    for (int depth = 1; end < to; ++end) {
+        if (lo.items[end].k == open) ++depth;
+        else if (lo.items[end].k == close && --depth == 0) break;
+    }
+    return end;
+}
+
+// Items under a transform that is not affine in the page's plane (a perspective, CSS Transforms 2, 6): painted flat
+// into a picture of their bounds, which Direct2D then draws through the 4x4 matrix (page coordinates in and out,
+// before the transform in force). The matrix is column-major for column vectors, which is the row-vector matrix
+// Direct2D takes, transposed: the same 16 numbers in the same order.
+static bool paint_projected(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo, std::vector<ImageRes>& imgs, size_t from,
+                            size_t to, uint64_t gen, WidgetPainter* wp, const Matrix4& page, float opacity) {
+    float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
+    for (size_t i = from; i < to; ++i) {
+        const DItem& d = lo.items[i];
+        if (d.k == DItem::K::Text || d.k == DItem::K::Image || d.k == DItem::K::Rect || d.k == DItem::K::Box || d.k == DItem::K::Widget ||
+            d.k == DItem::K::Svg || d.k == DItem::K::Background || d.k == DItem::K::Frame) {
+            float out = 0;  // (and the shadows that fall outside it)
+            if (d.shadows)
+                for (const Shadow& sh : *d.shadows)
+                    if (!sh.inset) out = std::max(out, std::max(std::fabs(sh.dx), std::fabs(sh.dy)) + sh.blur + std::max(sh.spread, 0.f));
+            x0 = std::min(x0, d.x - out), y0 = std::min(y0, d.y - out), x1 = std::max(x1, d.x + d.w + out), y1 = std::max(y1, d.y + d.h + out);
+        }
+    }
+    x0 = std::floor(x0), y0 = std::floor(y0), x1 = std::ceil(x1), y1 = std::ceil(y1);
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc;
+    Microsoft::WRL::ComPtr<ID2D1BitmapRenderTarget> brt;
+    if (x0 >= x1 || y0 >= y1 || x1 - x0 > 8192 || y1 - y0 > 8192 || FAILED(rt->QueryInterface(IID_PPV_ARGS(&dc))) ||
+        FAILED(rt->CreateCompatibleRenderTarget(D2D1::SizeF(x1 - x0, y1 - y0), &brt)))
+        return false;
+    brt->BeginDraw();
+    brt->Clear(D2D1::ColorF(0, 0, 0, 0));
+    brt->SetTransform(D2D1::Matrix3x2F::Translation(-x0, -y0));
+    g_backdropRoots.push_back({from, D2D1::Matrix3x2F::Translation(-x0, -y0)});  // (a 3D transform is a backdrop root)
+    bool running = paint_range(brt.Get(), br, lo, imgs, from, to, -FLT_MAX, FLT_MAX, gen, wp);
+    g_backdropRoots.pop_back();
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
+    if (FAILED(brt->EndDraw()) || FAILED(brt->GetBitmap(&bitmap))) return running;
+    D2D1_MATRIX_4X4_F m;
+    float* cell = &m._11;
+    for (int i = 0; i < 16; ++i) cell[i] = (float)page.m[i];
+    dc->DrawBitmap(bitmap.Get(), D2D1::RectF(x0, y0, x1, y1), opacity, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, &m);
+    return running;
+}
+
 bool paint_items(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutOut& lo, std::vector<ImageRes>& imgs,
                  float y0, float y1, uint64_t gen, WidgetPainter* wp) {
     g_colorFilters.clear();
@@ -1537,14 +1586,30 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
             running = animate(a, animation_now(), opacity, list) || running;
             D2D1_MATRIX_3X2_F now;
             rt->GetTransform(&now);
-            outer.push_back(now);
-            if (a.transform && list) {
-                float m[6];
-                transform_matrix(*list, it.w, it.h, m);
-                float ox = it.x + a.origin[0].resolve(it.w), oy = it.y + a.origin[1].resolve(it.h);
-                D2D1::Matrix3x2F local = D2D1::Matrix3x2F::Translation(-ox, -oy) * D2D1::Matrix3x2F(m[0], m[1], m[2], m[3], m[4], m[5]) *
-                                         D2D1::Matrix3x2F::Translation(ox, oy);
+            if (a.transform) {
+                // translate, rotate, scale and the transform about the origin, the parent's perspective before them
+                Matrix4 m = Matrix4::translation(0, 0, a.originZ);
+                for (const TransformFn* f : {a.translate.get(), a.rotate.get(), a.scale.get()})
+                    if (f) m = m * f->matrix(it.w, it.h);
+                if (list) m = m * transform_matrix(*list, it.w, it.h);
+                m = m * Matrix4::translation(0, 0, -a.originZ);
+                double ox = it.x + a.origin[0].resolve(it.w), oy = it.y + a.origin[1].resolve(it.h);
+                Matrix4 page = Matrix4::translation(ox, oy) * m * Matrix4::translation(-ox, -oy);
+                if (a.perspective) page = Matrix4::translation(it.x, it.y) * *a.perspective * Matrix4::translation(-it.x, -it.y) * page;
+                double affine[6];
+                bool flat = page.affine(affine);
+                if ((a.backfaceHidden && m.m[10] < 0) || !flat) {
+                    size_t end = closing(lo, at, to, DItem::K::PushAnim, DItem::K::PopAnim);
+                    if (!(a.backfaceHidden && m.m[10] < 0))
+                        running = paint_projected(rt, br, lo, imgs, at + 1, end, gen, wp, page, a.opacity ? opacity : 1.f) || running;
+                    at = end;  // (its PopAnim)
+                    continue;
+                }
+                outer.push_back(now);
+                D2D1::Matrix3x2F local((float)affine[0], (float)affine[1], (float)affine[2], (float)affine[3], (float)affine[4], (float)affine[5]);
                 rt->SetTransform(local * *D2D1::Matrix3x2F::ReinterpretBaseType(&now));
+            } else {
+                outer.push_back(now);
             }
             bool faded = a.opacity && opacity < 0.999f;
             if (faded) {  // (a group, and a backdrop root: Filter Effects 2, 3.1)
@@ -1571,6 +1636,21 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
         if (it.k == DItem::K::PushTransform) {
             D2D1_MATRIX_3X2_F now;
             rt->GetTransform(&now);
+            if (it.matrix) {  // an element's transform: affine in the page's plane, or projected through a picture
+                Matrix4 page = Matrix4::translation(it.x, it.y) * *it.matrix * Matrix4::translation(-it.x, -it.y);
+                double affine[6];
+                bool back = it.backfaceHidden && it.matrix->m[10] < 0;
+                if (back || !page.affine(affine)) {
+                    size_t end = closing(lo, at, to, DItem::K::PushTransform, DItem::K::PopTransform);
+                    if (!back) running = paint_projected(rt, br, lo, imgs, at + 1, end, gen, wp, page, 1.f) || running;
+                    at = end;  // (its PopTransform)
+                    continue;
+                }
+                outer.push_back(now);
+                D2D1::Matrix3x2F local((float)affine[0], (float)affine[1], (float)affine[2], (float)affine[3], (float)affine[4], (float)affine[5]);
+                rt->SetTransform(local * *D2D1::Matrix3x2F::ReinterpretBaseType(&now));
+                continue;
+            }
             outer.push_back(now);
             D2D1::Matrix3x2F m(it.bw[0], it.bw[1], it.bw[2], it.bw[3], it.w, it.h);
             D2D1::Matrix3x2F local = D2D1::Matrix3x2F::Translation(-it.x, -it.y) * m * D2D1::Matrix3x2F::Translation(it.x, it.y);

@@ -20,8 +20,10 @@ StyleEngine::FontResolver StyleEngine::fontResolver = nullptr;
 
 static constexpr auto npos = std::string_view::npos;
 static float g_vw = 1024, g_vh = 768, g_rootFont = 16;
+bool parse_math_scalar(std::string_view v, bool angle, double& out);
 
 namespace {
+bool parse_position(const std::vector<std::string>& T, float fs, Len& x, Len& y);
 
 bool in(std::string_view n, std::initializer_list<std::string_view> l) {
     for (auto x : l)
@@ -137,89 +139,369 @@ bool parse_angle(std::string_view t, double& rad) {  // double: cos(90deg) must 
     return true;
 }
 
-// <transform-list> (CSS Transforms 1, section 7; CSS Transforms 2 for the 3D functions). False when any function
-// is malformed, which makes the whole declaration invalid.
+// A <number>, or where `percent` allows it a <percentage> as a fraction; or a math function of numbers
+bool number_arg(std::string_view t, double& v, bool percent) {
+    float n;
+    std::string_view u;
+    if (parse_num(t, n, u)) {
+        if (!u.empty() && !(percent && u == "%")) return false;
+        v = u.empty() ? n : n / 100.0;
+        return true;
+    }
+    return parse_math_scalar(t, false, v);
+}
+// An <angle> in degrees, or 0 where the grammar allows <zero>; or a math function of angles
+bool angle_arg(std::string_view t, double& deg, bool zero) {
+    float n;
+    std::string_view u;
+    if (!parse_num(t, n, u)) return parse_math_scalar(t, true, deg);
+    if (u == "deg") deg = n;
+    else if (u == "rad") deg = n * 180 / 3.14159265358979323846;
+    else if (u == "grad") deg = n * 360.0 / 400;
+    else if (u == "turn") deg = n * 360.0;
+    else if (u.empty() && n == 0 && zero) deg = 0;
+    else return false;
+    return true;
+}
+bool lp_arg(std::string_view t, float fs, Len& l) { return parse_len(t, fs, l, false) && (l.u == Len::Px || l.u == Len::Pct); }
+bool length_arg(std::string_view t, float fs, float& px) {  // a <length>, no percentage
+    Len l;
+    if (!parse_len(t, fs, l, false) || l.u != Len::Px) return false;
+    px = l.v;
+    return true;
+}
+
+// One <transform-function> (CSS Transforms 1, 7.1; CSS Transforms 2, 13), its name in lower case
+bool transform_function(const std::string& name, const std::vector<std::string>& a, float fs, TransformFn& f) {
+    size_t n = a.size();
+    auto num = [&](size_t k, float& out, bool percent) {
+        double d;
+        if (!number_arg(a[k], d, percent)) return false;
+        out = (float)d;
+        return true;
+    };
+    if (name == "matrix" || name == "matrix3d") {
+        bool three = name == "matrix3d";
+        double v[16];
+        if (n != (three ? 16u : 6u)) return false;
+        for (size_t k = 0; k < n; ++k)
+            if (!number_arg(a[k], v[k], false)) return false;
+        f = TransformFn::identity(TransformFn::Matrix);
+        if (three) std::copy(v, v + 16, f.m.m);
+        else f.m.m[0] = v[0], f.m.m[1] = v[1], f.m.m[4] = v[2], f.m.m[5] = v[3], f.m.m[12] = v[4], f.m.m[13] = v[5];
+        return true;
+    }
+    if (name.rfind("translate", 0) == 0) {
+        f = TransformFn::identity(TransformFn::Translate);
+        if (name == "translate") return (n == 1 || n == 2) && lp_arg(a[0], fs, f.tx) && (n == 1 || lp_arg(a[1], fs, f.ty));
+        if (name == "translatex") return n == 1 && lp_arg(a[0], fs, f.tx);
+        if (name == "translatey") return n == 1 && lp_arg(a[0], fs, f.ty);
+        if (name == "translatez") return n == 1 && length_arg(a[0], fs, f.tz);
+        if (name == "translate3d") return n == 3 && lp_arg(a[0], fs, f.tx) && lp_arg(a[1], fs, f.ty) && length_arg(a[2], fs, f.tz);
+        return false;
+    }
+    if (name.rfind("scale", 0) == 0) {  // (a percentage is a fraction: CSS Transforms 2, 13)
+        f = TransformFn::identity(TransformFn::Scale);
+        if (name == "scale") {
+            if (n < 1 || n > 2 || !num(0, f.x, true)) return false;
+            f.y = f.x;
+            return n == 1 || num(1, f.y, true);
+        }
+        if (name == "scalex") return n == 1 && num(0, f.x, true);
+        if (name == "scaley") return n == 1 && num(0, f.y, true);
+        if (name == "scalez") return n == 1 && num(0, f.z, true);
+        if (name == "scale3d") return n == 3 && num(0, f.x, true) && num(1, f.y, true) && num(2, f.z, true);
+        return false;
+    }
+    if (name.rfind("rotate", 0) == 0) {
+        f = TransformFn::identity(TransformFn::Rotate);
+        double deg;
+        if (name == "rotate3d") {
+            if (n != 4 || !num(0, f.x, false) || !num(1, f.y, false) || !num(2, f.z, false) || !angle_arg(a[3], deg, true)) return false;
+        } else {
+            if (n != 1 || !angle_arg(a[0], deg, true)) return false;
+            if (name == "rotatex") f.x = 1, f.z = 0;
+            else if (name == "rotatey") f.y = 1, f.z = 0;
+            else if (name != "rotate" && name != "rotatez") return false;
+        }
+        f.angle = (float)deg;
+        return true;
+    }
+    if (name == "skew" || name == "skewx" || name == "skewy") {
+        f = TransformFn::identity(TransformFn::Skew);
+        double ax = 0, ay = 0;
+        if (name == "skewy") {
+            if (n != 1 || !angle_arg(a[0], ay, true)) return false;
+        } else if (n < 1 || n > (name == "skew" ? 2u : 1u) || !angle_arg(a[0], ax, true) || (n == 2 && !angle_arg(a[1], ay, true))) {
+            return false;
+        }
+        f.x = (float)ax, f.y = (float)ay;
+        return true;
+    }
+    if (name == "perspective") {  // <length [0,inf]> | none: a math function below 0 is clamped
+        f = TransformFn::identity(TransformFn::Perspective);
+        if (n != 1) return false;
+        if (a[0] == "none") return true;
+        float d;
+        if (!length_arg(a[0], fs, d) || (d < 0 && a[0].find('(') == npos)) return false;
+        f.x = std::max(d, 0.f);
+        return true;
+    }
+    return false;
+}
+
+// <transform-list> (CSS Transforms 1, 7; CSS Transforms 2, 13), in lower case. False when any function is malformed,
+// which makes the whole declaration invalid.
 bool parse_transform(std::string_view lv, float fs, TransformList& out) {
     size_t i = 0;
     while (i < lv.size()) {
         while (i < lv.size() && isws(lv[i])) ++i;
         if (i >= lv.size()) break;
-        size_t open = lv.find('(', i), close = lv.find(')', i);
-        if (open == npos || close == npos || close < open) return false;
-        std::string name(trim(lv.substr(i, open - i)));
+        size_t open = lv.find('(', i);
+        if (open == npos) return false;
+        std::string name(lv.substr(i, open - i));  // (a function token: its name right before the parenthesis)
+        if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != npos) return false;
+        size_t close = open;
+        for (int depth = 0; close < lv.size(); ++close)
+            if (lv[close] == '(') ++depth;
+            else if (lv[close] == ')' && --depth == 0) break;
+        if (close >= lv.size()) return false;
         std::vector<std::string> args;
         for (auto a : split_top(lv.substr(open + 1, close - open - 1), ',')) args.emplace_back(trim(a));
         i = close + 1;
-        auto number = [&](size_t k, float& v) {
-            std::string_view u;
-            return k < args.size() && parse_num(args[k], v, u) && u.empty();
-        };
-        auto length = [&](size_t k, Len& l) { return k < args.size() && parse_len(args[k], fs, l, false) && (l.u == Len::Px || l.u == Len::Pct); };
         TransformFn f;
-        size_t n = args.size();
-        if (name == "matrix") {
-            if (n != 6) return false;
-            for (size_t k = 0; k < 6; ++k)
-                if (!number(k, f.v[k])) return false;
-        } else if (name == "translate" || name == "translatex" || name == "translatey" || name == "translate3d") {
-            f.k = TransformFn::Translate;
-            f.tx = f.ty = {Len::Px, 0};
-            if (name == "translatey") {
-                if (n != 1 || !length(0, f.ty)) return false;
-            } else if (!length(0, f.tx) || (name == "translatex" && n != 1) || (name == "translate" && (n > 2 || (n == 2 && !length(1, f.ty)))) ||
-                       (name == "translate3d" && (n != 3 || !length(1, f.ty)))) {
-                return false;
-            }
-        } else if (name == "scale" || name == "scalex" || name == "scaley" || name == "scale3d") {
-            f.k = TransformFn::Scale;
-            float sx = 1, sy = 1;
-            if (name == "scaley") {
-                if (n != 1 || !number(0, sy)) return false;
-            } else {
-                if (!number(0, sx)) return false;
-                sy = name == "scalex" ? 1 : sx;
-                if ((name == "scalex" && n != 1) || (name == "scale" && n > 2) || (name == "scale3d" && n != 3)) return false;
-                if (n >= 2 && name != "scalex" && !number(1, sy)) return false;
-            }
-            f.set_scale(sx, sy);
-        } else if (name == "rotate" || name == "rotatez") {
-            double a;
-            if (n != 1 || !parse_angle(args[0], a)) return false;
-            f.k = TransformFn::Rotate;
-            f.set_rotate((float)a);
-        } else if (name == "skew" || name == "skewx" || name == "skewy") {
-            double ax = 0, ay = 0;
-            if (name == "skewy") {
-                if (n != 1 || !parse_angle(args[0], ay)) return false;
-            } else if (n < 1 || n > (name == "skew" ? 2u : 1u) || !parse_angle(args[0], ax) || (n == 2 && !parse_angle(args[1], ay))) {
-                return false;
-            }
-            f.k = TransformFn::Skew;
-            f.set_skew((float)ax, (float)ay);
-        } else if (name == "translatez" || name == "scalez" || name == "rotatex" || name == "rotatey" || name == "rotate3d" ||
-                   name == "perspective" || name == "matrix3d") {
-            continue;  // no 2D part that this engine draws
-        } else {
+        if (!transform_function(name, args, fs, f)) return false;
+        out.push_back(std::move(f));
+    }
+    return !out.empty();
+}
+
+// translate, rotate or scale (CSS Transforms 2, 5), other than none, as its function
+bool parse_individual_transform(std::string_view prop, const std::vector<std::string>& T, float fs, TransformFn& f) {
+    size_t n = T.size();
+    if (prop == "translate") {  // <length-percentage> [<length-percentage> <length>?]?
+        f = TransformFn::identity(TransformFn::Translate);
+        return n >= 1 && n <= 3 && lp_arg(T[0], fs, f.tx) && (n < 2 || lp_arg(T[1], fs, f.ty)) && (n < 3 || length_arg(T[2], fs, f.tz));
+    }
+    if (prop == "scale") {  // [<number> | <percentage>]{1,3}: y as x, z 1 when not given
+        f = TransformFn::identity(TransformFn::Scale);
+        double v[3] = {1, 1, 1};
+        if (n < 1 || n > 3) return false;
+        for (size_t k = 0; k < n; ++k)
+            if (!number_arg(T[k], v[k], true)) return false;
+        f.x = (float)v[0], f.y = (float)(n > 1 ? v[1] : v[0]), f.z = (float)v[2];
+        return true;
+    }
+    if (prop == "rotate") {  // <angle> | [x | y | z | <number>{3}] && <angle>
+        f = TransformFn::identity(TransformFn::Rotate);
+        double deg;
+        size_t at;  // where the angle is: first or last
+        if (n >= 1 && angle_arg(T[0], deg, false)) at = 0;
+        else if (n >= 2 && angle_arg(T[n - 1], deg, false)) at = n - 1;
+        else return false;
+        std::vector<std::string> axis(T.begin() + (at == 0 ? 1 : 0), T.begin() + (at == 0 ? n : n - 1));
+        if (axis.size() == 1) {
+            if (axis[0] == "x") f.x = 1, f.z = 0;
+            else if (axis[0] == "y") f.y = 1, f.z = 0;
+            else if (axis[0] != "z") return false;
+        } else if (axis.size() == 3) {
+            double v[3];
+            for (int k = 0; k < 3; ++k)
+                if (!number_arg(axis[k], v[k], false)) return false;
+            f.x = (float)v[0], f.y = (float)v[1], f.z = (float)v[2];
+        } else if (!axis.empty()) {
             return false;
         }
-        out.push_back(f);
+        f.angle = (float)deg;
+        return true;
     }
-    return true;
+    return false;
+}
+
+// transform-origin (CSS Transforms 1, 6): one value, or x then y (two keywords may come y first), and a length for z
+bool parse_transform_origin(const std::vector<std::string>& T, float fs, Len& x, Len& y, float& z) {
+    x = y = Len{Len::Pct, 50};
+    z = 0;
+    auto edge = [](const std::string& t, bool horizontal, Len& l) {
+        if (t == "center") l = Len{Len::Pct, 50};
+        else if (horizontal && (t == "left" || t == "right")) l = Len{Len::Pct, t == "left" ? 0.f : 100.f};
+        else if (!horizontal && (t == "top" || t == "bottom")) l = Len{Len::Pct, t == "top" ? 0.f : 100.f};
+        else return false;
+        return true;
+    };
+    if (T.size() == 1) return edge(T[0], true, x) || lp_arg(T[0], fs, x) || edge(T[0], false, y);
+    if (T.size() != 2 && T.size() != 3) return false;
+    if (T.size() == 3 && !length_arg(T[2], fs, z)) return false;
+    Len a, b;
+    if ((edge(T[0], true, a) || lp_arg(T[0], fs, a)) && (edge(T[1], false, b) || lp_arg(T[1], fs, b))) {
+        x = a, y = b;
+        return true;
+    }
+    if (edge(T[0], false, a) && edge(T[1], true, b)) {  // ("top left", "bottom center")
+        y = a, x = b;
+        return true;
+    }
+    return false;
+}
+
+// sin and cos of an angle in degrees, exact at the multiples of 90 degrees (as Chrome's are), so that rotate(90deg)
+// is matrix(0, 1, -1, 0, 0, 0)
+void sincos_degrees(double deg, double& s, double& c) {
+    double r = std::fmod(deg, 360.0);
+    if (r < 0) r += 360;
+    if (r == 0) s = 0, c = 1;
+    else if (r == 90) s = 1, c = 0;
+    else if (r == 180) s = 0, c = -1;
+    else if (r == 270) s = -1, c = 0;
+    else {
+        double a = deg * 3.14159265358979323846 / 180;
+        s = std::sin(a), c = std::cos(a);
+    }
 }
 
 }  // namespace
 
-void transform_matrix(const TransformList& list, float width, float height, float out[6]) {
-    float m[6] = {1, 0, 0, 1, 0, 0};
-    for (const TransformFn& f : list) {
-        float n[6];
-        std::copy(f.v, f.v + 6, n);
-        if (f.k == TransformFn::Translate) n[4] = f.tx.resolve(width), n[5] = f.ty.resolve(height);
-        float r[6] = {m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3],
-                      m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]};
-        std::copy(r, r + 6, m);
+Matrix4 Matrix4::operator*(const Matrix4& b) const {
+    Matrix4 r;
+    for (int col = 0; col < 4; ++col)
+        for (int row = 0; row < 4; ++row) {
+            double sum = 0;
+            for (int k = 0; k < 4; ++k) sum += m[k * 4 + row] * b.m[col * 4 + k];
+            r.m[col * 4 + row] = sum;
+        }
+    return r;
+}
+Matrix4 Matrix4::translation(double x, double y, double z) {
+    Matrix4 r;
+    r.m[12] = x, r.m[13] = y, r.m[14] = z;
+    return r;
+}
+bool Matrix4::is2d() const {
+    return m[2] == 0 && m[3] == 0 && m[6] == 0 && m[7] == 0 && m[8] == 0 && m[9] == 0 && m[10] == 1 && m[11] == 0 && m[14] == 0 && m[15] == 1;
+}
+bool Matrix4::affine(double out[6]) const {
+    if (m[3] != 0 || m[7] != 0 || !(m[15] > 0)) return false;
+    double w = m[15];
+    out[0] = m[0] / w, out[1] = m[1] / w, out[2] = m[4] / w, out[3] = m[5] / w, out[4] = m[12] / w, out[5] = m[13] / w;
+    return true;
+}
+
+TransformFn TransformFn::identity(K k) {
+    TransformFn f;
+    f.k = k;
+    if (k == Rotate) f.x = 0, f.y = 0, f.z = 1;
+    else if (k == Skew) f.x = 0, f.y = 0;
+    else if (k == Perspective) f.x = -1;
+    return f;
+}
+
+Matrix4 TransformFn::matrix(float width, float height) const {
+    Matrix4 r;
+    switch (k) {
+        case Matrix: return m;
+        case Translate:
+            r.m[12] = tx.resolve(width), r.m[13] = ty.resolve(height), r.m[14] = tz;
+            return r;
+        case Scale:
+            r.m[0] = x, r.m[5] = y, r.m[10] = z;
+            return r;
+        case Rotate: {  // about the axis x y z (CSS Transforms 2, 13: rotate3d); none, about no axis at all
+            double ux = x, uy = y, uz = z, len = std::sqrt(ux * ux + uy * uy + uz * uz);
+            if (len == 0) return r;
+            ux /= len, uy /= len, uz /= len;
+            double s, c;
+            sincos_degrees(angle, s, c);
+            double sc = s / 2, sq = (1 - c) / 2;  // sin(a/2) cos(a/2) and sin(a/2)^2
+            r.m[0] = 1 - 2 * (uy * uy + uz * uz) * sq;
+            r.m[1] = 2 * (ux * uy * sq + uz * sc);
+            r.m[2] = 2 * (ux * uz * sq - uy * sc);
+            r.m[4] = 2 * (ux * uy * sq - uz * sc);
+            r.m[5] = 1 - 2 * (ux * ux + uz * uz) * sq;
+            r.m[6] = 2 * (uy * uz * sq + ux * sc);
+            r.m[8] = 2 * (ux * uz * sq + uy * sc);
+            r.m[9] = 2 * (uy * uz * sq - ux * sc);
+            r.m[10] = 1 - 2 * (ux * ux + uy * uy) * sq;
+            return r;
+        }
+        case Skew: {
+            double s, c;
+            sincos_degrees(x, s, c);
+            r.m[4] = s / c;
+            sincos_degrees(y, s, c);
+            r.m[1] = s / c;
+            return r;
+        }
+        case Perspective:  // (a depth below 1px is 1px: CSS Transforms 2, 12.2)
+            if (x >= 0) r.m[11] = -1.0 / std::max(x, 1.f);
+            return r;
     }
-    std::copy(m, m + 6, out);
+    return r;
+}
+
+Matrix4 transform_matrix(const TransformList& list, float width, float height) {
+    Matrix4 m;
+    for (const TransformFn& f : list) m = m * f.matrix(width, height);
+    return m;
+}
+
+Matrix4 element_matrix(const Style& s, const TransformList* transform, float width, float height) {
+    Matrix4 m = Matrix4::translation(0, 0, s.transformOriginZ);
+    for (const TransformFn* f : {s.translate.get(), s.rotate.get(), s.scale.get()})
+        if (f) m = m * f->matrix(width, height);
+    if (transform) m = m * transform_matrix(*transform, width, height);
+    return m * Matrix4::translation(0, 0, -s.transformOriginZ);
+}
+
+Matrix4 perspective_matrix(float depth, float ox, float oy) {
+    Matrix4 p;
+    p.m[11] = -1.0 / std::max(depth, 1.f);
+    return Matrix4::translation(ox, oy) * p * Matrix4::translation(-ox, -oy);
+}
+
+namespace {
+std::string six_digits(double v) {  // (six significant digits, as Chrome writes computed numbers)
+    char b[32];
+    snprintf(b, sizeof b, "%.6g", v);
+    std::string s = b;
+    return s == "-0" ? "0" : s;
+}
+std::string computed_length(const Len& l) {
+    if (l.u == Len::Px) return six_digits(l.v) + "px";
+    if (l.off == 0) return six_digits(l.v) + "%";
+    return "calc(" + six_digits(l.v) + "% " + (l.off < 0 ? "- " : "+ ") + six_digits(std::fabs(l.off)) + "px)";
+}
+}  // namespace
+
+std::string transform_text(const Matrix4& m) {
+    std::string out;
+    if (m.is2d())
+        for (int i : {0, 1, 4, 5, 12, 13}) out += (out.empty() ? "matrix(" : ", ") + six_digits(m.m[i]);
+    else
+        for (int i = 0; i < 16; ++i) out += (i ? ", " : "matrix3d(") + six_digits(m.m[i]);
+    return out + ")";
+}
+
+std::string individual_transform_text(const TransformFn* f) {
+    if (!f) return "none";
+    if (f->k == TransformFn::Translate) {  // (a 0 z, then a 0px y, left out)
+        bool zeroY = f->ty.u == Len::Px && f->ty.v == 0;
+        std::string out = computed_length(f->tx);
+        if (f->tz != 0 || !zeroY) out += " " + computed_length(f->ty);
+        if (f->tz != 0) out += " " + six_digits(f->tz) + "px";
+        return out;
+    }
+    if (f->k == TransformFn::Scale) {  // (a z of 1, then a y as x, left out)
+        std::string out = six_digits(f->x);
+        if (f->z != 1 || f->y != f->x) out += " " + six_digits(f->y);
+        if (f->z != 1) out += " " + six_digits(f->z);
+        return out;
+    }
+    // rotate: an axis along x, y or z by its name (z by none), the angle turned for an axis the other way
+    std::string angle = six_digits(f->angle) + "deg", minus = six_digits(-f->angle) + "deg";
+    if (f->y == 0 && f->z == 0 && f->x != 0) return (f->x > 0 ? "x " + angle : "x " + minus);
+    if (f->x == 0 && f->z == 0 && f->y != 0) return (f->y > 0 ? "y " + angle : "y " + minus);
+    if (f->x == 0 && f->y == 0 && f->z != 0) return f->z > 0 ? angle : minus;
+    return six_digits(f->x) + " " + six_digits(f->y) + " " + six_digits(f->z) + " " + angle;
 }
 
 // ---- CSS Values 4, 10: math functions. An expression is parsed into a tree whose leaves are numbers, lengths in px
@@ -262,6 +544,7 @@ struct MathParser {
     size_t i = 0;
     float fs;
     bool pct = false;  // a percentage was met
+    bool angle = false, length = false;  // an angle, a length was met
     void ws() {
         while (i < s.size() && isws(s[i])) ++i;
     }
@@ -377,12 +660,14 @@ struct MathParser {
         std::string unit = lower(s.substr(u0, i - u0));
         if (unit.empty()) return leaf(MathExpr::Num, n);
         static const double pi = 3.141592653589793;
+        angle = unit == "deg" || unit == "rad" || unit == "grad" || unit == "turn" || angle;
         if (unit == "deg") return leaf(MathExpr::Num, n * pi / 180);  // angles as radians, for the trigonometric functions
         if (unit == "rad") return leaf(MathExpr::Num, n);
         if (unit == "grad") return leaf(MathExpr::Num, n * pi / 200);
         if (unit == "turn") return leaf(MathExpr::Num, n * 2 * pi);
         Len l;
         if (!parse_len(std::to_string(n) + unit, fs, l, false) || l.u != Len::Px) return nullptr;
+        length = true;
         return leaf(MathExpr::Px, l.v);
     }
 };
@@ -499,6 +784,20 @@ bool parse_math_len(std::string_view v, float fs, Len& out) {
     return true;
 }
 
+// A math function of numbers alone, or (angle) of angles, in degrees, worked out: false when it is not one, or gives
+// another type
+bool parse_math_scalar(std::string_view v, bool angle, double& out) {
+    MathParser p{v, 0, 16};
+    MathPtr e = p.value();
+    p.ws();
+    if (!e || p.i != v.size() || e->k != MathExpr::Fn || p.pct || p.length || p.angle != angle) return false;
+    double r = eval_node(*e, 0);
+    if (std::isnan(r)) return false;
+    r = std::clamp(r, -1e7, 1e7);  // (an infinity as a very large value: CSS Values 4, 10.9)
+    out = angle ? r * 180 / 3.141592653589793 : r;
+    return true;
+}
+
 // Container query length units (CSS Contain 3, 7): the element whose styles are being computed starts the search for
 // the nearest query container (its parent; for a pseudo-element, its originating element), and the sizes looked at
 // are recorded, so that a container laid out at another size gets its contents styled again
@@ -565,9 +864,9 @@ bool parse_len(std::string_view sv, float fs, Len& out, bool allowAuto) {
     else if (u == "in")
         out = {Len::Px, v * 96.f};
     else if (u == "cm")
-        out = {Len::Px, v * 37.795f};
+        out = {Len::Px, v * (96.f / 2.54f)};
     else if (u == "mm")
-        out = {Len::Px, v * 3.7795f};
+        out = {Len::Px, v * (96.f / 25.4f)};
     else if (u == "vw" || u == "dvw" || u == "svw" || u == "lvw")
         out = {Len::Px, v * g_vw / 100.f};
     else if (u == "vh" || u == "dvh" || u == "svh" || u == "lvh")
@@ -2048,6 +2347,28 @@ bool value_valid(std::string_view prop, const std::string& v) {
         Len x, y;
         return parse_corner_radius(v, 16, x, y);
     }
+    // CSS Transforms 1 and 2 (with the Compatibility Standard's -webkit- forms)
+    if (prop == "transform" || prop == "-webkit-transform") {
+        TransformList list;
+        return v == "none" || parse_transform(v, 16, list);
+    }
+    if (prop == "translate" || prop == "rotate" || prop == "scale") {
+        TransformFn f;
+        return v == "none" || parse_individual_transform(prop, tokens(v), 16, f);
+    }
+    if (prop == "transform-origin" || prop == "-webkit-transform-origin") {
+        Len x, y;
+        float z;
+        return parse_transform_origin(tokens(v), 16, x, y, z);
+    }
+    if (prop == "perspective" || prop == "-webkit-perspective") {  // none | <length [0,inf]>
+        float depth;
+        return v == "none" || (length_arg(v, 16, depth) && (depth >= 0 || v.find('(') != npos));
+    }
+    if (prop == "perspective-origin" || prop == "-webkit-perspective-origin") {
+        Len x, y;
+        return parse_position(tokens(v), 16, x, y);
+    }
     Color c;
     if (prop == "color" || prop == "background-color" ||
         in(prop, {"border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "column-rule-color"}))
@@ -2090,6 +2411,11 @@ bool value_valid(std::string_view prop, const std::string& v) {
         {"border-collapse", {"separate", "collapse"}},
         {"list-style-position", {"inside", "outside"}},
         {"isolation", {"auto", "isolate"}},
+        {"transform-style", {"flat", "preserve-3d"}},
+        {"-webkit-transform-style", {"flat", "preserve-3d"}},
+        {"backface-visibility", {"visible", "hidden"}},
+        {"-webkit-backface-visibility", {"visible", "hidden"}},
+        {"transform-box", {"content-box", "border-box", "fill-box", "stroke-box", "view-box"}},
         {"user-select", {"auto", "text", "none", "contain", "all"}},
         {"white-space", {"normal", "pre", "nowrap", "pre-wrap", "pre-line", "break-spaces"}},
         // (the -webkit- forms are what HTML's rendering of align and <center> uses)
@@ -2242,6 +2568,10 @@ bool supports_declaration(std::string_view decl) {
         "place-content", "place-items", "place-self", "position", "right", "row-gap", "stroke", "stroke-opacity",
         "stroke-width", "text-align", "text-decoration", "text-decoration-line", "text-transform", "text-wrap", "top",
         "transform", "transform-origin", "vertical-align", "visibility", "white-space", "width", "z-index", "pointer-events",
+        // CSS Transforms 1 and 2, and the Compatibility Standard's -webkit- forms
+        "translate", "rotate", "scale", "perspective", "perspective-origin", "transform-style", "backface-visibility", "transform-box",
+        "-webkit-transform", "-webkit-transform-origin", "-webkit-perspective", "-webkit-perspective-origin", "-webkit-transform-style",
+        "-webkit-backface-visibility",
         // CSS Logical Properties 1
         "margin-inline", "margin-inline-start", "margin-inline-end", "margin-block", "margin-block-start", "margin-block-end",
         "padding-inline", "padding-inline-start", "padding-inline-end", "padding-block", "padding-block-start", "padding-block-end",
@@ -3909,7 +4239,14 @@ void copy_prop(Style& d, const Style& s, std::string_view p) {
     else if (p == "fill-rule") d.fillEvenOdd = s.fillEvenOdd;
     else if (p == "fill-opacity") d.fillOpacity = s.fillOpacity;
     else if (p == "stroke-opacity") d.strokeOpacity = s.strokeOpacity;
-    else if (p == "transform-origin") std::copy(s.transformOrigin, s.transformOrigin + 2, d.transformOrigin);
+    else if (p == "transform-origin") std::copy(s.transformOrigin, s.transformOrigin + 2, d.transformOrigin), d.transformOriginZ = s.transformOriginZ;
+    else if (p == "translate") d.translate = s.translate;
+    else if (p == "rotate") d.rotate = s.rotate;
+    else if (p == "scale") d.scale = s.scale;
+    else if (p == "perspective") d.perspective = s.perspective;
+    else if (p == "perspective-origin") std::copy(s.perspectiveOrigin, s.perspectiveOrigin + 2, d.perspectiveOrigin);
+    else if (p == "transform-style") d.preserve3d = s.preserve3d;
+    else if (p == "backface-visibility") d.backfaceHidden = s.backfaceHidden;
     else if (p == "top" || p == "right" || p == "bottom" || p == "left" || p == "inset") std::copy(s.inset, s.inset + 4, d.inset);
     else if (p == "z-index") {
         d.zIndex = s.zIndex;
@@ -4027,7 +4364,7 @@ const KeptKeyword kKeptKeywords[] = {
     {"table-layout", false, "auto"}, {"isolation", false, "auto"}, {"mix-blend-mode", false, "normal"},
     {"overflow-x", false, "visible"}, {"overflow-y", false, "visible"},
     {"container-type", false, "normal"}, {"container-name", false, "none"}, {"unicode-bidi", false, "normal"},
-    {"text-anchor", true, "start"}, {"dominant-baseline", true, "auto"}};
+    {"text-anchor", true, "start"}, {"dominant-baseline", true, "auto"}, {"transform-box", false, "view-box"}};
 const KeptKeyword* kept_keyword(std::string_view prop) {
     for (const KeptKeyword& k : kKeptKeywords)
         if (prop == k.name) return &k;
@@ -4987,8 +5324,18 @@ bool apply_logical(Style& s, const Style& parent, std::string_view prop, std::st
     return false;
 }
 
+// The property a legacy name is an alias of (the Compatibility Standard's -webkit- aliases of the transform
+// properties): declarations of it are of that property, and serialize so
+std::string_view aliased_property(std::string_view prop) {
+    for (const char* alias : {"-webkit-transform", "-webkit-transform-origin", "-webkit-perspective", "-webkit-perspective-origin",
+                              "-webkit-transform-style", "-webkit-backface-visibility"})
+        if (prop == alias) return prop.substr(8);
+    return prop;
+}
+
 void apply(Style& s, const Style& parent, std::string_view prop, std::string_view raw) {
     if (apply_logical(s, parent, prop, raw)) return;
+    prop = aliased_property(prop);
     std::string val = raw.find("var(") != npos ? subst_vars(raw, s, 0) : std::string(raw);
     // a value that var() made invalid is unset (CSS Variables 1, 3.1)
     if (trim(val).empty() && raw.find("var(") != npos) val = "unset";
@@ -5348,20 +5695,26 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         TransformList list;
         if (lv == "none") s.transform.reset();
         else if (parse_transform(lv, fs, list)) s.transform = std::make_shared<const TransformList>(std::move(list));
+    } else if (prop == "translate" || prop == "rotate" || prop == "scale") {  // (CSS Transforms 2, 5)
+        auto& slot = prop == "translate" ? s.translate : prop == "rotate" ? s.rotate : s.scale;
+        TransformFn f;
+        if (lv == "none") slot.reset();
+        else if (parse_individual_transform(prop, T, fs, f)) slot = std::make_shared<const TransformFn>(f);
     } else if (prop == "transform-origin") {
-        // <length-percentage> or keywords, x first unless the keywords say otherwise (CSS Transforms 1, section 6)
-        Len x{Len::Pct, 50}, y{Len::Pct, 50};
-        bool ok = !T.empty() && T.size() <= 3, xSet = false, ySet = false;
-        for (size_t k = 0; ok && k < T.size() && k < 2; ++k) {
-            const std::string& t = T[k];
-            Len l;
-            if (t == "left" || t == "right") (xSet ? ok = false : (x = {Len::Pct, t == "left" ? 0.f : 100.f}, xSet = true));
-            else if (t == "top" || t == "bottom") (ySet ? ok = false : (y = {Len::Pct, t == "top" ? 0.f : 100.f}, ySet = true));
-            else if (t == "center") (k == 0 && !xSet ? xSet = true : ySet = true);
-            else if (parse_len(t, fs, l, false) && (l.u == Len::Px || l.u == Len::Pct)) (k == 0 ? (x = l, xSet = true) : (y = l, ySet = true));
-            else ok = false;
-        }
-        if (ok) s.transformOrigin[0] = x, s.transformOrigin[1] = y;
+        Len x, y;
+        float z;
+        if (parse_transform_origin(T, fs, x, y, z)) s.transformOrigin[0] = x, s.transformOrigin[1] = y, s.transformOriginZ = z;
+    } else if (prop == "perspective") {
+        float depth;
+        if (lv == "none") s.perspective = -1;
+        else if (length_arg(lv, fs, depth)) s.perspective = std::max(depth, 0.f);
+    } else if (prop == "perspective-origin") {
+        Len x, y;
+        if (parse_position(T, fs, x, y)) s.perspectiveOrigin[0] = x, s.perspectiveOrigin[1] = y;
+    } else if (prop == "transform-style") {
+        s.preserve3d = lv == "preserve-3d";
+    } else if (prop == "backface-visibility") {
+        s.backfaceHidden = lv == "hidden";
     } else if (prop == "opacity") {
         float v;
         std::string_view u;
@@ -7366,11 +7719,11 @@ float time_ms(const std::string& t) {  // <time>: s or ms
 }
 bool same_transform(const std::shared_ptr<const TransformList>& a, const std::shared_ptr<const TransformList>& b) {
     if (a == b) return true;
-    float ma[6] = {1, 0, 0, 1, 0, 0}, mb[6] = {1, 0, 0, 1, 0, 0};
-    if (a) transform_matrix(*a, 100, 100, ma);
-    if (b) transform_matrix(*b, 100, 100, mb);
-    for (int i = 0; i < 6; ++i)
-        if (std::fabs(ma[i] - mb[i]) > 1e-4f) return false;
+    Matrix4 ma, mb;
+    if (a) ma = transform_matrix(*a, 100, 100);
+    if (b) mb = transform_matrix(*b, 100, 100);
+    for (int i = 0; i < 16; ++i)
+        if (std::fabs(ma.m[i] - mb.m[i]) > 1e-6) return false;
     return true;
 }
 }  // namespace
@@ -7407,9 +7760,88 @@ std::string corner_text(const Style& s, int i) {
     std::string x = length_text(s.radii->x[i]), y = length_text(s.radii->y[i]);
     return x.empty() || y.empty() ? std::string() : x + " " + y;
 }
+// translate's value, all three lengths always, so that none and a translation interpolate: each a length, a
+// percentage or calc() of the two
+std::string translate_text(const Style& s) {
+    if (!s.translate) return "0px 0px 0px";
+    auto length = [](const Len& l) {
+        if (l.expr) return std::string();
+        if (l.u == Len::Px) return transition_number(l.v) + "px";
+        if (l.off == 0) return transition_number(l.v) + "%";
+        return "calc(" + transition_number(l.v) + "% " + (l.off < 0 ? "- " : "+ ") + transition_number(std::fabs(l.off)) + "px)";
+    };
+    std::string x = length(s.translate->tx), y = length(s.translate->ty);
+    return x.empty() || y.empty() ? std::string() : x + " " + y + " " + transition_number(s.translate->tz) + "px";
+}
+// Two translate values a fraction p of the way: the percentages and the lengths of each one on their own, so that a
+// percentage and a length meet in calc() (CSS Values 4, 3.1)
+std::string mix_translate(const std::string& a, const std::string& b, double p) {
+    struct Part {
+        double pct = 0, px = 0;
+    };
+    auto parse = [](const std::string& v, Part out[3]) {
+        std::vector<std::string> words;
+        int depth = 0;
+        for (char ch : v) {
+            if (ch == ' ' && depth == 0) {
+                words.emplace_back();
+                continue;
+            }
+            if (words.empty()) words.emplace_back();
+            depth += ch == '(' ? 1 : ch == ')' ? -1 : 0;
+            words.back() += ch;
+        }
+        if (words.size() != 3) return false;
+        for (int i = 0; i < 3; ++i) {
+            const std::string& w = words[i];
+            char sign = '+';
+            if (w.starts_with("calc(")) {
+                if (sscanf(w.c_str(), "calc(%lf%% %c %lfpx)", &out[i].pct, &sign, &out[i].px) != 3) return false;
+                if (sign == '-') out[i].px = -out[i].px;
+            } else if (!w.empty() && w.back() == '%') {
+                out[i].pct = atof(w.c_str());
+            } else {
+                out[i].px = atof(w.c_str());
+            }
+        }
+        return true;
+    };
+    Part pa[3], pb[3];
+    if (!parse(a, pa) || !parse(b, pb)) return p < 0.5 ? a : b;
+    std::string out;
+    for (int i = 0; i < 3; ++i) {
+        double pct = pa[i].pct + (pb[i].pct - pa[i].pct) * p, px = pa[i].px + (pb[i].px - pa[i].px) * p;
+        bool hasPct = pa[i].pct != 0 || pb[i].pct != 0, hasPx = pa[i].px != 0 || pb[i].px != 0 || !hasPct;
+        if (i) out += " ";
+        if (hasPct && hasPx) out += "calc(" + transition_number(pct) + "% " + (px < 0 ? "- " : "+ ") + transition_number(std::fabs(px)) + "px)";
+        else if (hasPct) out += transition_number(pct) + "%";
+        else out += transition_number(px) + "px";
+    }
+    return out;
+}
+// rotate's value as its axis and angle always ("x y z Adeg"), none a turn by no angle about z; six digits, as an axis
+// between two others comes out with many
+std::string rotate_text(const Style& s) {
+    if (!s.rotate) return "0 0 1 0deg";
+    const TransformFn& f = *s.rotate;
+    return six_digits(f.x) + " " + six_digits(f.y) + " " + six_digits(f.z) + " " + six_digits(f.angle) + "deg";
+}
+std::string mix_rotate(const std::string& a, const std::string& b, double p) {
+    TransformFn fa = TransformFn::identity(TransformFn::Rotate), fb = fa;
+    if (sscanf(a.c_str(), "%f %f %f %f", &fa.x, &fa.y, &fa.z, &fa.angle) != 4 || sscanf(b.c_str(), "%f %f %f %f", &fb.x, &fb.y, &fb.z, &fb.angle) != 4)
+        return p < 0.5 ? a : b;
+    TransformFn r = mix_rotation(fa, fb, p);
+    return six_digits(r.x) + " " + six_digits(r.y) + " " + six_digits(r.z) + " " + six_digits(r.angle) + "deg";
+}
+std::string scale_text(const Style& s) {
+    if (!s.scale) return "1 1 1";
+    return transition_number(s.scale->x) + " " + transition_number(s.scale->y) + " " + transition_number(s.scale->z);
+}
 struct TransitionProperty {
     const char* name;
     std::string (*value)(const Style&);
+    // how two values interpolate, where it is not number by number between values of one shape
+    std::string (*mix)(const std::string&, const std::string&, double) = nullptr;
 };
 const TransitionProperty kTransitionProperties[] = {
     {"color", [](const Style& s) { return rgba_text(s.color); }},
@@ -7448,6 +7880,9 @@ const TransitionProperty kTransitionProperties[] = {
     {"letter-spacing", [](const Style& s) { return transition_number(s.letterSpacing) + "px"; }},
     {"word-spacing", [](const Style& s) { return transition_number(s.wordSpacing) + "px"; }},
     {"text-indent", [](const Style& s) { return length_text(s.textIndent); }},
+    {"translate", translate_text, mix_translate},
+    {"rotate", rotate_text, mix_rotate},
+    {"scale", scale_text},
 };
 // A value as the text between its numbers and the numbers ("rgba(", ", ", ... and 255, 0, ...)
 void value_shape(const std::string& v, std::vector<std::string>& text, std::vector<double>& numbers) {
@@ -7510,10 +7945,14 @@ const TransitionProperty* transition_property(const std::string& name) {
         if (name == P.name) return &P;
     return nullptr;
 }
+// Two values of a property a fraction p of the way
+std::string interpolate_value(const TransitionProperty* P, const std::string& a, const std::string& b, double p) {
+    return P && P->mix ? P->mix(a, b, p) : interpolate_text(a, b, p);
+}
 // Where a transition of another property has got to at `now` (before its delay, its start value)
 std::string transition_text(const NodeAnim::Transition& x, double now) {
     double p = x.duration > 0 ? (now - x.start - x.delay) / x.duration : 1;
-    return interpolate_text(x.fromText, x.toText, x.timing.apply(std::clamp(p, 0.0, 1.0)));
+    return interpolate_value(transition_property(x.property), x.fromText, x.toText, x.timing.apply(std::clamp(p, 0.0, 1.0)));
 }
 }  // namespace
 
@@ -7650,7 +8089,7 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
             from = transition_text(*running, now);
             na->transitions.erase(running);
         }
-        if (!listed || !interpolable(from, value) || from == value) continue;
+        if (!listed || from == value || (P.mix ? from.empty() || value.empty() : !interpolable(from, value))) continue;
         NodeAnim::Transition tr;
         tr.property = P.name, tr.fromText = from, tr.toText = value, tr.start = now, tr.generation = now, tr.duration = t.duration, tr.delay = t.delay, tr.timing = t.timing;
         tr.id = next_animation_id();
@@ -7707,7 +8146,7 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
                         if (progress <= pts[i + 1].offset) {
                             float span = pts[i + 1].offset - pts[i].offset;
                             double local = span > 0 ? (progress - pts[i].offset) / span : 1;
-                            value = interpolate_text(pts[i].value, pts[i + 1].value, pts[i].timing->apply(std::clamp(local, 0.0, 1.0)));
+                            value = interpolate_value(P, pts[i].value, pts[i + 1].value, pts[i].timing->apply(std::clamp(local, 0.0, 1.0)));
                             break;
                         }
                 values[prop] = value;
@@ -7919,15 +8358,30 @@ bool lengthProperty(std::string_view p) {
     static const char* names[] = {"margin", "padding", "inset", "top", "right", "bottom", "left", "width", "height", "min-width",
                                   "min-height", "max-width", "max-height", "border-width", "gap", "row-gap", "column-gap", "flex-basis",
                                   "outline-width", "outline-offset", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width", "border-spacing", "text-indent", "inline-size", "block-size",
-                                  "border-radius", "scroll-margin", "scroll-padding", "column-width", "column-rule-width"};
+                                  "border-radius", "scroll-margin", "scroll-padding", "column-width", "column-rule-width", "translate",
+                                  "perspective", "transform-origin"};
     for (const char* n : names) {
         size_t l = strlen(n);
         if (p == n || (p.size() > l && p.substr(0, l) == n && p[l] == '-')) return true;
     }
     return false;
 }
+// The transform functions by their names as CSS Transforms writes them (the rest are in lower case anyway)
+std::string transformFunctionName(const std::string& lowerName) {
+    static const char* names[] = {"matrix3d", "translateX", "translateY", "translateZ", "translate3d", "scaleX", "scaleY", "scaleZ",
+                                  "scale3d", "rotateX", "rotateY", "rotateZ", "rotate3d", "skewX", "skewY"};
+    for (const char* n : names)
+        if (lower(n) == lowerName) return n;
+    return lowerName;
+}
 std::string tokensText(std::string_view prop, std::string_view source, const std::vector<ValueToken>& toks) {
     bool keepCase = namesKeepCase(prop), lengths = lengthProperty(prop);
+    bool transform = prop == "transform" || prop == "-webkit-transform";
+    struct Open {
+        std::string name;
+        int arg = 0;
+    };
+    std::vector<Open> open;  // (transform: the functions we are in, and which of its arguments)
     std::string out;
     bool space = false;
     int depth = 0;
@@ -7944,12 +8398,14 @@ std::string tokensText(std::string_view prop, std::string_view source, const std
             while (!out.empty() && out.back() == ' ') out.pop_back();
             out += ',';
             space = true;
+            if (!open.empty()) ++open.back().arg;
             break;
         case ValueToken::Close:
             while (!out.empty() && out.back() == ' ') out.pop_back();
             out += ')';
             space = false;
             if (depth > 0) --depth;
+            if (!open.empty()) open.pop_back();
             break;
         case ValueToken::Delim:
             if (t.text == "/") {
@@ -7966,7 +8422,16 @@ std::string tokensText(std::string_view prop, std::string_view source, const std
         }
         case ValueToken::String: put(quoted(t.text), true); break;
         case ValueToken::Url: put("url(" + quoted(t.text) + ")", true); break;
-        case ValueToken::Number: put(lengths && depth == 0 && t.number == 0 ? "0px" : numberShort(t.number), true); break;
+        case ValueToken::Number: {
+            std::string unit;  // (a 0 where a transform function takes a length or an angle has the unit)
+            if (transform && t.number == 0 && !open.empty()) {
+                const Open& f = open.back();
+                if (f.name.rfind("translate", 0) == 0 || f.name == "perspective") unit = "px";
+                else if ((f.name.rfind("rotate", 0) == 0 && (f.name != "rotate3d" || f.arg == 3)) || f.name.rfind("skew", 0) == 0) unit = "deg";
+            }
+            put(!unit.empty() ? "0" + unit : lengths && depth == 0 && t.number == 0 ? "0px" : numberShort(t.number), true);
+            break;
+        }
         case ValueToken::Percentage: put(numberShort(t.number) + "%", true); break;
         case ValueToken::Dimension: put(numberShort(t.number) + t.unit, true); break;
         case ValueToken::Ident: {
@@ -7989,7 +8454,8 @@ std::string tokensText(std::string_view prop, std::string_view source, const std
                     break;
                 }
             }
-            put(name + "(", true);
+            if (transform) open.push_back({name});
+            put((transform ? transformFunctionName(name) : name) + "(", true);
             ++depth;
             break;
         }
@@ -9062,7 +9528,7 @@ std::vector<Decl> css_block(const std::vector<Decl>& written) {
         std::string val = css_specified_value(d.prop, d.val);
         const Shorthand* s = custom ? nullptr : shorthandOf(d.prop);
         std::vector<std::string> longhands = s ? expandShorthand(*s, val) : std::vector<std::string>{};
-        if (longhands.empty()) put(d.prop, val, d.important);
+        if (longhands.empty()) put(std::string(aliased_property(d.prop)), val, d.important);
         else
             for (size_t i = 0; i < longhands.size(); ++i) put(s->longhands[i], longhands[i], d.important);
     }
@@ -9078,18 +9544,20 @@ bool css_block_set(std::vector<Decl>& block, const std::string& prop, const std:
     };
     const Shorthand* s = custom ? nullptr : shorthandOf(prop);
     std::vector<std::string> longhands = s ? expandShorthand(*s, val) : std::vector<std::string>{};
-    if (longhands.empty()) set(prop, val);
+    if (longhands.empty()) set(std::string(aliased_property(prop)), val);
     else
         for (size_t i = 0; i < longhands.size(); ++i) set(s->longhands[i], longhands[i]);
     return true;
 }
-void css_block_remove(std::vector<Decl>& block, const std::string& prop) {
+void css_block_remove(std::vector<Decl>& block, const std::string& name) {
+    std::string prop(aliased_property(name));
     const Shorthand* s = shorthandOf(prop);
     block.erase(std::remove_if(block.begin(), block.end(), [&](const Decl& d) {
         return d.prop == prop || (s && std::find(s->longhands.begin(), s->longhands.end(), d.prop) != s->longhands.end());
     }), block.end());
 }
-std::string css_block_value(const std::vector<Decl>& block, const std::string& prop, bool* important) {
+std::string css_block_value(const std::vector<Decl>& block, const std::string& name, bool* important) {
+    std::string prop(aliased_property(name));
     std::vector<Decl>& b = const_cast<std::vector<Decl>&>(block);
     if (Decl* d = blockFind(b, prop)) {
         if (important) *important = d->important;
@@ -9161,6 +9629,15 @@ std::string css_specified_value(std::string_view prop, std::string_view value) {
             text = lft != r ? t + " " + r + " " + b + " " + lft : b != t ? t + " " + r + " " + b : r != t ? t + " " + r : t;
         }
     }
+    if (p == "perspective-origin" || p == "-webkit-perspective-origin") {  // (both, the horizontal one first)
+        auto v = topLevelParts(text);
+        auto vertical = [](const std::string& t) { return t == "top" || t == "bottom"; };
+        auto horizontal = [](const std::string& t) { return t == "left" || t == "right"; };
+        if (v.size() == 1 && !in(v[0], {"inherit", "initial", "unset", "revert", "revert-layer"}))
+            text = vertical(v[0]) ? "center " + v[0] : v[0] + " center";
+        else if (v.size() == 2 && (vertical(v[0]) || horizontal(v[1])))
+            text = v[1] + " " + v[0];
+    }
     if (p == "flex") {  // (grow, shrink and basis: CSS Flexbox 7.1.1)
         auto v = topLevelParts(text);
         auto number = [](const std::string& s) { return !s.empty() && s.find_first_not_of("0123456789.-+e") == npos; };
@@ -9183,6 +9660,41 @@ std::string css_specified_value(std::string_view prop, std::string_view value) {
             item = colour + (colour.empty() || lengths.empty() ? "" : " ") + lengths + (inset.empty() ? "" : " " + inset);
         }
         text = joinItems(items, ", ");
+    }
+    if (p == "translate") {  // (a 0 z, then a 0 y, left out: CSS Transforms 2, 5)
+        auto v = topLevelParts(text);
+        if (v.size() == 3 && v[2] == "0px") v.pop_back();
+        if (v.size() == 2 && v[1] == "0px") v.pop_back();
+        text = joinItems(v, " ");
+    }
+    if (p == "scale") {  // (percentages as numbers; a z of 1, then a y as x, left out)
+        auto v = topLevelParts(text);
+        for (auto& part : v)
+            if (part.size() > 1 && part.back() == '%' && lengthPart(part)) part = numberShort(std::strtod(part.c_str(), nullptr) / 100);
+        if (v.size() == 3 && v[2] == "1") v.pop_back();
+        if (v.size() == 2 && v[1] == v[0]) v.pop_back();
+        text = joinItems(v, " ");
+    }
+    if (p == "rotate") {  // (the axis first: x or y for those axes, nothing for z, else three numbers)
+        auto v = topLevelParts(text);
+        auto isAngle = [](const std::string& part) {
+            double rad;
+            return angle_arg(part, rad, false);
+        };
+        if (v.size() >= 2 && isAngle(v[0]) && !isAngle(v[1])) std::rotate(v.begin(), v.begin() + 1, v.end());
+        if (v.size() == 4 && v[3].find('(') == npos) {
+            double a[3];
+            bool numbers = true;
+            for (int k = 0; k < 3; ++k) numbers = number_arg(v[k], a[k], false) && numbers;
+            int axis = !numbers ? -1 : a[1] == 0 && a[2] == 0 && a[0] != 0 ? 0 : a[0] == 0 && a[2] == 0 && a[1] != 0 ? 1 : a[0] == 0 && a[1] == 0 && a[2] != 0 ? 2 : -1;
+            if (axis >= 0) {
+                std::string angle = v[3];
+                if (a[axis] < 0) angle = angle[0] == '-' ? angle.substr(1) : "-" + angle;  // (about the axis the other way)
+                v = axis == 2 ? std::vector<std::string>{angle} : std::vector<std::string>{axis == 0 ? "x" : "y", angle};
+            }
+        }
+        if (v.size() == 2 && v[0] == "z") v.erase(v.begin());
+        text = joinItems(v, " ");
     }
     if (p == "transition") {  // (each: what is not the initial value; all when that is all)
         auto items = commaItems(text);

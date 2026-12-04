@@ -981,6 +981,18 @@ and the new pages pass in a reference browser too.
   each frame while it runs, with transitionend. A value that does not interpolate (`auto`, another unit) changes at
   once. A shorthand in `transition-property` (`margin`, `border-radius`, `border`) covers its longhands, each a
   transition of its own, which scripts see by property name.
+- **3D transforms and the translate, rotate and scale properties** (CSS Transforms 2): every 3D transform function
+  (`translate3d()`, `translateZ()`, `scale3d()`, `scaleZ()`, `rotate3d()`, `rotateX()`/`Y()`/`Z()`, `perspective()`,
+  `matrix3d()`), `translate`, `rotate` and `scale` (applied before `transform`, in that order), a third
+  `transform-origin` length, `perspective` and `perspective-origin` on the parent, `transform-style`,
+  `backface-visibility: hidden` (an element turned away is not drawn) and `transform-box` as a keyword, with the
+  `-webkit-` aliases. A transform is a 4x4 matrix, drawn as an affine map when it keeps the page flat and otherwise
+  through a picture of the element projected by Direct2D. Computed values are `matrix()` or `matrix3d()`, and the
+  new properties' shortest forms; perspective, transform, translate and the origins make a containing block for
+  fixed descendants and a stacking context. `translate`, `rotate` and `scale` transition and animate (a length and a
+  percentage meet in `calc()`, two rotation axes by the shortest arc), and so do 3D functions in `transform` lists
+  (`perspective()` by its reciprocal). `tests/pages/transforms3d.html`; its boxes are checked against a reference
+  screenshot.
 - **Keyframe animations of the other properties** (CSS Animations 1): each property a keyframe sets is sampled
   between the keyframes that set it (the element's own value for a missing 0% or 100%), with each segment's timing
   function, a shorthand's longhands (margin, padding, inset, border, background), directions, iterations and fill
@@ -1097,6 +1109,11 @@ What the audit found still missing or approximate, roughly by how often pages me
   the curve of CSS Images 4 exactly (Chrome approximates it with nine stops), and mixing in a polar space gives a
   grey the other colour's hue, as CSS Color 4 says (Chrome's `color-mix()` does, its gradients do not: white to blue
   in `oklch` goes through cyan there).
+- **3D transforms.** `transform-style: preserve-3d` is kept but each element is drawn flat into its parent (no
+  shared 3D space, no depth sorting between siblings), the same as `flat`. Transform lists with different functions,
+  and two `matrix3d()`s, interpolate entry by entry rather than by decomposing the matrices. `getBoundingClientRect()`,
+  hit testing and scrolling ignore every transform but a translation. A transform in vertical writing keeps its
+  horizontal sense.
 - **Borders and shadows.** Every border style but `none` and `hidden` is painted solid (`dashed`, `dotted`,
   `double`, `groove`, `ridge`, `inset` and `outset` too). A shadow's blur is approximated by layers, so its edge
   fades in steps rather than as a Gaussian. The background colour covers the border box whatever `background-clip`

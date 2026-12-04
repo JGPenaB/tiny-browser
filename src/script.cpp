@@ -4139,14 +4139,10 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
         a.transform = s.animTransform;
         float opacity;
         std::shared_ptr<const TransformList> list;
-        animate(a, now_ms(), opacity, list);
+        animate(a, animation_now(), opacity, list);
         if (name == "opacity") return number(opacity, "");
         if (!list) return "none";
-        float m[6];
-        transform_matrix(*list, n->hasBox ? n->bw : 0, n->hasBox ? n->bh : 0, m);
-        std::string out = "matrix(";
-        for (int i = 0; i < 6; ++i) out += cssNumber(m[i]) + (i < 5 ? ", " : ")");
-        return out;
+        return transform_text(transform_matrix(*list, n->hasBox ? n->bw : 0, n->hasBox ? n->bh : 0));
     }
     if (name == "opacity") return number(s.opacity, "");
     if (name == "position") return oneOf(s.position, {"static", "relative", "absolute", "fixed", "sticky"});
@@ -4181,12 +4177,22 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     if (name == "fill-opacity") return number(s.fillOpacity, "");
     if (name == "stroke-opacity") return number(s.strokeOpacity, "");
     if (name == "fill-rule") return s.fillEvenOdd ? "evenodd" : "nonzero";
-    if (name == "transform") {  // CSS Transforms 1, section 9: the matrix of the used value
+    if (name == "transform") {  // CSS Transforms 2, 16: the matrix of the used value, matrix3d() when it is not 2D
         if (!s.transform) return "none";
-        float m[6];
-        transform_matrix(*s.transform, n->hasBox ? n->bw : 0, n->hasBox ? n->bh : 0, m);
-        std::string out = "matrix(";
-        for (int i = 0; i < 6; ++i) out += cssNumber(m[i]) + (i < 5 ? ", " : ")");
+        return transform_text(transform_matrix(*s.transform, n->hasBox ? n->bw : 0, n->hasBox ? n->bh : 0));
+    }
+    if (name == "translate") return individual_transform_text(s.translate.get());
+    if (name == "rotate") return individual_transform_text(s.rotate.get());
+    if (name == "scale") return individual_transform_text(s.scale.get());
+    if (name == "transform-style") return s.preserve3d ? "preserve-3d" : "flat";
+    if (name == "backface-visibility") return s.backfaceHidden ? "hidden" : "visible";
+    if (name == "perspective") return s.perspective < 0 ? "none" : number(s.perspective, "px");
+    // the origins as lengths, of the box's size where there is one (CSSOM 9: resolved values)
+    if (name == "transform-origin" || name == "perspective-origin") {
+        const Len* o = name == "transform-origin" ? s.transformOrigin : s.perspectiveOrigin;
+        float w = n->hasBox ? n->bw : 0, h = n->hasBox ? n->bh : 0;
+        std::string out = n->hasBox ? number(o[0].resolve(w), "px") + " " + number(o[1].resolve(h), "px") : length(o[0], "") + " " + length(o[1], "");
+        if (name == "transform-origin" && s.transformOriginZ != 0) out += " " + number(s.transformOriginZ, "px");
         return out;
     }
     if (name == "flex-grow") return number(s.flexGrow, "");

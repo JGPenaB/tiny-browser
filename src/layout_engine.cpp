@@ -404,7 +404,7 @@ Box* addAbs(Ctx& c, Node* n, Box* cb) {
     // A transformed or filtered ancestor other than the root holds fixed boxes too (CSS Transforms 1, section 2;
     // Filter Effects 1, 5): they are then placed like absolutely positioned ones, inside it.
     for (Box* k = cb; a->fixed && k; k = k->cb)
-        if (k->st && (k->st->transform || ((k->st->filter || k->st->backdropFilter) && k != c.root))) {
+        if (k->st && (k->st->transformContainer() || ((k->st->filter || k->st->backdropFilter) && k != c.root))) {
             a->fixed = false;
             cb = k;
         }
@@ -576,7 +576,7 @@ std::unique_ptr<Box> buildBox(Ctx& c, Node* e, Box* cb) {
     if (!c.root) c.root = b.get();
     // a positioned, transformed or filtered box holds its absolutely positioned descendants (CSS Transforms 1, 2;
     // Filter Effects 1, 5 and 2, 3)
-    Box* inner = (e->style->position != 0 || e->style->transform || e->style->filter || e->style->backdropFilter || c.root == b.get())
+    Box* inner = (e->style->position != 0 || e->style->transformContainer() || e->style->filter || e->style->backdropFilter || c.root == b.get())
                      ? b.get()
                      : cb;
     if (repl) {
@@ -3440,23 +3440,44 @@ void layoutAbs(Ctx& c, Box& cbBox, Box& A) {
 // the painter through the PushTransform item; element boxes then keep their untransformed place.
 void applyTransform(Ctx& c, Box& b, size_t pushIdx, const Mark& m0) {
     const Style& s = *b.st;
-    float m[6];
-    transform_matrix(*s.transform, b.w, b.h, m);
-    bool translation = m[0] == 1 && m[1] == 0 && m[2] == 0 && m[3] == 1;
+    // translate, rotate, scale, then transform, about the transform origin (CSS Transforms 2, 6)
+    Matrix4 m = element_matrix(s, s.transform.get(), b.w, b.h);
+    bool translation = m.is2d() && m.m[0] == 1 && m.m[1] == 0 && m.m[4] == 0 && m.m[5] == 1;
     if (translation) {
-        shift(c, m0, mark(c), m[4], m[5]);
+        shift(c, m0, mark(c), (float)m.m[12], (float)m.m[13]);
     } else {
         float x = b.node && b.node->hasBox ? b.node->bx : b.x, y = b.node && b.node->hasBox ? b.node->by : b.y;
         DItem& d = c.out.items[pushIdx];
         d.x = x + s.transformOrigin[0].resolve(b.w);
         d.y = y + s.transformOrigin[1].resolve(b.h);
-        std::copy(m, m + 4, d.bw);
-        d.w = m[4];
-        d.h = m[5];
+        d.matrix = std::make_shared<Matrix4>(m);
+        d.node = b.node;
+        d.backfaceHidden = s.backfaceHidden;
     }
     DItem pop;
     pop.k = DItem::K::PopTransform;
     push(c, std::move(pop));
+}
+
+// perspective (CSS Transforms 2, 7): the transforms of the element's children are seen from that far in front of the
+// perspective origin, which goes before each of them (6, the accumulated 3D transformation matrix). Children that are
+// not transformed lie in the plane z = 0, where the perspective changes nothing; the matrix of a transform painting
+// works out (an animation's) takes it along.
+void applyPerspective(Ctx& c, Box& b, const Mark& m0) {
+    const Style& s = *b.st;
+    float x = b.node->hasBox ? b.node->bx : b.x, y = b.node->hasBox ? b.node->by : b.y;
+    float px = x + s.perspectiveOrigin[0].resolve(b.w), py = y + s.perspectiveOrigin[1].resolve(b.h);
+    for (size_t i = m0.d; i < c.out.items.size(); ++i) {
+        DItem& d = c.out.items[i];
+        if (!d.node || d.node->parent != b.node) continue;
+        if (d.k == DItem::K::PushTransform && d.matrix) {  // (about the child's transform origin d.x d.y)
+            d.matrix = std::make_shared<Matrix4>(perspective_matrix(s.perspective, px - d.x, py - d.y) * *d.matrix);
+        } else if (d.k == DItem::K::PushAnim && d.anim && d.anim->transform) {  // (about the child's border box corner)
+            auto paint = std::make_shared<AnimPaint>(*d.anim);
+            paint->perspective = std::make_shared<Matrix4>(perspective_matrix(s.perspective, px - d.x, py - d.y));
+            d.anim = std::move(paint);
+        }
+    }
 }
 
 // A float (CSS 2 9.5.1): its width shrinks to fit (10.3.5), then it goes as high as it may and as far to its side as
@@ -3752,8 +3773,8 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
     // an element with opacity below 1 is painted as a group, as one whose opacity runs is (CSS Color 4, 14.1)
     bool grouped = own && b.node && s->opacityGroup && !animated && &b != c.root;
     // A transformed box is painted like a positioned one with z-index auto (CSS Transforms 1, section 2).
-    bool transformed = own && s->transform && !(animated && s->animTransform) && &b != c.root;
-    if (own && (s->position != 0 || transformed || animated || grouped) && &b != c.root) {
+    bool transformed = own && s->transformed() && !(animated && s->animTransform) && &b != c.root;
+    if (own && (s->position != 0 || transformed || animated || grouped || s->transformContainer()) && &b != c.root) {
         int L = s->position == 0 || s->zAuto ? 1 : std::clamp(s->zIndex >= 0 ? s->zIndex + 1 : s->zIndex, -30000, 30000);
         c.layer = L < 0 ? L : std::max(c.layer, L);
     }
@@ -3786,13 +3807,17 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         if (animated) paint->anims = s->animations, paint->state = *b.node->anim;
         paint->baseOpacity = s->opacity;
         paint->baseTransform = s->transform;
+        paint->translate = s->translate, paint->rotate = s->rotate, paint->scale = s->scale;
         paint->origin[0] = s->transformOrigin[0];
         paint->origin[1] = s->transformOrigin[1];
+        paint->originZ = s->transformOriginZ;
+        paint->backfaceHidden = s->backfaceHidden;
         paint->opacity = animated ? s->animOpacity : true;
         paint->transform = animated && s->animTransform;
         DItem d;
         d.k = DItem::K::PushAnim;
         d.anim = std::move(paint);
+        d.node = b.node;
         animIdx = push(c, std::move(d));
         if (animated) c.out.animations = true;
     }
@@ -4286,6 +4311,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         float dy = s->inset[0].u == Len::Px ? s->inset[0].v : s->inset[2].u == Len::Px ? -s->inset[2].v : 0;
         shift(c, m0, mark(c), dx, dy);
     }
+    if (own && s->perspective >= 0 && b.node) applyPerspective(c, b, m0);
     if (transformIdx != SIZE_MAX) applyTransform(c, b, transformIdx, m0);
     if (animIdx != SIZE_MAX) {
         DItem& d = c.out.items[animIdx];

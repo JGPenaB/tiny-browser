@@ -76,7 +76,12 @@ struct DItem {
     uint8_t shadowParts = 0;  // Box: 1 the outer shadows, 2 the inset ones
     uint8_t objectFit = 0;    // Image: Style::objectFit, with objectPos where the picture goes in the box
     Len objectPos[2];
-    const Node* node = nullptr;  // Frame: the iframe element
+    const Node* node = nullptr;  // Frame: the iframe element; PushTransform of an element, PushAnim: the element
+    // PushTransform of an element: its whole transform (CSS Transforms 2), about the origin x y, which painting
+    // projects onto the page; null for a plain affine one in bw w h. backfaceHidden: nothing up to the PopTransform
+    // shows while the matrix turns the element's back to the viewer (backface-visibility: hidden)
+    std::shared_ptr<const Matrix4> matrix;
+    bool backfaceHidden = false;
     // Text: when selected, drawn in selFg on selBg (alpha < 0: the system's Highlight colours)
     Color selFg{0, 0, 0, -1}, selBg{0, 0, 0, -1};
     // Text: where its characters come from, LayoutOut::textPieces[pieceFirst, + pieceCount), the last one's `at` its end

@@ -212,33 +212,39 @@ struct Paint {
     Color c{0, 0, 0, 1};
 };
 
-// One function of a transform list (CSS Transforms 1, section 7.1). Translations keep their lengths, because a
-// percentage is of the element's own border box and that is known only after layout; the rest are numbers
-// (angles in radians). 3D functions are kept as their 2D part (translate3d, scale3d, rotateZ); the others are
-// dropped, so translateZ(0) changes nothing.
+// A 4x4 matrix with its entries listed as matrix3d() lists them, column by column (CSS Transforms 2, 12): a point
+// (x, y, z) goes to (m0 x + m4 y + m8 z + m12, m1 x + m5 y + m9 z + m13, m2 x + m6 y + m10 z + m14), divided by
+// m3 x + m7 y + m11 z + m15. matrix(a, b, c, d, e, f) is m0 m1 m4 m5 m12 m13.
+struct Matrix4 {
+    double m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    Matrix4 operator*(const Matrix4& b) const;  // b applied first, then this: (A * B) p = A (B p)
+    static Matrix4 translation(double x, double y, double z = 0);
+    // a matrix that matrix() can say (CSS Transforms 2, 12): nothing in or out of z, no perspective
+    bool is2d() const;
+    // the plane z = 0 through the matrix as an affine map a b c d e f, when it is one: nothing of x or y goes into the
+    // perspective divisor, which is above 0 (its points in front of the viewer)
+    bool affine(double out[6]) const;
+};
+
+// One function of a transform list (CSS Transforms 1, 7.1; CSS Transforms 2, 13), or one of the translate, rotate and
+// scale properties (CSS Transforms 2, 5). Translations keep their lengths, because a percentage is of the element's own
+// border box and that is known only after layout; the others keep the arguments they were given, which animations
+// interpolate.
 struct TransformFn {
-    enum K : uint8_t { Matrix, Translate, Scale, Rotate, Skew } k = Matrix;
-    float v[6] = {1, 0, 0, 1, 0, 0};
-    Len tx, ty;
-    // the function's own arguments, which animations interpolate: the angle of rotate() and the two of scale()
-    // and skew() (angles in radians)
-    float angle = 0, ax = 1, ay = 1;
-    void set_rotate(float a) {
-        angle = a;
-        v[0] = std::cos(a), v[1] = std::sin(a), v[2] = -std::sin(a), v[3] = std::cos(a);
-    }
-    void set_scale(float sx, float sy) {
-        ax = sx, ay = sy;
-        v[0] = sx, v[3] = sy;
-    }
-    void set_skew(float x, float y) {
-        ax = x, ay = y;
-        v[1] = std::tan(y), v[2] = std::tan(x);
-    }
+    enum K : uint8_t { Matrix, Translate, Scale, Rotate, Skew, Perspective } k = Matrix;
+    Matrix4 m;                              // Matrix: matrix() or matrix3d()
+    Len tx{Len::Px, 0}, ty{Len::Px, 0};     // Translate, with tz in px
+    float tz = 0;
+    // Scale: x y z; Rotate: the axis x y z and the angle; Skew: the angles x y; Perspective: the depth x in px, below 0
+    // for none. Angles in degrees.
+    float x = 1, y = 1, z = 1, angle = 0;
+    // the identity of a kind, which animations put in for a function one side does not have
+    static TransformFn identity(K k);
+    Matrix4 matrix(float width, float height) const;  // a percentage of the box's width and height
 };
 using TransformList = std::vector<TransformFn>;
-// The transform of a box of the given size as a 2D matrix a b c d e f: x' = a x + c y + e, y' = b x + d y + f.
-void transform_matrix(const TransformList& list, float width, float height, float out[6]);
+// The functions of a list one after another, for a box of the given size
+Matrix4 transform_matrix(const TransformList& list, float width, float height);
 
 struct Keyframes;
 // animation-* and transition-* as lists (CSS Animations 1, 3; CSS Transitions 1, 2), each property's list on its own:
@@ -377,6 +383,20 @@ struct Style {
     bool fillEvenOdd = false;
     float fillOpacity = 1, strokeOpacity = 1;
     Len transformOrigin[2] = {{Len::Pct, 50}, {Len::Pct, 50}};  // from the border box's top left corner
+    float transformOriginZ = 0;
+    // translate, rotate and scale (CSS Transforms 2, 5), each null for none; they come before transform (6)
+    std::shared_ptr<const TransformFn> translate, rotate, scale;
+    // perspective (CSS Transforms 2, 8): the depth its children's 3D transforms are seen from, in px (below 0: none),
+    // from perspective-origin (9) in the border box
+    float perspective = -1;
+    Len perspectiveOrigin[2] = {{Len::Pct, 50}, {Len::Pct, 50}};
+    // transform-style: preserve-3d (7) and backface-visibility: hidden (10)
+    bool preserve3d = false, backfaceHidden = false;
+    // a transform other than none in transform, translate, rotate or scale
+    bool transformed() const { return transform || translate || rotate || scale; }
+    // a transform, a perspective or transform-style: preserve-3d: a containing block for all its positioned
+    // descendants, fixed ones too, and a stacking context (CSS Transforms 1, 2; CSS Transforms 2, 4, 7 and 8)
+    bool transformContainer() const { return transformed() || perspective >= 0 || preserve3d; }
 
     // Positioning
     uint8_t position = 0;  // 0 static, 1 relative, 2 absolute, 3 fixed, 4 sticky
@@ -636,6 +656,17 @@ const char* display_name(Display d);
 const std::string* style_keyword(const Style& s, std::string_view prop);
 // Gives `s` the inherited properties of `parent` (what an element, or an anonymous box, takes from its parent)
 void inherit_style(Style& s, const Style& parent);
+// The element's transformation matrix (CSS Transforms 2, 6) for a border box of the given size, about its transform
+// origin, which is (0, 0) here: translate, rotate and scale, then `transform` (the element's own list, or what its
+// animations make of it; null for none)
+Matrix4 element_matrix(const Style& s, const TransformList* transform, float width, float height);
+// The perspective matrix of an element with perspective `depth` (CSS Transforms 2, 4.1.1), for a child: about the
+// perspective origin, which is (ox, oy) from the child's transform origin
+Matrix4 perspective_matrix(float depth, float ox, float oy);
+// The computed value of transform as getComputedStyle gives it (CSS Transforms 2, 16): matrix() or matrix3d()
+std::string transform_text(const Matrix4& m);
+// The computed value of translate, rotate or scale (CSS Transforms 2, 5): none (null), or its shortest form
+std::string individual_transform_text(const TransformFn* f);
 // The computed overflow-x (axis 0) or overflow-y (CSS Overflow 3, 3.1): visible and clip become auto and hidden when
 // the other axis scrolls
 std::string computed_overflow(const Style& s, int axis);

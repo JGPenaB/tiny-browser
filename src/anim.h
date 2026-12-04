@@ -97,9 +97,16 @@ struct AnimPaint {
     NodeAnim state;
     float baseOpacity = 1;
     std::shared_ptr<const TransformList> baseTransform;
+    std::shared_ptr<const TransformFn> translate, rotate, scale;  // the element's own, before the transform
     Len origin[2];
+    float originZ = 0;
+    bool backfaceHidden = false;
+    // the parent's perspective (CSS Transforms 2, 7), about the item's border box corner: before the transform
+    std::shared_ptr<const Matrix4> perspective;
     bool opacity = false, transform = false;  // which of the two it runs
 };
+// Two rotations (the rotate property's, or rotate3d()s) a fraction t of the way from a to b (CSS Transforms 2, 16)
+TransformFn mix_rotation(const TransformFn& a, const TransformFn& b, double t);
 // The values at `now`: opacity, and a transform (null when there is none). False when nothing is running any more
 // (so that nothing needs painting again for them).
 bool animate(const AnimPaint& a, double now, float& opacity, std::shared_ptr<const TransformList>& transform);
