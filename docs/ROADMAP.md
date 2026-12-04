@@ -843,6 +843,23 @@ and the new pages pass in a reference browser too.
   property's CSS name in any ASCII case and no camel-cased one, and ignore a priority other than `important` (6.7.3); a
   rule's style is a `CSSStyleDeclaration` too. `Object.keys` gives the indices (WebIDL; Chrome lists every property
   name as well). `cssomproperties.html`.
+- **Computed values kept for scripts** (CSS Cascade 4, 4.4; CSSOM 9): about 290 properties the engine has no field
+  for (the animation, transition, grid, counter, `font-variant`, scroll, SVG paint and text decoration longhands among
+  them) keep their computed values from style sheets as from style attributes: initial values, inheritance, `inherit`,
+  `initial` and `unset`, lengths absolute, times in seconds, angles in degrees, colours as `rgb()` (and `currentcolor`
+  read as each element's colour), opacities clamped, counters with their numbers, `font-stretch` as a percentage,
+  corner shapes as `superellipse()`, components in their canonical order. Their grammars are checked, so an invalid
+  declaration does not override a valid one (the grid ones as strictly as Chrome: no adjacent line names, fixed tracks
+  only beside an automatic repeat, a grid line's integer not 0), and the shorthands that set them do (`font`,
+  `font-variant`, `white-space`, `text-wrap`, `animation`, `transition`, `text-decoration`, `scroll-margin`,
+  `scroll-padding`, `contain-intrinsic-size` and others). `white-space` is a shorthand of `white-space-collapse` and
+  `text-wrap-mode` (CSS Text 4), which lay text out. `kept-values.html`; Chrome differs where the specifications say
+  otherwise:
+  `speak` takes CSS Speech 1's `auto`, `never` and `always` (Chrome its older keywords), `resize` takes no `auto`,
+  `ruby-overhang: none` stays `none`, `offset-rotate`'s initial value is `auto` (Chrome writes `auto 0deg`),
+  `animation-duration: auto` and `text-size-adjust: none` stay as they are (Chrome writes `0s` and `100%`),
+  `-webkit-text-stroke-width`'s `thin`, `medium` and `thick` are 1px, 3px and 5px (Chrome makes them 1/48, 3/48 and
+  5/48 of the font size), and counter-reset takes `reversed()`.
 - **File inputs and ::file-selector-button** (HTML 15.5.9, CSS Pseudo 4 4.4): a file input shows its button ("Choose
   File") and then what was chosen ("No file chosen", the file's name, or how many), the button drawn in its
   `::file-selector-button` style (background, border, radius, padding, colour and font; display none hides it), with
@@ -1156,9 +1173,15 @@ What the audit found still missing or approximate, roughly by how often pages me
   `border-radius` it stands for), `background-repeat` as written (Chrome writes `repeat no-repeat` as `repeat-x`) and
   a `background-position` that is no position (Chrome drops it). `clip-path` has no `path()`, `xywh()`, `rect()` or
   `shape()`.
-- **Computed values of the properties kept as text.** About 300 of the properties `getComputedStyle` lists (the
-  transition and animation longhands, grid placement, the `font-variant` longhands, `text-decoration-color`, the
-  counters and others) give the style attribute's value or nothing: no style sheet's, and no initial value.
+- **Computed values kept as text.** About 75 of the properties kept for scripts have grammars this engine does not
+  check (`grid-auto-flow`, `align-content`, `justify-items`, `justify-self`, the timing functions, `contain-intrinsic-*`,
+  `offset-*`, `scroll-snap-type`, `quotes` and others): any value is taken, and computed only as far as its tokens say
+  (lengths, times, angles, colours). `path()` is kept as written (Chrome writes it in canonical form), a `<position>`
+  of one value stays one (Chrome: `20px 50%`), and `-webkit-border-image`, `-webkit-mask-box-image` and
+  `-webkit-box-reflect` are not written out in full. A declaration block (`element.style`) keeps `font-variant`,
+  `white-space`, `text-wrap` and `contain-intrinsic-size` as written, not as their longhands. `white-space-collapse:
+  preserve-breaks` without wrapping, `preserve-spaces` and `discard` are laid out as `pre-line`, `pre-wrap` and
+  `normal`. `-webkit-text-decorations-in-effect` gives nothing.
 - **Frames.** Of the permissions policy only fullscreen is applied. A frame's `contentWindow` is a proxy, not the
   `defaultView` of its `contentDocument` (they are the same window in other browsers), so inside the frame
   `parent.frames[0] === window` is false. An iframe with a `src` has no window until its page loads (others give it
@@ -1213,8 +1236,9 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **APIs not there yet.** Service and shared workers, Web Audio's HRTF panning
   (it pans as "equalpower"), `MediaElementAudioSourceNode`, `ScriptProcessorNode` and `AudioWorklet`, `OffscreenCanvas` in
   workers, the Reporting API.
-- **CSS not there yet.** A spanner deeper than a multi-column container's child. A flex or grid container's last
-  baseline is taken to be its first (for an inline-block that holds one). In vertical writing: a vertical
+- **CSS not there yet.** The `all` shorthand (CSS Cascade 4, 3.2) sets nothing. A spanner deeper than a
+  multi-column container's child. A flex or grid container's last baseline is taken to be its first (for an
+  inline-block that holds one). In vertical writing: a vertical
   root element (the whole page), horizontal content inside vertical content, `text-orientation`,
   `text-combine-upright`, and moving the caret by lines; CSS transforms inside it keep their horizontal sense. A
   filter on an element inside another filtered element of an `<svg>` is not drawn (the outer one is). In right-to-left

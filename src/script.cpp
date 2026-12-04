@@ -4198,7 +4198,16 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     // `normal` is kept as the factor 1.2, so a line-height of exactly 1.2 reads as normal too
     if (name == "line-height") return s.lhPx < 0 && s.lhFactor == 1.2f ? "normal" : number(s.lh(), "px");
     if (name == "text-align") return oneOf(s.textAlign, {"start", "right", "center", "left", "justify", "end"});
-    if (name == "white-space") return oneOf(s.whiteSpace, {"normal", "pre", "nowrap", "pre-wrap", "pre-line"});
+    if (name == "white-space") {  // (CSS Text 4, 3: a keyword of CSS 2 where the longhands make one)
+        const std::string &collapse = *style_keyword(s, "white-space-collapse"), &mode = *style_keyword(s, "text-wrap-mode");
+        static const char* const legacy[][3] = {{"normal", "collapse", "wrap"}, {"pre", "preserve", "nowrap"}, {"nowrap", "collapse", "nowrap"},
+                                                {"pre-wrap", "preserve", "wrap"}, {"pre-line", "preserve-breaks", "wrap"}};
+        for (auto& k : legacy)
+            if (collapse == k[1] && mode == k[2]) return k[0];
+        return mode == "wrap" ? collapse : collapse + " " + mode;
+    }
+    if (name == "outline-offset") return number(s.outlineOffset, "px");
+    if (name == "-webkit-border-horizontal-spacing" || name == "-webkit-border-vertical-spacing") return number(s.borderSpacing[name[15] == 'v'], "px");
     if (name == "text-transform") return oneOf(s.textTransform, {"none", "uppercase", "lowercase", "capitalize"});
     if (name == "vertical-align")
         return s.vAlign == 8 ? length(s.vAlignLen, "0px") : oneOf(s.vAlign, {"baseline", "top", "middle", "bottom", "sub", "super", "text-top", "text-bottom"});
@@ -4243,37 +4252,18 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
         return family.find(' ') != std::string::npos ? "\"" + family + "\"" : family;
     }
     if (name == "-webkit-user-select") return *style_keyword(s, "user-select");
-    if (const std::string* kw = style_keyword(s, name)) return *kw;
-    if (name == "clear") return oneOf(s.clear, {"none", "left", "right", "both"});
-    if (name == "letter-spacing") return s.letterSpacing == 0 ? "normal" : number(s.letterSpacing, "px");
-    if (name == "word-spacing") return number(s.wordSpacing, "px");
-    if (name == "text-indent") return length(s.textIndent, "0px");
-    if (name == "text-overflow") return s.textOverflow ? "ellipsis" : "clip";
-    if (name == "word-break") return oneOf(s.wordBreak, {"normal", "break-all", "keep-all", "break-word"});
-    if (name == "overflow-wrap" || name == "word-wrap") return oneOf(s.overflowWrap, {"normal", "break-word", "anywhere"});
-    if (name == "object-fit") return oneOf(s.objectFit, {"fill", "contain", "cover", "none", "scale-down"});
-    if (name == "object-position") return length(s.objectPos[0], "50%") + " " + length(s.objectPos[1], "50%");
-    if (name == "aspect-ratio") return s.aspectRatio > 0 ? cssNumber(s.aspectRatio) + " / 1" : "auto";
-    if (name == "list-style-image") return s.listImage.empty() ? "none" : "url(\"" + s.listImage + "\")";
-    if (name == "list-style-type") {
-        static const char* const types[] = {"disc", "circle", "square", "decimal", "none", "lower-alpha", "upper-alpha", "lower-roman",
-                                            "upper-roman", "decimal-leading-zero", "lower-greek", "disclosure-open", "disclosure-closed"};
-        return s.listStyle < std::size(types) ? types[s.listStyle] : "disc";
+    if (name == "font-variant") {  // (CSS Fonts 4, 6.11: the shorthand, read back from its longhands)
+        std::string out;
+        for (const char* longhand : {"font-variant-ligatures", "font-variant-caps", "font-variant-alternates", "font-variant-numeric",
+                                     "font-variant-east-asian", "font-variant-position", "font-variant-emoji"})
+            if (const std::string& v = *style_keyword(s, longhand); v != "normal") out += (out.empty() ? "" : " ") + v;
+        return out.empty() ? "normal" : out;
     }
-    // flexbox and grid alignment (CSS Box Alignment 3): the values the style keeps, `normal` for the initial ones
-    if (name == "justify-content") return s.justifyNormal && s.justify == 0 ? "normal" : oneOf(s.justify, {"flex-start", "center", "flex-end", "space-between", "space-around", "space-evenly"});
-    if (name == "align-items") return oneOf(s.alignItems, {"normal", "flex-start", "center", "flex-end"});
-    if (name == "align-self") return s.alignSelf == 255 ? "auto" : oneOf(s.alignSelf, {"stretch", "flex-start", "center", "flex-end"});
-    if (name == "row-gap") return s.rowGapNormal ? "normal" : number(s.gapRow, "px");
-    if (name == "column-gap") return s.columnGapNormal ? "normal" : number(s.gapCol, "px");
-    if (name == "column-count") return s.columnCount ? std::to_string(s.columnCount) : "auto";
-    if (name == "column-width") return s.columnWidth >= 0 ? number(s.columnWidth, "px") : "auto";
-    if (name == "column-fill") return s.columnFillAuto ? "auto" : "balance";
-    if (name == "column-span") return s.columnSpanAll ? "all" : "none";
-    if (name == "column-rule-style") return s.columnRuleStyle ? "solid" : "none";
-    if (name == "column-rule-width") return s.columnRuleStyle ? number(s.columnRuleWidth, "px") : "0px";
-    if (name == "column-rule-color") return rgb(s.columnRuleColor.a < 0 ? s.color : s.columnRuleColor);
-    if (name == "gap") return resolvedValue(n, s, "row-gap") == resolvedValue(n, s, "column-gap") ? resolvedValue(n, s, "row-gap") : resolvedValue(n, s, "row-gap") + " " + resolvedValue(n, s, "column-gap");
+    if (name == "contain-intrinsic-size") {  // (the width's and the height's, one value when they are the same)
+        const std::string &w = *style_keyword(s, "contain-intrinsic-width"), &h = *style_keyword(s, "contain-intrinsic-height");
+        return w == h ? w : w + " " + h;
+    }
+    // a grid's tracks as used; the computed value (kept below) where the box is not a grid container
     if ((name == "grid-template-columns" || name == "grid-template-rows") && !s.grid) return "none";
     if ((name == "grid-template-columns" || name == "grid-template-rows") && (name == "grid-template-columns" ? s.grid->cols : s.grid->rows).subgrid) {
         // a subgrid's (CSS Grid 2, 7.2.6.2): the keyword and its own names of each of its lines; none when it is not
@@ -4312,6 +4302,43 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
         lineNames(size.size());
         return out.empty() ? "none" : out;
     }
+    if (const std::string* kw = style_keyword(s, name)) {
+        // currentcolor, and caret-color's auto, are the element's colour when read (CSS Color 4, 4.6; CSS UI 4, 6.2.1)
+        if (name == "caret-color" && *kw == "auto") return rgb(s.color);
+        std::string v = *kw;
+        for (size_t at; (at = v.find("currentcolor")) != std::string::npos;) v.replace(at, 12, rgb(s.color));
+        return v;
+    }
+    if (name == "clear") return oneOf(s.clear, {"none", "left", "right", "both"});
+    if (name == "letter-spacing") return s.letterSpacing == 0 ? "normal" : number(s.letterSpacing, "px");
+    if (name == "word-spacing") return number(s.wordSpacing, "px");
+    if (name == "text-indent") return length(s.textIndent, "0px");
+    if (name == "text-overflow") return s.textOverflow ? "ellipsis" : "clip";
+    if (name == "word-break") return oneOf(s.wordBreak, {"normal", "break-all", "keep-all", "break-word"});
+    if (name == "overflow-wrap" || name == "word-wrap") return oneOf(s.overflowWrap, {"normal", "break-word", "anywhere"});
+    if (name == "object-fit") return oneOf(s.objectFit, {"fill", "contain", "cover", "none", "scale-down"});
+    if (name == "object-position") return length(s.objectPos[0], "50%") + " " + length(s.objectPos[1], "50%");
+    if (name == "aspect-ratio") return s.aspectRatio > 0 ? cssNumber(s.aspectRatio) + " / 1" : "auto";
+    if (name == "list-style-image") return s.listImage.empty() ? "none" : "url(\"" + s.listImage + "\")";
+    if (name == "list-style-type") {
+        static const char* const types[] = {"disc", "circle", "square", "decimal", "none", "lower-alpha", "upper-alpha", "lower-roman",
+                                            "upper-roman", "decimal-leading-zero", "lower-greek", "disclosure-open", "disclosure-closed"};
+        return s.listStyle < std::size(types) ? types[s.listStyle] : "disc";
+    }
+    // flexbox and grid alignment (CSS Box Alignment 3): the values the style keeps, `normal` for the initial ones
+    if (name == "justify-content") return s.justifyNormal && s.justify == 0 ? "normal" : oneOf(s.justify, {"flex-start", "center", "flex-end", "space-between", "space-around", "space-evenly"});
+    if (name == "align-items") return oneOf(s.alignItems, {"normal", "flex-start", "center", "flex-end"});
+    if (name == "align-self") return s.alignSelf == 255 ? "auto" : oneOf(s.alignSelf, {"stretch", "flex-start", "center", "flex-end"});
+    if (name == "row-gap") return s.rowGapNormal ? "normal" : number(s.gapRow, "px");
+    if (name == "column-gap") return s.columnGapNormal ? "normal" : number(s.gapCol, "px");
+    if (name == "column-count") return s.columnCount ? std::to_string(s.columnCount) : "auto";
+    if (name == "column-width") return s.columnWidth >= 0 ? number(s.columnWidth, "px") : "auto";
+    if (name == "column-fill") return s.columnFillAuto ? "auto" : "balance";
+    if (name == "column-span") return s.columnSpanAll ? "all" : "none";
+    if (name == "column-rule-style") return s.columnRuleStyle ? "solid" : "none";
+    if (name == "column-rule-width") return s.columnRuleStyle ? number(s.columnRuleWidth, "px") : "0px";
+    if (name == "column-rule-color") return rgb(s.columnRuleColor.a < 0 ? s.color : s.columnRuleColor);
+    if (name == "gap") return resolvedValue(n, s, "row-gap") == resolvedValue(n, s, "column-gap") ? resolvedValue(n, s, "row-gap") : resolvedValue(n, s, "row-gap") + " " + resolvedValue(n, s, "column-gap");
     if (name == "box-shadow" || name == "text-shadow") {  // CSS Backgrounds 3: color, offsets, blur, spread, inset
         const auto& list = name == "box-shadow" ? s.boxShadow : s.textShadow;
         if (!list || list->empty()) return "none";

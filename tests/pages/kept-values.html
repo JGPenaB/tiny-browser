@@ -1,0 +1,162 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Kept computed values test</title>
+<style>
+  body { margin: 16px; font: 16px/20px Arial, sans-serif; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+  /* from a style sheet, not only the style attribute; an invalid declaration later does not override a valid one */
+  #sheet { caption-side: bottom; break-before: page; scroll-snap-stop: always; text-decoration-style: dashed; orphans: 3; }
+  #sheet { orphans: 0; scroll-snap-stop: bogus; text-decoration-style: 2px; }
+  #vars { --d: 250ms; --c: green; transition-delay: var(--d); flood-color: var(--c); }
+</style>
+</head>
+<body>
+<!-- Properties whose computed values are kept for scripts (CSS Cascade 4, 4.4: computed values; CSSOM 9: resolved
+     values): their initial values, inheritance, computed forms, grammars, the shorthands that set them, and the
+     CSS-wide keywords -->
+<div id="plain"></div>
+<div id="sheet"><span id="sheetChild"></span></div>
+<div id="vars"></div>
+<div id="parent" style="color: rgb(0, 0, 255)"><span id="child" style="color: rgb(255, 0, 0)"></span></div>
+<div id="t"></div>
+<div id="results"></div>
+<script>
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function cs(id, p) { return getComputedStyle(document.getElementById(id)).getPropertyValue(p); }
+function list(id, props) { return props.map(function (p) { return cs(id, p); }).join(' | '); }
+// the computed value of each value given to a property, on an element of font size 16px
+var el = document.getElementById('t');
+function values(p, vs) {
+  return vs.map(function (v) { el.style.cssText = ''; el.style.setProperty(p, v); return getComputedStyle(el).getPropertyValue(p); }).join(' | ');
+}
+// whether a declaration is taken (CSS.supports() is not asked: it says yes only for the properties this engine draws)
+function supported(p, vs) {
+  return vs.map(function (v) { el.style.cssText = ''; el.style.setProperty(p, v); return el.style.getPropertyValue(p) ? 'y' : 'n'; }).join('');
+}
+
+t('initial values', list('plain', ['caption-side', 'empty-cells', 'orphans', 'widows', 'tab-size', 'hyphens', 'line-break', 'text-align-last',
+  'text-orientation', 'text-underline-offset', 'stroke-linecap', 'stroke-miterlimit', 'paint-order', 'clip-rule', 'quotes',
+  'break-before', 'break-inside', 'box-decoration-break', 'contain', 'content-visibility', 'scroll-behavior', 'scroll-snap-type',
+  'scroll-margin-top', 'scroll-padding-top', 'overscroll-behavior-x', 'touch-action', 'will-change', 'resize', 'appearance',
+  'animation-duration', 'animation-name', 'animation-timing-function', 'transition-property', 'transition-duration', 'transition-behavior',
+  'grid-template-columns', 'grid-auto-flow', 'grid-row-start', 'mask-mode', 'mask-repeat', 'border-image-slice', 'border-image-width',
+  'counter-reset', 'font-stretch', 'font-kerning', 'font-variant', 'font-variant-numeric', 'font-feature-settings', 'font-size-adjust',
+  'corner-top-left-shape', 'zoom', 'cx', 'r', 'rx', 'stop-opacity', 'flood-color', 'lighting-color', 'shape-outside', 'shape-margin',
+  'text-decoration-style', 'text-decoration-thickness', 'text-emphasis-style', 'contain-intrinsic-size', 'white-space-collapse', 'text-wrap-mode',
+  'accent-color', 'scrollbar-color', 'scrollbar-width', 'color-scheme', 'image-rendering', 'print-color-adjust']),
+  'top | show | 2 | 2 | 8 | manual | auto | auto | mixed | auto | butt | 4 | normal | nonzero | auto | auto | auto | slice | none | visible | auto | none | 0px | auto | auto | auto | auto | none | none | 0s | none | ease | all | 0s | normal | none | row | auto | match-source | repeat | 100% | 1 | none | 100% | auto | normal | normal | normal | none | superellipse(1) | 1 | 0px | 0px | auto | 1 | rgb(0, 0, 0) | rgb(255, 255, 255) | none | 0px | solid | auto | none | none | collapse | wrap | auto | auto | auto | normal | auto | economy');
+// the colours that follow the element's colour: currentcolor is kept, and read as each element's colour
+t('colours that follow the colour', list('child', ['caret-color', 'text-decoration-color', 'text-emphasis-color', '-webkit-text-fill-color',
+  '-webkit-text-stroke-color']), 'rgb(255, 0, 0) | rgb(255, 0, 0) | rgb(255, 0, 0) | rgb(255, 0, 0) | rgb(255, 0, 0)');
+document.getElementById('parent').style.cssText += '; text-emphasis-color: currentcolor; accent-color: currentcolor; scrollbar-color: currentcolor rgb(1, 2, 3)';
+t('currentcolor inherited as itself', list('child', ['text-emphasis-color', 'accent-color', 'scrollbar-color']) + ' / ' + list('parent', ['accent-color']),
+  'rgb(255, 0, 0) | rgb(255, 0, 0) | rgb(255, 0, 0) rgb(1, 2, 3) / rgb(0, 0, 255)');
+t('from a style sheet, and an invalid declaration later in it ignored',
+  list('sheet', ['caption-side', 'break-before', 'scroll-snap-stop', 'text-decoration-style', 'orphans']), 'bottom | page | always | dashed | 3');
+t('inherited ones pass to the children, the others do not',
+  list('sheetChild', ['caption-side', 'orphans', 'break-before', 'scroll-snap-stop', 'text-decoration-style']), 'bottom | 3 | auto | normal | solid');
+t('with var()', list('vars', ['transition-delay', 'flood-color']), '0.25s | rgb(0, 128, 0)');
+
+// computed forms (CSS Values 4: lengths absolute, times in seconds, angles in degrees; colours as rgb()). (A reference
+// browser makes -webkit-text-stroke-width's thin, medium and thick 1/48, 3/48 and 5/48 of the font size; the
+// Compatibility Standard, 5.4, has <line-width>, whose keywords are 1px, 3px and 5px: CSS Backgrounds 3, 4.3.)
+t('lengths', values('scroll-margin-top', ['2em', '12pt', 'calc(1em + 2px)', '-1in']) + ' / ' + values('tab-size', ['4', '2em']) + ' / ' +
+  values('shape-margin', ['5%', '1rem']) + ' / ' + values('-webkit-text-stroke-width', ['thin', 'medium', 'thick', '0.5em']),
+  '32px | 16px | 18px | -96px / 4 | 32px / 5% | 16px / 1px | 3px | 5px | 8px');
+t('times and lists of them', values('animation-duration', ['500ms', '1s, 250ms']) + ' / ' + values('transition-delay', ['-2s, 0ms']),
+  '0.5s | 1s, 0.25s / -2s, 0s');
+t('colours', values('flood-color', ['red', '#00ff0080', 'hsl(240 100% 50%)', 'transparent']) + ' / ' + values('scrollbar-color', ['red #00f']),
+  'rgb(255, 0, 0) | rgba(0, 255, 0, 0.5) | rgb(0, 0, 255) | rgba(0, 0, 0, 0) / rgb(255, 0, 0) rgb(0, 0, 255)');
+t('alpha values, clamped', values('stop-opacity', ['50%', '1.5', '-0.5']) + ' / ' + values('shape-image-threshold', ['0.25', '200%']),
+  '0.5 | 1 | 0 / 0.25 | 1');
+t('font-stretch keywords as percentages', values('font-stretch', ['ultra-condensed', 'semi-expanded', 'normal', '80%']),
+  '50% | 112.5% | 100% | 80%');
+t('corner shapes as superellipse()', values('corner-top-left-shape', ['round', 'squircle', 'square', 'bevel', 'scoop', 'notch', 'superellipse(2.0)', 'superellipse(-infinity)']),
+  'superellipse(1) | superellipse(2) | superellipse(infinity) | superellipse(0) | superellipse(-1) | superellipse(-infinity) | superellipse(2) | superellipse(-infinity)');
+t('counters with their numbers', values('counter-increment', ['a', 'a b -2']) + ' / ' + values('counter-set', ['x 5 y']),
+  'a 1 | a 1 b -2 / x 5 y 0');
+t('zoom as a number', values('zoom', ['150%', '0.5', 'normal']), '1.5 | 0.5 | 1');
+t('names keep their case', values('animation-name', ['Spin, none']) + ' / ' + values('transition-property', ['Foo, all', 'OPACITY, Foo']) + ' / ' + values('view-transition-name', ['Hero']),
+  'Spin, none / Foo, all | opacity, Foo / Hero');
+t('components in any order, written in the canonical one', values('font-variant-numeric', ['tabular-nums lining-nums ordinal']) + ' / ' +
+  values('contain', ['paint layout']) + ' / ' + values('text-underline-position', ['right under']),
+  'lining-nums tabular-nums ordinal / layout paint / under right');
+t('values computed token by token, their lengths absolute', values('grid-template-columns', ['repeat(2, 2em)']) + ' / ' + values('grid-auto-rows', ['minmax(1em, auto)']),
+  'repeat(2, 32px) / minmax(16px, auto)');
+
+// grammars (CSS Syntax 3, 8: a declaration whose value does not fit is invalid). (A reference browser has no reversed()
+// counters, which CSS Lists 3, 4.1, has.)
+t('grammars', supported('orphans', ['1', '0', '2.5']) + ' ' + supported('tab-size', ['-1', '0', '4px']) + ' ' +
+  supported('caret-color', ['12px', 'auto', 'red']) + ' ' + supported('animation-duration', ['-1s', '1s, auto', '1']) + ' ' +
+  supported('font-variant-numeric', ['lining-nums oldstyle-nums', 'ordinal ordinal', 'slashed-zero ordinal']) + ' ' +
+  supported('contain', ['size inline-size', 'strict layout', 'style']) + ' ' + supported('scroll-padding-top', ['-1px', 'auto', '10%']) + ' ' +
+  supported('anchor-name', ['--a, --b', 'a', 'none, --a']) + ' ' + supported('stop-opacity', ['50%', 'red']) + ' ' +
+  supported('counter-reset', ['a 1 b', 'none a', '1 a', 'reversed(a) 3']) + ' ' + supported('corner-top-left-shape', ['superellipse(1)', 'superellipse(x)']),
+  'ynn nyy nyy nyn nny nny nyy ynn yn ynny yn');
+// the grid's: a track list with no adjacent line names, and fixed tracks only with an automatic repeat (CSS Grid 1,
+// 7.2.2); a grid line's integer not 0, and its parts not split (8.3); areas that are rectangles (7.3)
+t('grid grammars', supported('grid-template-columns', ['repeat(auto-fill, 1fr)', '[a] [b] 1fr', '1fr repeat(auto-fill, 100px)',
+  'repeat(auto-fill, minmax(100px, 1fr)) [e]', 'repeat(+2, 10px)', 'repeat(2.0, 10px)']) + ' ' +
+  supported('grid-row-start', ['2 span a', 'span 0', 'a 2', '2 a span', '3.0', 'span']) + ' ' + supported('grid-template-areas', ['"a b" "c"', '"a ." "a ."']),
+  'nnnyyn nnyynn ny');
+
+// shorthands set their kept longhands (CSS Cascade 4, 3), those they leave out to their initial values
+function after(p, v, longhands) { el.style.cssText = ''; el.style.setProperty(p, v); return list('t', longhands); }
+t('font-variant', after('font-variant', 'sub ruby tabular-nums small-caps no-contextual historical-forms emoji',
+  ['font-variant-ligatures', 'font-variant-caps', 'font-variant-alternates', 'font-variant-numeric', 'font-variant-east-asian', 'font-variant-position', 'font-variant-emoji', 'font-variant']),
+  'no-contextual | small-caps | historical-forms | tabular-nums | ruby | sub | emoji | no-contextual small-caps historical-forms tabular-nums ruby sub emoji');
+t('font-variant: none', after('font-variant', 'none', ['font-variant-ligatures', 'font-variant-caps', 'font-variant']), 'none | normal | none');
+t('font sets the font longhands kept', after('font', 'small-caps condensed 12px Arial', ['font-variant-caps', 'font-stretch', 'font-kerning', 'font-variant-numeric']),
+  'small-caps | 75% | auto | normal');
+t('white-space', ['pre', 'nowrap', 'pre-line', 'break-spaces', 'preserve nowrap', 'preserve-breaks nowrap'].map(function (v) {
+    return after('white-space', v, ['white-space-collapse', 'text-wrap-mode', 'white-space']); }).join(' / '),
+  'preserve | nowrap | pre / collapse | nowrap | nowrap / preserve-breaks | wrap | pre-line / break-spaces | wrap | break-spaces / preserve | nowrap | pre / preserve-breaks | nowrap | preserve-breaks nowrap');
+t('text-wrap', after('text-wrap', 'balance nowrap', ['text-wrap-mode', 'text-wrap-style']) + ' / ' + after('text-wrap', 'pretty', ['text-wrap-mode', 'text-wrap-style']),
+  'nowrap | balance / wrap | pretty');
+t('animation and transition', after('animation', '2s ease-in 1s infinite alternate both paused Spin', ['animation-duration', 'animation-timing-function',
+  'animation-delay', 'animation-iteration-count', 'animation-direction', 'animation-fill-mode', 'animation-play-state', 'animation-name']) + ' / ' +
+  after('transition', 'opacity 200ms linear 1s', ['transition-property', 'transition-duration', 'transition-timing-function', 'transition-delay']),
+  '2s | ease-in | 1s | infinite | alternate | both | paused | Spin / opacity | 0.2s | linear | 1s');
+t('text-decoration, text-emphasis, border', after('text-decoration', 'underline wavy red', ['text-decoration-style', 'text-decoration-color']) + ' / ' +
+  after('text-emphasis', 'circle blue', ['text-emphasis-style', 'text-emphasis-color']) + ' / ' +
+  after('border-image-slice', '10', ['border-image-slice']) + ' ' + (el.style.border = '1px solid', getComputedStyle(el).borderImageSlice),
+  'wavy | rgb(255, 0, 0) / circle | rgb(0, 0, 255) / 10 100%');
+t('scroll-margin, scroll-padding, contain-intrinsic-size', after('scroll-margin', '1px 2em', ['scroll-margin-top', 'scroll-margin-right', 'scroll-margin-bottom', 'scroll-margin-left']) + ' / ' +
+  after('scroll-padding', '5%', ['scroll-padding-left']) + ' / ' + after('contain-intrinsic-size', 'auto 10px', ['contain-intrinsic-width', 'contain-intrinsic-height', 'contain-intrinsic-size']) + ' / ' +
+  after('contain-intrinsic-size', '10px 2em', ['contain-intrinsic-width', 'contain-intrinsic-height', 'contain-intrinsic-size']),
+  '1px | 32px | 1px | 32px / 5% / auto 10px | auto 10px | auto 10px / 10px | 32px | 10px 32px');
+t('place-items, overscroll-behavior, mask', after('place-items', 'center start', ['justify-items']) + ' / ' +
+  after('overscroll-behavior', 'contain none', ['overscroll-behavior-x', 'overscroll-behavior-y']) + ' / ' +
+  after('mask', 'url(m.svg) luminance padding-box', ['mask-mode', 'mask-origin', 'mask-clip']),
+  'start / contain | none / luminance | padding-box | padding-box');
+t('shorthand grammars', supported('white-space', ['pre nowrap', 'preserve wrap', 'collapse collapse']) + ' ' + supported('text-wrap', ['wrap balance', 'wrap nowrap']) + ' ' +
+  supported('font-variant', ['normal small-caps', 'small-caps all-small-caps', 'ruby jis78 full-width']),
+  'nyn yn nny');
+
+// CSS-wide keywords (CSS Cascade 4, 7.3)
+document.getElementById('parent').style.cssText += '; break-after: column; caption-side: bottom; text-wrap-style: balance';
+t('inherit, initial and unset', after('break-after', 'inherit', ['break-after']) + ' / ' +
+  (document.getElementById('child').style.cssText = 'break-after: inherit; caption-side: initial; text-wrap-style: unset', list('child', ['break-after', 'caption-side', 'text-wrap-style'])),
+  'auto / column | top | balance');
+
+// flow-relative corner shapes go to the physical corners by the writing mode and direction (CSS Borders 4, 5.4)
+el.style.cssText = 'writing-mode: vertical-rl; direction: rtl; corner-start-start-shape: bevel; corner-end-start-shape: notch';
+t('logical corner shapes', list('t', ['corner-bottom-right-shape', 'corner-bottom-left-shape', 'corner-start-start-shape', 'corner-end-start-shape']),
+  'superellipse(0) | superellipse(-infinity) | superellipse(0) | superellipse(-infinity)');
+
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Kept computed values test: ' + pass + ' passed, ' + fail + ' failed';
+</script>
+</body>
+</html>

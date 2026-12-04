@@ -2315,10 +2315,479 @@ std::shared_ptr<const Radii> kept_radii(const Radii& r) {
     return nullptr;
 }
 
+// ---- the properties this engine has no field of its own for: their computed values kept as text, for the scripts
+// that read them (getComputedStyle), in Style::inheritedKw and ownKw
+// A property's name, whether it is inherited, its initial value (as computed), and its grammar, in the syntax of CSS
+// Properties and Values API 1, 5.1, with what property definitions add to it: a range ("<length [0,inf]>"), groups in
+// brackets, components in any order ("a || b"), a function by its name ("path()", its arguments not checked), and the
+// types <alpha> (CSS Color 4: a number or a percentage, computed to a number in [0, 1]), <line-width> (CSS Backgrounds
+// 3: thin, medium, thick or a length not negative), <dashed-ident> and <counters> (CSS Lists 3, 4: a counter name and
+// maybe an integer, again and again). A null grammar is one this engine does not have: any value is taken, and
+// computed as far as its tokens say (kept_compute).
+struct KeptValue {
+    const char* name;
+    bool inherited;
+    const char* initial;
+    const char* grammar;
+};
+const KeptValue kKeptValues[] = {
+    {"-webkit-border-image", false, "none", nullptr},
+    {"-webkit-box-align", false, "stretch", "stretch | start | end | center | baseline"},
+    {"-webkit-box-decoration-break", false, "slice", "slice | clone"},
+    {"-webkit-box-direction", false, "normal", "normal | reverse"},
+    {"-webkit-box-flex", false, "0", "<number>"},
+    {"-webkit-box-ordinal-group", false, "1", "<integer [1,inf]>"},
+    {"-webkit-box-orient", false, "horizontal", "horizontal | vertical | inline-axis | block-axis"},
+    {"-webkit-box-pack", false, "start", "start | end | center | justify"},
+    {"-webkit-box-reflect", false, "none", nullptr},
+    {"-webkit-font-smoothing", true, "auto", "auto | none | antialiased | subpixel-antialiased"},
+    {"-webkit-line-break", true, "auto", "auto | loose | normal | strict | after-white-space"},
+    {"-webkit-line-clamp", false, "none", "none | <integer [1,inf]>"},
+    {"-webkit-locale", true, "auto", "auto | <string>"},
+    {"-webkit-mask-box-image", false, "none", nullptr},
+    {"-webkit-mask-box-image-outset", false, "0", nullptr},
+    {"-webkit-mask-box-image-repeat", false, "stretch", nullptr},
+    {"-webkit-mask-box-image-slice", false, "0 fill", nullptr},
+    {"-webkit-mask-box-image-source", false, "none", "none | <image>"},
+    {"-webkit-mask-box-image-width", false, "auto", nullptr},
+    {"-webkit-mask-position-x", false, "0%", nullptr},
+    {"-webkit-mask-position-y", false, "0%", nullptr},
+    {"-webkit-rtl-ordering", true, "logical", "logical | visual"},
+    {"-webkit-ruby-position", true, "before", "before | after"},
+    {"-webkit-tap-highlight-color", true, "rgba(0, 0, 0, 0.18)", "<color>"},
+    {"-webkit-text-combine", true, "none", "none | horizontal"},
+    {"-webkit-text-fill-color", true, "currentcolor", "<color>"},
+    {"-webkit-text-orientation", true, "vertical-right", "vertical-right | upright | sideways | sideways-right"},
+    {"-webkit-text-security", true, "none", "none | disc | circle | square"},
+    {"-webkit-text-stroke-color", true, "currentcolor", "<color>"},
+    {"-webkit-text-stroke-width", true, "0px", "<line-width>"},
+    {"-webkit-user-drag", false, "auto", "auto | none | element"},
+    {"-webkit-user-modify", true, "read-only", "read-only | read-write | read-write-plaintext-only"},
+    {"-webkit-writing-mode", true, "horizontal-tb", "horizontal-tb | vertical-rl | vertical-lr"},
+    {"accent-color", true, "auto", "auto | <color>"},
+    {"align-content", false, "normal", nullptr},
+    {"alignment-baseline", false, "auto", "auto | baseline | before-edge | text-before-edge | middle | central | after-edge | text-after-edge | ideographic | alphabetic | hanging | mathematical | text-bottom | text-top"},
+    {"anchor-name", false, "none", "none | <dashed-ident>#"},
+    {"anchor-scope", false, "none", "none | all | <dashed-ident>#"},
+    {"animation-composition", false, "replace", "[replace | add | accumulate]#"},
+    {"animation-delay", false, "0s", "<time>#"},
+    {"animation-direction", false, "normal", "[normal | reverse | alternate | alternate-reverse]#"},
+    {"animation-duration", false, "0s", "[auto | <time [0,inf]>]#"},
+    {"animation-fill-mode", false, "none", "[none | forwards | backwards | both]#"},
+    {"animation-iteration-count", false, "1", "[infinite | <number [0,inf]>]#"},
+    {"animation-name", false, "none", "[none | <custom-ident> | <string>]#"},
+    {"animation-play-state", false, "running", "[running | paused]#"},
+    {"animation-range-end", false, "normal", nullptr},
+    {"animation-range-start", false, "normal", nullptr},
+    {"animation-timeline", false, "auto", nullptr},
+    {"animation-timing-function", false, "ease", nullptr},
+    {"animation-trigger", false, "none", nullptr},
+    {"app-region", true, "none", "none | drag | no-drag"},
+    {"appearance", false, "none", "none | auto | base | base-select | menulist-button | textfield | searchfield | textarea | checkbox | radio | menulist | listbox | meter | progress-bar | button"},
+    {"background-attachment", false, "scroll", "[scroll | fixed | local]#"},
+    {"background-blend-mode", false, "normal", "[normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn | hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity]#"},
+    {"baseline-shift", false, "0px", "sub | super | top | center | bottom | <length-percentage>"},
+    {"baseline-source", false, "auto", "auto | first | last"},
+    {"border-image-outset", false, "0", nullptr},
+    {"border-image-repeat", false, "stretch", nullptr},
+    {"border-image-slice", false, "100%", nullptr},
+    {"border-image-source", false, "none", "none | <image>"},
+    {"border-image-width", false, "1", nullptr},
+    {"border-shape", false, "none", nullptr},
+    {"box-decoration-break", false, "slice", "slice | clone"},
+    {"break-after", false, "auto", "auto | avoid | always | all | avoid-page | page | left | right | recto | verso | avoid-column | column | avoid-region | region"},
+    {"break-before", false, "auto", "auto | avoid | always | all | avoid-page | page | left | right | recto | verso | avoid-column | column | avoid-region | region"},
+    {"break-inside", false, "auto", "auto | avoid | avoid-page | avoid-column | avoid-region"},
+    {"buffered-rendering", false, "auto", "auto | dynamic | static"},
+    {"caption-side", true, "top", "top | bottom"},
+    {"caret-animation", true, "auto", "auto | manual"},
+    {"caret-color", true, "auto", "auto | <color>"},
+    {"caret-shape", true, "auto", "auto | bar | block | underscore"},
+    {"clip", false, "auto", "auto | rect()"},
+    {"clip-rule", true, "nonzero", "nonzero | evenodd"},
+    {"color-interpolation", true, "srgb", "auto | srgb | linearrgb"},
+    {"color-interpolation-filters", true, "linearrgb", "auto | srgb | linearrgb"},
+    {"color-rendering", true, "auto", "auto | optimizespeed | optimizequality"},
+    {"color-scheme", true, "normal", nullptr},
+    {"column-height", false, "auto", "auto | <length [0,inf]>"},
+    {"column-rule-break", false, "normal", "none | normal | intersection"},
+    {"column-rule-inset-cap-end", false, "0px", "<length-percentage>"},
+    {"column-rule-inset-cap-start", false, "0px", "<length-percentage>"},
+    {"column-rule-inset-junction-end", false, "0px", "<length-percentage>"},
+    {"column-rule-inset-junction-start", false, "0px", "<length-percentage>"},
+    {"column-rule-visibility-items", false, "normal", "normal | all | around | between"},
+    {"column-wrap", false, "auto", "auto | nowrap | wrap"},
+    {"contain", false, "none", "none | strict | content | [size | inline-size] || layout || style || paint"},
+    {"contain-intrinsic-height", false, "none", nullptr},
+    {"contain-intrinsic-width", false, "none", nullptr},
+    {"content-visibility", false, "visible", "visible | auto | hidden"},
+    {"corner-bottom-left-shape", false, "superellipse(1)", "round | scoop | bevel | notch | square | squircle | superellipse()"},
+    {"corner-bottom-right-shape", false, "superellipse(1)", "round | scoop | bevel | notch | square | squircle | superellipse()"},
+    {"corner-top-left-shape", false, "superellipse(1)", "round | scoop | bevel | notch | square | squircle | superellipse()"},
+    {"corner-top-right-shape", false, "superellipse(1)", "round | scoop | bevel | notch | square | squircle | superellipse()"},
+    {"counter-increment", false, "none", "<counters>"},
+    {"counter-reset", false, "none", "<counters>"},
+    {"counter-set", false, "none", "<counters>"},
+    {"cx", false, "0px", "<length-percentage>"},
+    {"cy", false, "0px", "<length-percentage>"},
+    {"d", false, "none", "none | path()"},
+    {"dynamic-range-limit", true, "no-limit", "standard | no-limit | constrained | dynamic-range-limit-mix()"},
+    {"empty-cells", true, "show", "show | hide"},
+    {"field-sizing", false, "fixed", "fixed | content"},
+    {"flex-line-count", false, "1", nullptr},
+    {"flood-color", false, "rgb(0, 0, 0)", "<color>"},
+    {"flood-opacity", false, "1", "<alpha>"},
+    {"font-feature-settings", true, "normal", nullptr},
+    {"font-kerning", true, "auto", "auto | normal | none"},
+    {"font-language-override", true, "normal", "normal | <string>"},
+    {"font-optical-sizing", true, "auto", "auto | none"},
+    {"font-palette", true, "normal", "normal | light | dark | <dashed-ident>"},
+    {"font-size-adjust", true, "none", nullptr},
+    {"font-stretch", true, "100%", "normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded | <percentage [0,inf]>"},
+    {"font-synthesis-small-caps", true, "auto", "auto | none"},
+    {"font-synthesis-style", true, "auto", "auto | none | oblique-only"},
+    {"font-synthesis-weight", true, "auto", "auto | none"},
+    {"font-variant-alternates", true, "normal", "normal | stylistic() || historical-forms || styleset() || character-variant() || swash() || ornaments() || annotation()"},
+    {"font-variant-caps", true, "normal", "normal | small-caps | all-small-caps | petite-caps | all-petite-caps | unicase | titling-caps"},
+    {"font-variant-east-asian", true, "normal", "normal | [jis78 | jis83 | jis90 | jis04 | simplified | traditional] || [full-width | proportional-width] || ruby"},
+    {"font-variant-emoji", true, "normal", "normal | text | emoji | unicode"},
+    {"font-variant-ligatures", true, "normal", "normal | none | [common-ligatures | no-common-ligatures] || [discretionary-ligatures | no-discretionary-ligatures] || [historical-ligatures | no-historical-ligatures] || [contextual | no-contextual]"},
+    {"font-variant-numeric", true, "normal", "normal | [lining-nums | oldstyle-nums] || [proportional-nums | tabular-nums] || [diagonal-fractions | stacked-fractions] || ordinal || slashed-zero"},
+    {"font-variant-position", true, "normal", "normal | sub | super"},
+    {"font-variation-settings", true, "normal", nullptr},
+    {"forced-color-adjust", true, "auto", "auto | none | preserve-parent-color"},
+    {"frame-sizing", false, "auto", nullptr},
+    {"grid-auto-columns", false, "auto", nullptr},
+    {"grid-auto-flow", false, "row", nullptr},
+    {"grid-auto-rows", false, "auto", nullptr},
+    {"grid-column-end", false, "auto", nullptr},
+    {"grid-column-start", false, "auto", nullptr},
+    {"grid-row-end", false, "auto", nullptr},
+    {"grid-row-start", false, "auto", nullptr},
+    {"grid-template-areas", false, "none", nullptr},
+    {"grid-template-columns", false, "none", nullptr},
+    {"grid-template-rows", false, "none", nullptr},
+    {"hyphenate-character", true, "auto", "auto | <string>"},
+    {"hyphenate-limit-chars", true, "auto", nullptr},
+    {"hyphens", true, "manual", "none | manual | auto"},
+    {"image-orientation", true, "from-image", nullptr},
+    {"image-rendering", true, "auto", "auto | smooth | high-quality | pixelated | crisp-edges | -webkit-optimize-contrast"},
+    {"initial-letter", false, "normal", nullptr},
+    {"interactivity", true, "auto", "auto | inert"},
+    {"interest-delay-end", false, "normal", "normal | <time [0,inf]>"},
+    {"interest-delay-start", false, "normal", "normal | <time [0,inf]>"},
+    {"interpolate-size", true, "numeric-only", "numeric-only | allow-keywords"},
+    {"justify-items", false, "normal", nullptr},
+    {"justify-self", false, "auto", nullptr},
+    {"lighting-color", false, "rgb(255, 255, 255)", "<color>"},
+    {"line-break", true, "auto", "auto | loose | normal | strict | anywhere"},
+    {"margin-trim", false, "none", "none | [block || inline] | [block-start || inline-start || block-end || inline-end]"},
+    {"marker-end", true, "none", "none | <url>"},
+    {"marker-mid", true, "none", "none | <url>"},
+    {"marker-start", true, "none", "none | <url>"},
+    {"mask-clip", false, "border-box", "[border-box | padding-box | content-box | fill-box | stroke-box | view-box | no-clip]#"},
+    {"mask-composite", false, "add", "[add | subtract | intersect | exclude]#"},
+    {"mask-mode", false, "match-source", "[alpha | luminance | match-source]#"},
+    {"mask-origin", false, "border-box", "[border-box | padding-box | content-box | fill-box | stroke-box | view-box]#"},
+    {"mask-repeat", false, "repeat", nullptr},
+    {"mask-type", false, "luminance", "luminance | alpha"},
+    {"math-depth", true, "0", "auto-add | <integer> | add()"},
+    {"math-shift", true, "normal", "normal | compact"},
+    {"math-style", true, "normal", "normal | compact"},
+    {"object-view-box", false, "none", "none | inset() | rect() | xywh()"},
+    {"offset-anchor", false, "auto", nullptr},
+    {"offset-distance", false, "0px", "<length-percentage>"},
+    {"offset-path", false, "none", nullptr},
+    {"offset-position", false, "normal", nullptr},
+    {"offset-rotate", false, "auto", nullptr},
+    {"orphans", true, "2", "<integer [1,inf]>"},
+    {"overflow-anchor", false, "auto", "auto | none"},
+    {"overflow-clip-margin", false, "0px", nullptr},
+    {"overlay", false, "none", "none | auto"},
+    {"overscroll-behavior-x", false, "auto", "contain | none | auto"},
+    {"overscroll-behavior-y", false, "auto", "contain | none | auto"},
+    {"paint-order", true, "normal", nullptr},
+    {"position-anchor", false, "normal", nullptr},
+    {"position-area", false, "none", nullptr},
+    {"position-try-fallbacks", false, "none", nullptr},
+    {"position-try-order", false, "normal", "normal | most-width | most-height | most-block-size | most-inline-size"},
+    {"position-visibility", false, "anchor-visible", "always | [anchors-valid || anchors-visible || no-overflow]"},
+    {"print-color-adjust", true, "economy", "economy | exact"},
+    {"quotes", true, "auto", nullptr},
+    {"r", false, "0px", "<length-percentage [0,inf]>"},
+    {"reading-flow", false, "normal", "normal | flex-visual | flex-flow | grid-rows | grid-columns | grid-order | source-order"},
+    {"reading-order", false, "0", "<integer>"},
+    {"resize", false, "none", "none | both | horizontal | vertical | block | inline"},
+    {"row-rule-break", false, "normal", "none | normal | intersection"},
+    {"row-rule-color", false, "currentcolor", "<color>"},
+    {"row-rule-inset-cap-end", false, "0px", "<length-percentage>"},
+    {"row-rule-inset-cap-start", false, "0px", "<length-percentage>"},
+    {"row-rule-inset-junction-end", false, "0px", "<length-percentage>"},
+    {"row-rule-inset-junction-start", false, "0px", "<length-percentage>"},
+    {"row-rule-style", false, "none", "none | hidden | dotted | dashed | solid | double | groove | ridge | inset | outset"},
+    {"row-rule-visibility-items", false, "normal", "normal | all | around | between"},
+    {"row-rule-width", false, "3px", "<line-width>"},
+    {"ruby-align", true, "space-around", "start | center | space-between | space-around"},
+    {"ruby-overhang", true, "auto", "auto | none"},
+    {"ruby-position", true, "over", nullptr},
+    {"rule-overlap", false, "row-over-column", nullptr},
+    {"rx", false, "auto", "auto | <length-percentage [0,inf]>"},
+    {"ry", false, "auto", "auto | <length-percentage [0,inf]>"},
+    {"scroll-axis-lock", false, "auto", nullptr},
+    {"scroll-behavior", false, "auto", "auto | smooth"},
+    {"scroll-initial-target", false, "none", "none | nearest"},
+    {"scroll-margin-bottom", false, "0px", "<length>"},
+    {"scroll-margin-left", false, "0px", "<length>"},
+    {"scroll-margin-right", false, "0px", "<length>"},
+    {"scroll-margin-top", false, "0px", "<length>"},
+    {"scroll-marker-group", false, "none", nullptr},
+    {"scroll-padding-bottom", false, "auto", "auto | <length-percentage [0,inf]>"},
+    {"scroll-padding-left", false, "auto", "auto | <length-percentage [0,inf]>"},
+    {"scroll-padding-right", false, "auto", "auto | <length-percentage [0,inf]>"},
+    {"scroll-padding-top", false, "auto", "auto | <length-percentage [0,inf]>"},
+    {"scroll-snap-align", false, "none", nullptr},
+    {"scroll-snap-stop", false, "normal", "normal | always"},
+    {"scroll-snap-type", false, "none", nullptr},
+    {"scroll-target-group", false, "none", "none | auto"},
+    {"scroll-timeline-axis", false, "block", "[block | inline | x | y]#"},
+    {"scroll-timeline-name", false, "none", "[none | <dashed-ident>]#"},
+    {"scrollbar-color", true, "auto", nullptr},
+    {"scrollbar-gutter", false, "auto", nullptr},
+    {"scrollbar-width", false, "auto", "auto | thin | none"},
+    {"shape-image-threshold", false, "0", "<alpha>"},
+    {"shape-margin", false, "0px", "<length-percentage [0,inf]>"},
+    {"shape-outside", false, "none", nullptr},
+    {"shape-rendering", true, "auto", "auto | optimizespeed | crispedges | geometricprecision"},
+    {"speak", true, "auto", "auto | never | always"},
+    {"stop-color", false, "rgb(0, 0, 0)", "<color>"},
+    {"stop-opacity", false, "1", "<alpha>"},
+    {"stroke-dasharray", true, "none", nullptr},
+    {"stroke-dashoffset", true, "0px", "<length-percentage> | <number>"},
+    {"stroke-linecap", true, "butt", "butt | round | square"},
+    {"stroke-linejoin", true, "miter", "miter | miter-clip | round | bevel | arcs"},
+    {"stroke-miterlimit", true, "4", "<number [0,inf]>"},
+    {"tab-size", true, "8", "<number [0,inf]> | <length [0,inf]>"},
+    {"text-align-last", true, "auto", "auto | start | end | left | right | center | justify | match-parent"},
+    {"text-autospace", true, "no-autospace", nullptr},
+    {"text-box-edge", true, "auto", nullptr},
+    {"text-box-trim", false, "none", "none | trim-start | trim-end | trim-both"},
+    {"text-combine-upright", true, "none", nullptr},
+    {"text-decoration-color", false, "currentcolor", "<color>"},
+    {"text-decoration-inset", false, "0px", nullptr},
+    {"text-decoration-skip-ink", true, "auto", "auto | none | all"},
+    {"text-decoration-style", false, "solid", "solid | double | dotted | dashed | wavy"},
+    {"text-decoration-thickness", false, "auto", "auto | from-font | <length-percentage>"},
+    {"text-emphasis-color", true, "currentcolor", "<color>"},
+    {"text-emphasis-position", true, "over", nullptr},
+    {"text-emphasis-style", true, "none", nullptr},
+    {"text-fit", false, "none", nullptr},
+    {"text-justify", true, "auto", "auto | none | inter-word | inter-character | distribute"},
+    {"text-orientation", true, "mixed", "mixed | upright | sideways | sideways-right"},
+    {"text-rendering", true, "auto", "auto | optimizespeed | optimizelegibility | geometricprecision"},
+    {"text-size-adjust", true, "auto", "auto | none | <percentage [0,inf]>"},
+    {"text-spacing-trim", true, "normal", nullptr},
+    {"text-underline-offset", true, "auto", "auto | <length-percentage>"},
+    {"text-underline-position", true, "auto", "auto | from-font | [under || [left | right]]"},
+    {"text-wrap-mode", true, "wrap", "wrap | nowrap"},
+    {"text-wrap-style", true, "auto", "auto | balance | stable | pretty | avoid-orphans"},
+    {"timeline-scope", false, "none", "none | all | <dashed-ident>#"},
+    {"timeline-trigger-activation-range-end", false, "normal", nullptr},
+    {"timeline-trigger-activation-range-start", false, "normal", nullptr},
+    {"timeline-trigger-active-range-end", false, "auto", nullptr},
+    {"timeline-trigger-active-range-start", false, "auto", nullptr},
+    {"timeline-trigger-name", false, "none", nullptr},
+    {"timeline-trigger-source", false, "auto", nullptr},
+    {"touch-action", false, "auto", "auto | none | [[pan-x | pan-left | pan-right] || [pan-y | pan-up | pan-down] || pinch-zoom] | manipulation"},
+    {"transition-behavior", false, "normal", "[normal | allow-discrete]#"},
+    {"transition-delay", false, "0s", "<time>#"},
+    {"transition-duration", false, "0s", "<time [0,inf]>#"},
+    {"transition-property", false, "all", "none | [all | <custom-ident>]#"},
+    {"transition-timing-function", false, "ease", nullptr},
+    {"trigger-scope", false, "none", "none | all | <dashed-ident>#"},
+    {"vector-effect", false, "none", "none | non-scaling-stroke | non-scaling-size | non-rotation | fixed-position"},
+    {"view-timeline-axis", false, "block", "[block | inline | x | y]#"},
+    {"view-timeline-inset", false, "auto", nullptr},
+    {"view-timeline-name", false, "none", "[none | <dashed-ident>]#"},
+    {"view-transition-class", false, "none", nullptr},
+    {"view-transition-group", false, "normal", "normal | contain | nearest | <custom-ident>"},
+    {"view-transition-name", false, "none", "none | auto | match-element | <custom-ident>"},
+    {"view-transition-scope", false, "none", nullptr},
+    {"white-space-collapse", true, "collapse", "collapse | discard | preserve | preserve-breaks | preserve-spaces | break-spaces"},
+    {"widows", true, "2", "<integer [1,inf]>"},
+    {"will-change", false, "auto", nullptr},
+    {"window-drag", false, "none", nullptr},
+    {"x", false, "0px", "<length-percentage>"},
+    {"y", false, "0px", "<length-percentage>"},
+    {"zoom", false, "1", "normal | <number [0,inf]> | <percentage [0,inf]>"},
+};
+const KeptValue* kept_value(std::string_view prop) {
+    static const auto byName = [] {
+        std::unordered_map<std::string_view, const KeptValue*> m;
+        for (const KeptValue& k : kKeptValues) m[k.name] = &k;
+        return m;
+    }();
+    auto it = byName.find(prop);
+    return it == byName.end() ? nullptr : it->second;
+}
+// A kept property's value computed (CSS Cascade 4, 4.4), against the font size fs; false when it does not fit the
+// property's grammar
+bool kept_compute(const KeptValue& k, std::string_view value, float fs, std::string& out);
+
+// The pieces of a grammar between its top-level | (or ||, with `doubleBar`)
+std::vector<std::string_view> grammar_split(std::string_view g, bool doubleBar) {
+    std::vector<std::string_view> out;
+    int depth = 0;
+    size_t start = 0;
+    for (size_t i = 0; i < g.size(); ++i) {
+        char c = g[i];
+        if (c == '[' || c == '<' || c == '(') ++depth;
+        else if (c == ']' || c == '>' || c == ')') --depth;
+        else if (c == '|' && depth == 0) {
+            bool two = i + 1 < g.size() && g[i + 1] == '|';
+            if (two == doubleBar) {
+                out.push_back(trim(g.substr(start, i - start)));
+                start = i + 1 + two;
+            }
+            i += two;
+        }
+    }
+    out.push_back(trim(g.substr(start)));
+    return out;
+}
+// One value against one term of a grammar: a keyword, a function by its name, or a type maybe with a range
+bool grammar_term(std::string_view term, std::string_view value, float fs, std::string& out) {
+    std::string v(trim(value)), l = lower(v);
+    if (v.empty()) return false;
+    if (term.front() != '<') {
+        if (term.size() > 2 && term.substr(term.size() - 2) == "()") {
+            std::string_view name = term.substr(0, term.size() - 1);  // ("path(")
+            if (l.size() <= name.size() || l.compare(0, name.size(), name) != 0 || l.back() != ')') return false;
+            out = std::string(name) + v.substr(name.size());
+            return true;
+        }
+        out = l;
+        return l == term;
+    }
+    size_t space = term.find(' ');
+    std::string type(term.substr(1, (space == npos ? term.size() - 1 : space) - 1));
+    float min = space == npos ? -INFINITY : (float)atof(std::string(term.substr(space + 2)).c_str());  // ("[0,inf]")
+    float n;
+    std::string_view unit;
+    if (type == "alpha") {
+        if (!parse_num(l, n, unit) || (!unit.empty() && unit != "%")) return false;
+        out = number_text(std::clamp(unit.empty() ? n : n / 100, 0.f, 1.f));
+        return true;
+    }
+    if (type == "line-width") {
+        if (l == "thin" || l == "medium" || l == "thick") {
+            out = l == "thin" ? "1px" : l == "medium" ? "3px" : "5px";
+            return true;
+        }
+        type = "length";
+        min = 0;
+    }
+    if (type == "dashed-ident") {
+        out = v;
+        return v.size() > 2 && v[0] == '-' && v[1] == '-' && v.find_first_of(" (),'\"") == npos;
+    }
+    SyntaxPart part{type};
+    if (!type_compute(part, v, fs, out)) return false;
+    if (parse_num(out, n, unit) && n < min) {
+        if (l.find('(') == npos) return false;
+        out = number_text(min) + std::string(unit);  // (a math function's result is clamped: CSS Values 4, 10.12)
+    }
+    return true;
+}
+// A value against a grammar: the first alternative it fits gives its computed value. Components that may come in any
+// order are written in the grammar's (CSSOM 6.7.2: the canonical order).
+bool grammar_compute(std::string_view g, std::string_view value, float fs, std::string& out) {
+    auto component = [&](std::string_view c, std::string_view v, std::string& o) {
+        char mult = c.back() == '#' || c.back() == '+' ? c.back() : 0;
+        if (mult) c.remove_suffix(1);
+        auto one = [&](std::string_view item, std::string& r) {
+            return c.front() == '[' ? grammar_compute(c.substr(1, c.size() - 2), item, fs, r) : grammar_term(c, item, fs, r);
+        };
+        if (!mult) return one(v, o);
+        std::vector<std::string> items;
+        if (mult == '+') items = tokens(v);
+        else
+            for (auto item : split_top(v, ',')) items.emplace_back(trim(item));
+        std::string joined, r;
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (!one(items[i], r)) return false;
+            joined += (i ? (mult == '+' ? " " : ", ") : "") + r;
+        }
+        o = joined;
+        return !items.empty();
+    };
+    for (std::string_view alt : grammar_split(g, false)) {
+        auto parts = grammar_split(alt, true);
+        if (parts.size() == 1) {
+            if (component(alt, value, out)) return true;
+            continue;
+        }
+        std::vector<std::string> got(parts.size());
+        auto T = tokens(value);
+        bool ok = !T.empty();
+        std::string one;
+        for (size_t t = 0; ok && t < T.size(); ++t) {
+            ok = false;
+            for (size_t i = 0; i < parts.size() && !ok; ++i)
+                if (got[i].empty() && component(parts[i], T[t], one)) {
+                    got[i] = one;
+                    ok = true;
+                }
+        }
+        if (!ok) continue;
+        out.clear();
+        for (auto& piece : got)
+            if (!piece.empty()) out += (out.empty() ? "" : " ") + piece;
+        return true;
+    }
+    return false;
+}
+
+// Sets (or, with no value, takes back to its initial value) a property kept for scripts. The map is shared with the
+// parent's and the siblings', so it is copied, unless it stays as it is.
+void set_kept(std::shared_ptr<const Style::Keywords>& slot, std::string_view name, const std::string* value) {
+    auto it = slot ? slot->find(name) : Style::Keywords::const_iterator{};
+    if (value ? slot && it != slot->end() && it->second == *value : !slot || it == slot->end()) return;
+    auto m = slot ? std::make_shared<Style::Keywords>(*slot) : std::make_shared<Style::Keywords>();
+    if (value) (*m)[std::string(name)] = *value;
+    else if (auto it = m->find(name); it != m->end()) m->erase(it);
+    slot = std::move(m);
+}
+// What a declaration of a kept property sets: its value computed, the parent's (inherit, and unset for an inherited
+// property), or its initial value. `value` is in lower case when it is a CSS-wide keyword.
+void keep_value(Style& s, const Style& parent, const KeptValue& k, const std::string& value) {
+    std::string computed;
+    const std::string* v = nullptr;
+    if (value == "inherit" || (k.inherited && in(value, {"unset", "revert", "revert-layer"}))) {
+        const auto& from = k.inherited ? parent.inheritedKw : parent.ownKw;
+        if (from)
+            if (auto it = from->find(k.name); it != from->end()) v = &it->second;
+    } else if (!in(value, {"initial", "unset", "revert", "revert-layer"}) && value != k.initial) {  // (what shorthands mostly set)
+        if (!kept_compute(k, value, s.fontSize, computed)) return;
+        v = &computed;
+    }
+    set_kept(k.inherited ? s.inheritedKw : s.ownKw, k.name, v);
+}
+// The kept longhands a shorthand sets and their values (CSS Cascade 4, 3: those it leaves out, their initial values);
+// false when the value does not fit the shorthand, or the shorthand sets no kept longhand
+bool kept_longhands(std::string_view prop, const std::string& value, std::vector<std::pair<const KeptValue*, std::string>>& out);
+
 // Whether a value fits its property's grammar, for the properties checked here; the others' values are taken as they
 // come, each parser keeping what it understands. The value is trimmed, in lower case, with var() substituted and no
 // CSS-wide keyword. Style sheets, style attributes, CSS.supports() and script setters all ask this.
 bool value_valid(std::string_view prop, const std::string& v) {
+    if (const KeptValue* k = kept_value(prop)) {
+        std::string computed;
+        return kept_compute(*k, v, 16, computed);
+    }
+    if (in(prop, {"white-space", "text-wrap", "font-variant", "contain-intrinsic-size"})) {
+        std::vector<std::pair<const KeptValue*, std::string>> longhands;
+        return kept_longhands(prop, v, longhands);
+    }
     // <length-percentage>, or not negative: a negative length is invalid there, while a math function's result is
     // clamped (CSS Values 4, 10.12)
     auto length = [&](bool negative) {
@@ -2417,7 +2886,6 @@ bool value_valid(std::string_view prop, const std::string& v) {
         {"-webkit-backface-visibility", {"visible", "hidden"}},
         {"transform-box", {"content-box", "border-box", "fill-box", "stroke-box", "view-box"}},
         {"user-select", {"auto", "text", "none", "contain", "all"}},
-        {"white-space", {"normal", "pre", "nowrap", "pre-wrap", "pre-line", "break-spaces"}},
         // (the -webkit- forms are what HTML's rendering of align and <center> uses)
         {"text-align", {"start", "end", "left", "right", "center", "justify", "-webkit-left", "-webkit-right", "-webkit-center"}},
         // (with SVG 1.1's values, which CSS Writing Modes 4, appendix C, keeps)
@@ -2473,6 +2941,7 @@ bool value_valid(std::string_view prop, const std::string& v) {
         }
         return style || width || colour;
     }
+    if (prop == "-webkit-border-horizontal-spacing" || prop == "-webkit-border-vertical-spacing") return pxLength(v, false);
     if (prop == "border-spacing") {  // one or two lengths, not negative
         auto parts = tokens(v);
         return !parts.empty() && parts.size() <= 2 && pxLength(parts[0], false) && pxLength(parts.back(), false);
@@ -4158,7 +4627,7 @@ bool inherited_prop(std::string_view p) {
     return p == "color" || p == "fill" || p == "stroke" || istarts(p, "fill-") || istarts(p, "stroke-") || istarts(p, "font") || p == "line-height" || p == "text-align" || p == "white-space" ||
            istarts(p, "list-style") || p == "text-transform" || p == "visibility" || istarts(p, "text-decoration") ||
            p == "letter-spacing" || p == "word-spacing" || p == "text-indent" || p == "overflow-wrap" || p == "word-wrap" ||
-           p == "word-break" || p == "border-spacing";
+           p == "word-break" || p == "border-spacing" || p == "-webkit-border-horizontal-spacing" || p == "-webkit-border-vertical-spacing";
 }
 
 void copy_prop(Style& d, const Style& s, std::string_view p) {
@@ -4197,6 +4666,7 @@ void copy_prop(Style& d, const Style& s, std::string_view p) {
     else if (p == "text-transform") d.textTransform = s.textTransform;
     else if (p == "letter-spacing") d.letterSpacing = s.letterSpacing;
     else if (p == "border-spacing") std::copy(s.borderSpacing, s.borderSpacing + 2, d.borderSpacing);
+    else if (p == "-webkit-border-horizontal-spacing" || p == "-webkit-border-vertical-spacing") d.borderSpacing[p[15] == 'v'] = s.borderSpacing[p[15] == 'v'];
     else if (p == "word-spacing") d.wordSpacing = s.wordSpacing;
     else if (p == "text-indent") d.textIndent = s.textIndent;
     else if (p == "overflow-wrap" || p == "word-wrap") d.overflowWrap = s.overflowWrap;
@@ -4380,11 +4850,7 @@ const KeptKeyword* kept_keyword(std::string_view prop) {
     return nullptr;
 }
 void set_keyword(Style& s, const KeptKeyword& k, const std::string* value) {  // null: back to the initial value
-    auto& slot = k.inherited ? s.inheritedKw : s.ownKw;
-    auto m = slot ? std::make_shared<Style::Keywords>(*slot) : std::make_shared<Style::Keywords>();
-    if (value) (*m)[k.name] = *value;
-    else m->erase(k.name);
-    slot = std::move(m);
+    set_kept(k.inherited ? s.inheritedKw : s.ownKw, k.name, value);
 }
 // A font-family list as getComputedStyle serializes it: names separated by ", ", strings in double quotes
 std::string family_list(std::string_view v) {
@@ -4773,6 +5239,10 @@ std::vector<std::string> line_names(std::string_view t) {  // "[a b]"
     for (auto& n : tokens(t.substr(1, t.size() - 2))) out.push_back(n);
     return out;
 }
+// <fixed-size> (CSS Grid 1, 7.2.2): a length or percentage, or minmax() with one at either end
+bool fixed_size(const GridTrack& t) {
+    return t.min.k == GridBreadth::Length || t.max.k == GridBreadth::Length;
+}
 // grid-template-columns / -rows (7.2): "none" or a track list with names, repeat(n, ...) and one repeat(auto-fill
 // or auto-fit, ...) of fixed tracks
 bool parse_track_list(std::string_view v, float fs, GridTrackList& out, bool allowRepeat = true) {
@@ -4805,7 +5275,7 @@ bool parse_track_list(std::string_view v, float fs, GridTrackList& out, bool all
                     continue;
                 }
                 int n = atoi(count.c_str());
-                if (n < 1 || n > 10000 || count.find_first_not_of("0123456789") != std::string::npos) return false;
+                if (n < 1 || n > 10000 || count.find_first_not_of("0123456789", count[0] == '+') != std::string::npos) return false;
                 for (int k = 0; k < n; ++k) out.names.insert(out.names.end(), sets.begin(), sets.end());
             } else {
                 return false;
@@ -4813,11 +5283,14 @@ bool parse_track_list(std::string_view v, float fs, GridTrackList& out, bool all
         }
         return true;
     }
+    bool names = false, flexible = false;  // (whether the last token was line names; whether a track is not fixed)
     for (auto& t : toks) {
         std::string l = lower(t);
+        bool wereNames = std::exchange(names, false);
         if (t[0] == '[') {
-            if (t.back() != ']') return false;
+            if (t.back() != ']' || wereNames) return false;  // (one set of names between two tracks)
             for (auto& n : line_names(t)) out.names.back().push_back(n);
+            names = true;
         } else if (istarts(l, "repeat(") && l.back() == ')') {
             if (!allowRepeat) return false;
             std::string inner = t.substr(7, t.size() - 8);
@@ -4827,7 +5300,7 @@ bool parse_track_list(std::string_view v, float fs, GridTrackList& out, bool all
             GridTrackList sub;
             if (!parse_track_list(std::string_view(inner).substr(comma + 1), fs, sub, false) || sub.tracks.empty()) return false;
             if (count == "auto-fill" || count == "auto-fit") {
-                if (out.autoAt >= 0) return false;
+                if (out.autoAt >= 0 || flexible || !std::all_of(sub.tracks.begin(), sub.tracks.end(), fixed_size)) return false;
                 out.autoAt = (int)out.tracks.size();
                 out.autoFit = count == "auto-fit";
                 out.autoTracks = sub.tracks;
@@ -4836,7 +5309,8 @@ bool parse_track_list(std::string_view v, float fs, GridTrackList& out, bool all
                 continue;
             }
             int n = atoi(count.c_str());
-            if (n < 1 || n > 10000) return false;
+            if (n < 1 || n > 10000 || count.find_first_not_of("0123456789", count[0] == '+') != std::string::npos) return false;
+            flexible = flexible || !std::all_of(sub.tracks.begin(), sub.tracks.end(), fixed_size);
             for (int k = 0; k < n; ++k) {
                 for (auto& nm : sub.names[0]) out.names.back().push_back(nm);
                 for (size_t i = 0; i < sub.tracks.size(); ++i) {
@@ -4847,11 +5321,13 @@ bool parse_track_list(std::string_view v, float fs, GridTrackList& out, bool all
         } else {
             GridTrack tr;
             if (!parse_track(t, fs, tr)) return false;
+            flexible = flexible || !fixed_size(tr);
             out.tracks.push_back(tr);
             out.names.push_back({});
         }
     }
-    return true;
+    // with an automatic repeat, every track is of a fixed size
+    return (!out.tracks.empty() || out.autoAt >= 0) && !(flexible && out.autoAt >= 0);
 }
 bool parse_auto_tracks(std::string_view v, float fs, std::vector<GridTrack>& out) {  // grid-auto-columns / -rows
     std::vector<GridTrack> r;
@@ -4974,25 +5450,32 @@ bool parse_grid(std::string_view v, float fs, GridTemplate& g) {
     }
     return false;
 }
-// <grid-line> (8.3): auto | <integer> && <ident>? | span && [<integer> || <ident>] | <ident>
+// <grid-line> (8.3): auto | <custom-ident> | <integer> && <custom-ident>? | span && [<integer> || <custom-ident>],
+// the integer not 0 (and above 0 after span), the name not span or auto
 bool parse_grid_line(std::string_view v, GridLine& out) {
     out = GridLine{};
     auto T = tokens(v);
     if (T.size() == 1 && lower(T[0]) == "auto") return true;
-    bool span = false;
+    if (T.empty() || T.size() > 3) return false;
+    // span comes first or last: the integer and the name of a group stay next to each other
+    bool span = lower(T.front()) == "span" || lower(T.back()) == "span";
+    if (span) T.erase(lower(T.front()) == "span" ? T.begin() : T.end() - 1);
+    if (T.empty() || T.size() > 2) return false;
     for (auto& t : T) {
-        std::string l = lower(t);
         float n;
-        std::string_view u;
-        if (l == "span") span = true;
-        else if (parse_num(l, n, u) && u.empty() && n == (int)n && n != 0) out.line = (int)n;
-        else if (l == "auto" || l == "span") return false;
-        else out.name = t;
+        std::string_view unit;
+        std::string ident;
+        if (parse_num(t, n, unit) && unit.empty() && t.find_first_of(".eE") == npos) {
+            if (out.line || n == 0 || (span && n < 0)) return false;
+            out.line = (int)n;
+        } else if (out.name.empty() && !in(lower(t), {"span", "auto"}) && type_compute(SyntaxPart{"custom-ident"}, t, 16, ident)) {
+            out.name = t;
+        } else {
+            return false;
+        }
     }
-    if (T.empty()) return false;
     if (span) {
         out.span = out.line ? out.line : 1;
-        if (out.span < 0) return false;
         out.line = 0;
     }
     return true;
@@ -5315,14 +5798,15 @@ std::string css_physical_property(const Style& s, std::string_view prop) {
     for (const char* base : {"overflow", "overscroll-behavior"})
         for (int axis = 0; axis < 2; ++axis)
             if (prop == std::string(base) + (axis == 0 ? "-inline" : "-block")) return std::string(base) + ((axis == 0) == vertical ? "-y" : "-x");
-    // a corner: border-<block side>-<inline side>-radius
-    for (int b = 0; b < 2; ++b)
-        for (int i = 0; i < 2; ++i)
-            if (prop == std::string("border-") + (b ? "end" : "start") + "-" + (i ? "end" : "start") + "-radius") {
-                int bs = physical_side(s, false, b), is = physical_side(s, true, i);
-                int y = bs % 2 == 0 ? bs : is, x = bs % 2 == 0 ? is : bs;
-                return std::string("border-") + sides[y] + "-" + sides[x] + "-radius";
-            }
+    // a corner: border-<block side>-<inline side>-radius, corner-<block side>-<inline side>-shape (CSS Borders 4, 5.4)
+    for (const char* kind : {"border-", "corner-"})
+        for (int b = 0; b < 2; ++b)
+            for (int i = 0; i < 2; ++i)
+                if (prop == kind + std::string(b ? "end" : "start") + "-" + (i ? "end" : "start") + (kind[0] == 'b' ? "-radius" : "-shape")) {
+                    int bs = physical_side(s, false, b), is = physical_side(s, true, i);
+                    int y = bs % 2 == 0 ? bs : is, x = bs % 2 == 0 ? is : bs;
+                    return kind + std::string(sides[y]) + "-" + sides[x] + (kind[0] == 'b' ? "-radius" : "-shape");
+                }
     // margin, padding, inset, scroll-margin, scroll-padding and border, with a side: <base>-<axis>-<start|end><rest>
     for (int axis = 0; axis < 2; ++axis) {
         std::string_view name = axis == 0 ? "-inline-" : "-block-";
@@ -5392,6 +5876,17 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
     if (lv.empty()) return;
     bool cssWide = in(lv, {"inherit", "initial", "unset", "revert", "revert-layer"});
     if (!cssWide && !value_valid(prop, lv)) return;  // (a declaration with an illegal value is ignored: CSS 2, 4.2)
+    if (const KeptValue* k = kept_value(prop)) keep_value(s, parent, *k, cssWide ? lv : std::string(trim(val)));
+    else if (std::vector<std::pair<const KeptValue*, std::string>> kept; kept_longhands(prop, cssWide ? lv : std::string(trim(val)), kept))
+        for (auto& [k, v] : kept) keep_value(s, parent, *k, v);
+    if (in(prop, {"white-space", "white-space-collapse", "text-wrap", "text-wrap-mode"})) {
+        // (CSS Text 4, 3: the engine's one value for white-space-collapse and text-wrap-mode, kept above. It has no
+        // state for preserve-breaks without wrapping, nor for preserve-spaces or discard: they are laid out as pre-line,
+        // pre-wrap and normal.)
+        const std::string& collapse = *style_keyword(s, "white-space-collapse");
+        bool nowrap = *style_keyword(s, "text-wrap-mode") == "nowrap";
+        s.whiteSpace = collapse == "collapse" || collapse == "discard" ? (nowrap ? 2 : 0) : collapse == "preserve-breaks" ? 4 : nowrap ? 1 : 3;
+    }
     if (const KeptKeyword* k = kept_keyword(prop == "-webkit-user-select" ? std::string_view("user-select") : prop)) {
         bool global = lv == "inherit" || lv == "initial" || lv == "unset" || lv == "revert" || lv == "revert-layer";
         if (lv == "inherit" || (global && lv != "initial" && k->inherited)) {
@@ -5536,14 +6031,9 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         if (contains(lv, "none")) s.underline = s.strike = false;
         if (contains(lv, "underline")) s.underline = true;
         if (contains(lv, "line-through")) s.strike = true;
-    } else if (prop == "white-space") {
-        if (lv == "normal") s.whiteSpace = 0;
-        else if (lv == "pre") s.whiteSpace = 1;
-        else if (lv == "nowrap") s.whiteSpace = 2;
-        else if (lv == "pre-wrap" || lv == "break-spaces") s.whiteSpace = 3;
-        else if (lv == "pre-line") s.whiteSpace = 4;
-    } else if (prop == "text-wrap" || prop == "text-wrap-mode") {
-        if (lv == "nowrap" && s.whiteSpace == 0) s.whiteSpace = 2;
+    } else if (prop == "-webkit-border-horizontal-spacing" || prop == "-webkit-border-vertical-spacing") {  // (border-spacing's longhands)
+        Len len;
+        if (parse_len(lv, fs, len, false) && len.u == Len::Px) s.borderSpacing[prop[15] == 'v'] = len.v;
     } else if (prop == "list-style-image") {  // url() or none
         std::string url;
         if (lv == "none") s.listImage.clear();
@@ -8410,7 +8900,8 @@ bool namesKeepCase(std::string_view p) {
                                   "grid-column-end", "grid-template", "grid-template-columns", "grid-template-rows", "grid", "list-style",
                                   "list-style-type", "view-transition-name", "container", "container-name", "content", "quotes",
                                   "font-palette", "scroll-timeline", "scroll-timeline-name", "view-timeline", "view-timeline-name",
-                                  "animation-timeline", "timeline-scope", "font-feature-settings", "font-variation-settings"};
+                                  "animation-timeline", "timeline-scope", "font-feature-settings", "font-variation-settings",
+                                  "view-transition-class", "view-transition-group", "transition-property", "-webkit-transition-property"};
     for (const char* n : names)
         if (p == n) return true;
     return false;
@@ -8665,6 +9156,8 @@ const std::vector<Shorthand>& shorthands() {  // (the most longhands first: the 
         l.push_back({"margin", sidesOf("margin-", ""), Shorthand::Box});
         l.push_back({"padding", sidesOf("padding-", ""), Shorthand::Box});
         l.push_back({"inset", sidesOf("", ""), Shorthand::Box});
+        l.push_back({"scroll-margin", sidesOf("scroll-margin-", ""), Shorthand::Box});
+        l.push_back({"scroll-padding", sidesOf("scroll-padding-", ""), Shorthand::Box});
         l.push_back({"border-width", sidesOf("border-", "-width"), Shorthand::Box});
         l.push_back({"border-style", sidesOf("border-", "-style"), Shorthand::Box});
         l.push_back({"border-color", sidesOf("border-", "-color"), Shorthand::Box});
@@ -9362,6 +9855,104 @@ Decl* blockFind(std::vector<Decl>& block, const std::string& prop) {
         if (d.prop == prop) return &d;
     return nullptr;
 }
+const char* const kFontVariant[] = {"font-variant-ligatures", "font-variant-caps", "font-variant-alternates", "font-variant-numeric",
+                                    "font-variant-east-asian", "font-variant-position", "font-variant-emoji"};
+// kept_longhands for one of the shorthands that set kept longhands, its longhands given
+bool kept_shorthand(std::string_view prop, const std::vector<std::string>& longhands, const std::string& value,
+                    std::vector<std::pair<const KeptValue*, std::string>>& out) {
+    std::string l = lower(trim(value));
+    std::vector<std::string> v(longhands.size());
+    auto fits = [](const char* longhand, const std::string& part) {
+        std::string computed;
+        return kept_compute(*kept_value(longhand), part, 16, computed);
+    };
+    if (wideKeyword(l)) {
+        for (auto& x : v) x = l;
+    } else if (prop == "white-space") {  // (CSS Text 4, 3: the keywords of CSS 2, or the longhands' values in any order)
+        static const char* const legacy[][3] = {{"normal", "collapse", "wrap"}, {"pre", "preserve", "nowrap"}, {"nowrap", "collapse", "nowrap"},
+                                                {"pre-wrap", "preserve", "wrap"}, {"pre-line", "preserve-breaks", "wrap"}};
+        for (auto& k : legacy)
+            if (l == k[0]) v = {k[1], k[2]};
+        if (v[0].empty()) {
+            for (auto& part : tokens(l)) {
+                size_t i = fits("white-space-collapse", part) ? 0 : fits("text-wrap-mode", part) ? 1 : 2;
+                if (i == 2 || !v[i].empty()) return false;
+                v[i] = part;
+            }
+            if (v[0].empty()) v[0] = "collapse";
+            if (v[1].empty()) v[1] = "wrap";
+        }
+    } else if (prop == "text-wrap") {  // (CSS Text 4, 5.1: text-wrap-mode || text-wrap-style)
+        for (auto& part : tokens(l)) {
+            size_t i = fits("text-wrap-mode", part) ? 0 : fits("text-wrap-style", part) ? 1 : 2;
+            if (i == 2 || !v[i].empty()) return false;
+            v[i] = part;
+        }
+        if (v[0].empty()) v[0] = "wrap";
+        if (v[1].empty()) v[1] = "auto";
+    } else if (prop == "font-variant") {  // (CSS Fonts 4, 6.11: normal, none, or the longhands' values in any order)
+        for (auto& x : v) x = "normal";
+        if (l == "none") v[0] = "none";
+        else if (l != "normal") {
+            std::vector<std::string> parts(v.size());
+            for (auto& part : tokens(l)) {
+                size_t i = 0;
+                while (i < longhands.size() && (part == "normal" || part == "none" || !fits(kFontVariant[i], part))) ++i;
+                if (i == longhands.size()) return false;
+                parts[i] += (parts[i].empty() ? "" : " ") + part;
+            }
+            for (size_t i = 0; i < v.size(); ++i)
+                if (!parts[i].empty()) {
+                    if (!fits(kFontVariant[i], parts[i])) return false;  // (two of one kind)
+                    v[i] = parts[i];
+                }
+        }
+    } else if (prop == "contain-intrinsic-size") {  // (CSS Sizing 4, 6.2: one value for both axes, or the width's and the height's)
+        std::vector<std::string> sizes;
+        auto T = tokens(l);
+        for (size_t i = 0; i < T.size(); ++i) {
+            sizes.push_back(T[i]);
+            if (T[i] == "auto" && i + 1 < T.size()) sizes.back() += " " + T[++i];
+        }
+        if (sizes.empty() || sizes.size() > 2) return false;
+        v = {sizes[0], sizes.back()};
+    } else {
+        const Shorthand* sh = shorthandOf(prop);
+        v = expandShorthand(*sh, std::string(trim(value)));
+        if (v.size() != longhands.size()) return false;
+    }
+    for (size_t i = 0; i < longhands.size(); ++i)
+        if (const KeptValue* k = kept_value(longhands[i])) out.push_back({k, v[i]});
+    return true;
+}
+bool kept_longhands(std::string_view prop, const std::string& value, std::vector<std::pair<const KeptValue*, std::string>>& out) {
+    // the shorthands with kept longhands: this engine's table of them, and four it reads itself
+    static const auto own = [] {
+        std::unordered_map<std::string, std::vector<std::string>> m;
+        for (const Shorthand& sh : shorthands())
+            for (const std::string& l : sh.longhands)
+                if (kept_value(l)) m[shorthandName(sh)] = sh.longhands;
+        m["white-space"] = {"white-space-collapse", "text-wrap-mode"};
+        m["text-wrap"] = {"text-wrap-mode", "text-wrap-style"};
+        m["font-variant"] = {std::begin(kFontVariant), std::end(kFontVariant)};
+        m["contain-intrinsic-size"] = {"contain-intrinsic-width", "contain-intrinsic-height"};
+        return m;
+    }();
+    out.clear();
+    auto found = own.find(std::string(prop));
+    if (found == own.end()) return false;
+    // (a page sets the same shorthands again and again: their expansions are kept, for each thread that styles pages)
+    static thread_local std::unordered_map<std::string, std::pair<bool, std::vector<std::pair<const KeptValue*, std::string>>>> expanded;
+    std::string key = found->first + ':' + value;
+    if (auto hit = expanded.find(key); hit != expanded.end()) {
+        out = hit->second.second;
+        return hit->second.first;
+    }
+    if (expanded.size() > 4096) expanded.clear();
+    bool fits = kept_shorthand(found->first, found->second, value, out);
+    expanded[key] = {fits, out};
+    return fits;
+}
 }  // namespace
 
 namespace {
@@ -9722,6 +10313,12 @@ std::string css_specified_value(std::string_view prop, std::string_view value) {
         }
         text = joinItems(items, ", ");
     }
+    if (p == "transition-property" || p == "-webkit-transition-property") {  // (the names of properties in lower case, others as written)
+        auto items = commaItems(text);
+        for (auto& item : items)
+            if (css_property_known(lower(item))) item = lower(item);
+        text = joinItems(items, ", ");
+    }
     if (p == "translate") {  // (a 0 z, then a 0 y, left out: CSS Transforms 2, 5)
         auto v = topLevelParts(text);
         if (v.size() == 3 && v[2] == "0px") v.pop_back();
@@ -9784,20 +10381,140 @@ std::string computed_overflow(const Style& s, int axis) {
     return v;
 }
 
+namespace {
+// What a value of a grammar this engine does not have computes to, as far as its tokens say (CSS Values 4, 5-7):
+// lengths absolute, times in seconds and angles in degrees, and in a colour property the colours as rgb() (but
+// currentcolor, which the element's colour gives when it is read). The rest stays as specified.
+std::string computed_tokens(const std::string& text, float fs, bool colours) {
+    auto toks = valueTokens(text);
+    std::string out;
+    size_t from = 0;  // (what comes before a token replaced is copied as it is)
+    auto replace = [&](size_t start, size_t end, const std::string& with) {
+        out += text.substr(from, start - from) + with;
+        from = end;
+    };
+    for (size_t i = 0; i < toks.size(); ++i) {
+        const ValueToken& t = toks[i];
+        Len len;
+        Color c;
+        if (t.kind == ValueToken::Dimension) {
+            std::string token = text.substr(t.start, t.end - t.start);
+            double rad;
+            if (t.unit == "s" || t.unit == "ms") replace(t.start, t.end, number_text(t.unit == "ms" ? t.number / 1000 : t.number) + "s");
+            else if (parse_angle(token, rad)) replace(t.start, t.end, number_text(rad * 180 / 3.14159265358979323846) + "deg");
+            else if (parse_len(token, fs, len, false) && len.u == Len::Px) replace(t.start, t.end, number_text(len.v) + "px");
+        } else if (t.kind == ValueToken::Function) {
+            size_t k = i + 1;  // (just after its closing parenthesis)
+            for (int open = 1; k < toks.size() && open; ++k)
+                if (toks[k].kind == ValueToken::Function) ++open;
+                else if (toks[k].kind == ValueToken::Close) --open;
+            size_t end = toks[k - 1].end;
+            std::string whole = text.substr(t.start, end - t.start), name = lower(t.text);
+            if (is_math_function(name) && parse_len(whole, fs, len, false) && len.u == Len::Px) replace(t.start, end, number_text(len.v) + "px");
+            else if (colours && parse_color(whole, c)) replace(t.start, end, color_text(c));
+            else if (name != "path" && name != "url") continue;  // (its arguments computed one by one)
+            i = k - 1;
+        } else if (colours && t.kind == ValueToken::Ident && lower(t.text) != "currentcolor" && parse_color(t.text, c))
+            replace(t.start, t.end, color_text(c));
+    }
+    return out + text.substr(from);
+}
+// counter-reset, counter-set and counter-increment (CSS Lists 3, 4): none, or counter names each maybe with an
+// integer, computed with the integer always (`dflt` when there is none); counter-reset names reversed counters too,
+// whose number is worked out where they are used
+bool counters_compute(const std::string& text, bool reset, int dflt, std::string& out) {
+    auto T = tokens(text);
+    if (T.size() == 1 && T[0] == "none") {
+        out = T[0];
+        return true;
+    }
+    out.clear();
+    for (size_t i = 0; i < T.size(); ++i) {
+        std::string item = T[i], name = item, n;
+        bool reversed = reset && istarts(item, "reversed(") && item.back() == ')';
+        if (reversed) name = std::string(trim(std::string_view(item).substr(9, item.size() - 10)));
+        if (!type_compute(SyntaxPart{"custom-ident"}, name, 16, n) || name == "none") return false;
+        float v;
+        std::string_view unit;
+        if (i + 1 < T.size() && parse_num(T[i + 1], v, unit) && unit.empty() && T[i + 1].find_first_of(".eE") == npos) {
+            item += " " + number_text(v);
+            ++i;
+        } else if (!reversed)
+            item += " " + std::to_string(dflt);
+        out += (out.empty() ? "" : " ") + item;
+    }
+    return !T.empty();
+}
+
+bool kept_compute(const KeptValue& k, std::string_view value, float fs, std::string& out) {
+    std::string_view name = k.name;
+    std::string text = css_specified_value(name, value);
+    if (!k.grammar) {
+        // (the grid's are checked by the parsers that lay grids out, as written: 2.0 is no <integer>)
+        GridTemplate grid;
+        GridLine line;
+        if (name == "grid-template-columns" || name == "grid-template-rows" ? !parse_track_list(value, fs, grid.cols)
+            : name == "grid-template-areas"                                 ? !parse_areas(value, grid)
+            : name == "grid-auto-columns" || name == "grid-auto-rows"      ? !parse_auto_tracks(value, fs, grid.autoCols)
+            : istarts(name, "grid-row-") || istarts(name, "grid-column-")  ? !parse_grid_line(value, line)
+                                                                            : false)
+            return false;
+        out = computed_tokens(text, fs, name.size() > 6 && name.substr(name.size() - 6) == "-color");
+        return true;
+    }
+    if (k.grammar == std::string_view("<counters>")) return counters_compute(text, name == "counter-reset", name == "counter-increment", out);
+    if (!grammar_compute(k.grammar, text, fs, out)) return false;
+    if (name == "font-stretch") {  // (CSS Fonts 4, 2.3: the keywords as percentages)
+        static const char* const widths[][2] = {{"ultra-condensed", "50%"}, {"extra-condensed", "62.5%"}, {"condensed", "75%"},
+                                                {"semi-condensed", "87.5%"}, {"normal", "100%"}, {"semi-expanded", "112.5%"},
+                                                {"expanded", "125%"}, {"extra-expanded", "150%"}, {"ultra-expanded", "200%"}};
+        for (auto& w : widths)
+            if (out == w[0]) out = w[1];
+    } else if (istarts(name, "corner-")) {  // (CSS Borders 4, 5.4: as superellipse(), its parameter a number or ±infinity)
+        static const char* const shapes[][2] = {{"round", "1"}, {"squircle", "2"}, {"square", "infinity"}, {"bevel", "0"},
+                                                {"scoop", "-1"}, {"notch", "-infinity"}};
+        std::string parameter;
+        for (auto& s : shapes)
+            if (out == s[0]) parameter = s[1];
+        if (parameter.empty()) {
+            parameter = lower(trim(std::string_view(out).substr(13, out.size() - 14)));
+            float v;
+            std::string_view unit;
+            if (parameter != "infinity" && parameter != "-infinity") {
+                if (!parse_num(parameter, v, unit) || !unit.empty()) return false;
+                parameter = number_text(v);
+            }
+        }
+        out = "superellipse(" + parameter + ")";
+    } else if (name == "zoom") {  // (CSS Viewport 1: a number; normal is 1)
+        float v;
+        std::string_view unit;
+        if (out == "normal") out = "1";
+        else if (parse_num(out, v, unit) && unit == "%") out = number_text(v / 100);
+    }
+    return true;
+}
+}  // namespace
+
 void inherit_style(Style& s, const Style& parent) { inherit(s, parent); }
 
 const std::string* style_keyword(const Style& s, std::string_view prop) {
     const KeptKeyword* k = kept_keyword(prop);
-    if (!k) return nullptr;
-    const auto& slot = k->inherited ? s.inheritedKw : s.ownKw;
+    const KeptValue* kv = k ? nullptr : kept_value(prop);
+    if (!k && !kv) return nullptr;
+    const auto& slot = (k ? k->inherited : kv->inherited) ? s.inheritedKw : s.ownKw;
     if (slot) {
         auto it = slot->find(prop);
         if (it != slot->end()) return &it->second;
     }
-    static std::map<std::string_view, std::string> initials;
-    auto& init = initials[k->name];
-    if (init.empty()) init = k->initial;
-    return &init;
+    // (strings of the initial values, made once: pages are styled on more than one thread)
+    static const auto initials = [] {
+        std::unordered_map<std::string_view, std::string> m;
+        for (const KeptKeyword& w : kKeptKeywords) m[w.name] = w.initial;
+        for (const KeptValue& v : kKeptValues) m[v.name] = v.initial;
+        return m;
+    }();
+    return &initials.at(k ? k->name : kv->name);
 }
 
 std::vector<std::vector<std::string>> subgrid_names(const GridTrackList& L, size_t lines) {

@@ -486,8 +486,9 @@ struct Style {
     Len flexBasis;
 
     // `content` as written (CSS Generated Content 3); it applies to ::before and ::after, which layout makes boxes for
-    // Keyword properties the engine does not act on, kept for the scripts that read them (getComputedStyle): their
-    // values as written, in lower case. The inherited ones pass to the children with inherit(); the others start empty.
+    // Properties the engine does not act on or has no field for, kept for the scripts that read them
+    // (getComputedStyle): keywords as written, in lower case, and other values computed. The inherited ones pass to the
+    // children with inherit(); the others start empty.
     using Keywords = std::map<std::string, std::string, std::less<>>;
     std::shared_ptr<const Keywords> inheritedKw, ownKw;
 
@@ -660,8 +661,8 @@ void css_block_remove(std::vector<Decl>& block, const std::string& prop);
 std::string css_block_value(const std::vector<Decl>& block, const std::string& prop, bool* important = nullptr);  // "" when not there
 std::string css_block_text(const std::vector<Decl>& block);  // its cssText (6.7.2)
 const char* display_name(Display d);
-// The value of a keyword property kept for scripts (Style::inheritedKw, ownKw), or its initial value; null for a
-// property that is not one of them
+// The value of a property kept for scripts (Style::inheritedKw, ownKw), or its initial value; null for a property
+// that is not one of them
 const std::string* style_keyword(const Style& s, std::string_view prop);
 // The side (0 top, 1 right, 2 bottom, 3 left) of a box's inline or block start or end, and the physical property a
 // flow-relative longhand maps to ("" for one that is not), by the box's writing mode and direction
