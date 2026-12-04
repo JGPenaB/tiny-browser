@@ -5,7 +5,7 @@
 <div id="results"></div>
 <script>
 // HTML 9.4.4: a MessagePort in a transfer list moves to the worker or window it is sent to, and stays entangled
-var pass = 0, fail = 0, left = 3;
+var pass = 0, fail = 0, left = 5;
 function t(name, got, want) {
   var ok = got === want;
   ok ? pass++ : fail++;
@@ -33,5 +33,25 @@ addEventListener('message', function (e) {
   p.onmessage = function (m) { t('a port that a frame sends its parent', got + '; ' + m.data, '1,2,3; frame heard hi, its buffer 0'); };
   p.postMessage('hi');
 });
+// window.postMessage has two forms (HTML 9.3.3), which WebIDL tells apart by the second argument: a string is the
+// target origin, with the transfer list third; anything else is an options dictionary (WindowPostMessageOptions),
+// an array too, whose transfer moves ports. With three arguments the second is always the target origin.
+var forms = [], kept = new MessageChannel(), moved = new MessageChannel(), listed = new MessageChannel();
+addEventListener('message', function (e) {
+  if (typeof e.data !== 'string' || e.data.indexOf('form ') !== 0) return;
+  forms.push(e.data.slice(5) + ':' + e.ports.length);
+  if (forms.length === 5) t('postMessage to this window: an array second is options, so it moves nothing', forms.join(), 'array:0,alone:0,options:1,origin and list:1,null:0');
+});
+postMessage('form array', [kept.port2]);
+postMessage('form alone');
+postMessage('form options', { transfer: [moved.port2] });
+postMessage('form origin and list', '*', [listed.port2]);
+postMessage('form null', null);
+var threw = [];
+[function () { postMessage('form 3', { targetOrigin: '*' }, []); }, function () { postMessage('form symbol', Symbol()); },
+ function () { postMessage('form 5', { transfer: 5 }); }, function () { postMessage('form 6', '*', [1]); }].forEach(function (f) {
+  try { f(); threw.push('none'); } catch (e) { threw.push(e.name); }
+});
+t('and what it throws: an object third-place origin is no origin, a symbol none, a list must hold objects', threw.join(), 'SyntaxError,TypeError,TypeError,TypeError');
 setTimeout(function () { if (left > 0) { left = 1; t('all answered in time', 'no', 'yes'); } }, 4000);
 </script></body></html>

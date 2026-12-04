@@ -494,6 +494,12 @@ and the new pages pass in a reference browser too.
   `visibilitychange`). An iframe that is moved gets a new frame, which loads its page again. From the parent, a
   frame's `self`, `window` and `frames` are its `contentWindow`, of any origin. `frames-same.html` and `frames.html`
   check it, in Chromium too (save the unload events).
+- **A window's `postMessage` forms** (HTML 9.3.3; WebIDL 3.6, overload resolution): a string second argument is the
+  target origin, with the transfer list third; anything else is the options dictionary, an array too, so
+  `postMessage(message, [port])` moves no port. A lone message goes to this origin, a list must hold objects, and
+  three arguments always take the second as the origin. reCAPTCHA posts that way to itself: the port it moved by
+  mistake crossed its channels, and its frames reported two `reCAPTCHA null` errors that Chrome's do not.
+  `ports.html` checks it, in Chromium too.
 - **Traversal** (DOM 6): `NodeIterator` and `TreeWalker` follow the spec's algorithms. They cannot be constructed,
   their members are on the prototype, and the filter is a function or an object whose `acceptNode` is looked up
   for each node. The filter's answer is an unsigned short, and a filter that runs its own walker throws
@@ -1084,9 +1090,7 @@ What the audit found still missing or approximate, roughly by how often pages me
   can no longer be reached from that window (browsers keep them while referenced; its built-ins and globals work).
   A window opened by `window.open` is a tab with an engine of its own, so even one of the same origin is reached
   through a proxy. Setting a frame's `location.hash` from its parent fires no `navigate` event in it, and `storage`
-  events do not reach a same-origin `about:blank` frame. reCAPTCHA's frames report two `reCAPTCHA null` promise
-  rejections that Chrome's do not (one side of its message channel answers a request it has no handler for); the
-  widget shows as in Chrome.
+  events do not reach a same-origin `about:blank` frame.
 - **document.write().** Since the page is parsed whole before its scripts run, what a head script writes that
   belongs in the body goes at the start of the body, and the head's later elements stay in the head (in other
   browsers the parser stopped at that script puts them in the body after it). A written

@@ -10493,6 +10493,26 @@ function transferList(arg) {
   var list = arg && typeof arg === 'object' && !(Symbol.iterator in arg) ? arg.transfer : arg;
   return list === undefined || list === null ? [] : Array.from(list);
 }
+// window.postMessage's arguments, by its two overloads (HTML 9.3.3) as WebIDL resolves them (3.6, overload
+// resolution): with three, or a second that is not an object, undefined or null, they are (message, targetOrigin,
+// transfer); otherwise (message, options), a WindowPostMessageOptions dictionary, which an array is too (its transfer
+// and targetOrigin members: none). Returns { targetOrigin, list }.
+function windowPostArgs(args) {
+  var second = args[1], fail = "Failed to execute 'postMessage' on 'Window': ";
+  var objects = function (v) {  // sequence<object>
+    if (v === null || (typeof v !== 'object' && typeof v !== 'function')) throw new TypeError(fail + 'The provided value cannot be converted to a sequence.');
+    var method = v[Symbol.iterator];
+    if (typeof method !== 'function') throw new TypeError(fail + 'The object must have a callable @@iterator property.');
+    return sequenceFrom(v, method, function (x) {
+      if (x === null || (typeof x !== 'object' && typeof x !== 'function')) throw new TypeError(fail + 'The provided value is not an object.');
+      return x;
+    });
+  };
+  if (args.length >= 3 || (args.length === 2 && second !== undefined && second !== null && typeof second !== 'object' && typeof second !== 'function'))
+    return { targetOrigin: usv(second), list: args[2] === undefined ? [] : objects(args[2]) };
+  var transfer = second == null ? undefined : second.transfer, targetOrigin = second == null ? undefined : second.targetOrigin;
+  return { list: transfer === undefined ? [] : objects(transfer), targetOrigin: targetOrigin === undefined ? '/' : usv(targetOrigin) };
+}
 function messageEvent(init) {  // (one the browser fires)
   return trustEvent(new MessageEvent('message', Object.assign({ data: null, origin: '', lastEventId: '', source: null, ports: [] }, init)));
 }
@@ -10561,9 +10581,8 @@ class MessageChannel {
 // window.postMessage(message, targetOrigin, transfer) (HTML 9.3.3): to this window, which is the only one there is
 G.postMessage = function postMessage(message, targetOrigin, transfer) {
   if (arguments.length < 1) throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required, but only 0 present.");
-  var list;
-  if (targetOrigin && typeof targetOrigin === 'object') { list = transferList(targetOrigin); targetOrigin = targetOrigin.targetOrigin === undefined ? '/' : targetOrigin.targetOrigin; }
-  else { if (targetOrigin === undefined) throw new TypeError("Failed to execute 'postMessage' on 'Window': 2 arguments required."); list = transferList(transfer); }
+  var args = windowPostArgs(arguments), list = args.list;
+  targetOrigin = args.targetOrigin;
   var callerId = framesNative ? framesNative.incumbent() : 0, postFrom;
   if (callerId && callerId !== framesNative.self() && (postFrom = engineShared.postFrom.get(framesNative.windowOf(callerId))))
     return void postFrom(framesNative.self(), message, targetOrigin, list);  // called by another window of this engine
@@ -15416,11 +15435,8 @@ class RemoteWindow {
   }
   postMessage(message, targetOrigin, transfer) {
     if (arguments.length < 1) throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required, but only 0 present.");
-    var list = [];
-    if (targetOrigin && typeof targetOrigin === 'object') { list = transferList(targetOrigin); targetOrigin = targetOrigin.targetOrigin === undefined ? '/' : targetOrigin.targetOrigin; }
-    else if (targetOrigin === undefined) throw new TypeError("Failed to execute 'postMessage' on 'Window': 2 arguments required.");
-    else list = transferList(transfer);
-    framesNative.post(remoteIds.get(this), wireEncode(message, list), checkTargetOrigin(targetOrigin));
+    var args = windowPostArgs(arguments);
+    framesNative.post(remoteIds.get(this), wireEncode(message, args.list), checkTargetOrigin(args.targetOrigin));
   }
   get window() { return proxyFor(remoteIds.get(this)); }
   get self() { return proxyFor(remoteIds.get(this)); }
