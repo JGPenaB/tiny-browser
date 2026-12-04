@@ -1719,7 +1719,7 @@ private:
                 int fr = newReg();
                 closure(m->b->fn, fr);
                 emit(OP_PrivMethod, rc, kr, fr);
-                emitX(OP_Nop, 0, (uint32_t)((m->op == PK_GET ? 1 : m->op == PK_SET ? 2 : 0) | ((m->flags & NF_STATIC) ? 4 : 0)));
+                emitX(OP_Nop, (m->op == PK_GET ? 1 : m->op == PK_SET ? 2 : 0) | ((m->flags & NF_STATIC) ? 4 : 0), kstr(n->str ? n->str : vm.atom("anonymous")));
             } else {
                 int fr = newReg();
                 closure(m->b->fn, fr);

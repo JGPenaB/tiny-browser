@@ -103,7 +103,7 @@ JSFN(objectAssign) {
 static void defineFromDescriptor(Vm& vm, JSObject* o, PropKey k, Value desc) {
     PropDesc d;
     vm.toPropDesc(desc, d);
-    if (!vm.defineOwnDesc(o, k, d)) vm.throwError(Err::TypeError, u"Cannot redefine property: " + vm.toStr16(vm.keyToValue(k)));
+    if (!vm.defineOwnDesc(o, k, d)) vm.failedDefine(o, k);
 }
 
 JSFN(objectDefineProperty) {
@@ -132,7 +132,7 @@ static void defineProps(Vm& vm, JSObject* o, Value props) {
         list.push_back({k, d});
     }
     for (auto& e : list)
-        if (!vm.defineOwnDesc(o, e.first, e.second)) vm.throwError(Err::TypeError, u"Cannot redefine property: " + vm.toStr16(vm.keyToValue(e.first)));
+        if (!vm.defineOwnDesc(o, e.first, e.second)) vm.failedDefine(o, e.first);
 }
 JSFN(objectDefineProperties) {
     Vm& vm = ci.vm;
@@ -143,7 +143,7 @@ JSFN(objectDefineProperties) {
 JSFN(objectCreate) {
     Vm& vm = ci.vm;
     Value proto = ci.arg(0);
-    if (!proto.isObject() && !proto.isNull()) vm.throwError(Err::TypeError, "Object prototype may only be an Object or null");
+    if (!proto.isObject() && !proto.isNull()) vm.throwError(Err::TypeError, u"Object prototype may only be an Object or null: " + vm.valueInMessage(proto));
     JSObject* o = vm.newObject(proto.isObject() ? proto.asObject() : nullptr);
     if (!ci.arg(1).isUndef()) defineProps(vm, o, ci.arg(1));
     return V(o);
@@ -155,9 +155,9 @@ JSFN(objectGetPrototypeOf) {
     return p ? V(p) : Value::null();
 }
 static void setProto(Vm& vm, Value o, Value p) {
-    if (!p.isObject() && !p.isNull()) vm.throwError(Err::TypeError, "Object prototype may only be an Object or null");
+    if (!p.isObject() && !p.isNull()) vm.throwError(Err::TypeError, u"Object prototype may only be an Object or null: " + vm.valueInMessage(p));
     if (!o.isObject()) return;
-    if (!vm.setProtoOf(o.asObject(), p.isObject() ? p.asObject() : nullptr)) vm.throwError(Err::TypeError, "Cannot set the prototype of this object");
+    if (!vm.setProtoOf(o.asObject(), p.isObject() ? p.asObject() : nullptr)) vm.failedSetProto(o.asObject());
 }
 JSFN(objectSetPrototypeOf) {
     if (ci.arg(0).isNullish()) ci.vm.throwError(Err::TypeError, "Object.setPrototypeOf called on null or undefined");
@@ -366,17 +366,15 @@ JSFN(fnBind) {
     b->add(PropKey::of(vm.a.name), vm.strv(name), PF_C);
     return keep;
 }
-JSFN(fnToString) {
-    Vm& vm = ci.vm;
-    Value t = ci.thisv;
-    if (t.isObject() && t.asObject()->cls == Cls::Function) {
-        FuncProto* p = ((JSFunction*)t.asObject())->code;
-        if (p->file != kBuiltinFile && p->source && p->srcEnd > p->srcStart && p->srcEnd <= p->source->size())
-            return vm.strv(p->source->substr(p->srcStart, p->srcEnd - p->srcStart));
-    }
-    if (!vm.isCallable(t)) vm.throwError(Err::TypeError, "Function.prototype.toString requires that 'this' be a Function");
-    Value n = vm.get(t, vm.a.name);
-    std::u16string name = n.isString() ? std::u16string(n.asString()->s) : std::u16string();
+// A function's source text, empty for a built-in one
+static std::u16string sourceText(JSObject* f) {
+    if (f->cls != Cls::Function) return {};
+    FuncProto* p = ((JSFunction*)f)->code;
+    if (p->file == kBuiltinFile || !p->source || p->srcEnd <= p->srcStart || p->srcEnd > p->source->size()) return {};
+    return p->source->substr(p->srcStart, p->srcEnd - p->srcStart);
+}
+// NativeFunction text (20.2.3.5) for a built-in, its name left out where it is not an identifier ("bound f")
+static std::u16string nativeFunctionText(std::u16string name) {
     size_t at = name.compare(0, 4, u"get ") == 0 || name.compare(0, 4, u"set ") == 0 ? 4 : 0;
     bool plain = true;
     if (at < name.size() && name[at] != '[')
@@ -386,7 +384,18 @@ JSFN(fnToString) {
             if (!part) plain = false;
         }
     if (!plain) name.clear();
-    return vm.strv(u"function " + name + u"() { [native code] }");
+    return u"function " + name + u"() { [native code] }";
+}
+JSFN(fnToString) {
+    Vm& vm = ci.vm;
+    Value t = ci.thisv;
+    if (t.isObject()) {
+        std::u16string text = sourceText(t.asObject());
+        if (!text.empty()) return vm.strv(std::move(text));
+    }
+    if (!vm.isCallable(t)) vm.throwError(Err::TypeError, "Function.prototype.toString requires that 'this' be a Function");
+    Value n = vm.get(t, vm.a.name);
+    return vm.strv(nativeFunctionText(n.isString() ? vm.toStr16(n) : std::u16string()));
 }
 JSFN(fnHasInstance) { return Value::boolean(ci.vm.ordinaryHasInstance(ci.thisv, ci.arg(0))); }
 
@@ -870,6 +879,102 @@ JSFN(errorToString) {
     if (msg.empty()) return vm.strv(name);
     return vm.strv(name + u": " + msg);
 }
+// GetDataProperty: what a property holds along the prototype chain, undefined where an accessor or a proxy comes first
+Value Vm::dataProperty(JSObject* o, PropKey k) {
+    for (; o; o = o->proto) {
+        if (o->cls == Cls::Proxy) return Value::undef();
+        Prop p{};
+        if (getOwn(o, k, p)) return (p.flags & PF_ACC) ? Value::undef() : p.val;
+    }
+    return Value::undef();
+}
+// The name of a function as an own data property, empty where it has none
+static std::u16string ownName(Vm& vm, Value f) {
+    Prop p{};
+    if (!f.isObject() || f.asObject()->cls == Cls::Proxy || !vm.getOwn(f.asObject(), PropKey::of(vm.a.name), p) || (p.flags & PF_ACC) || !p.val.isString()) return {};
+    return vm.toStr16(p.val);
+}
+// V8's class name of an object that has no @@toStringTag
+static const char* builtinClassName(JSObject* o) {
+    switch (o->cls) {
+        case Cls::Array: return "Array";
+        case Cls::Arguments: return "Arguments";
+        case Cls::Boolean: return "Boolean";
+        case Cls::Number: return "Number";
+        case Cls::String: return "String";
+        case Cls::Date: return "Date";
+        case Cls::RegExp: return "RegExp";
+        case Cls::Function:
+        case Cls::Native:
+        case Cls::Bound: return "Function";
+        case Cls::TypedArray: return typedArrayName(((JSTypedArray*)o)->type);
+        default: return "Object";
+    }
+}
+// V8's GetConstructorName, as JSON.stringify names the objects of a cycle: a data @@toStringTag, else the name of
+// the prototype's constructor unless that is Object, else the object's class
+std::u16string Vm::constructorName(JSObject* o) {
+    Value tag = dataProperty(o, PropKey::of(symToStringTag));
+    if (tag.isString()) return toStr16(tag);
+    std::u16string name = ownName(*this, dataProperty(o->proto, PropKey::of(a.constructor)));
+    if (!name.empty() && name != u"Object") return name;
+    return utf8to16(builtinClassName(o));
+}
+static bool isBuiltin(Value f, NativeFn fn) { return f.isObject() && f.asObject()->cls == Cls::Native && ((JSNative*)f.asObject())->fn == fn; }
+
+// A value as V8 writes it into an error message, its NoSideEffectsToString (ECMA-262 leaves message texts to
+// implementations): a primitive as ToString gives it, a function as its source (cut in the middle past 128
+// characters), an error as "Name: message", an object whose toString is Object.prototype's as "#<Constructor>", any
+// other object as "[object Tag]". Nothing is called and no getter read, so nothing a page wrote runs.
+std::u16string Vm::valueInMessage(Value v) {
+    if (v.isSymbol()) {
+        Symbol* s = (Symbol*)v.asCell();
+        std::u16string desc = s->desc ? toStr16(V(s->desc)) : std::u16string();
+        return s->isPrivate ? desc : u"Symbol(" + desc + u")";
+    }
+    if (!v.isObject()) return toStr16(v);
+    JSObject* o = v.asObject();
+    while (o->cls == Cls::Proxy) {  // a proxy is written as its target
+        Value t = ((JSProxy*)o)->target;
+        if (!t.isObject()) return toStr16(t);
+        o = t.asObject();
+    }
+    if (isCallable(V(o))) {
+        std::u16string text = sourceText(o);
+        if (text.empty()) {
+            Value n = dataProperty(o, PropKey::of(a.name));
+            text = nativeFunctionText(n.isString() ? toStr16(n) : std::u16string());
+        }
+        if (text.size() > 128) text = text.substr(0, 111) + u"...<omitted>..." + text.substr(text.size() - 2);
+        return text;
+    }
+    Value toString = dataProperty(o, PropKey::of(atom("toString")));
+    if (o->cls == Cls::Error || isBuiltin(toString, errorToString)) {
+        Value n = dataProperty(o, PropKey::of(a.name)), m = dataProperty(o, PropKey::of(a.message));
+        std::u16string name = n.isString() ? toStr16(n) : std::u16string(), message = m.isString() ? toStr16(m) : std::u16string();
+        if (name.empty()) return message;
+        if (message.empty()) return name;
+        return name + u": " + message;
+    }
+    if (isBuiltin(toString, objectProtoToString)) {
+        Value ctor = dataProperty(o, PropKey::of(a.constructor));
+        std::u16string name = isCallable(ctor) ? ownName(*this, ctor) : std::u16string();
+        if (!name.empty()) return u"#<" + name + u">";
+    }
+    Value tag = dataProperty(o, PropKey::of(symToStringTag));
+    if (tag.isString()) return u"[object " + toStr16(tag) + u"]";
+    return u"[object " + utf8to16(builtinClassName(o)) + u"]";
+}
+
+void Vm::throwIncompatibleReceiver(const char* type, const CallInfo& ci) {
+    std::u16string method = ci.callee && ci.callee->name ? toStr16(V(ci.callee->name)) : std::u16string(), accessor;
+    if (method.compare(0, 4, u"get ") == 0 || method.compare(0, 4, u"set ") == 0) {  // "get Map.prototype.size"
+        accessor = method.substr(0, 4);
+        method.erase(0, 4);
+    }
+    throwError(Err::TypeError, u"Method " + accessor + utf8to16(type) + u".prototype." + method + u" called on incompatible receiver " + valueInMessage(ci.thisv));
+}
+
 // Error.prototype.stack (the error stack accessor proposal, 20.5.3.1): the trace is kept with the error object itself
 JSFN(errorStackGet) {
     Vm& vm = ci.vm;
@@ -1386,7 +1491,7 @@ JSFN(reflectGetPrototypeOf) {
 }
 JSFN(reflectSetPrototypeOf) {
     JSObject* o = needObject(ci.vm, ci.arg(0), "Reflect.setPrototypeOf");
-    if (!ci.arg(1).isObject() && !ci.arg(1).isNull()) ci.vm.throwError(Err::TypeError, "Object prototype may only be an Object or null");
+    if (!ci.arg(1).isObject() && !ci.arg(1).isNull()) ci.vm.throwError(Err::TypeError, u"Object prototype may only be an Object or null: " + ci.vm.valueInMessage(ci.arg(1)));
     return Value::boolean(ci.vm.setProtoOf(o, ci.arg(1).isObject() ? ci.arg(1).asObject() : nullptr));
 }
 JSFN(reflectGetOwnPropertyDescriptor) {

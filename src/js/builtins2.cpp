@@ -1737,7 +1737,10 @@ static void mapPut(JSMap* m, Value k, Value v) {
 }
 static JSMap* thisMap(CallInfo& ci) {
     Cls cls = (Cls)ci.callee->data.asInt();
-    if (!ci.thisv.isObject() || ci.thisv.asObject()->cls != cls) ci.vm.throwError(Err::TypeError, "Method called on incompatible receiver");
+    if (!ci.thisv.isObject() || ci.thisv.asObject()->cls != cls) {
+        const char* type = cls == Cls::Map ? "Map" : cls == Cls::Set ? "Set" : cls == Cls::WeakMap ? "WeakMap" : "WeakSet";
+        ci.vm.throwIncompatibleReceiver(type, ci);
+    }
     return (JSMap*)ci.thisv.asObject();
 }
 // CanBeHeldWeakly (9.14): objects, and symbols that are not in the global symbol registry

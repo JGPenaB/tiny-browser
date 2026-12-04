@@ -16,6 +16,7 @@ namespace tb::js {
 static const char* kTypedNames[] = {"Int8Array",   "Uint8Array",   "Uint8ClampedArray", "Int16Array",   "Uint16Array",   "Int32Array",
                                     "Uint32Array", "Float32Array", "Float64Array",      "Float16Array", "BigInt64Array", "BigUint64Array"};
 static const int kTypeCount = 12;
+const char* typedArrayName(TA type) { return kTypedNames[(int)type]; }
 static const double kMaxBufferBytes = 1073741824.0;
 
 void JSTypedArray::trace(Gc& g) {

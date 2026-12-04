@@ -278,7 +278,7 @@ bool Vm::defineOwnDesc(JSObject* o, PropKey k, const PropDesc& d) {
 
 // ToPropertyDescriptor (6.2.6.5)
 void Vm::toPropDesc(Value v, PropDesc& d) {
-    if (!v.isObject()) throwError(Err::TypeError, "Property description must be an object: %s", utf16to8(inspect(v, 0)).c_str());
+    if (!v.isObject()) throwError(Err::TypeError, u"Property description must be an object: " + valueInMessage(v));
     JSObject* o = v.asObject();
     d = PropDesc{};
     auto field = [&](JSString* name, Value& out) {
@@ -293,15 +293,15 @@ void Vm::toPropDesc(Value v, PropDesc& d) {
     if (field(a.value, tmp)) d.hasValue = true, d.value = tmp;
     if (field(a.writable, tmp)) d.hasWritable = true, d.writable = toBool(tmp);
     if (field(a.get, tmp)) {
-        if (!tmp.isUndef() && !isCallable(tmp)) throwError(Err::TypeError, "Getter must be a function: %s", utf16to8(inspect(tmp, 0)).c_str());
+        if (!tmp.isUndef() && !isCallable(tmp)) throwError(Err::TypeError, u"Getter must be a function: " + valueInMessage(tmp));
         d.hasGet = true, d.get = tmp;
     }
     if (field(a.set, tmp)) {
-        if (!tmp.isUndef() && !isCallable(tmp)) throwError(Err::TypeError, "Setter must be a function: %s", utf16to8(inspect(tmp, 0)).c_str());
+        if (!tmp.isUndef() && !isCallable(tmp)) throwError(Err::TypeError, u"Setter must be a function: " + valueInMessage(tmp));
         d.hasSet = true, d.set = tmp;
     }
     if ((d.hasGet || d.hasSet) && (d.hasValue || d.hasWritable))
-        throwError(Err::TypeError, "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute");
+        throwError(Err::TypeError, u"Invalid property descriptor. Cannot both specify accessors and a value or writable attribute, " + valueInMessage(v));
 }
 
 // FromPropertyDescriptor (6.2.6.4)
@@ -331,7 +331,7 @@ bool Vm::setIntegrity(JSObject* o, bool frozen) {
                 if (!getOwnDesc(o, k, cur)) continue;
                 if (cur.hasValue || cur.hasWritable) d.hasWritable = true;
             }
-            if (!defineOwnDesc(o, k, d)) throwError(Err::TypeError, u"Cannot redefine property: " + toStr16(keyToValue(k)));
+            if (!defineOwnDesc(o, k, d)) failedDefine(o, k);
         }
         return true;
     }

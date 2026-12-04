@@ -67,7 +67,7 @@ struct Arr {
             return;
         }
         PropKey k = key(i);
-        if (!vm.del(o, k)) vm.throwError(Err::TypeError, "Cannot delete property '%s' of %s", utf16to8(vm.toStr16(vm.keyToValue(k))).c_str(), utf16to8(vm.inspect(v, 0)).c_str());
+        if (!vm.del(o, k)) vm.throwError(Err::TypeError, "Cannot delete property '%s' of %s", utf16to8(vm.toStr16(vm.keyToValue(k))).c_str(), utf16to8(vm.valueInMessage(v)).c_str());
     }
     void setLength(double n) {
         PropKey k = PropKey::of(vm.a.length);

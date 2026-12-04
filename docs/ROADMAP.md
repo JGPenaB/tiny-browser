@@ -1169,7 +1169,12 @@ and the new pages pass in a reference browser too.
   filled from the prototype are seen, as they are by `for...of`, destructuring and the `Map`, `Set` and `WeakSet`
   constructors. `JSON.parse` names what it expected and where, with the line and column (`Expected ',' or '}' after
   property value in JSON at position 6 (line 1 column 7)`), or quotes a character that cannot be where it is with
-  the text around it (`Unexpected token 'x', ..."5,6,7,8,9,x]" is not valid JSON`). `errormessages.html` matches Edge.
+  the text around it (`Unexpected token 'x', ..."5,6,7,8,9,x]" is not valid JSON`). Values are written into messages
+  as V8 writes them (`#<Named>`, `[object Array]`, a function's source, `Error: boom`), and failed writes, defines,
+  deletes, prototype changes, `in` and private members say what failed (`Cannot assign to read only property 'x' of
+  object '#<Object>'`, `Receiver must be an instance of class K`, `Cannot initialize #f twice on the same object`).
+  Deleting a string's index or `length` fails, as the spec's String exotic objects have it. `errormessages.html`
+  matches Edge.
 
 ## Known gaps
 

@@ -390,6 +390,12 @@ test("spread goes through the array iterator as it is", function () {
   Array.prototype[Symbol.iterator] = function* () { yield "replaced"; };
   try { eq([[...[1, 2]], ((...r) => r)(...[1, 2])], [["replaced"], ["replaced"]]); } finally { Array.prototype[Symbol.iterator] = saved; }
 });
+test("delete on a string reaches its wrapper's indices and length, which cannot be deleted", function () {
+  eq([delete "abc"[0], delete "abc".length, delete "abc"[3], delete "abc".x, delete (5).x], [false, false, true, true, true]);
+  throws(() => new Function("'use strict'; delete 'abc'[1];")(), TypeError);
+  throws(() => new Function("'use strict'; delete 'abc'.length;")(), TypeError);
+  eq(new Function("'use strict'; return delete 'abc'[9];")(), true);
+});
 test("for-of, destructuring and collection constructors go through an array's own iterator", function () {
   const own = () => { const a = [1, 2]; a[Symbol.iterator] = function* () { yield 9; }; return a; };
   const seen = []; for (const x of own()) seen.push(x);

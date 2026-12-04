@@ -164,7 +164,10 @@ void Gc::destroyAll() {
 }
 Gc::~Gc() { destroyAll(); }
 
-void Symbol::trace(Gc& g) { g.mark(desc); }
+void Symbol::trace(Gc& g) {
+    g.mark(desc);
+    g.mark(brand);
+}
 void JSHost::trace(Gc& g) {
     JSObject::trace(g);
     g.mark(slotA);
@@ -1367,7 +1370,7 @@ JSObject* Vm::protoOf(Value v) {
 
 static std::string keyName(Vm& vm, PropKey k) {
     if (k.isIndex()) return std::to_string(k.asIndex());
-    if (k.isSymbol()) return "Symbol(" + utf16to8(((Symbol*)k.cell())->desc ? ((Symbol*)k.cell())->desc->s : u"") + ")";
+    if (k.isSymbol()) return utf16to8(vm.valueInMessage(Value::cell(k.cell())));  // "Symbol(desc)", or a private name's "#name"
     return utf16to8(k.str()->s);
 }
 
@@ -1544,18 +1547,37 @@ bool Vm::set(Value target, PropKey k, Value v) {
     return proto ? setObj(proto, k, v, target) : false;
 }
 
+// The TypeErrors of failed [[Set]], [[DefineOwnProperty]] and [[SetPrototypeOf]], worded as V8 words them, with the
+// object written as valueInMessage writes it
 void Vm::failedSet(Value target, PropKey k) {
-    std::string name = keyName(*this, k);
-    if (!target.isObject()) throwError(Err::TypeError, "Cannot create property '%s' on %s", name.c_str(), utf16to8(inspect(target, 0)).c_str());
+    std::u16string name = utf8to16(keyName(*this, k)), type = typeOf(target)->s, value = valueInMessage(target);
+    auto readOnly = [&] { throwError(Err::TypeError, u"Cannot assign to read only property '" + name + u"' of " + type + u" '" + value + u"'"); };
+    if (!target.isObject()) {
+        if (target.isString() && (k.isIndex() ? k.asIndex() < target.asString()->length() : k.cell() == a.length)) readOnly();
+        throwError(Err::TypeError, u"Cannot create property '" + name + u"' on " + type + u" '" + value + u"'");
+    }
     JSObject* o = target.asObject();
     for (JSObject* cur = o; cur; cur = cur->proto)
         if (Prop* p = cur->find(k)) {
-            if (p->flags & PF_ACC) throwError(Err::TypeError, "Cannot set property '%s', which has only a getter", name.c_str());
-            throwError(Err::TypeError, "Cannot assign to read-only property '%s'", name.c_str());
+            if (p->flags & PF_ACC) throwError(Err::TypeError, u"Cannot set property " + name + u" of " + value + u" which has only a getter");
+            readOnly();
         }
     Prop vp;
-    if (getOwn(o, k, vp)) throwError(Err::TypeError, "Cannot assign to read-only property '%s'", name.c_str());
-    throwError(Err::TypeError, "Cannot add property '%s': the object is not extensible", name.c_str());
+    if (getOwn(o, k, vp)) readOnly();
+    throwError(Err::TypeError, u"Cannot add property " + name + u", object is not extensible");
+}
+
+void Vm::failedDefine(JSObject* o, PropKey k) {
+    Prop own;
+    if (o->cls != Cls::Proxy && !getOwn(o, k, own) && !isExtensible(o))
+        throwError(Err::TypeError, "Cannot define property %s, object is not extensible", keyName(*this, k).c_str());
+    throwError(Err::TypeError, "Cannot redefine property: %s", keyName(*this, k).c_str());
+}
+
+void Vm::failedSetProto(JSObject* o) {
+    if (o == objectProto) throwError(Err::TypeError, "Immutable prototype object 'Object.prototype' cannot have their prototype set");
+    if (o->cls != Cls::Proxy && !isExtensible(o)) throwError(Err::TypeError, valueInMessage(V(o)) + u" is not extensible");
+    throwError(Err::TypeError, "Cyclic __proto__ value");
 }
 
 bool Vm::defineOwn(JSObject* o, PropKey k, Value v, uint8_t flags) {
@@ -1918,20 +1940,34 @@ Value Vm::call(Value fn, Value thisv, const Value* args, int argc) {
     throwError(Err::TypeError, "%s is not a function", utf16to8(inspect(fn, 0)).c_str());
 }
 
+// An object without the private member k, as V8 words it: a method's or accessor's class, else the field's name
+void Vm::missingPrivate(Value o, PropKey k, bool write) {
+    std::u16string name = valueInMessage(Value::cell(k.cell()));
+    if (o.isNullish()) throwError(Err::TypeError, (o.isNull() ? u"Cannot read properties of null (reading '" : u"Cannot read properties of undefined (reading '") + name + u"')");
+    Symbol* s = (Symbol*)k.cell();
+    if (s->brand) throwError(Err::TypeError, (s->staticBrand ? u"Receiver must be class " : u"Receiver must be an instance of class ") + s->brand->s);
+    throwError(Err::TypeError, write ? u"Cannot write private member " + name + u" to an object whose class did not declare it"
+                                     : u"Cannot read private member " + name + u" from an object whose class did not declare it");
+}
+
 // PrivateMethodOrAccessorAdd (7.3.30): kind 0 method, 1 getter, 2 setter
 void Vm::addPrivateMember(JSObject* o, PropKey k, int kind, Value fn) {
     if (!isExtensible(o)) throwError(Err::TypeError, "Cannot define a private member on a non-extensible object");
     Prop* p = o->find(k);
+    auto twice = [&] {
+        JSString* brand = ((Symbol*)k.cell())->brand;
+        throwError(Err::TypeError, u"Cannot initialize private methods of class " + (brand ? brand->s : u"anonymous") + u" twice on the same object");
+    };
     if (kind == 0) {
-        if (p) throwError(Err::TypeError, "Cannot initialize private methods of a class twice on the same object");
+        if (p) twice();
         o->add(k, fn, 0);
         return;
     }
     Accessor* acc;
     if (p) {
-        if (!(p->flags & PF_ACC)) throwError(Err::TypeError, "Cannot initialize private methods of a class twice on the same object");
+        if (!(p->flags & PF_ACC)) twice();
         acc = (Accessor*)p->val.asCell();
-        if (!(kind == 1 ? acc->get : acc->set).isUndef()) throwError(Err::TypeError, "Cannot initialize private methods of a class twice on the same object");
+        if (!(kind == 1 ? acc->get : acc->set).isUndef()) twice();
     } else {
         acc = alloc<Accessor>();
         o->add(k, Value::cell(acc), PF_ACC);
@@ -1970,7 +2006,7 @@ void Vm::initFields(JSFunction* f, Value obj) {
         PropKey k = toKey(arr->elems[i]);
         if (k.isSymbol() && ((Symbol*)k.cell())->isPrivate) {  // PrivateFieldAdd: once per object, hidden, writable
             JSObject* o = obj.asObject();
-            if (o->find(k)) throwError(Err::TypeError, "Cannot initialize a private field twice on the same object");
+            if (o->find(k)) throwError(Err::TypeError, "Cannot initialize %s twice on the same object", keyName(*this, k).c_str());
             if (!isExtensible(o)) throwError(Err::TypeError, "Cannot define a private field on a non-extensible object");
             o->add(k, v, PF_W);
             continue;
@@ -3215,10 +3251,13 @@ Value Vm::runFrames(size_t base) {
                         Value o = R(i.b);
                         if (o.isNullish()) throwError(Err::TypeError, "Cannot convert undefined or null to object");
                         PropKey k = i.op == OP_DelProp ? KEYK(i.c) : toKey(R(i.c));
-                        bool ok = o.isObject() ? del(o.asObject(), k) : true;
+                        // a primitive's wrapper has no own properties but a string's indices and length, which stay
+                        bool ok = o.isObject()   ? del(o.asObject(), k)
+                                  : o.isString() ? !(k.isIndex() ? k.asIndex() < o.asString()->length() : k.cell() == a.length)
+                                                 : true;
                         if (!ok && fr->code->isStrict) {
                             fr->pc = pc;
-                            throwError(Err::TypeError, "Cannot delete property '%s' of %s", keyName(*this, k).c_str(), utf16to8(inspect(o, 0)).c_str());
+                            throwError(Err::TypeError, "Cannot delete property '%s' of %s", keyName(*this, k).c_str(), utf16to8(valueInMessage(V(toObject(o)))).c_str());
                         }
                         R(i.a) = Value::boolean(ok);
                         break;
@@ -3469,7 +3508,10 @@ Value Vm::runFrames(size_t base) {
                     }
                     case OP_In: {
                         Value o = R(i.c);
-                        if (!o.isObject()) throwError(Err::TypeError, "Cannot use 'in' operator to search for a key in a non-object");
+                        if (!o.isObject()) {
+                            fr->pc = pc;
+                            throwError(Err::TypeError, u"Cannot use 'in' operator to search for '" + valueInMessage(R(i.b)) + u"' in " + valueInMessage(o));
+                        }
                         R(i.a) = Value::boolean(has(o.asObject(), toKey(R(i.b))));
                         break;
                     }
@@ -4045,7 +4087,11 @@ Value Vm::runFrames(size_t base) {
                         break;
                     }
                     case OP_PrivMethod: {
-                        uint32_t how = (pc++)->bx;
+                        const Ins& extra = *pc++;
+                        uint32_t how = extra.a;
+                        Symbol* name = (Symbol*)R(i.b).asCell();
+                        name->brand = K[extra.bx].asString();
+                        name->staticBrand = (how & 4) != 0;
                         JSFunction* ctor = (JSFunction*)R(i.a).asCell();
                         Value fnv = R(i.c);
                         if (how & 4) {  // static: the class itself has it
@@ -4066,10 +4112,10 @@ Value Vm::runFrames(size_t base) {
                         fr->pc = pc;
                         PropKey k = toKey(R(i.c));
                         Prop* p = o.isObject() ? o.asObject()->find(k) : nullptr;
-                        if (!p) throwError(Err::TypeError, "Cannot read private member %s from an object whose class did not declare it", keyName(*this, k).c_str());
+                        if (!p) missingPrivate(o, k, false);
                         if (p->flags & PF_ACC) {
                             Accessor* acc = (Accessor*)p->val.asCell();
-                            if (acc->get.isUndef()) throwError(Err::TypeError, "Private member %s was defined without a getter", keyName(*this, k).c_str());
+                            if (acc->get.isUndef()) throwError(Err::TypeError, "'%s' was defined without a getter", keyName(*this, k).c_str());
                             R(i.a) = call(acc->get, o, nullptr, 0);
                         } else
                             R(i.a) = p->val;
@@ -4080,21 +4126,24 @@ Value Vm::runFrames(size_t base) {
                         fr->pc = pc;
                         PropKey k = toKey(R(i.b));
                         Prop* p = o.isObject() ? o.asObject()->find(k) : nullptr;
-                        if (!p) throwError(Err::TypeError, "Cannot write private member %s to an object whose class did not declare it", keyName(*this, k).c_str());
+                        if (!p) missingPrivate(o, k, true);
                         if (p->flags & PF_ACC) {
                             Accessor* acc = (Accessor*)p->val.asCell();
-                            if (acc->set.isUndef()) throwError(Err::TypeError, "Private member %s was defined without a setter", keyName(*this, k).c_str());
+                            if (acc->set.isUndef()) throwError(Err::TypeError, "'%s' was defined without a setter", keyName(*this, k).c_str());
                             Value v = R(i.c);
                             call(acc->set, o, &v, 1);
                         } else if (!(p->flags & PF_W))
-                            throwError(Err::TypeError, "Private method %s is not writable", keyName(*this, k).c_str());
+                            throwError(Err::TypeError, "Private method '%s' is not writable", keyName(*this, k).c_str());
                         else
                             p->val = R(i.c);
                         break;
                     }
                     case OP_HasPrivate: {
                         Value o = R(i.c);
-                        if (!o.isObject()) throwError(Err::TypeError, "Cannot use 'in' operator to search for a private member in a non-object");
+                        if (!o.isObject()) {
+                            fr->pc = pc;
+                            throwError(Err::TypeError, u"Cannot use 'in' operator to search for '" + valueInMessage(R(i.b)) + u"' in " + valueInMessage(o));
+                        }
                         R(i.a) = Value::boolean(o.asObject()->find(toKey(R(i.b))) != nullptr);
                         break;
                     }

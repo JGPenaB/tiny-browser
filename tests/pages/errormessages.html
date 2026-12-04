@@ -45,6 +45,26 @@ function Foo() {}
 var aa = function () { return { b: function () { return 1; } }; };
 class Cls { m() { return super.nope(); } static x() { return this.nope(); } }
 class P { #f = 1; m() { this.#f(); } static s() { return P.#g(); } static #g = 2; }
+// for how a value is written into a message (V8's NoSideEffectsToString) and private members' messages
+function Named() {}
+class K { #p = 1; #m() {} get #g() { return 1; } set #s(v) {} static #sm() {} static sm(x) { x.#sm(); } static rp(x) { return x.#p; } static wp(x) { x.#p = 1; }
+  static cm(x) { x.#m(); } static wm(x) { x.#m = 1; } static wg(x) { x.#g = 1; } static rs(x) { return x.#s; } static has(x) { return #p in x; } }
+var Anon = class { #m() {} static cm(x) { x.#m(); } };
+var anon2 = (() => class { #m() {} static cm(x) { x.#m(); } })();
+class Twice { constructor(o) { return o; } }
+class Sub extends Twice { #f = 1; }
+class SubM extends Twice { #m() {} }
+var longFn = function aVeryLongFunctionNameForTesting(a, b, c) { var x = 1; var y = 2; var z = 3; return a + b + c + x + y + z + 1234567890; };
+var receivers = {
+  'plain': {}, 'array': [1, 2], 'empty array': [], 'named instance': new Named(), 'class instance': new K(), 'null proto': Object.create(null),
+  'map': new Map(), 'date': new Date(0), 'regexp': /x/g, 'error': new Error('boom'), 'type error': new TypeError('bad'), 'function': function f(a) { return a; },
+  'arrow': (a) => a, 'native fn': Math.max, 'bound': function g() {}.bind(null), 'long fn': longFn, 'class': K, 'tagged': { [Symbol.toStringTag]: 'Tagged' },
+  'own toString': { toString() { return 'mine'; } }, 'ctor anon': { constructor: function () {} }, 'ctor getter': Object.defineProperty({}, 'constructor', { get() { return Named; } }),
+  'number obj': new Number(5), 'string obj': new String('s'), 'arguments': (function () { return arguments; })(), 'promise': Promise.resolve(), 'proxy': new Proxy({}, {}),
+  'window': window, 'document': document, 'div': document.createElement('div'), 'math': Math, 'json': JSON, 'symbol obj': Object(Symbol('q')), 'big obj': Object(5n),
+  'typed': new Uint8Array(2), 'generator': (function* () {})(), 'weakmap': new WeakMap(), 'object proto': Object.prototype, 'array proto': Array.prototype
+};
+var primitives = [5, -0, 1.5, 'abc', '', true, null, undefined, Symbol('d'), Symbol(), 10n, NaN];
 
 reset();
 check("global call", function () { g(); },
@@ -656,6 +676,300 @@ check("default param empty", function () { (function (a = 1) { }).m(); },
   "TypeError: (intermediate value).m is not a function");
 check("generator default param", function () { (function* (a = 1) { 1; }).m(); },
   "TypeError: (intermediate value)(intermediate value)(intermediate value).m is not a function");
+
+// a value as Map.prototype.get's receiver, and failed writes, deletes, prototypes and private members
+check("receiver plain", function () { Map.prototype.get.call(receivers["plain"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver #<Object>");
+check("receiver array", function () { Map.prototype.get.call(receivers["array"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver [object Array]");
+check("receiver empty array", function () { Map.prototype.get.call(receivers["empty array"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver [object Array]");
+check("receiver named instance", function () { Map.prototype.get.call(receivers["named instance"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver #<Named>");
+check("receiver class instance", function () { Map.prototype.get.call(receivers["class instance"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver #<K>");
+check("receiver null proto", function () { Map.prototype.get.call(receivers["null proto"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver [object Object]");
+check("receiver map", function () { Map.prototype.get.call(receivers["map"], 1); },
+  "(no error)");
+check("receiver date", function () { Map.prototype.get.call(receivers["date"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver [object Date]");
+check("receiver regexp", function () { Map.prototype.get.call(receivers["regexp"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver [object RegExp]");
+check("receiver error", function () { Map.prototype.get.call(receivers["error"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver Error: boom");
+check("receiver type error", function () { Map.prototype.get.call(receivers["type error"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver TypeError: bad");
+check("receiver function", function () { Map.prototype.get.call(receivers["function"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver function f(a) { return a; }");
+check("receiver arrow", function () { Map.prototype.get.call(receivers["arrow"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver (a) => a");
+check("receiver native fn", function () { Map.prototype.get.call(receivers["native fn"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver function max() { [native code] }");
+check("receiver bound", function () { Map.prototype.get.call(receivers["bound"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver function () { [native code] }");
+check("receiver long fn", function () { Map.prototype.get.call(receivers["long fn"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver function aVeryLongFunctionNameForTesting(a, b, c) { var x = 1; var y = 2; var z = 3; return a + b + c + x + y +...<omitted>... }");
+check("receiver class", function () { Map.prototype.get.call(receivers["class"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver class K { #p = 1; #m() {} get #g() { return 1; } set #s(v) {} static #sm() {} static sm(x) { x.#sm(); } static ...<omitted>... }");
+check("receiver tagged", function () { Map.prototype.get.call(receivers["tagged"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver #<Object>");
+check("receiver own toString", function () { Map.prototype.get.call(receivers["own toString"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver [object Object]");
+check("receiver ctor anon", function () { Map.prototype.get.call(receivers["ctor anon"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver #<constructor>");
+check("receiver ctor getter", function () { Map.prototype.get.call(receivers["ctor getter"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver [object Object]");
+check("receiver number obj", function () { Map.prototype.get.call(receivers["number obj"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver [object Number]");
+check("receiver string obj", function () { Map.prototype.get.call(receivers["string obj"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver [object String]");
+check("receiver arguments", function () { Map.prototype.get.call(receivers["arguments"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver #<Object>");
+check("receiver promise", function () { Map.prototype.get.call(receivers["promise"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver #<Promise>");
+check("receiver proxy", function () { Map.prototype.get.call(receivers["proxy"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver #<Object>");
+check("receiver window", function () { Map.prototype.get.call(receivers["window"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver #<Window>");
+check("receiver document", function () { Map.prototype.get.call(receivers["document"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver #<HTMLDocument>");
+check("receiver div", function () { Map.prototype.get.call(receivers["div"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver #<HTMLDivElement>");
+check("receiver math", function () { Map.prototype.get.call(receivers["math"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver #<Object>");
+check("receiver json", function () { Map.prototype.get.call(receivers["json"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver #<Object>");
+check("receiver symbol obj", function () { Map.prototype.get.call(receivers["symbol obj"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver [object Symbol]");
+check("receiver big obj", function () { Map.prototype.get.call(receivers["big obj"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver [object BigInt]");
+check("receiver typed", function () { Map.prototype.get.call(receivers["typed"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver [object Uint8Array]");
+check("receiver generator", function () { Map.prototype.get.call(receivers["generator"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver [object Generator]");
+check("receiver weakmap", function () { Map.prototype.get.call(receivers["weakmap"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver #<WeakMap>");
+check("receiver object proto", function () { Map.prototype.get.call(receivers["object proto"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver #<Object>");
+check("receiver array proto", function () { Map.prototype.get.call(receivers["array proto"], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver [object Array]");
+check("receiver prim 5", function () { Map.prototype.get.call(primitives[0], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver 5");
+check("receiver prim 0", function () { Map.prototype.get.call(primitives[1], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver 0");
+check("receiver prim 1.5", function () { Map.prototype.get.call(primitives[2], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver 1.5");
+check("receiver prim abc", function () { Map.prototype.get.call(primitives[3], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver abc");
+check("receiver prim ", function () { Map.prototype.get.call(primitives[4], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver ");
+check("receiver prim true", function () { Map.prototype.get.call(primitives[5], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver true");
+check("receiver prim null", function () { Map.prototype.get.call(primitives[6], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver null");
+check("receiver prim undefined", function () { Map.prototype.get.call(primitives[7], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver undefined");
+check("receiver prim Symbol(d)", function () { Map.prototype.get.call(primitives[8], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver Symbol(d)");
+check("receiver prim Symbol()", function () { Map.prototype.get.call(primitives[9], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver Symbol()");
+check("receiver prim 10", function () { Map.prototype.get.call(primitives[10], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver 10");
+check("receiver prim NaN", function () { Map.prototype.get.call(primitives[11], 1); },
+  "TypeError: Method Map.prototype.get called on incompatible receiver NaN");
+check("readonly frozen obj", function () { 'use strict'; Object.freeze({ a: 1 }).a = 2; },
+  "TypeError: Cannot assign to read only property 'a' of object '#<Object>'");
+check("readonly array len", function () { 'use strict'; Object.freeze([1]).length = 0; },
+  "TypeError: Cannot assign to read only property 'length' of object '[object Array]'");
+check("readonly array idx", function () { 'use strict'; Object.freeze([1])[0] = 0; },
+  "TypeError: Cannot assign to read only property '0' of object '[object Array]'");
+check("readonly function", function () { 'use strict'; var f = function () {}; Object.freeze(f); f.x = 1; },
+  "TypeError: Cannot add property x, object is not extensible");
+check("readonly fn name", function () { 'use strict'; (function q() {}).name = 'z'; },
+  "TypeError: Cannot assign to read only property 'name' of function 'function q() {}'");
+check("readonly string idx", function () { 'use strict'; 'abc'[0] = 'x'; },
+  "TypeError: Cannot assign to read only property '0' of string 'abc'");
+check("readonly string len", function () { 'use strict'; 'abc'.length = 1; },
+  "TypeError: Cannot assign to read only property 'length' of string 'abc'");
+check("readonly math pi", function () { 'use strict'; Math.PI = 3; },
+  "TypeError: Cannot assign to read only property 'PI' of object '#<Object>'");
+check("readonly inherited", function () { 'use strict'; var p = Object.freeze({ a: 1 }); var o = Object.create(p); o.a = 2; },
+  "TypeError: Cannot assign to read only property 'a' of object '#<Object>'");
+check("readonly named", function () { 'use strict'; var o = Object.freeze(new Named()); o.x = 1; },
+  "TypeError: Cannot add property x, object is not extensible");
+check("readonly symbol key", function () { 'use strict'; var s = Symbol('k'); var o = {}; Object.defineProperty(o, s, { value: 1 }); o[s] = 2; },
+  "TypeError: Cannot assign to read only property 'Symbol(k)' of object '#<Object>'");
+check("readonly date", function () { 'use strict'; var d = Object.freeze(new Date(0)); d.x = 1; },
+  "TypeError: Cannot add property x, object is not extensible");
+check("readonly defineProperty", function () { 'use strict'; var o = {}; Object.defineProperty(o, 'x', { value: 1 }); o.x = 2; },
+  "TypeError: Cannot assign to read only property 'x' of object '#<Object>'");
+check("readonly reflect", function () { Object.defineProperty(Object.freeze({ a: 1 }), 'a', { value: 2 }); },
+  "TypeError: Cannot redefine property: a");
+check("redefine", function () { var o = {}; Object.defineProperty(o, 'x', { value: 1 }); Object.defineProperty(o, 'x', { get() {} }); },
+  "TypeError: Cannot redefine property: x");
+check("define non-ext", function () { Object.defineProperty(Object.preventExtensions({}), 'x', { value: 1 }); },
+  "TypeError: Cannot define property x, object is not extensible");
+check("nonext add", function () { 'use strict'; Object.preventExtensions({}).b = 1; },
+  "TypeError: Cannot add property b, object is not extensible");
+check("nonext add symbol", function () { 'use strict'; Object.preventExtensions({})[Symbol('s')] = 1; },
+  "TypeError: Cannot add property Symbol(s), object is not extensible");
+check("nonext add index", function () { 'use strict'; Object.preventExtensions([])[3] = 1; },
+  "TypeError: Cannot add property 3, object is not extensible");
+check("nonext push", function () { Object.preventExtensions([]).push(1); },
+  "TypeError: Cannot add property 0, object is not extensible");
+check("sealed push", function () { Object.seal([1]).push(2); },
+  "TypeError: Cannot add property 1, object is not extensible");
+check("frozen pop", function () { Object.freeze([1]).pop(); },
+  "TypeError: Cannot delete property '0' of [object Array]");
+check("frozen shift", function () { Object.freeze([1, 2]).shift(); },
+  "TypeError: Cannot assign to read only property '0' of object '[object Array]'");
+check("frozen sort", function () { Object.freeze([2, 1]).sort(); },
+  "TypeError: Cannot assign to read only property '0' of object '[object Array]'");
+check("frozen fill", function () { Object.freeze([1]).fill(0); },
+  "TypeError: Cannot assign to read only property '0' of object '[object Array]'");
+check("frozen splice", function () { Object.freeze([1]).splice(0, 1); },
+  "TypeError: Cannot delete property '0' of [object Array]");
+check("frozen unshift", function () { Object.freeze([1]).unshift(0); },
+  "TypeError: Cannot add property 1, object is not extensible");
+check("frozen reverse", function () { Object.freeze([1, 2]).reverse(); },
+  "TypeError: Cannot assign to read only property '0' of object '[object Array]'");
+check("frozen copyWithin", function () { Object.freeze([1, 2]).copyWithin(0, 1); },
+  "TypeError: Cannot assign to read only property '0' of object '[object Array]'");
+check("getter only", function () { 'use strict'; var q = { get a() { return 1; } }; q.a = 2; },
+  "TypeError: Cannot set property a of #<Object> which has only a getter");
+check("getter only named", function () { 'use strict'; var q = new Named(); Object.defineProperty(q, 'a', { get() {} }); q.a = 2; },
+  "TypeError: Cannot set property a of #<Named> which has only a getter");
+check("getter only array", function () { 'use strict'; var q = []; Object.defineProperty(q, 'a', { get() {} }); q.a = 2; },
+  "TypeError: Cannot set property a of [object Array] which has only a getter");
+check("getter only class static", function () { 'use strict'; class G { static get a() { return 1; } } G.a = 2; },
+  "TypeError: Cannot set property a of class G { static get a() { return 1; } } which has only a getter");
+check("getter only symbol", function () { 'use strict'; var s = Symbol('k'); var q = { get [s]() { return 1; } }; q[s] = 2; },
+  "TypeError: Cannot set property Symbol(k) of #<Object> which has only a getter");
+check("getter only inherited", function () { 'use strict'; var q = Object.create({ get a() { return 1; } }); q.a = 2; },
+  "TypeError: Cannot set property a of #<Object> which has only a getter");
+check("create on number", function () { 'use strict'; (5).x = 1; },
+  "TypeError: Cannot create property 'x' on number '5'");
+check("create on string", function () { 'use strict'; 'abc'.x = 1; },
+  "TypeError: Cannot create property 'x' on string 'abc'");
+check("create on bool", function () { 'use strict'; true.x = 1; },
+  "TypeError: Cannot create property 'x' on boolean 'true'");
+check("create on symbol", function () { 'use strict'; Symbol('a').x = 1; },
+  "TypeError: Cannot create property 'x' on symbol 'Symbol(a)'");
+check("create on bigint", function () { 'use strict'; (5n).x = 1; },
+  "TypeError: Cannot create property 'x' on bigint '5'");
+check("create on long string", function () { 'use strict'; 'abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz0123456789'.x = 1; },
+  "TypeError: Cannot create property 'x' on string 'abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz0123456789'");
+check("create index on number", function () { 'use strict'; (5)[0] = 1; },
+  "TypeError: Cannot create property '0' on number '5'");
+check("create symbol on number", function () { 'use strict'; (5)[Symbol('t')] = 1; },
+  "TypeError: Cannot create property 'Symbol(t)' on number '5'");
+check("delete plain", function () { 'use strict'; var o = {}; Object.defineProperty(o, 'a', { value: 1 }); delete o.a; },
+  "TypeError: Cannot delete property 'a' of #<Object>");
+check("delete array len", function () { 'use strict'; delete [].length; },
+  "TypeError: Cannot delete property 'length' of [object Array]");
+check("delete fn proto", function () { 'use strict'; delete Object.prototype; },
+  "TypeError: Cannot delete property 'prototype' of function Object() { [native code] }");
+check("delete user fn", function () { 'use strict'; function h(a) { return a; } Object.defineProperty(h, 'x', { value: 1 }); delete h.x; },
+  "TypeError: Cannot delete property 'x' of function h(a) { return a; }");
+check("delete string idx", function () { 'use strict'; delete 'abc'[0]; },
+  "TypeError: Cannot delete property '0' of [object String]");
+check("delete string len", function () { 'use strict'; delete 'abc'.length; },
+  "TypeError: Cannot delete property 'length' of [object String]");
+check("delete math", function () { 'use strict'; delete Math.PI; },
+  "TypeError: Cannot delete property 'PI' of #<Object>");
+check("delete symbol", function () { 'use strict'; var s = Symbol('z'); var o = {}; Object.defineProperty(o, s, { value: 1 }); delete o[s]; },
+  "TypeError: Cannot delete property 'Symbol(z)' of #<Object>");
+check("delete named", function () { 'use strict'; var o = Object.seal(new Named()); o.q = 1; },
+  "TypeError: Cannot add property q, object is not extensible");
+check("delete sealed named", function () { 'use strict'; var o = new Named(); o.q = 1; Object.seal(o); delete o.q; },
+  "TypeError: Cannot delete property 'q' of #<Named>");
+check("reflect delete", function () { return Reflect.deleteProperty(Object.freeze({ a: 1 }), 'a'); },
+  "(no error)");
+check("in number", function () { 'a' in 5; },
+  "TypeError: Cannot use 'in' operator to search for 'a' in 5");
+check("in string", function () { 'a' in 'abc'; },
+  "TypeError: Cannot use 'in' operator to search for 'a' in abc");
+check("in null", function () { 'a' in null; },
+  "TypeError: Cannot use 'in' operator to search for 'a' in null");
+check("in undefined", function () { 'a' in undefined; },
+  "TypeError: Cannot use 'in' operator to search for 'a' in undefined");
+check("in symbol key", function () { Symbol('w') in 5; },
+  "TypeError: Cannot use 'in' operator to search for 'Symbol(w)' in 5");
+check("in number key", function () { 1 in 5; },
+  "TypeError: Cannot use 'in' operator to search for '1' in 5");
+check("in object key", function () { ({}) in 5; },
+  "TypeError: Cannot use 'in' operator to search for '#<Object>' in 5");
+check("in bool", function () { 'x' in true; },
+  "TypeError: Cannot use 'in' operator to search for 'x' in true");
+check("in long string", function () { 'x' in 'abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz0123456789'; },
+  "TypeError: Cannot use 'in' operator to search for 'x' in abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz0123456789");
+check("setProto nonext", function () { Object.setPrototypeOf(Object.preventExtensions({}), {}); },
+  "TypeError: #<Object> is not extensible");
+check("setProto nonext array", function () { Object.setPrototypeOf(Object.preventExtensions([]), {}); },
+  "TypeError: [object Array] is not extensible");
+check("setProto nonext named", function () { Object.setPrototypeOf(Object.preventExtensions(new Named()), {}); },
+  "TypeError: #<Named> is not extensible");
+check("setProto cycle", function () { var a = {}; var b = Object.create(a); Object.setPrototypeOf(a, b); },
+  "TypeError: Cyclic __proto__ value");
+check("setProto cycle proto", function () { var a = {}; var b = Object.create(a); a.__proto__ = b; },
+  "TypeError: Cyclic __proto__ value");
+check("setProto object proto", function () { Object.setPrototypeOf(Object.prototype, {}); },
+  "TypeError: Immutable prototype object 'Object.prototype' cannot have their prototype set");
+check("setProto object proto null", function () { Object.setPrototypeOf(Object.prototype, null); },
+  "(no error)");
+check("setProto bad", function () { Object.setPrototypeOf({}, 5); },
+  "TypeError: Object prototype may only be an Object or null: 5");
+check("setProto undefined", function () { Object.setPrototypeOf(undefined, {}); },
+  "TypeError: Object.setPrototypeOf called on null or undefined");
+check("proto assign nonext", function () { 'use strict'; Object.preventExtensions({}).__proto__ = {}; },
+  "TypeError: #<Object> is not extensible");
+check("object create bad", function () { Object.create(5); },
+  "TypeError: Object prototype may only be an Object or null: 5");
+check("object create string", function () { Object.create('abc'); },
+  "TypeError: Object prototype may only be an Object or null: abc");
+check("object create undefined", function () { Object.create(undefined); },
+  "TypeError: Object prototype may only be an Object or null: undefined");
+check("object create symbol", function () { Object.create(Symbol('s')); },
+  "TypeError: Object prototype may only be an Object or null: Symbol(s)");
+check("defineProperty non-object", function () { Object.defineProperty(5, 'a', {}); },
+  "TypeError: Object.defineProperty called on non-object");
+check("defineProperty bad desc", function () { Object.defineProperty({}, 'a', 5); },
+  "TypeError: Property description must be an object: 5");
+check("defineProperty getter and value", function () { Object.defineProperty({}, 'a', { get() {}, value: 1 }); },
+  "TypeError: Invalid property descriptor. Cannot both specify accessors and a value or writable attribute, #<Object>");
+check("defineProperty bad getter", function () { Object.defineProperty({}, 'a', { get: 5 }); },
+  "TypeError: Getter must be a function: 5");
+check("defineProperties bad", function () { Object.defineProperties({}, { a: 5 }); },
+  "TypeError: Property description must be an object: 5");
+check("private read", function () { K.rp({}); },
+  "TypeError: Cannot read private member #p from an object whose class did not declare it");
+check("private write", function () { K.wp({}); },
+  "TypeError: Cannot write private member #p to an object whose class did not declare it");
+check("private read number", function () { K.rp(5); },
+  "TypeError: Cannot read private member #p from an object whose class did not declare it");
+check("private read null", function () { K.rp(null); },
+  "TypeError: Cannot read properties of null (reading '#p')");
+check("private method", function () { K.cm({}); },
+  "TypeError: Receiver must be an instance of class K");
+check("private method anon", function () { Anon.cm({}); },
+  "TypeError: Receiver must be an instance of class anonymous");
+check("private method anon2", function () { anon2.cm({}); },
+  "TypeError: Receiver must be an instance of class anonymous");
+check("private static method", function () { K.sm({}); },
+  "TypeError: Receiver must be class K");
+check("private method write", function () { K.wm(new K()); },
+  "TypeError: Private method '#m' is not writable");
+check("private getter write", function () { K.wg(new K()); },
+  "TypeError: '#g' was defined without a setter");
+check("private setter read", function () { return K.rs(new K()); },
+  "TypeError: '#s' was defined without a getter");
+check("private in number", function () { K.has(5); },
+  "TypeError: Cannot use 'in' operator to search for '#p' in 5");
+check("private field twice", function () { var o = {}; new Sub(o); new Sub(o); },
+  "TypeError: Cannot initialize #f twice on the same object");
+check("private method twice", function () { var o = {}; new SubM(o); new SubM(o); },
+  "TypeError: Cannot initialize private methods of class SubM twice on the same object");
 
 // JSON.parse: where the text went wrong, by V8's rules (the character there, or the text around it)
 function parseCheck(text, want) { check('JSON.parse(' + JSON.stringify(text) + ')', function () { JSON.parse(text); }, want); }

@@ -81,7 +81,7 @@ enum Op : uint16_t {
     OP_GetPrivate,   // a = b.#c: the object must have the private member (ECMA-262 7.3.31 PrivateGet)
     OP_SetPrivate,   // a.#b = c (7.3.32 PrivateSet)
     OP_HasPrivate,   // a = #b in c
-    OP_PrivMethod,   // class a gets the private method/getter/setter b = c; the next word: kind (0 method, 1 get, 2 set), +4 static
+    OP_PrivMethod,   // class a gets the private method/getter/setter b = c; the next word: a = kind (0 method, 1 get, 2 set) +4 static, bx = the class's own name (consts)
     OP_ScopeHas,      // a = the scope object b has a binding named c (for `with`: honours Symbol.unscopables)
     OP_NewScopeObj,   // a = a fresh object without a prototype, for variables created by eval
     OP_ScopeDeclare,  // the scope object a gets a property named b, undefined, unless it has one

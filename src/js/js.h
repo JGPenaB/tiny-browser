@@ -125,6 +125,10 @@ void flattenRope(JSString* s);
 struct Symbol : Cell {
     JSString* desc = nullptr;
     bool isPrivate = false;  // a class's #name: never listed among an object's keys, never seen by a proxy
+    // A private method's or accessor's: the class's own name ("anonymous" without one) and whether the method is
+    // static, for V8's message when an object lacks it ("Receiver must be an instance of class K")
+    JSString* brand = nullptr;
+    bool staticBrand = false;
     Symbol() { kind = CK::Symbol; }
     void trace(Gc&) override;
 };
@@ -426,6 +430,7 @@ inline uint32_t typedLength(const JSTypedArray* t) {
 Value typedGet(Vm& vm, const JSTypedArray* t, uint32_t i);  // i must be below typedLength(t)
 void typedSet(Vm& vm, JSTypedArray* t, uint32_t i, Value v);
 JSTypedArray* newTypedArray(Vm& vm, TA type, uint32_t length);
+const char* typedArrayName(TA type);  // "Uint8Array" and the like
 int typedKeyKind(Vm& vm, const JSTypedArray* t, PropKey k);  // 0 ordinary key, 1 an element, 2 numeric but no element
 
 // bigint.cpp
@@ -710,6 +715,12 @@ public:
     [[noreturn]] void throwNotIterable(Value v, const Ins* site, bool async = false, Value method = Value::undef());
     [[noreturn]] void throwNotCoercible(Value v, const Ins* site);  // an object pattern given null or undefined
     std::u16string callSite(Value v);                                // "number 5": how V8 describes a value
+    std::u16string valueInMessage(Value v);  // "#<Object>", "[object Array]": how V8 writes a value into a message (builtins.cpp)
+    std::u16string constructorName(JSObject* o);  // "Object", "Array", a class's name: V8's GetConstructorName
+    Value dataProperty(JSObject* o, PropKey k);   // GetDataProperty: along the prototype chain, calling nothing
+    // "Method Map.prototype.get called on incompatible receiver #<Object>": the built-in ci.callee of type's
+    // prototype was given a this it cannot work on
+    [[noreturn]] void throwIncompatibleReceiver(const char* type, const CallInfo& ci);
 
     // ---- conversions
     bool toBool(Value v);
@@ -756,6 +767,9 @@ public:
     Value get(Value target, const char* name) { return get(target, PropKey::of(atom(name))); }
     bool set(Value target, PropKey k, Value v);  // false when the assignment did not happen ([[Set]] returned false)
     [[noreturn]] void failedSet(Value target, PropKey k);  // the TypeError strict code gets for that
+    [[noreturn]] void failedDefine(JSObject* o, PropKey k);  // the TypeError when [[DefineOwnProperty]] gave false
+    [[noreturn]] void failedSetProto(JSObject* o);          // the TypeError when [[SetPrototypeOf]] gave false
+    [[noreturn]] void missingPrivate(Value o, PropKey k, bool write);  // o has no private member k
     bool setObj(JSObject* o, PropKey k, Value v, Value receiver);
     void addPrivateMember(JSObject* o, PropKey k, int kind, Value fn);
     bool getOwnDesc(JSObject* o, PropKey k, PropDesc& d);
