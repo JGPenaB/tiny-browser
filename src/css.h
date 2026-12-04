@@ -663,6 +663,10 @@ const char* display_name(Display d);
 // The value of a keyword property kept for scripts (Style::inheritedKw, ownKw), or its initial value; null for a
 // property that is not one of them
 const std::string* style_keyword(const Style& s, std::string_view prop);
+// The side (0 top, 1 right, 2 bottom, 3 left) of a box's inline or block start or end, and the physical property a
+// flow-relative longhand maps to ("" for one that is not), by the box's writing mode and direction
+int physical_side(const Style& s, bool inlineAxis, bool end);
+std::string css_physical_property(const Style& s, std::string_view prop);
 // Gives `s` the inherited properties of `parent` (what an element, or an anonymous box, takes from its parent)
 void inherit_style(Style& s, const Style& parent);
 // The element's transformation matrix (CSS Transforms 2, 6) for a border box of the given size, about its transform

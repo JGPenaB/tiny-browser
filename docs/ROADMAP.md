@@ -51,7 +51,7 @@ with TrueType, OpenType, WOFF and WOFF2 files unpacked by DirectWrite, variable 
 whose `unicode-range` covers Latin; `tests/pages/fonts.html` uses a Windows font by its file URL), and
 `position: sticky` against the viewport (`tests/pages/sticky.html`), the flow-relative properties of CSS Logical
 Properties 1 (`margin-inline`, `inset-inline-start`, `padding-block`, `border-inline-start`, `max-inline-size`...)
-for left-to-right horizontal writing, margins of a parent and its first or last child collapsing (CSS 2 8.3.1;
+mapped by the writing mode and direction, their computed values read through the physical ones, margins of a parent and its first or last child collapsing (CSS 2 8.3.1;
 `tests/pages/logical.html`), padding, borders, backgrounds and shadows
 around pictures and canvases, whose rounded corners trim the picture (`tests/pages/replaced.html`), and CSS Animations and Transitions of
 `opacity` and `transform` (`@keyframes`, the `animation-*` and `transition-*` properties, timing functions, fill

@@ -4059,6 +4059,8 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     };
     auto oneOf = [](size_t i, std::initializer_list<const char*> keywords) { return std::string(i < keywords.size() ? keywords.begin()[i] : ""); };
 
+    // a flow-relative property: the physical one it maps to for this box (CSS Logical 1)
+    if (std::string physical = css_physical_property(s, name); !physical.empty()) return resolvedValue(n, s, physical);
     static const char* sides[] = {"top", "right", "bottom", "left"};
     for (int i = 0; i < 4; ++i) {
         if (name == sides[i]) return usedInset(n, s, i, length(s.inset[i], "auto"));

@@ -21,6 +21,9 @@
 <div class="wrap" style="height: 20px"><div id="d"></div></div>
 <div id="e"></div><div id="f"></div>
 <div id="p" style="background:#ddd"><div id="q" style="margin:15px 0; height:10px; background:#69c"></div></div><div id="after" style="height:5px"></div>
+<!-- flow-relative properties in each writing mode and direction (CSS Logical 1, 4; CSS Writing Modes 4, 6.4): physical
+     values read through the logical names, and logical declarations read through the physical ones -->
+<div id="modes"></div>
 <div id="results"></div>
 <script>
   var pass = 0, fail = 0;
@@ -47,6 +50,31 @@
   var P = document.getElementById('p').getBoundingClientRect(), Q = document.getElementById('q').getBoundingClientRect(), A = document.getElementById('after').getBoundingClientRect();
   eq('the margins of a first and a last child collapse with the parent margins (CSS 2 8.3.1)', [Math.round(Q.top - P.top), Math.round(P.height), Math.round(A.top - P.bottom)].join(), '0,10,15');
   eq('CSS.supports knows them', [CSS.supports('margin-inline', '1px 2px'), CSS.supports('inset-inline-start', '0')].join(), 'true,true');
+  var modes = [['horizontal-tb', 'ltr'], ['horizontal-tb', 'rtl'], ['vertical-rl', 'ltr'], ['vertical-lr', 'rtl'], ['sideways-lr', 'ltr']];
+  var physical = 'margin: 1px 2px 3px 4px; padding: 5px 6px 7px 8px; border-radius: 11px 12px 13px 14px; width: 30px; height: 20px; ',
+      logical = 'margin-block-start: 1px; margin-inline-end: 2px; padding-block-end: 3px; padding-inline-start: 4px; border-start-end-radius: 5px; ' +
+        'border-end-start-radius: 6px; inline-size: 30px; block-size: 20px; inset-inline-start: 7px; border-block-end: 2px solid; ',
+      readLogical = ['margin-block-start', 'margin-block-end', 'margin-inline-start', 'margin-inline-end', 'padding-block-start', 'padding-inline-end',
+        'border-start-start-radius', 'border-start-end-radius', 'border-end-start-radius', 'border-end-end-radius', 'inline-size', 'block-size'],
+      readPhysical = ['margin-top', 'margin-right', 'margin-bottom', 'margin-left', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+        'border-top-left-radius', 'border-top-right-radius', 'border-bottom-right-radius', 'border-bottom-left-radius', 'width', 'height', 'left',
+        'right', 'border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width'];
+  function inMode(mode, css, names) {
+    var e = document.createElement('div');
+    e.style.cssText = 'writing-mode: ' + mode[0] + '; direction: ' + mode[1] + '; position: relative; ' + css;
+    document.getElementById('modes').appendChild(e);
+    var cs = getComputedStyle(e), out = names.map(function (n) { return cs.getPropertyValue(n); }).join(' ');
+    e.remove();
+    return out;
+  }
+  eq('physical values read through the logical names', modes.map(function (m) { return inMode(m, physical, readLogical); }).join(' | '),
+     '1px 3px 4px 2px 5px 6px 11px 12px 14px 13px 30px 20px | 1px 3px 2px 4px 5px 8px 12px 11px 13px 14px 30px 20px | ' +
+     '2px 4px 1px 3px 6px 7px 12px 13px 11px 14px 20px 30px | 4px 2px 3px 1px 8px 5px 14px 11px 13px 12px 20px 30px | ' +
+     '4px 2px 3px 1px 8px 5px 14px 11px 13px 12px 20px 30px');
+  eq('logical declarations read through the physical names', modes.map(function (m) { return inMode(m, logical, readPhysical); }).join(' | '),
+     '1px 2px 0px 0px 0px 0px 3px 4px 0px 5px 0px 6px 30px 20px 7px -7px 0px 0px 2px 0px | 1px 0px 0px 2px 0px 4px 3px 0px 5px 0px 6px 0px 30px 20px -7px 7px 0px 0px 2px 0px | ' +
+     '0px 1px 2px 0px 4px 0px 0px 3px 6px 0px 5px 0px 20px 30px 0px 0px 0px 0px 0px 2px | 2px 0px 0px 1px 0px 3px 4px 0px 5px 0px 6px 0px 20px 30px 0px 0px 0px 2px 0px 0px | ' +
+     '2px 0px 0px 1px 0px 3px 4px 0px 5px 0px 6px 0px 20px 30px 0px 0px 0px 2px 0px 0px');
   document.title = 'Logical properties test: ' + pass + ' passed, ' + fail + ' failed';
   console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
 </script>

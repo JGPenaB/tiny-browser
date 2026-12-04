@@ -5286,50 +5286,88 @@ bool parse_clip_path(std::string_view v, float fs, std::shared_ptr<const ClipSha
     return true;
 }
 
-// CSS Logical Properties 1: a flow-relative property is applied as the physical one it maps to. Writing is taken as
-// horizontal-tb: inline-start is left (right when the direction is rtl), inline-end the other side, block-start top,
-// block-end bottom.
-// Returns false for a property that is not one of them.
+}  // namespace
+
+// The side (0 top, 1 right, 2 bottom, 3 left) a box's inline or block start or end is on, by its writing mode and
+// direction (CSS Writing Modes 4, 6.4)
+int physical_side(const Style& s, bool inlineAxis, bool end) {
+    int start;
+    switch (s.writingMode) {
+        case 0: start = inlineAxis ? (s.rtl ? 1 : 3) : 0; break;   // horizontal-tb
+        case 1:                                                     // vertical-rl
+        case 3: start = inlineAxis ? (s.rtl ? 2 : 0) : 1; break;   // sideways-rl
+        case 2: start = inlineAxis ? (s.rtl ? 2 : 0) : 3; break;   // vertical-lr
+        default: start = inlineAxis ? (s.rtl ? 0 : 2) : 3; break;  // sideways-lr
+    }
+    return end ? (start + 2) % 4 : start;
+}
+
+// The physical property a flow-relative longhand maps to for this box (CSS Logical 1, 4 to 7), "" for one that is not
+std::string css_physical_property(const Style& s, std::string_view prop) {
+    static const char* const sides[] = {"top", "right", "bottom", "left"};
+    if (prop.find("inline") == npos && prop.find("block") == npos && prop.find("start") == npos && prop.find("end") == npos) return "";
+    bool vertical = s.writingMode != 0;
+    // sizes: the inline size is the width in horizontal writing, the height in vertical writing
+    for (const char* pre : {"", "min-", "max-", "contain-intrinsic-"})
+        for (int axis = 0; axis < 2; ++axis)
+            if (prop == std::string(pre) + (axis == 0 ? "inline-size" : "block-size"))
+                return std::string(pre) + ((axis == 0) == vertical ? "height" : "width");
+    for (const char* base : {"overflow", "overscroll-behavior"})
+        for (int axis = 0; axis < 2; ++axis)
+            if (prop == std::string(base) + (axis == 0 ? "-inline" : "-block")) return std::string(base) + ((axis == 0) == vertical ? "-y" : "-x");
+    // a corner: border-<block side>-<inline side>-radius
+    for (int b = 0; b < 2; ++b)
+        for (int i = 0; i < 2; ++i)
+            if (prop == std::string("border-") + (b ? "end" : "start") + "-" + (i ? "end" : "start") + "-radius") {
+                int bs = physical_side(s, false, b), is = physical_side(s, true, i);
+                int y = bs % 2 == 0 ? bs : is, x = bs % 2 == 0 ? is : bs;
+                return std::string("border-") + sides[y] + "-" + sides[x] + "-radius";
+            }
+    // margin, padding, inset, scroll-margin, scroll-padding and border, with a side: <base>-<axis>-<start|end><rest>
+    for (int axis = 0; axis < 2; ++axis) {
+        std::string_view name = axis == 0 ? "-inline-" : "-block-";
+        size_t at = prop.find(name);
+        if (at == npos) continue;
+        std::string_view base = prop.substr(0, at), rest = prop.substr(at + name.size());
+        if (!in(base, {"margin", "padding", "inset", "border", "scroll-margin", "scroll-padding"})) return "";
+        bool end = istarts(rest, "end");
+        if (!end && !istarts(rest, "start")) return "";
+        std::string_view suffix = rest.substr(end ? 3 : 5);  // "", "-width", "-style", "-color"
+        const char* side = sides[physical_side(s, axis == 0, end)];
+        return base == "inset" ? std::string(side) : std::string(base) + "-" + side + std::string(suffix);
+    }
+    return "";
+}
+
+namespace {
+// CSS Logical Properties 1: a flow-relative property is applied as the physical one it maps to by the box's writing
+// mode and direction, which the cascade works out before it (2). Returns false for a property that is not one of them.
 void apply(Style& s, const Style& parent, std::string_view prop, std::string_view raw);
 bool apply_logical(Style& s, const Style& parent, std::string_view prop, std::string_view raw) {
-    std::string subst;
-    if (prop.find("inline") == npos && prop.find("block") == npos && prop.find("-start-") == npos && prop.find("-end-") == npos) return false;
-    static const std::pair<const char*, const char*> sizes[] = {{"inline-size", "width"}, {"block-size", "height"}, {"min-inline-size", "min-width"},
-                                                                 {"max-inline-size", "max-width"}, {"min-block-size", "min-height"}, {"max-block-size", "max-height"}};
-    for (auto& [l, ph] : sizes)
-        if (prop == l) { apply(s, parent, ph, raw); return true; }
-    static const std::pair<const char*, const char*> corners[] = {{"border-start-start-radius", "border-top-left-radius"}, {"border-start-end-radius", "border-top-right-radius"},
-                                                                   {"border-end-start-radius", "border-bottom-left-radius"}, {"border-end-end-radius", "border-bottom-right-radius"}};
-    static const std::pair<const char*, const char*> cornersRtl[] = {{"border-start-start-radius", "border-top-right-radius"}, {"border-start-end-radius", "border-top-left-radius"},
-                                                                      {"border-end-start-radius", "border-bottom-right-radius"}, {"border-end-end-radius", "border-bottom-left-radius"}};
-    for (auto& [l, ph] : s.rtl ? cornersRtl : corners)
-        if (prop == l) { apply(s, parent, ph, raw); return true; }
-    // margin, padding, inset and border, with a side (-inline-start ...) or an axis (-inline, -block)
-    std::string p(prop), base, rest;
-    const char* axes[] = {"-inline", "-block"};
+    std::string physical = css_physical_property(s, prop);
+    if (!physical.empty()) {
+        apply(s, parent, physical, raw);
+        return true;
+    }
+    // margin, padding, inset, scroll-margin, scroll-padding and border along an axis (-inline, -block): one value for
+    // both sides, or two (start end); a border shorthand goes to both sides as it is
+    std::string p(prop), subst;
     for (int axis = 0; axis < 2; ++axis) {
-        size_t at = p.find(axes[axis]);
+        const char* name = axis == 0 ? "-inline" : "-block";
+        size_t at = p.find(name);
         if (at == npos) continue;
-        base = p.substr(0, at);
-        rest = p.substr(at + strlen(axes[axis]));  // "", "-start", "-end", "-width", "-start-color", ...
-        if (base != "margin" && base != "padding" && base != "inset" && base != "border" && base != "scroll-margin" && base != "scroll-padding") return false;
-        const char* first = axis == 0 ? (s.rtl ? "right" : "left") : "top";
-        const char* second = axis == 0 ? (s.rtl ? "left" : "right") : "bottom";
-        std::string side, suffix;
-        if (istarts(rest, "-start")) side = first, suffix = rest.substr(6);
-        else if (istarts(rest, "-end")) side = second, suffix = rest.substr(4);
-        else suffix = rest;
-        auto physical = [&](const char* sd) { return base == "inset" ? std::string(sd) : base + "-" + sd + suffix; };
-        if (!side.empty()) {
-            apply(s, parent, physical(side.c_str()), raw);
-            return true;
-        }
-        // an axis: one value for both sides, or two (start end); a border shorthand goes to both sides as it is
+        std::string base = p.substr(0, at), suffix = p.substr(at + strlen(name));  // "", "-width", "-style", "-color"
+        if (!in(base, {"margin", "padding", "inset", "border", "scroll-margin", "scroll-padding"}) || (!suffix.empty() && base != "border")) return false;
+        static const char* const sides[] = {"top", "right", "bottom", "left"};
+        auto physicalOf = [&](bool end) {
+            const char* side = sides[physical_side(s, axis == 0, end)];
+            return base == "inset" ? std::string(side) : base + "-" + side + suffix;
+        };
         if (raw.find("var(") != npos) raw = subst = subst_vars(raw, s, 0);  // the values to split are those the variables give
         auto T = tokens(raw);
         bool two = T.size() == 2 && !(base == "border" && suffix.empty());
-        apply(s, parent, physical(first), two ? std::string_view(T[0]) : raw);
-        apply(s, parent, physical(second), two ? std::string_view(T[1]) : raw);
+        apply(s, parent, physicalOf(false), two ? std::string_view(T[0]) : raw);
+        apply(s, parent, physicalOf(true), two ? std::string_view(T[1]) : raw);
         return true;
     }
     return false;
@@ -7243,15 +7281,16 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
         s->vars = VarMap::over(s->vars, std::move(set));
     }
     s->ownLine = own_line_props(L);
-    // Pass 1: font properties (em units elsewhere depend on font-size) and direction (which flow-relative properties
-    // map by: CSS Logical 1, 2). Pass 2: the rest.
+    // Pass 1: font properties (em units elsewhere depend on font-size), direction and writing-mode (which flow-relative
+    // properties map by: CSS Logical 1, 2). Pass 2: the rest.
+    auto first = [](const std::string& pr) { return istarts(pr, "font") || pr == "direction" || pr == "writing-mode"; };
     for (auto& p : L)
-        if (istarts(p.second->prop, "font") || p.second->prop == "direction") apply(*s, parent, p.second->prop, p.second->val);
+        if (first(p.second->prop)) apply(*s, parent, p.second->prop, p.second->val);
     resolve_keyword_font_size(*s);
     computeRegistered(*s, parent, declared);
     for (auto& p : L) {
         const std::string& pr = p.second->prop;
-        if (!istarts(pr, "font") && pr != "direction" && !(pr.size() > 1 && pr[0] == '-' && pr[1] == '-')) apply(*s, parent, pr, p.second->val);
+        if (!first(pr) && !(pr.size() > 1 && pr[0] == '-' && pr[1] == '-')) apply(*s, parent, pr, p.second->val);
     }
     computeBorders(*s);
     // No compositor yet: fully transparent elements are simply not painted (unless an animation would reveal them).
