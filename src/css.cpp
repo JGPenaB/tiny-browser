@@ -7305,6 +7305,7 @@ void StyleEngine::computeElem(Node* e, const Style& parent) {
     e->styledPass = pass_;
     e->firstLine.reset();
     bool rendered = e->style->display != Display::None && noneDepth_ == 0;
+    e->wasRendered = rendered;
     bool topLayer = (e->overlay & TL_InTopLayer) && e->style->display != Display::None;  // it has a ::backdrop
     bool listItem = rendered && e->style->display == Display::ListItem && !replaced_like(e);
     bool placeholder = rendered && e->ns == 0 && (e->name == "input" || e->name == "textarea") && e->attr("placeholder");
@@ -8020,7 +8021,13 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
     }
     if (s.transitionLists && !na) na = std::make_shared<NodeAnim>();
     if (!na) return;
-    // transitions (CSS Transitions 1, 3): only a change from a style the element had before starts one
+    // Transitions (CSS Transitions 1, 3): a change from the before-change style starts one, the style the element had
+    // when last styled, if it was rendered then and is now (not newly inserted, nor display: none or inside such an
+    // element, then or now); the after-change style's transition-* properties say which. One that is not rendered ends
+    // those running on it (CSS Transitions 2, 3).
+    bool rendered = s.display != Display::None && noneDepth_ == 0;
+    const Style* before = e->wasRendered && rendered ? e->style.get() : nullptr;
+    if (!rendered) na->transitions.clear();
     auto find = [&](const char* property, TransitionDecl& out) {
         bool found = false;
         if (!s.transitionLists) return false;
@@ -8040,24 +8047,24 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
         }
         return found;
     };
-    if (s.transitionLists && na->styled) {
+    if (s.transitionLists && before) {
         AnimPaint current;  // where a running transition has got to
         current.state = *na;
-        current.baseOpacity = na->lastOpacity;
-        current.baseTransform = na->lastTransform;
+        current.baseOpacity = before->opacity;
+        current.baseTransform = before->transform;
         current.opacity = current.transform = true;
         float nowOpacity;
         std::shared_ptr<const TransformList> nowTransform;
         animate(current, now, nowOpacity, nowTransform);
         TransitionDecl t;
-        if (std::fabs(s.opacity - na->lastOpacity) > 1e-4f && find("opacity", t)) {
+        if (std::fabs(s.opacity - before->opacity) > 1e-4f && find("opacity", t)) {
             std::erase_if(na->transitions, [](const NodeAnim::Transition& x) { return !x.transform; });
             NodeAnim::Transition tr;
             tr.fromOpacity = nowOpacity, tr.toOpacity = s.opacity, tr.start = now, tr.generation = now, tr.duration = t.duration, tr.delay = t.delay, tr.timing = t.timing;
             tr.id = next_animation_id();
             na->transitions.push_back(tr);
         }
-        if (!same_transform(s.transform, na->lastTransform) && find("transform", t)) {
+        if (!same_transform(s.transform, before->transform) && find("transform", t)) {
             std::erase_if(na->transitions, [](const NodeAnim::Transition& x) { return x.transform; });
             NodeAnim::Transition tr;
             tr.transform = true, tr.from = nowTransform, tr.to = s.transform, tr.start = now, tr.generation = now, tr.duration = t.duration, tr.delay = t.delay, tr.timing = t.timing;
@@ -8066,7 +8073,8 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
         }
     }
     // the other properties: a change of the value before running transitions starts one, from where that property is
-    // shown now; a property no longer named, or a change with no transition, ends a running one
+    // shown now; a property no longer named, or a change with no transition, ends a running one. (The value before is
+    // the before-change style's when no transition was named at the last styling, so none of this property ran.)
     for (const TransitionProperty& P : kTransitionProperties) {
         auto running = std::find_if(na->transitions.begin(), na->transitions.end(), [&](const NodeAnim::Transition& x) { return x.property == P.name; });
         TransitionDecl t;
@@ -8078,8 +8086,8 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
         }
         std::string value = P.value(s);
         auto last = na->lastBase.find(P.name);
-        bool changed = na->styled && last != na->lastBase.end() && last->second != value;
-        std::string from = last != na->lastBase.end() ? last->second : std::string();
+        std::string from = !before ? std::string() : last != na->lastBase.end() ? last->second : P.value(*before);
+        bool changed = before && from != value;
         na->lastBase[P.name] = value;
         if (!changed) {
             if (!listed && running != na->transitions.end()) na->transitions.erase(running);
@@ -8162,9 +8170,6 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
         }
     for (auto& x : na->transitions)
         if (x.property.empty()) (x.transform ? s.animTransform : s.animOpacity) = true;
-    na->styled = true;
-    na->lastOpacity = s.opacity;
-    na->lastTransform = s.transform;
 }
 
 // Selector access for the scripting layer (querySelector, matches, closest).

@@ -67,9 +67,8 @@ struct NodeAnim {
         Timing timing;
     };
     std::vector<Transition> transitions;
-    // what the last styling gave, which a change starts a transition from; for the other properties, their computed
-    // values as text, before running transitions (so that those do not start one of their own)
-    bool styled = false;
+    // what the last styling gave the other properties (their computed values as text, before running transitions, so
+    // that those do not start one of their own), which a change starts a transition from
     std::unordered_map<std::string, std::string> lastBase;
     bool generic = false;  // a transition of one of the others runs: the element is styled again each frame
     // what script did to the animations (CSSAnimation, by id): the current time of those that are paused (by
@@ -79,8 +78,6 @@ struct NodeAnim {
     std::unordered_map<std::string, double> held;
     std::unordered_map<std::string, bool> playOverride;
     std::vector<std::string> cancelled;
-    float lastOpacity = 1;
-    std::shared_ptr<const TransformList> lastTransform;
     // for the events: each animation's last iteration seen and phase (0 before, 1 active, 2 after), -1 when not yet
     std::vector<std::pair<int, int>> seen;
 };

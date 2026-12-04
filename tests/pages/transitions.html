@@ -8,7 +8,9 @@
 #auto{transition:width 2s linear}
 #off{transition:height 2s linear}
 #r{transition:margin-left 2s steps(4, jump-end)}
-#sk{transition:width 2s linear, background-color 2s linear}</style></head>
+#sk{transition:width 2s linear, background-color 2s linear}
+.box.tw{transition:width 2s linear;width:300px}
+.box.tt{transition:transform 2s linear;transform:translateX(100px)}</style></head>
 <body><div class="box" id="w"></div><div class="box" id="c"></div><div class="box" id="all"></div><div class="box" id="auto"></div><div class="box" id="off"></div><div class="box" id="r"></div><div class="box" id="sk"></div>
 <div id="results"></div>
 <script>
@@ -61,6 +63,35 @@ document.addEventListener('transitionend', function (e) { ended.push(e.target.id
   var sk = document.getElementById('sk').getAnimations();
   sk.forEach(function (a) { a.currentTime = 500; });
   t('seeked a quarter of the way', [sk.length, cs('sk', 'width'), cs('sk', 'backgroundColor')].join(' | '), '2 | 150px | rgb(191, 0, 64)');
+  // The before-change style (CSS Transitions 1, 3): a change starts a transition when the style that brings the new
+  // value names it too, and none on an element that was not rendered at the last styling or is not now (display: none,
+  // or inside such an element), nor on one that was out of the document then; and an element that stops being
+  // rendered ends those running on it (CSS Transitions 2, 3). Seeked, as above.
+  function box(css) { var d = document.createElement('div'); d.className = 'box'; d.style.cssText = css || ''; document.body.appendChild(d); return d; }
+  function seek(d) { var a = d.getAnimations(); a.forEach(function (x) { x.currentTime = 500; }); return a.length; }
+  function shown(d, p) { return seek(d) + ' ' + getComputedStyle(d)[p]; }
+  var withClass = box(), withOpacity = box(), wasNone = box('display:none;transition:width 2s linear'), withTransform = box(),
+      none = box('display:none'), inNone = document.createElement('div'), moved = box('transition:width 2s linear');
+  inNone.className = 'box'; inNone.style.transition = 'width 2s linear'; none.appendChild(inNone);
+  [withClass, withOpacity, wasNone, withTransform, inNone, moved].forEach(function (d) { getComputedStyle(d).width; });
+  withClass.className = 'box tw';
+  withOpacity.style.transition = 'opacity 2s linear'; withOpacity.style.opacity = '0';
+  withTransform.className = 'box tt';
+  wasNone.style.display = 'block'; wasNone.style.width = '300px';
+  none.style.display = 'block'; inNone.style.width = '300px';
+  var inserted = box('transition:width 2s linear'); inserted.style.width = '300px';
+  moved.remove(); document.body.appendChild(moved); moved.style.width = '300px';
+  t('named with the new value: they start', [shown(withClass, 'width'), shown(withOpacity, 'opacity'), shown(withTransform, 'transform')].join(' | '),
+    '1 150px | 1 0.75 | 1 matrix(1, 0, 0, 1, 25, 0)');
+  t('not rendered or not in the document before: none starts', [shown(wasNone, 'width'), shown(inNone, 'width'), shown(inserted, 'width'), shown(moved, 'width')].join(' | '),
+    '0 300px | 0 300px | 0 300px | 0 300px');
+  var hidden = box('transition:width 2s linear, opacity 2s linear');
+  getComputedStyle(hidden).width;
+  hidden.style.width = '300px'; hidden.style.opacity = '0';
+  var counts = [hidden.getAnimations().length];
+  hidden.style.display = 'none'; counts.push(hidden.getAnimations().length, getComputedStyle(hidden).width);
+  hidden.style.display = ''; counts.push(hidden.getAnimations().length, getComputedStyle(hidden).width, getComputedStyle(hidden).opacity);
+  t('display: none ends those running, and they do not come back', counts.join(' '), '2 0 300px 0 300px 0');
   console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
   document.title = 'Transitions test: ' + pass + ' passed, ' + fail + ' failed';
 })();

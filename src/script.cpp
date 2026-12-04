@@ -621,6 +621,14 @@ struct ScriptHost::Impl {
     void treeMayChange() {
         if (inRangeHook) vm.throwError(Err::Error, "InvalidStateError: the tree cannot change while live ranges and iterators are being updated");
     }
+    // A node that leaves its parent takes its subtree out of the styled document: the style it had is no before-change
+    // style when it comes back, and the transitions running on it end (CSS Transitions 1, 3)
+    static void leaveStyle(Node* n) {
+        n->wasRendered = false;
+        if (n->anim) n->anim->transitions.clear();
+        for (auto& k : n->kids) leaveStyle(k.get());
+        if (n->shadow) leaveStyle(n->shadow.get());
+    }
     std::unique_ptr<Node> take(Node* n) {
         if (Node* p = n->parent) {
             treeMayChange();
@@ -631,6 +639,7 @@ struct ScriptHost::Impl {
                     std::unique_ptr<Node> u = std::move(p->kids[i]);
                     p->kids.erase(p->kids.begin() + i);
                     n->parent = nullptr;
+                    leaveStyle(n);
                     reindex(p);
                     return u;
                 }
@@ -744,6 +753,7 @@ struct ScriptHost::Impl {
         for (auto& k : el->kids) {
             Node* raw = k.get();
             raw->parent = nullptr;
+            leaveStyle(raw);
             gone.push_back(raw);
             orphans[raw] = std::move(k);
         }

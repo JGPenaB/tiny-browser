@@ -1096,6 +1096,12 @@ and the new pages pass in a reference browser too.
   that does not fit goes to the next line with its first word, spaces at the end of a line inside a box are not part
   of it, and `sub` and `super` sit where Chrome puts them (a fifth of the parent's font size and a pixel lower, a third
   and a pixel higher). `tests/pages/inline-boxes.html` matches Edge.
+- **Transitions start from the before-change style** (CSS Transitions 1, 3; CSS Transitions 2, 3): a change starts a
+  transition when the style that brings the new value names it too (a class that sets both, or both set together by
+  script); it was missed when no transition was named at the element's last styling. None starts on an element that
+  was not rendered then or is not now (`display: none`, or inside such an element), nor on one that has left the
+  document since, and one that stops being rendered or leaves the document ends those running on it.
+  `tests/pages/transitions.html` matches Edge.
 - **The address bar's text field** has a selection of its own (it had all or nothing): a press puts the caret there
   and a drag selects, a press that focuses the bar without a drag selects all of it, a double press a word and a
   triple press all; Shift with the arrows, Home and End extends the selection and Ctrl moves by words; typing and
@@ -1178,6 +1184,9 @@ What the audit found still missing or approximate, roughly by how often pages me
   spaces). Of the 479 longhands a computed style lists, about 350 read as empty where Chrome gives a value (among
   them the transition and animation lists, `transform-origin`, the logical properties, the `font-variant` ones and
   those kept for no rendering).
+- **Transitions.** There is no `@starting-style`, so an element that appears or is inserted starts no transition, and
+  of the transition events only `transitionend` is fired (no `transitionrun`, `transitionstart` or
+  `transitioncancel`): a transition that the element's leaving or `display: none` ends goes without one.
 - **Page lifecycle.** No document is kept in a back/forward cache (`persisted` is always false).
 - **Resource Timing.** No DNS, connection, TLS or request times are measured (they equal `fetchStart`), and
   a script's request that mixed content stops before it is made has no entry.

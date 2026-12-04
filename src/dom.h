@@ -112,6 +112,9 @@ struct Node {
     // and the styling pass that styled this element last (it keeps such a letter when restyled without its ancestor)
     const Node* firstLetterOrigin = nullptr;
     uint32_t styledPass = 0;
+    // Rendered when it was last styled (in the document, neither display: none nor inside such an element): only then
+    // is that style a before-change style, which a transition starts from (CSS Transitions 1, 3; Transitions 2, 3)
+    bool wasRendered = false;
     // Its style on the first formatted line of its block (CSS Pseudo 4, 2.1), when ::first-line styles that line: a
     // block container's is the line's own; an inline box's is its own style on that line
     std::unique_ptr<Style> firstLine;
