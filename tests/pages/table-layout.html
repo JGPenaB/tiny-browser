@@ -1,0 +1,74 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Table layout test</title>
+<style>
+  body { margin: 8px; font: 16px Arial, sans-serif; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+  table { margin: 4px 0; } td { padding: 0; background: #eee; outline: 1px solid #888; }
+  #wrap { width: 600px; }
+</style>
+</head>
+<body>
+<!-- CSS 2 17.5.2: table-layout fixed and auto, with col and colgroup widths. Each table's width and each cell's left
+     edge and width (from the table's left) as a reference browser lays them out -->
+<div id="wrap">
+<table id="t1" style="table-layout:fixed;width:300px;border-spacing:0"><tr><td style="width:50px">a</td><td>b</td><td>c</td></tr><tr><td>xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx</td><td>y</td><td>z</td></tr></table>
+<table id="t2" style="table-layout:fixed;width:300px;border-spacing:0"><tr><td style="width:50px">a</td><td style="width:50px">b</td></tr></table>
+<table id="t3" style="table-layout:fixed;width:300px;border-spacing:0"><col style="width:100px"><col><tr><td style="width:20px">a</td><td>b</td><td>c</td></tr></table>
+<table id="t4" style="table-layout:fixed;width:100px;border-spacing:0"><tr><td style="width:80px">a</td><td style="width:80px">b</td></tr></table>
+<table id="t5" style="table-layout:fixed;width:300px;border-spacing:10px"><tr><td style="width:50px;padding:5px">a</td><td>b</td></tr></table>
+<table id="t6" style="table-layout:fixed;width:300px;border-spacing:0"><tr><td style="width:25%">a</td><td>b</td><td>c</td></tr></table>
+<table id="t7" style="table-layout:fixed;width:300px;border-spacing:0"><tr><td colspan="2" style="width:100px">a</td><td>b</td></tr><tr><td>c</td><td>d</td><td>e</td></tr></table>
+<table id="t8" style="table-layout:fixed;border-spacing:0"><tr><td style="width:50px">a</td><td>bbbbbbbbbb</td></tr></table>
+<table id="t9" style="table-layout:fixed;width:300px;border-spacing:0"><tr><td>a</td></tr><tr><td>b</td><td>c</td><td>d</td></tr></table>
+<table id="t10" style="table-layout:fixed;width:300px;border-spacing:0"><colgroup span="2" style="width:40px"></colgroup><tr><td>a</td><td>b</td><td>c</td></tr></table>
+<table id="t11" style="table-layout:fixed;width:300px;border-spacing:0"><col span="2" style="width:40px"><tr><td>a</td><td>b</td><td>c</td></tr></table>
+<table id="t12" style="table-layout:auto;width:300px;border-spacing:0"><col style="width:200px"><tr><td>a</td><td>b</td></tr></table>
+<table id="t13" style="table-layout:fixed;width:300px;border-spacing:0"><tr><td style="width:100px;box-sizing:border-box;padding:0 10px">a</td><td style="width:50px;border:5px solid">b</td><td>c</td></tr></table>
+<table id="t14" style="table-layout:auto;width:100px;border-spacing:0"><tr><td>aaaaaaaaaaaaaaaaaaaa</td></tr></table>
+<table id="t15" style="table-layout:fixed;width:300px;border-spacing:0;border:5px solid;padding:3px"><tr><td style="width:50px">a</td><td>b</td></tr></table>
+<table id="t16" style="table-layout:fixed;width:300px;border-spacing:0"><tr><td style="width:100px">a</td><td style="width:100px">b</td><td style="width:200px">c</td></tr></table>
+<table id="t17" style="table-layout:fixed;width:50%;border-spacing:0"><tr><td style="width:60px">a</td><td>b</td></tr></table>
+<table id="t18" style="table-layout:fixed;width:300px;border-spacing:0"><col style="width:30%"><tr><td>a</td><td>b</td></tr></table>
+</div>
+<div id="results"></div>
+<script>
+var pass = 0, fail = 0;
+function t(name, id, want) {
+  var tb = document.getElementById(id), r = tb.getBoundingClientRect();
+  var cells = [].map.call(tb.rows, function (row) {
+    return [].map.call(row.cells, function (c) { var q = c.getBoundingClientRect(); return Math.round(q.left - r.left) + '+' + Math.round(q.width * 100) / 100; }).join(' ');
+  }).join(' | ');
+  var got = 'w=' + Math.round(r.width * 100) / 100 + ' : ' + cells, ok = got === want;
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + got + ', want ' + want + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+  t('fixed: the first row sets the widths; a long word in a later row changes nothing', 't1', 'w=300 : 0+50 50+125 175+125 | 0+50 50+125 175+125');
+  t('fixed: with every column set, more room goes to them in proportion', 't2', 'w=300 : 0+150 150+150');
+  t("fixed: a col element's width wins over the first row's cell", 't3', 'w=300 : 0+100 100+100 200+100');
+  t('fixed: a table narrower than its columns grows to fit them', 't4', 'w=160 : 0+80 80+80');
+  t("fixed: a cell's width is its content box, padding added; border-spacing between and round the columns", 't5', 'w=300 : 10+60 80+210');
+  t("fixed: a percentage is of the table's width", 't6', 'w=300 : 0+75 75+112.5 188+112.5');
+  t("fixed: a spanning cell's width is divided among its columns", 't7', 'w=300 : 0+100 100+200 | 0+50 50+50 100+200');
+  t('fixed with width auto: the automatic layout', 't8', 'w=138.98 : 0+50 50+88.98');
+  t('fixed: the columns are as many as the widest row has', 't9', 'w=300 : 0+100 | 0+100 100+100 200+100');
+  t("a colgroup's span stands for that many columns of its width", 't10', 'w=300 : 0+40 40+40 80+220');
+  t("a col's span stands for that many columns of its width", 't11', 'w=300 : 0+40 40+40 80+220');
+  t("auto: a col element's width counts as a cell's", 't12', 'w=300 : 0+200 200+100');
+  t('fixed: box-sizing border-box widths are the whole cell, borders add to content-box ones', 't13', 'w=300 : 0+100 100+60 160+140');
+  t('auto: a table with a width is never narrower than its content', 't14', 'w=177.97 : 0+177.97');
+  t("fixed: a table's width is its border box", 't15', 'w=300 : 8+50 58+234');
+  t('fixed: columns wider than the table widen it', 't16', 'w=400 : 0+100 100+100 200+200');
+  t("fixed: a table's percentage width", 't17', 'w=300 : 0+60 60+240');
+  t("fixed: a col element's percentage width", 't18', 'w=300 : 0+90 90+210');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Table layout test: ' + pass + ' passed, ' + fail + ' failed';
+</script>
+</body>
+</html>

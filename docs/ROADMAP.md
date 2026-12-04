@@ -1077,6 +1077,11 @@ and the new pages pass in a reference browser too.
   4.1.3); and `overflow` does not apply to an inline box (CSS Overflow 3), so one holding a float neither clips it nor
   keeps it from what follows. `tables.html` passes in Chrome too but for where Chrome departs from the standard: it
   drops a text node of white space alone in a table or a row, even between two inline boxes.
+- **Table column widths** (CSS 2 17.5.2, CSS Tables 3 3.8): `table-layout: fixed` on a table with a width sets
+  its columns from the `col` elements' widths, else from the cells of the first row (a spanning cell's divided among
+  its columns), and shares what is left evenly among the others; what the cells hold counts for nothing. `col` and
+  `colgroup` (with `span`) give their columns widths in the automatic layout too, and a table with a width is never
+  narrower than its columns need (it overflowed its width before). `tests/pages/table-layout.html` matches Edge.
 - **The address bar's text field** has a selection of its own (it had all or nothing): a press puts the caret there
   and a drag selects, a press that focuses the bar without a drag selects all of it, a double press a word and a
   triple press all; Shift with the arrows, Home and End extends the selection and Ctrl moves by words; typing and

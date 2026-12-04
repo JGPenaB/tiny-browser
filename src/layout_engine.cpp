@@ -141,6 +141,7 @@ struct Box {
     float m[4] = {}, b[4] = {}, p[4] = {};
     float firstBaseline = -1, lastBaseline = -1;  // (-1: none; CSS Align 3, 9.1)
     int span = 1;
+    std::vector<Len> cols;  // Table: the widths its column elements give its first columns (auto: none)
     bool intrinsicDone = false;
     float minW = 0, maxW = 0;
     float contentMinW = 0;  // minW as the content alone makes it, before the box's own width and limits count
@@ -495,6 +496,19 @@ void addRowCells(Ctx& c, Box& row, Node* e, Box* cb) {
 // The rows of table `t` from the nodes of `in` (its children, or a row group's): rows as they are, row groups' rows
 // (in a table, not in another row group), and the rest in anonymous rows, a cell as it is and anything else in an
 // anonymous cell. (Captions and positioned children are left out.)
+// The columns a col or colgroup element of table `t` stands for (HTML 4.9.3 and 4.9.4; CSS 2 17.2): a colgroup's
+// cols, or as many as its span says; each as wide as the element says (CSS 2 17.5.2)
+void addColumns(Box& t, const Node* e) {
+    if (e->name == "colgroup") {
+        bool cols = false;
+        for (auto& k : e->kids)
+            if (k->type == Node::T::Element && k->name == "col") cols = true, addColumns(t, k.get());
+        if (cols) return;
+    }
+    const std::string* a = e->attr("span");
+    int span = a ? std::clamp(atoi(a->c_str()), 1, 1000) : 1;  // (a span that is not a number above 0 is 1)
+    t.cols.insert(t.cols.end(), span, e->style ? e->style->width : Len{});
+}
 template <class Nodes> void collectRows(Ctx& c, Box& t, Node* in, const Nodes& nodes, Box* cb, bool inGroup = false) {
     Box* anonRow = nullptr;
     std::vector<Node*> run;
@@ -516,6 +530,10 @@ template <class Nodes> void collectRows(Ctx& c, Box& t, Node* in, const Nodes& n
             continue;
         }
         if (e->type != Node::T::Element || !e->style) continue;
+        if (!inGroup && (e->name == "col" || e->name == "colgroup") && e->ns == 0) {
+            addColumns(t, e);
+            continue;
+        }
         Display d = e->style->display;
         if (d == Display::None || e->name == "caption" || isAbs(e->style.get())) continue;
         if (d == Display::Row || (d == Display::RowGroup && !inGroup)) {
@@ -1331,6 +1349,7 @@ Cols tableCols(Ctx& c, Box& t) {
         cs.spacing = t.st->borderSpacing[0];
         cs.spacingY = t.st->borderSpacing[1];
     }
+    cs.n = (int)t.cols.size();
     for (auto& r : t.kids) {
         int n = 0;
         for (auto& cell : r->kids) n += cell->span;
@@ -1340,6 +1359,10 @@ Cols tableCols(Ctx& c, Box& t) {
     cs.mx.assign(cs.n, 0);
     cs.fixed.assign(cs.n, 0);
     cs.pct.assign(cs.n, 0);
+    for (size_t i = 0; i < t.cols.size(); ++i) {  // a column element's width counts as a cell's (CSS 2 17.5.2.2)
+        if (t.cols[i].u == Len::Px) cs.fixed[i] = t.cols[i].v;
+        else if (t.cols[i].u == Len::Pct && !t.cols[i].expr && t.cols[i].off == 0) cs.pct[i] = t.cols[i].v;
+    }
     for (int pass = 0; pass < 2; ++pass) {
         for (auto& r : t.kids) {
             int col = 0;
@@ -1371,6 +1394,87 @@ Cols tableCols(Ctx& c, Box& t) {
     }
     for (int i = 0; i < cs.n; ++i) cs.mx[i] = std::max(cs.mx[i], cs.mn[i]);
     return cs;
+}
+
+// A table whose columns table-layout: fixed sets (CSS 2 17.5.2.1; CSS Tables 3, 3.8): one with a width (else the
+// automatic layout applies)
+bool fixedLayout(const Box& t) { return t.st && t.st->width.u != Len::Auto && *style_keyword(*t.st, "table-layout") == "fixed"; }
+
+// The column widths of the fixed table layout, in `avail` (the table's width but for the spacing; 0 while the table's
+// own width is worked out, when percentages count as nothing): a column element's width, else that of the cell in the
+// first row (a spanning one's divided evenly among its columns, but for the spacing between them), and the other
+// columns share what room is left evenly. With no other columns, room left over goes to the columns in proportion to
+// their widths. What the cells hold counts for nothing.
+std::vector<float> fixedColumns(const Box& t, const Cols& cs, float avail) {
+    int n = cs.n;
+    std::vector<float> w(n, 0);
+    std::vector<bool> set(n, false);
+    for (int i = 0; i < n && i < (int)t.cols.size(); ++i)
+        if (t.cols[i].definite()) w[i] = std::max(0.f, t.cols[i].resolve(avail)), set[i] = true;
+    if (!t.kids.empty()) {
+        int col = 0;
+        for (auto& cp : t.kids.front()->kids) {
+            const Box& cell = *cp;
+            int span = std::min(cell.span, n - col);
+            if (span <= 0) break;
+            if (cell.st && cell.st->width.definite()) {
+                float each = (cell.st->width.resolve(avail) + (cell.st->borderBox ? 0 : hpbOf(cell)) - cs.spacing * (span - 1)) / span;
+                for (int i = col; i < col + span; ++i)
+                    if (!set[i]) w[i] = std::max(0.f, each), set[i] = true;
+            }
+            col += span;
+        }
+    }
+    float used = 0;
+    int others = 0;
+    for (int i = 0; i < n; ++i) used += w[i], others += !set[i];
+    float room = avail - used;
+    if (others > 0) {
+        for (int i = 0; i < n; ++i)
+            if (!set[i]) w[i] = std::max(0.f, room) / others;
+    } else if (room > 0) {
+        for (int i = 0; i < n; ++i) w[i] += used > 0 ? room * w[i] / used : room / n;
+    }
+    return w;
+}
+
+// The column widths of the automatic table layout (CSS 2 17.5.2.2), in `avail` (the table's width but for the
+// spacing): percentage and fixed columns their widths (at least their content's minimum), and the others what is
+// left, between their content's minimum and maximum widths; with none, more room goes to the columns in proportion
+std::vector<float> autoColumns(const Cols& cs, float avail) {
+    int n = cs.n;
+    std::vector<float> w(n, 0);
+    std::vector<int> autos;
+    float assigned = 0;
+    for (int i = 0; i < n; ++i) {
+        if (cs.pct[i] > 0)
+            w[i] = std::max(cs.mn[i], cs.pct[i] * avail / 100.f);
+        else if (cs.fixed[i] > 0)
+            w[i] = std::max(cs.mn[i], cs.fixed[i]);
+        else {
+            autos.push_back(i);
+            continue;
+        }
+        assigned += w[i];
+    }
+    float rem = avail - assigned, smx = 0, smn = 0;
+    for (int a : autos) {
+        smx += cs.mx[a];
+        smn += cs.mn[a];
+    }
+    if (autos.empty()) {
+        if (rem > 0 && assigned > 0)
+            for (int i = 0; i < n; ++i) w[i] += rem * w[i] / assigned;
+    } else if (rem >= smx) {
+        float extra = rem - smx;
+        for (int a : autos) w[a] = cs.mx[a] + (smx > 0 ? extra * cs.mx[a] / smx : extra / autos.size());
+    } else if (rem >= smn) {
+        float range = smx - smn;
+        for (int a : autos) w[a] = cs.mn[a] + (range > 0 ? (rem - smn) * (cs.mx[a] - cs.mn[a]) / range : 0);
+    } else {
+        for (int a : autos) w[a] = cs.mn[a];
+    }
+    return w;
 }
 
 // ---------------------------------------------------------------- grid (CSS Grid 1)
@@ -1928,6 +2032,12 @@ void intrinsic(Ctx& c, Box& b) {
         case BK::Table: {
             Cols cs = tableCols(c, b);
             float sp = cs.n ? cs.spacing * (cs.n + 1) : 0;
+            if (fixedLayout(b)) {  // (as wide as the widths the columns are given, whatever the cells hold)
+                for (float w : fixedColumns(b, cs, 0)) mn += w;
+                mn += sp;
+                mx = mn;
+                break;
+            }
             // The max-content width (CSS Tables 3, 3.9): wide enough that each percentage column gets its percentage
             // of it while the other columns get their max-content widths
             float pctSum = 0, rest = 0, widest = 0;
@@ -2677,37 +2787,7 @@ float layoutTable(Ctx& c, Box& t, float ix, float iy, float availW, float minHei
     float sp = cs.spacing, spY = cs.spacingY;
     if (n == 0) return 0;
     float avail = availW - sp * (n + 1);
-    std::vector<float> w(n, 0);
-    std::vector<int> autos;
-    float assigned = 0;
-    for (int i = 0; i < n; ++i) {
-        if (cs.pct[i] > 0)
-            w[i] = std::max(cs.mn[i], cs.pct[i] * avail / 100.f);
-        else if (cs.fixed[i] > 0)
-            w[i] = std::max(cs.mn[i], cs.fixed[i]);
-        else {
-            autos.push_back(i);
-            continue;
-        }
-        assigned += w[i];
-    }
-    float rem = avail - assigned, smx = 0, smn = 0;
-    for (int a : autos) {
-        smx += cs.mx[a];
-        smn += cs.mn[a];
-    }
-    if (autos.empty()) {
-        if (rem > 0 && assigned > 0)
-            for (int i = 0; i < n; ++i) w[i] += rem * w[i] / assigned;
-    } else if (rem >= smx) {
-        float extra = rem - smx;
-        for (int a : autos) w[a] = cs.mx[a] + (smx > 0 ? extra * cs.mx[a] / smx : extra / autos.size());
-    } else if (rem >= smn) {
-        float range = smx - smn;
-        for (int a : autos) w[a] = cs.mn[a] + (range > 0 ? (rem - smn) * (cs.mx[a] - cs.mn[a]) / range : 0);
-    } else {
-        for (int a : autos) w[a] = cs.mn[a];
-    }
+    std::vector<float> w = fixedLayout(t) ? fixedColumns(t, cs, avail) : autoColumns(cs, avail);
 
     struct CI {
         Box* cell;
@@ -3881,6 +3961,9 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
                 contentW = want;
                 autoW = false;
             }
+        } else if (b.kind == BK::Table) {  // a table is never narrower than its columns need (CSS 2 17.5.2)
+            intrinsic(c, b);
+            contentW = std::max(contentW, b.contentMinW - hpbOf(b));
         }
     }
     if (b.replaced && own && b.forcedW < 0) {
