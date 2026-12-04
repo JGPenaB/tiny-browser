@@ -1089,6 +1089,13 @@ and the new pages pass in a reference browser too.
   **`aspect-ratio` with a height** (CSS Sizing 4, 5): an item, inline-block or float with a height and no width takes
   its width through the ratio, and a stretched flex item through its line's height. `tests/pages/flex-sizing.html`
   matches Edge.
+- **Inline boxes** (CSS 2 10.6.1 and 10.8.1; CSS Break 3, 5.4): an inline element's background colour and images,
+  borders, rounded corners and shadow are drawn round each of its pieces, as tall as its font with its padding and
+  borders over and under that; the left side shows on the line that has its start and the right on the line that has
+  its end (`box-decoration-break: slice`), and its box (`getBoundingClientRect()`) takes them in. The start of a box
+  that does not fit goes to the next line with its first word, spaces at the end of a line inside a box are not part
+  of it, and `sub` and `super` sit where Chrome puts them (a fifth of the parent's font size and a pixel lower, a third
+  and a pixel higher). `tests/pages/inline-boxes.html` matches Edge.
 - **The address bar's text field** has a selection of its own (it had all or nothing): a press puts the caret there
   and a drag selects, a press that focuses the bar without a drag selects all of it, a double press a word and a
   triple press all; Shift with the arrows, Home and End extends the selection and Ctrl moves by words; typing and
@@ -1188,7 +1195,9 @@ What the audit found still missing or approximate, roughly by how often pages me
   `text-combine-upright`, and moving the caret by lines; CSS transforms inside it keep their horizontal sense. A
   filter on an element inside another filtered element of an `<svg>` is not drawn (the outer one is). In right-to-left
   content an absolutely positioned box standing in a line keeps its static position on the left. An inline box's
-  opacity fades each thing it paints on its own (not as a group). Table captions are not shown, a row group has no box
+  opacity fades each thing it paints on its own (not as a group); its background images are placed in each line's
+  piece of it rather than across the pieces as if they were one box, `getClientRects()` gives one rectangle round all
+  its pieces, and percentage padding and margins on it count as 0. Table captions are not shown, a row group has no box
   of its own (its `getBoundingClientRect()` is all zeros), and a positioned child of a table or a row is left out.
   `line-height: normal` is 1.2 times the font size whatever the font (other browsers take the font's ascent, descent
   and line gap, 15px rather than 16px for 13px Arial).

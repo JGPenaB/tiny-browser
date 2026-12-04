@@ -110,9 +110,10 @@ struct Item {
     uint32_t srcOff = 0;
     const Style* st = nullptr;
     Node* link = nullptr;
-    Node* inl = nullptr;   // innermost inline element containing the item
+    Node* inl = nullptr;   // innermost inline element containing the item; a Gap's: the element it is an edge of
     Node* node = nullptr;  // replaced element (img / form control), or the <br> of a Break
-    Color bg;
+    Color bg;              // Word, Space: ::first-line's background, on the first line
+    uint8_t gapSide = 0;   // Gap: the side of its element's box it stands for, 1 the right or 3 the left
     float w = -1, h = 0, base = 0;
     int img = -1;
     int svg = -1;              // Image: an svg element, LayoutOut::svgs[svg]
@@ -161,7 +162,6 @@ struct Box {
     // (Anon, under ::first-line) what each item is off the first line, kept while it is drawn in its first-line style
     struct OwnItem {
         const Style* st;
-        Color bg;
         std::wstring text;
     };
     std::vector<OwnItem> ownItems;
@@ -834,11 +834,17 @@ std::wstring transformText(std::wstring s, uint8_t tt) {
 
 bool atomicLike(Item::K k) { return k == Item::Image || k == Item::Widget || k == Item::Atomic; }
 
-void addText(Box& b, const std::string& utf8, const Style* st, Node* link, Node* inl, Color bg, const Node* src = nullptr) {
+void addText(Box& b, const std::string& utf8, const Style* st, Node* link, Node* inl, const Node* src = nullptr) {
     std::wstring w = widen(utf8);
     if (st->textTransform) w = transformText(std::move(w), st->textTransform);
     uint8_t ws = st->whiteSpace;
     size_t from = 0;  // where in w the item being pushed starts
+    // the item the text follows, past the edges of inline boxes: they neither end a run of spaces nor stop a break
+    auto before = [&]() -> const Item* {
+        for (size_t k = b.items.size(); k-- > 0;)
+            if (b.items[k].k != Item::Gap) return &b.items[k];
+        return nullptr;
+    };
     auto pushItem = [&](Item::K k, std::wstring t, bool brk) {
         Item it;
         it.k = k;
@@ -848,14 +854,13 @@ void addText(Box& b, const std::string& utf8, const Style* st, Node* link, Node*
         it.st = st;
         it.link = link;
         it.inl = inl;
-        it.bg = bg;
         it.brk = brk;
         b.items.push_back(std::move(it));
     };
     if (ws == 1 || ws == 3) {
         std::wstring cur;
         size_t curFrom = 0;
-        bool brkNext = b.items.empty() || b.items.back().k == Item::Break;
+        bool brkNext = !before() || before()->k == Item::Break;
         auto flushw = [&] {
             if (!cur.empty()) {
                 from = curFrom;
@@ -896,8 +901,7 @@ void addText(Box& b, const std::string& utf8, const Style* st, Node* link, Node*
                 ++i;
                 continue;
             }
-            if (!b.items.empty() && b.items.back().k != Item::Space && b.items.back().k != Item::Break)
-                pushItem(Item::Space, L" ", false);
+            if (const Item* p = before(); p && p->k != Item::Space && p->k != Item::Break) pushItem(Item::Space, L" ", false);
             ++i;
             continue;
         }
@@ -906,8 +910,8 @@ void addText(Box& b, const std::string& utf8, const Style* st, Node* link, Node*
             j = i + 1;
         else
             while (j < n && !isSp(w[j]) && !isCjk(w[j])) ++j;
-        bool brk = b.items.empty() || b.items.back().k == Item::Space || b.items.back().k == Item::Break || isCjk(ch) ||
-                   atomicLike(b.items.back().k) || (!b.items.back().text.empty() && isCjk(b.items.back().text.back()));
+        const Item* p = before();
+        bool brk = !p || p->k == Item::Space || p->k == Item::Break || isCjk(ch) || atomicLike(p->k) || (!p->text.empty() && isCjk(p->text.back()));
         pushItem(Item::Word, w.substr(i, j - i), brk);
         i = j;
     }
@@ -979,9 +983,77 @@ SvgImage svgFilters(Ctx& c, SvgImage img);
 
 int listImageOf(Ctx& c, const Style& s);
 
-void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color bg) {
+// What a box paints under its content (CSS Backgrounds 3): its colour with the outer shadows, its image layers (the
+// last first, 2.2) and then the borders and inset shadows over them; bw and pad are its border and padding widths.
+// Returns the first item. With images, [bgFirst, bgEnd) are their items and the borders' follows; else both SIZE_MAX.
+// The items get their box (the border box) later.
+size_t pushDecoration(Ctx& c, const Style& s, const float bw[4], const float pad[4], std::shared_ptr<const Radii> radii, size_t& bgFirst,
+                      size_t& bgEnd) {
+    bool layers = s.bgImages && !s.bgImages->images.empty();
+    std::shared_ptr<const Shadows> shadows = boxShadows(s);
+    DItem d;
+    d.k = DItem::K::Box;
+    d.shadows = shadows;
+    d.shadowParts = layers ? 1 : 3;
+    d.c = faded(s.bg, s);
+    d.radii = radii;
+    for (int i = 0; i < 4; ++i) {
+        d.bw[i] = layers ? 0 : bw[i];  // with images over the colour, the borders come after them
+        d.bc[i] = faded(s.borderColor[i], s);
+    }
+    size_t first = push(c, std::move(d));
+    bgFirst = bgEnd = SIZE_MAX;
+    if (!layers) return first;
+    bgFirst = c.out.items.size();
+    for (size_t i = s.bgImages->images.size(); i-- > 0;) {
+        const BgImage& im = s.bgImages->images[i];
+        if (im.k == BgImage::None) continue;
+        auto paint = std::make_shared<BgPaint>();
+        paint->bg = s.bgImages;
+        paint->layer = i;
+        paint->radii = radii;
+        for (int k = 0; k < 4; ++k) {
+            paint->b[k] = bw[k];
+            paint->p[k] = pad[k];
+        }
+        if (im.k == BgImage::Url && c.in.imgByUrl) {
+            auto it = c.in.imgByUrl->find(resolve_url(c.in.doc->baseUrl, im.url));
+            if (it != c.in.imgByUrl->end()) paint->img = it->second;
+            if (paint->img < 0) continue;  // not here yet
+        }
+        DItem bgItem;
+        bgItem.k = DItem::K::Background;
+        bgItem.c = Color{0, 0, 0, s.alpha};
+        bgItem.bg = std::move(paint);
+        push(c, std::move(bgItem));
+    }
+    bgEnd = c.out.items.size();
+    DItem borders;  // the borders over the images
+    borders.k = DItem::K::Box;
+    borders.radii = std::move(radii);
+    borders.shadows = std::move(shadows);
+    borders.shadowParts = 2;
+    for (int i = 0; i < 4; ++i) {
+        borders.bw[i] = bw[i];
+        borders.bc[i] = faded(s.borderColor[i], s);
+    }
+    push(c, std::move(borders));
+    return first;
+}
+
+// The width of one side of an inline element's box: its border and padding, and its margin too when asked
+float inlineEdge(const Style& s, int side, bool margin) {
+    return (margin ? std::max(0.f, s.margin[side].resolve(0)) : 0.f) + s.border[side] + std::max(0.f, s.padding[side].resolve(0));
+}
+// Whether an inline element's box shows: a background, a border or a shadow
+bool paintsInlineBox(const Style& s) {
+    return !s.hidden && (!s.bg.transparent() || (s.bgImages && !s.bgImages->images.empty()) || s.border[0] > 0 || s.border[1] > 0 ||
+                         s.border[2] > 0 || s.border[3] > 0 || boxShadows(s));
+}
+
+void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl) {
     if (n->type == Node::T::Text) {
-        addText(b, n->text, st, link, inl, bg, n);
+        addText(b, n->text, st, link, inl, n);
         return;
     }
     if (n->type != Node::T::Element || !n->style) return;
@@ -1014,7 +1086,7 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
             it.w = (float)im.w, it.h = (float)im.h;
             it.img = pic;
             b.items.push_back(std::move(it));
-            addText(b, " ", s, link, n, bg);
+            addText(b, " ", s, link, n);
             return;
         }
     }
@@ -1043,7 +1115,7 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
             // line) are what it gets, and it shows nothing.
             auto alt = n->attr("alt");
             if (alt && !alt->empty()) {
-                addText(b, *alt, s, link, n, bg);
+                addText(b, *alt, s, link, n);
                 return;
             }
             it.k = Item::Image;
@@ -1212,20 +1284,22 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl, Color
         b.items.push_back(std::move(it));
         return;
     }
-    Color nbg = s->bg.transparent() ? bg : s->bg;
+    // the edges of its box: its margin, border and padding on each side, there also when they are 0 for a box that is
+    // painted, so that its lines know where it starts and ends
+    bool painted = paintsInlineBox(*s);
     auto gap = [&](int side) {
-        float g = std::max(0.f, s->margin[side].resolve(0)) + s->border[side] + std::max(0.f, s->padding[side].resolve(0));
-        if (g <= 0.01f) return;
+        float g = inlineEdge(*s, side, true);
+        if (g <= 0.01f && !painted) return;
         Item gi;
         gi.k = Item::Gap;
         gi.st = s;
         gi.w = g;
         gi.inl = n;
-        gi.bg = nbg;
+        gi.gapSide = (uint8_t)side;
         b.items.push_back(std::move(gi));
     };
     gap(s->rtl ? 1 : 3);  // (its start: the right side when it reads right to left)
-    for (Node* k : BoxKids(n)) walk(c, b, k, s, nlink, n, nbg);
+    for (Node* k : BoxKids(n)) walk(c, b, k, s, nlink, n);
     gap(s->rtl ? 3 : 1);
 }
 
@@ -1321,7 +1395,7 @@ void buildItems(Ctx& c, Box& b) {
     for (Node* n : b.inl) {
         // A replaced element wrapped by its own block box lists itself; start from its parent for link lookup.
         Node* from = (n == b.node) ? n->parent : b.node;
-        walk(c, b, n, b.st, enclosingLink(from), nullptr, Color{});
+        walk(c, b, n, b.st, enclosingLink(from), nullptr);
     }
     bidiLevels(b);
 }
@@ -2284,13 +2358,14 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
         float x;
     };
     std::vector<Placed> line;
+    auto lineHasContent = [&] { return std::any_of(line.begin(), line.end(), [](const Placed& p) { return p.it->k != Item::Gap; }); };
     std::deque<Item> pieces;  // items made while laying out: parts of words broken across lines, ellipses
     // ::first-line (CSS Pseudo 4, 2.1): the text of the block's first line is measured and drawn in its styles on
     // that line, and what does not go on it gets its own back once that line is done
     const Style* lineSt = b.firstLines && b.node ? b.node->firstLine.get() : nullptr;
     if (lineSt && b.ownItems.size() != b.items.size()) {
         b.ownItems.clear();
-        for (auto& it : b.items) b.ownItems.push_back({it.st, it.bg, it.text});
+        for (auto& it : b.items) b.ownItems.push_back({it.st, it.text});
     }
     size_t at = 0;  // the item being laid out
     auto onFirstLine = [&](size_t from, bool on) {
@@ -2302,7 +2377,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
             const Style* st = on && holder->firstLine ? holder->firstLine.get() : own.st;
             bool measured = it.w >= 0;
             it.st = st;
-            it.bg = on && own.bg.transparent() ? lineSt->bg : own.bg;
+            it.bg = on ? lineSt->bg : Color{};
             it.text = on && st->textTransform && st->textTransform != own.st->textTransform ? transformText(own.text, st->textTransform) : own.text;
             it.w = measured ? c.in.ts->width(*st, it.text) : -1;
         }
@@ -2320,7 +2395,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
     };
     // a line too narrow for what comes next moves down below a float, while one is beside it
     auto makeRoom = [&](float need) {
-        for (int guard = 0; guard < 100 && line.empty() && need > lineAvail + 0.01f && lineAvail < avail; ++guard) {
+        for (int guard = 0; guard < 100 && !lineHasContent() && need > lineAvail + 0.01f && lineAvail < avail; ++guard) {
             float next = nextFloatBottom(c, y, x0, x0 + avail);
             if (!std::isfinite(next)) break;
             y = next;
@@ -2335,8 +2410,8 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
         float pa, pd;
         switch (s.vAlign) {
             case 2: return (above - below) / 2 - c.in.ts->xHeight(parent) / 2;
-            case 4: return s.fontSize * 0.25f;
-            case 5: return -s.fontSize * 0.4f;
+            case 4: return parent.fontSize / 5 + 1;  // (sub and super where Chrome puts them, by the parent's font size)
+            case 5: return -(parent.fontSize / 3 + 1);
             case 6: c.in.ts->metrics(parent, pa, pd); return above - pa;
             case 7: c.in.ts->metrics(parent, pa, pd); return pd - below;
             case 8: return -s.vAlignLen.resolve(s.lh());
@@ -2388,7 +2463,19 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
     };
 
     auto commit = [&](bool forced) {
-        while (!line.empty() && line.back().it->k == Item::Space) line.pop_back();
+        // spaces at the end of the line go, also those inside inline boxes that end there (CSS Text 3, 4.1.3)
+        for (size_t k = line.size(); k-- > 0 && (line[k].it->k == Item::Space || line[k].it->k == Item::Gap);)
+            if (line[k].it->k == Item::Space) {
+                float w = line[k].it->w;
+                line.erase(line.begin() + (std::ptrdiff_t)k);
+                for (size_t m = k; m < line.size(); ++m) line[m].x -= w;
+            }
+        // a line with nothing on it but the edges of empty inline boxes with no margin, border or padding is no line
+        // (CSS 2 9.4.2)
+        if (!lineHasContent() && std::all_of(line.begin(), line.end(), [](const Placed& p) { return p.it->w <= 0.01f; })) {
+            for (const Placed& p : line) unionBox(c, p.it->inl, lineX0 + p.x, y, 0, 0);  // (their boxes are empty, where the line is)
+            line.clear();
+        }
         if (line.empty() && !forced) {
             x = first ? indent : 0;
             return;
@@ -2499,6 +2586,91 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
         if (align == 1 || align == 5) off = lineAvail - lineW;
         else if (align == 2) off = (lineAvail - lineW) / 2;
         if (off < 0) off = 0;
+        // ::first-line's background, behind the text of the line and the boxes on it
+        size_t lastRect = SIZE_MAX;
+        for (size_t k = 0; k < line.size(); ++k) {
+            const Item& it = *line[k].it;
+            if ((it.k != Item::Word && it.k != Item::Space) || it.bg.transparent() || it.st->hidden) continue;
+            float a, de;
+            c.in.ts->metrics(*it.st, a, de);
+            float rx = lineX0 + off + line[k].x, ry = baseline - a + shifts[k];
+            Color col = faded(it.bg, *it.st);
+            if (lastRect != SIZE_MAX) {  // (one rectangle for a run with the same colour and height, without seams)
+                DItem& r = c.out.items[lastRect];
+                if (std::fabs(r.x + r.w - rx) < 0.01f && r.y == ry && r.h == a + de && r.c.r == col.r && r.c.g == col.g && r.c.b == col.b && r.c.a == col.a) {
+                    r.w += it.w;
+                    continue;
+                }
+            }
+            DItem d;
+            d.k = DItem::K::Rect;
+            d.x = rx;
+            d.y = ry;
+            d.w = it.w;
+            d.h = a + de;
+            d.c = col;
+            lastRect = push(c, std::move(d));
+        }
+        // The boxes of the inline elements on the line (CSS 2 10.6.1; CSS Break 3, 5.4, box-decoration-break: slice):
+        // each as wide as its items there and as tall as its font's ascent and descent, with its padding and borders
+        // over and under that. The line that has its left edge has its left border, padding and corners, and the one
+        // that has its right edge its right ones. The outermost come first, under those inside them.
+        struct Fragment {
+            Node* el;
+            float x0, x1;
+            bool left, right;
+        };
+        std::vector<Fragment> fragments;
+        std::vector<Node*> around;
+        for (size_t k = 0; k < line.size(); ++k) {
+            const Item& it = *line[k].it;
+            float fx = lineX0 + off + line[k].x;
+            around.clear();
+            for (Node* p = atomicLike(it.k) ? (it.inl ? it.inl->parent : nullptr) : it.inl; p && p != b.node; p = p->parent)
+                if (p->type == Node::T::Element && p->style && p->style->display == Display::Inline) around.push_back(p);
+            for (size_t e = around.size(); e-- > 0;) {
+                Node* el = around[e];
+                auto f = std::find_if(fragments.begin(), fragments.end(), [&](const Fragment& g) { return g.el == el; });
+                if (f == fragments.end()) f = fragments.insert(fragments.end(), {el, FLT_MAX, -FLT_MAX, false, false});
+                float from = fx, to = fx + it.w;
+                if (it.k == Item::Gap && it.inl == el) {  // its own edge, outside which its margin is
+                    if (it.gapSide == 3) from += std::max(0.f, it.st->margin[3].resolve(0)), f->left = true;
+                    else to -= std::max(0.f, it.st->margin[1].resolve(0)), f->right = true;
+                }
+                f->x0 = std::min(f->x0, from);
+                f->x1 = std::max(f->x1, to);
+            }
+        }
+        for (const Fragment& f : fragments) {
+            const Style& es = *turnedStyle(c, first && lineSt && f.el->firstLine ? f.el->firstLine.get() : f.el->style.get());
+            float a, de;
+            c.in.ts->metrics(es, a, de);
+            float top = baseline + chainShift(f.el) - a - inlineEdge(es, 0, false);
+            float h = inlineEdge(es, 0, false) + a + de + inlineEdge(es, 2, false);
+            float w = std::max(0.f, f.x1 - f.x0);
+            unionBox(c, f.el, f.x0, top, w, h);
+            if (!paintsInlineBox(es)) continue;
+            float bw[4] = {es.border[0], f.right ? es.border[1] : 0, es.border[2], f.left ? es.border[3] : 0};
+            float pad[4] = {std::max(0.f, es.padding[0].resolve(0)), f.right ? std::max(0.f, es.padding[1].resolve(0)) : 0,
+                            std::max(0.f, es.padding[2].resolve(0)), f.left ? std::max(0.f, es.padding[3].resolve(0)) : 0};
+            std::shared_ptr<const Radii> radii = es.radii;
+            if (radii && !(f.left && f.right)) {  // (the corners on a side the box goes on past are square)
+                auto cut = std::make_shared<Radii>(*radii);
+                if (!f.left)
+                    for (int k : {0, 3}) cut->x[k] = cut->y[k] = Len{Len::Px, 0};
+                if (!f.right)
+                    for (int k : {1, 2}) cut->x[k] = cut->y[k] = Len{Len::Px, 0};
+                radii = std::move(cut);
+            }
+            size_t bgFirst, bgEnd;
+            size_t from = pushDecoration(c, es, bw, pad, std::move(radii), bgFirst, bgEnd);
+            for (size_t d = from; d < c.out.items.size(); ++d) {
+                c.out.items[d].x = f.x0;
+                c.out.items[d].y = top;
+                c.out.items[d].w = w;
+                c.out.items[d].h = h;
+            }
+        }
         size_t i = 0;
         while (i < line.size()) {
             Item& it = *line[i].it;
@@ -2636,16 +2808,6 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
             float a, de;
             c.in.ts->metrics(*it.st, a, de);
             float ty = baseline - a + shifts[i];
-            if (!it.bg.transparent() && !it.st->hidden) {
-                DItem d;
-                d.k = DItem::K::Rect;
-                d.x = fx;
-                d.y = ty;
-                d.w = wsum;
-                d.h = a + de;
-                d.c = faded(it.bg, *it.st);
-                push(c, std::move(d));
-            }
             if (!it.st->hidden) emitText(c, fx, ty, wsum, a + de, *it.st, txt, y, lineH, &srcs, rtlRun);
             if (it.link) addLink(c, fx, ty, wsum, a + de, it.link);
             for (Node* p = it.inl; p && p != b.node; p = p->parent) {  // (an enclosing inline is as tall as its own font)
@@ -2668,6 +2830,18 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
         x = 0;
         band();
     };
+    // The line ends before the item at hand: the starts of the inline boxes it opens go on with it to the next line
+    auto wrap = [&] {
+        size_t keep = line.size();
+        while (keep > 0 && line[keep - 1].it->k == Item::Gap && line[keep - 1].it->gapSide == (line[keep - 1].it->st->rtl ? 1 : 3)) --keep;
+        std::vector<Placed> carried(line.begin() + (std::ptrdiff_t)keep, line.end());
+        line.erase(line.begin() + (std::ptrdiff_t)keep, line.end());
+        commit(false);
+        for (const Placed& p : carried) {
+            line.push_back({p.it, x});
+            x += p.it->w;
+        }
+    };
     // A word too long for any line breaks where it has to (overflow-wrap: anywhere) or anywhere (word-break:
     // break-all): the part that fits goes on this line, the rest on the next ones
     auto breakWord = [&](Item& it) {
@@ -2677,9 +2851,9 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
             size_t n = 0;
             while (n < rest.size() && c.in.ts->width(*it.st, rest.substr(0, n + 1)) <= room + 0.01f) ++n;
             if (n > 0 && n < rest.size() && (rest[n - 1] & 0xFC00) == 0xD800) --n;  // not inside a surrogate pair
-            if (n == 0 && line.empty()) n = rest.size() > 1 && (rest[0] & 0xFC00) == 0xD800 ? 2 : 1;
+            if (n == 0 && !lineHasContent()) n = rest.size() > 1 && (rest[0] & 0xFC00) == 0xD800 ? 2 : 1;
             if (n == 0) {
-                commit(false);
+                wrap();
                 continue;
             }
             Item part = it;
@@ -2706,7 +2880,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                 break;
             }
             case Item::Space:
-                if (line.empty()) break;
+                if (!lineHasContent()) break;
                 ensureW(c, it);
                 line.push_back({&it, x});
                 x += it.w;
@@ -2738,7 +2912,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                 // 3, 4.2); one that has none, or is a scroll container, by its bottom margin edge (9.1)
                 float base = ab.kind == BK::Block && !ab.replaced ? ab.lastBaseline : ab.firstBaseline;
                 it.base = (base >= 0 && !ab.st->scrollContainer()) ? base : it.h;
-                if (!line.empty() && x + it.w > lineAvail + 0.01f && wraps(&bs)) commit(false);
+                if (lineHasContent() && x + it.w > lineAvail + 0.01f && wraps(&bs)) wrap();
                 makeRoom(it.w);
                 line.push_back({&it, x});
                 x += it.w;
@@ -2770,8 +2944,8 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                     breakWord(it);
                     break;
                 }
-                if (!line.empty() && x + it.w > lineAvail + 0.01f && it.brk && wraps(it.st)) commit(false);
-                if (breakable && (it.st->overflowWrap != 0 || it.st->wordBreak == 3) && line.empty() && x + it.w > lineAvail + 0.01f) {
+                if (lineHasContent() && x + it.w > lineAvail + 0.01f && it.brk && wraps(it.st)) wrap();
+                if (breakable && (it.st->overflowWrap != 0 || it.st->wordBreak == 3) && !lineHasContent() && x + it.w > lineAvail + 0.01f) {
                     breakWord(it);
                     break;
                 }
@@ -4098,59 +4272,9 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         d.mask = std::move(paint);
         maskIdx = push(c, std::move(d));
     }
-    bool layers = own && !b.replaced && !s->hidden && s->bgImages && !s->bgImages->images.empty();
-    std::shared_ptr<const Shadows> shadows = own && !s->hidden ? boxShadows(*s) : nullptr;
-    if (own && !b.replaced && !s->hidden &&
-        (!s->bg.transparent() || layers || shadows || b.b[0] > 0 || b.b[1] > 0 || b.b[2] > 0 || b.b[3] > 0)) {
-        DItem d;
-        d.k = DItem::K::Box;
-        d.shadows = shadows;
-        d.shadowParts = layers ? 1 : 3;
-        d.c = faded(s->bg, *s);
-        d.radii = s->radii;
-        for (int i = 0; i < 4; ++i) {
-            d.bw[i] = layers ? 0 : b.b[i];  // with images over the colour, the borders come after them
-            d.bc[i] = faded(s->borderColor[i], *s);
-        }
-        b.paintIdx = push(c, std::move(d));
-        if (layers) {
-            // the images, the last layer first (CSS Backgrounds 3, 2.2); placed once the box's height is known
-            b.bgFirst = c.out.items.size();
-            for (size_t i = s->bgImages->images.size(); i-- > 0;) {
-                const BgImage& im = s->bgImages->images[i];
-                if (im.k == BgImage::None) continue;
-                auto paint = std::make_shared<BgPaint>();
-                paint->bg = s->bgImages;
-                paint->layer = i;
-                paint->radii = s->radii;
-                for (int k = 0; k < 4; ++k) {
-                    paint->b[k] = b.b[k];
-                    paint->p[k] = b.p[k];
-                }
-                if (im.k == BgImage::Url && c.in.imgByUrl) {
-                    auto it = c.in.imgByUrl->find(resolve_url(c.in.doc->baseUrl, im.url));
-                    if (it != c.in.imgByUrl->end()) paint->img = it->second;
-                    if (paint->img < 0) continue;  // not here yet
-                }
-                DItem bgItem;
-                bgItem.k = DItem::K::Background;
-                bgItem.c = Color{0, 0, 0, s->alpha};
-                bgItem.bg = std::move(paint);
-                push(c, std::move(bgItem));
-            }
-            b.bgEnd = c.out.items.size();
-            DItem borders;  // the borders over the images
-            borders.k = DItem::K::Box;
-            borders.radii = s->radii;
-            borders.shadows = shadows;
-            borders.shadowParts = 2;
-            for (int i = 0; i < 4; ++i) {
-                borders.bw[i] = b.b[i];
-                borders.bc[i] = faded(s->borderColor[i], *s);
-            }
-            push(c, std::move(borders));
-        }
-    }
+    if (own && !b.replaced && !s->hidden && (!s->bg.transparent() || (s->bgImages && !s->bgImages->images.empty()) || boxShadows(*s) ||
+                                             b.b[0] > 0 || b.b[1] > 0 || b.b[2] > 0 || b.b[3] > 0))
+        b.paintIdx = pushDecoration(c, *s, b.b, b.p, s->radii, b.bgFirst, b.bgEnd);
     bool clips = own && !b.replaced && s->overflow != 0 && &b != c.root && !(b.node && b.node->name == "body");
     if (clips) {
         DItem d;

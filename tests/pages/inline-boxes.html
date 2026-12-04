@@ -1,0 +1,83 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Inline boxes test</title>
+<style>
+  body { margin: 8px; font: 16px/24px Segoe UI, sans-serif; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+  section { width: 260px; margin: 0 0 12px; background: #eee; }
+  .pill { background: #fc8; padding: 4px 8px; border: 2px solid #c60; border-radius: 6px; }
+  .hl { background: #ff0; }
+  .u { border-bottom: 2px solid #06c; }
+</style>
+</head>
+<body>
+<!-- CSS 2 10.6.1 and 10.8, CSS Break 3 5.4 (box-decoration-break: slice): the boxes of inline elements, as wide as
+     their pieces on each line and as tall as their font with padding and borders round that. Each section's height,
+     then each marked element's box in it, as a reference browser gives them (within a pixel: fonts round differently).
+     Painted, each box shows its background, border and corners on the lines it is on: compare with a reference
+     browser by eye. -->
+<section title="a pill with padding, a border and rounded corners: its box takes them in, the line does not grow">Some text <span class="pill k">pill</span> after.</section>
+<section title="a pill across two lines: one box round both pieces, the left edge on the first line and the right on the second">Start <span class="pill k">a long run of words that goes on to the next line here</span> end.</section>
+<section title="nested highlights">Out <span class="hl k">yellow <span class="k" style="background:#8cf">blue</span> back</span> out.</section>
+<section title="a pill that does not fit goes to the next line whole, its start with its first word">Words words words words words <span class="pill k">wrapped</span> tail.</section>
+<section title="a space at the end of a line inside a highlight is not part of it">Here <span class="hl k">space at the end </span>and more words go on and on.</section>
+<section title="superscript and subscript highlights in their own font">E = mc<span class="hl k" style="vertical-align:super;font-size:12px">2</span> and H<span class="hl k" style="vertical-align:sub;font-size:12px">2</span>O</section>
+<section title="a link with a bottom border">A <a href="#" class="u k">link with a border</a> here.</section>
+<section title="a highlight as tall as its own font, bigger or smaller">Big <span class="hl k" style="font-size:28px">big</span> small <span class="hl k" style="font-size:10px">small</span>.</section>
+<section title="a pill in right-to-left text"><div dir="rtl">عربي <span class="pill k">نص</span> عربي</div></section>
+<section title="an empty pill still has its padding and borders; an empty highlight has no width">Empty <span class="pill k"></span> pill and <span class="hl k"></span> none.</section>
+<section title="margins go outside the border">Margins <span class="pill k" style="margin:0 10px">m</span> around.</section>
+<section title="a pill that starts the block and goes over three lines"><span class="pill k">first thing on the line wraps across several lines of this box</span></section>
+<section title="an empty highlight alone makes no line"><span class="hl k"></span></section>
+<section title="an empty pill alone makes a line"><span class="pill k"></span></section>
+<section title="a gradient and a shadow on inline boxes">Grad <span class="k" style="background:linear-gradient(90deg,#f00,#00f);color:#fff;padding:2px 6px">gradient text box</span> and <span class="k" style="box-shadow:2px 2px 0 #000;background:#cfc">shadow</span>.</section>
+<div id="results"></div>
+<script>
+var pass = 0, fail = 0;
+var want = [
+  "24 | 75.3,-5,41,33",
+  "48 | 0,-5,255.8,57",
+  "24 | 30.9,1,117.2,21 | 80.1,1,30.7,21",
+  "48 | 0,19,81.9,33",
+  "48 | 38,1,120.9,21",
+  "34.5 | 49,4,6.5,16 | 102.2,14.5,6.5,16",
+  "24 | 14.7,1,123.7,23",
+  "31 | 26.9,-7,39.7,37 | 111.8,12,22.8,14",
+  "24 | 174.2,-5,46.7,33",
+  "24 | 48.8,-5,20,33 | 125.3,1,0,21",
+  "24 | 71.6,-5,33.8,33",
+  "48 | 0,-5,251.7,57",
+  "0 | 0,0,0,0",
+  "24 | 0,-5,20,33",
+  "48 | 38.5,-1,132.7,25 | 0,25,54.3,21"
+  ];
+function shape(sec) {
+  var sr = sec.getBoundingClientRect(), parts = [Math.round(sr.height * 10) / 10];
+  [].forEach.call(sec.querySelectorAll('.k'), function (k) {
+    var r = k.getBoundingClientRect();
+    parts.push([r.left - sr.left, r.top - sr.top, r.width, r.height].map(function (v) { return Math.round(v * 10) / 10; }).join(','));
+  });
+  return parts.join(' | ');
+}
+function near(got, want) {  // every number within a pixel
+  var g = got.split(/[ ,|]+/), w = want.split(/[ ,|]+/);
+  return g.length === w.length && g.every(function (v, i) { return Math.abs(v - w[i]) <= 1; });
+}
+var got = [];
+[].forEach.call(document.querySelectorAll('section'), function (sec, i) {
+  var s = shape(sec), ok = want && near(s, want[i]);
+  got.push(s);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + sec.title + (ok ? '' : ' (got ' + s + ', want ' + (want && want[i]) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+});
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Inline boxes test: ' + pass + ' passed, ' + fail + ' failed';
+</script>
+</body>
+</html>
