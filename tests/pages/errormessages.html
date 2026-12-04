@@ -4,14 +4,16 @@
 </head>
 <body><div id="results"></div>
 <script>
-// How a TypeError names the code that failed, as V8 words it (ECMA-262 leaves the text of error messages to
-// implementations; this browser follows Chrome's): the expression as written for what is not a function, not a
-// constructor or not iterable ("o.a.b is not a function", "one is not a function or its return value is not
-// iterable"), with what V8 does not spell out as "(intermediate value)" and literals folded as its parser folds
-// them; the value described by its type where V8 names no code ("number 5 is not iterable (cannot read property
-// Symbol(Symbol.iterator))", "object null is not a function"); object patterns given null or undefined ("Cannot
-// destructure property 'a' of 'o.m' as it is undefined."). Each wanted message is Chromium's. Not followed: names
-// of V8's internal variables that its messages let out (".for" in for-of heads) and its text for yield*.
+// How errors word what went wrong, as V8 words it (ECMA-262 leaves the text of error messages to implementations;
+// this browser follows Chrome's). A TypeError names the code that failed: the expression as written for what is
+// not a function, not a constructor or not iterable ("o.a.b is not a function", "one is not a function or its
+// return value is not iterable"), with what V8 does not spell out as "(intermediate value)" and literals folded as
+// its parser folds them; the value described by its type where V8 names no code ("number 5 is not iterable (cannot
+// read property Symbol(Symbol.iterator))", "object null is not a function"); object patterns given null or
+// undefined ("Cannot destructure property 'a' of 'o.m' as it is undefined."). JSON.parse names what it expected,
+// with the position, line and column, or quotes a character that cannot be where it is with the text around it.
+// Each wanted message is Chromium's. Not followed: names of V8's internal variables that its messages let out
+// (".for" in for-of heads) and its text for yield*.
 var pass = 0, fail = 0;
 function report(name, got, want) {
   var ok = got === want;
@@ -654,6 +656,152 @@ check("default param empty", function () { (function (a = 1) { }).m(); },
   "TypeError: (intermediate value).m is not a function");
 check("generator default param", function () { (function* (a = 1) { 1; }).m(); },
   "TypeError: (intermediate value)(intermediate value)(intermediate value).m is not a function");
+
+// JSON.parse: where the text went wrong, by V8's rules (the character there, or the text around it)
+function parseCheck(text, want) { check('JSON.parse(' + JSON.stringify(text) + ')', function () { JSON.parse(text); }, want); }
+parseCheck("", "SyntaxError: Unexpected end of JSON input");
+parseCheck(" ", "SyntaxError: Unexpected end of JSON input");
+parseCheck("{", "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)");
+parseCheck("[", "SyntaxError: Unexpected end of JSON input");
+parseCheck("\"", "SyntaxError: Unterminated string in JSON at position 1 (line 1 column 2)");
+parseCheck("\"abc", "SyntaxError: Unterminated string in JSON at position 4 (line 1 column 5)");
+parseCheck("\"a\\", "SyntaxError: Unexpected end of JSON input");
+parseCheck("\"a\\x\"", "SyntaxError: Bad escaped character in JSON at position 3 (line 1 column 4)");
+parseCheck("\"a\\xyz", "SyntaxError: Bad escaped character in JSON at position 3 (line 1 column 4)");
+parseCheck("\"\\u12\"", "SyntaxError: Bad Unicode escape in JSON at position 5 (line 1 column 6)");
+parseCheck("\"\\u12x4\"", "SyntaxError: Bad Unicode escape in JSON at position 5 (line 1 column 6)");
+parseCheck("\"\\uZZZZ\"", "SyntaxError: Bad Unicode escape in JSON at position 3 (line 1 column 4)");
+parseCheck("\"\\u12", "SyntaxError: Bad Unicode escape in JSON at position 5 (line 1 column 6)");
+parseCheck("\"a\nb\"", "SyntaxError: Bad control character in string literal in JSON at position 2 (line 1 column 3)");
+parseCheck("\"a\tb\"", "SyntaxError: Bad control character in string literal in JSON at position 2 (line 1 column 3)");
+parseCheck("\"\u0001\"", "SyntaxError: Bad control character in string literal in JSON at position 1 (line 1 column 2)");
+parseCheck("\"\u001f", "SyntaxError: Bad control character in string literal in JSON at position 1 (line 1 column 2)");
+parseCheck("t", "SyntaxError: Unexpected end of JSON input");
+parseCheck("tru", "SyntaxError: Unexpected end of JSON input");
+parseCheck("trux", "SyntaxError: Unexpected token 'x', \"trux\" is not valid JSON");
+parseCheck("tx", "SyntaxError: Unexpected token 'x', \"tx\" is not valid JSON");
+parseCheck("nul", "SyntaxError: Unexpected end of JSON input");
+parseCheck("nulx", "SyntaxError: Unexpected token 'x', \"nulx\" is not valid JSON");
+parseCheck("f", "SyntaxError: Unexpected end of JSON input");
+parseCheck("fals", "SyntaxError: Unexpected end of JSON input");
+parseCheck("falsy", "SyntaxError: Unexpected token 'y', \"falsy\" is not valid JSON");
+parseCheck("x", "SyntaxError: Unexpected token 'x', \"x\" is not valid JSON");
+parseCheck("undefined", "SyntaxError: \"undefined\" is not valid JSON");
+parseCheck("NaN", "SyntaxError: \"NaN\" is not valid JSON");
+parseCheck("Infinity", "SyntaxError: \"Infinity\" is not valid JSON");
+parseCheck("-Infinity", "SyntaxError: No number after minus sign in JSON at position 1 (line 1 column 2)");
+parseCheck(" NaN", "SyntaxError: Unexpected token 'N', \" NaN\" is not valid JSON");
+parseCheck("nan", "SyntaxError: Unexpected token 'a', \"nan\" is not valid JSON");
+parseCheck("[object Object]", "SyntaxError: \"[object Object]\" is not valid JSON");
+parseCheck("+1", "SyntaxError: Unexpected token '+', \"+1\" is not valid JSON");
+parseCheck(".5", "SyntaxError: Unexpected token '.', \".5\" is not valid JSON");
+parseCheck("-", "SyntaxError: No number after minus sign in JSON at position 1 (line 1 column 2)");
+parseCheck("-x", "SyntaxError: No number after minus sign in JSON at position 1 (line 1 column 2)");
+parseCheck("--1", "SyntaxError: No number after minus sign in JSON at position 1 (line 1 column 2)");
+parseCheck("- 1", "SyntaxError: No number after minus sign in JSON at position 1 (line 1 column 2)");
+parseCheck("01", "SyntaxError: Unexpected number in JSON at position 1 (line 1 column 2)");
+parseCheck("00", "SyntaxError: Unexpected number in JSON at position 1 (line 1 column 2)");
+parseCheck("-01", "SyntaxError: Unexpected number in JSON at position 2 (line 1 column 3)");
+parseCheck("0x10", "SyntaxError: Unexpected non-whitespace character after JSON at position 1 (line 1 column 2)");
+parseCheck("1.", "SyntaxError: Unterminated fractional number in JSON at position 2 (line 1 column 3)");
+parseCheck("1.e5", "SyntaxError: Unterminated fractional number in JSON at position 2 (line 1 column 3)");
+parseCheck("1.x", "SyntaxError: Unterminated fractional number in JSON at position 2 (line 1 column 3)");
+parseCheck("1e", "SyntaxError: Exponent part is missing a number in JSON at position 2 (line 1 column 3)");
+parseCheck("1e+", "SyntaxError: Exponent part is missing a number in JSON at position 3 (line 1 column 4)");
+parseCheck("1e+x", "SyntaxError: Exponent part is missing a number in JSON at position 3 (line 1 column 4)");
+parseCheck("1E-", "SyntaxError: Exponent part is missing a number in JSON at position 3 (line 1 column 4)");
+parseCheck("1e1e", "SyntaxError: Unexpected non-whitespace character after JSON at position 3 (line 1 column 4)");
+parseCheck("1x", "SyntaxError: Unexpected non-whitespace character after JSON at position 1 (line 1 column 2)");
+parseCheck("1 2", "SyntaxError: Unexpected non-whitespace character after JSON at position 2 (line 1 column 3)");
+parseCheck("[1 2]", "SyntaxError: Expected ',' or ']' after array element in JSON at position 3 (line 1 column 4)");
+parseCheck("[1,]", "SyntaxError: Unexpected token ']', \"[1,]\" is not valid JSON");
+parseCheck("[,1]", "SyntaxError: Unexpected token ',', \"[,1]\" is not valid JSON");
+parseCheck("[1,,2]", "SyntaxError: Unexpected token ',', \"[1,,2]\" is not valid JSON");
+parseCheck("[", "SyntaxError: Unexpected end of JSON input");
+parseCheck("[1", "SyntaxError: Expected ',' or ']' after array element in JSON at position 2 (line 1 column 3)");
+parseCheck("[1,", "SyntaxError: Unexpected end of JSON input");
+parseCheck("[1 ", "SyntaxError: Expected ',' or ']' after array element in JSON at position 3 (line 1 column 4)");
+parseCheck("[1, ", "SyntaxError: Unexpected end of JSON input");
+parseCheck("{\"a\"", "SyntaxError: Expected ':' after property name in JSON at position 4 (line 1 column 5)");
+parseCheck("{\"a\" ", "SyntaxError: Expected ':' after property name in JSON at position 5 (line 1 column 6)");
+parseCheck("{\"a\":", "SyntaxError: Unexpected end of JSON input");
+parseCheck("{\"a\": ", "SyntaxError: Unexpected end of JSON input");
+parseCheck("{\"a\":1", "SyntaxError: Expected ',' or '}' after property value in JSON at position 6 (line 1 column 7)");
+parseCheck("{\"a\":1 ", "SyntaxError: Expected ',' or '}' after property value in JSON at position 7 (line 1 column 8)");
+parseCheck("{\"a\":1,", "SyntaxError: Expected double-quoted property name in JSON at position 7 (line 1 column 8)");
+parseCheck("{\"a\":1, ", "SyntaxError: Expected double-quoted property name in JSON at position 8 (line 1 column 9)");
+parseCheck("{\"a\" 1}", "SyntaxError: Expected ':' after property name in JSON at position 5 (line 1 column 6)");
+parseCheck("{1:2}", "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)");
+parseCheck("{'a':1}", "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)");
+parseCheck("{a:1}", "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)");
+parseCheck("{\"a\":1,}", "SyntaxError: Expected double-quoted property name in JSON at position 7 (line 1 column 8)");
+parseCheck("{\"a\":1 \"b\":2}", "SyntaxError: Expected ',' or '}' after property value in JSON at position 7 (line 1 column 8)");
+parseCheck("{\"a\":1,\"b\"}", "SyntaxError: Expected ':' after property name in JSON at position 10 (line 1 column 11)");
+parseCheck("\"a\" \"b\"", "SyntaxError: Unexpected non-whitespace character after JSON at position 4 (line 1 column 5)");
+parseCheck("true false", "SyntaxError: Unexpected non-whitespace character after JSON at position 5 (line 1 column 6)");
+parseCheck("nullx", "SyntaxError: Unexpected non-whitespace character after JSON at position 4 (line 1 column 5)");
+parseCheck("{}x", "SyntaxError: Unexpected non-whitespace character after JSON at position 2 (line 1 column 3)");
+parseCheck("[]]", "SyntaxError: Unexpected non-whitespace character after JSON at position 2 (line 1 column 3)");
+parseCheck("{}}", "SyntaxError: Unexpected non-whitespace character after JSON at position 2 (line 1 column 3)");
+parseCheck("{ ", "SyntaxError: Expected property name or '}' in JSON at position 2 (line 1 column 3)");
+parseCheck("{\"a\":1}}", "SyntaxError: Unexpected non-whitespace character after JSON at position 7 (line 1 column 8)");
+parseCheck("\u00a0 1", "SyntaxError: Unexpected token '\u00a0', \"\u00a0 1\" is not valid JSON");
+parseCheck("\u2028 1", "SyntaxError: Unexpected token '\u2028', \"\u2028 1\" is not valid JSON");
+parseCheck("\ufeff1", "SyntaxError: Unexpected token '\ufeff', \"\ufeff1\" is not valid JSON");
+parseCheck("1\n\nx", "SyntaxError: Unexpected non-whitespace character after JSON at position 3 (line 3 column 1)");
+parseCheck("\r\n1 x", "SyntaxError: Unexpected non-whitespace character after JSON at position 4 (line 2 column 3)");
+parseCheck("\r1 x", "SyntaxError: Unexpected non-whitespace character after JSON at position 3 (line 2 column 3)");
+parseCheck("1\r\n\r\nx", "SyntaxError: Unexpected non-whitespace character after JSON at position 5 (line 3 column 1)");
+parseCheck("\n\n  [1,\n   x]", "SyntaxError: Unexpected token 'x', \"\n\n  [1,\n   x]\" is not valid JSON");
+parseCheck("1\t\tx", "SyntaxError: Unexpected non-whitespace character after JSON at position 3 (line 1 column 4)");
+parseCheck("abcdefghijklmnopqrstuvwxyz", "SyntaxError: Unexpected token 'a', \"abcdefghij\"... is not valid JSON");
+parseCheck("{\"aaaaaaaaaa\":1,\"bbbbbbbbbb\":x,\"cc\":2}", "SyntaxError: Unexpected token 'x', ...\"bbbbbbbb\":x,\"cc\":2}\" is not valid JSON");
+parseCheck("{\"a\":1,\"b\":2,\"c\":x,\"d\":4}", "SyntaxError: Unexpected token 'x', ...\"\"b\":2,\"c\":x,\"d\":4}\" is not valid JSON");
+parseCheck("12345678901234567x", "SyntaxError: Unexpected non-whitespace character after JSON at position 17 (line 1 column 18)");
+parseCheck("123456789012345678x", "SyntaxError: Unexpected non-whitespace character after JSON at position 18 (line 1 column 19)");
+parseCheck("1234567890123456789x", "SyntaxError: Unexpected non-whitespace character after JSON at position 19 (line 1 column 20)");
+parseCheck("12345678901234567890x", "SyntaxError: Unexpected non-whitespace character after JSON at position 20 (line 1 column 21)");
+parseCheck("123456789x123456789012", "SyntaxError: Unexpected non-whitespace character after JSON at position 9 (line 1 column 10)");
+parseCheck("[1,2,3,4,5,6,7,8,9,x]", "SyntaxError: Unexpected token 'x', ...\"5,6,7,8,9,x]\" is not valid JSON");
+parseCheck("\u044f", "SyntaxError: Unexpected token '\u044f', \"\u044f\" is not valid JSON");
+parseCheck("[\u044f]", "SyntaxError: Unexpected token '\u044f', \"[\u044f]\" is not valid JSON");
+parseCheck("\ud83d\ude00", "SyntaxError: Unexpected token '\ud83d', \"\ud83d\ude00\" is not valid JSON");
+parseCheck("[\"a\",\ud83d\ude00]", "SyntaxError: Unexpected token '\ud83d', \"[\"a\",\ud83d\ude00]\" is not valid JSON");
+parseCheck("{\"a\": 1, \"b\": [1, 2, 3], \"c\": \"some text here\", x}", "SyntaxError: Expected double-quoted property name in JSON at position 48 (line 1 column 49)");
+parseCheck("[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,x]", "SyntaxError: Unexpected token 'x', ...\",18,19,20,x]\" is not valid JSON");
+parseCheck("\"\\", "SyntaxError: Unexpected end of JSON input");
+parseCheck("\"\\u", "SyntaxError: Bad Unicode escape in JSON at position 3 (line 1 column 4)");
+parseCheck("[-]", "SyntaxError: No number after minus sign in JSON at position 2 (line 1 column 3)");
+parseCheck("[1.]", "SyntaxError: Unterminated fractional number in JSON at position 3 (line 1 column 4)");
+parseCheck("[1e]", "SyntaxError: Exponent part is missing a number in JSON at position 3 (line 1 column 4)");
+parseCheck("{\"a\":-}", "SyntaxError: No number after minus sign in JSON at position 6 (line 1 column 7)");
+parseCheck("[01]", "SyntaxError: Unexpected number in JSON at position 2 (line 1 column 3)");
+parseCheck("{\"a\":01}", "SyntaxError: Unexpected number in JSON at position 6 (line 1 column 7)");
+parseCheck("[1.5.5]", "SyntaxError: Expected ',' or ']' after array element in JSON at position 4 (line 1 column 5)");
+parseCheck("\"abc\\\"", "SyntaxError: Unterminated string in JSON at position 6 (line 1 column 7)");
+parseCheck("\"\\'\"", "SyntaxError: Bad escaped character in JSON at position 2 (line 1 column 3)");
+parseCheck("[true,tru]", "SyntaxError: Unexpected token ']', \"[true,tru]\" is not valid JSON");
+parseCheck("[nul]", "SyntaxError: Unexpected token ']', \"[nul]\" is not valid JSON");
+parseCheck("{\"a\":tru}", "SyntaxError: Unexpected token '}', \"{\"a\":tru}\" is not valid JSON");
+parseCheck("{\"a\":t", "SyntaxError: Unexpected end of JSON input");
+parseCheck("[t", "SyntaxError: Unexpected end of JSON input");
+parseCheck("[\n1,\n2,\n]", "SyntaxError: Unexpected token ']', \"[\n1,\n2,\n]\" is not valid JSON");
+parseCheck("{\r\n\"a\":1,\r\n}", "SyntaxError: Expected double-quoted property name in JSON at position 11 (line 3 column 1)");
+parseCheck("\r\n\r\n", "SyntaxError: Unexpected end of JSON input");
+parseCheck("tr\"", "SyntaxError: Unexpected string in JSON at position 2 (line 1 column 3)");
+parseCheck("t1", "SyntaxError: Unexpected number in JSON at position 1 (line 1 column 2)");
+parseCheck("tr ue", "SyntaxError: Unexpected token ' ', \"tr ue\" is not valid JSON");
+parseCheck("[1,2,3,4,5,6,7,8,9,10,x,12,13,14,15,16,17,18,19,20]", "SyntaxError: Unexpected token 'x', ...\",7,8,9,10,x,12,13,14\"... is not valid JSON");
+parseCheck("[1,2,3,4,5,6,7,8,9,x,11,12]", "SyntaxError: Unexpected token 'x', ...\"5,6,7,8,9,x,11,12]\" is not valid JSON");
+parseCheck("[1,2,3,4,x,6,7,8,9,10,11,12]", "SyntaxError: Unexpected token 'x', \"[1,2,3,4,x,6,7,8,9,\"... is not valid JSON");
+parseCheck("{\"a\":[1,{\"b\":tru,\"c\":3}]}", "SyntaxError: Unexpected token ',', ...\"1,{\"b\":tru,\"c\":3}]}\" is not valid JSON");
+parseCheck(" \n [\r\n  1,\r\n  nul,\n]", "SyntaxError: Unexpected token ',', \" \n [\r\n  1,\r\n  nul,\n]\" is not valid JSON");
+parseCheck("\t\r\r\n x", "SyntaxError: Unexpected token 'x', \"\t\r\r\n x\" is not valid JSON");
+check('JSON.parse of an object', function () { JSON.parse({}); }, 'SyntaxError: "[object Object]" is not valid JSON');
+check('JSON.parse of undefined', function () { JSON.parse(undefined); }, 'SyntaxError: "undefined" is not valid JSON');
+check('JSON.parse of a function', function () { JSON.parse(function () {}); }, "SyntaxError: Unexpected token 'u', \"function () {}\" is not valid JSON");
+check('JSON.parse with a reviver', function () { JSON.parse('[1, x]', function (k, v) { return v; }); }, "SyntaxError: Unexpected token 'x', \"[1, x]\" is not valid JSON");
+
 reset();
 later("for await number", async function () { for await (var x of 5); },
   "TypeError: 5 is not async iterable");

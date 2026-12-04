@@ -573,34 +573,64 @@ struct JsonParser {
     size_t i = 0;
     int depth = 0;
     std::vector<Value>* keep = nullptr;  // every recorded value, so that none is collected while its record is in use
-    [[noreturn]] void fail() {
+    // The SyntaxErrors are worded as V8 words them (ECMA-262 leaves the text to implementations): what was expected,
+    // at a position counted in UTF-16 code units, with its line (\n, \r and \r\n end one) and column
+    [[noreturn]] void fail(const char* what) {
+        int line = 1;
+        size_t lineStart = 0;
+        for (size_t k = 0; k < i; ++k) {
+            if (s[k] != '\n' && s[k] != '\r') continue;
+            if (s[k] == '\r' && k + 1 < i && s[k + 1] == '\n') ++k;
+            ++line;
+            lineStart = k + 1;
+        }
+        vm.throwError(Err::SyntaxError, "%s at position %d (line %d column %d)", what, (int)i, line, (int)(i - lineStart + 1));
+    }
+    // A character that cannot be where it is: the end of the text, a number or a string by name, anything else quoted
+    // with the text around it (the whole text when it is shorter than 21, else up to ten characters on each side)
+    [[noreturn]] void unexpected() {
         if (i >= s.size()) vm.throwError(Err::SyntaxError, "Unexpected end of JSON input");
-        vm.throwError(Err::SyntaxError, "Unexpected token '%s' in JSON at position %d", utf16to8(s.substr(i, 1)).c_str(), (int)i);
+        char16_t c = s[i];
+        if (c == '-' || (c >= '0' && c <= '9')) fail("Unexpected number in JSON");
+        if (c == '"') fail("Unexpected string in JSON");
+        for (std::u16string_view special : {u"[object Object]", u"undefined", u"Infinity", u"NaN"})  // what JSON.parse of {}, undefined, ... reads
+            if (s == special) vm.throwError(Err::SyntaxError, u"\"" + s + u"\" is not valid JSON");
+        const size_t around = 10, n = s.size();
+        std::u16string msg = u"Unexpected token '";
+        msg += c;
+        msg += u"', ";
+        if (n < 2 * around + 1) msg += u"\"" + s + u"\"";
+        else if (i < around) msg += u"\"" + s.substr(0, i + around) + u"\"...";
+        else if (i < n - around) msg += u"...\"" + s.substr(i - around, 2 * around) + u"\"...";
+        else msg += u"...\"" + s.substr(i - around) + u"\"";
+        vm.throwError(Err::SyntaxError, msg + u" is not valid JSON");
     }
     void ws() {
         while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i;
     }
-    bool lit(std::u16string_view w) {
-        if (s.compare(i, w.size(), w) != 0) return false;
-        i += w.size();
-        return true;
+    void literal(std::u16string_view word) {
+        for (char16_t c : word) {
+            if (i >= s.size() || s[i] != c) unexpected();
+            ++i;
+        }
     }
     std::u16string string() {
         ++i;
         std::u16string out;
         for (;;) {
-            if (i >= s.size()) fail();
-            char16_t c = s[i++];
-            if (c == '"') break;
-            if (c < 0x20) {
-                --i;
-                fail();
+            if (i >= s.size()) fail("Unterminated string in JSON");
+            char16_t c = s[i];
+            if (c == '"') {
+                ++i;
+                break;
             }
+            if (c < 0x20) fail("Bad control character in string literal in JSON");
+            ++i;
             if (c != '\\') {
                 out += c;
                 continue;
             }
-            if (i >= s.size()) fail();
+            if (i >= s.size()) unexpected();
             char16_t e = s[i++];
             switch (e) {
                 case '"':
@@ -614,10 +644,9 @@ struct JsonParser {
                 case 'u': {
                     unsigned v = 0;
                     for (int k = 0; k < 4; ++k) {
-                        if (i >= s.size()) fail();
-                        char16_t h = s[i];
+                        char16_t h = i < s.size() ? s[i] : 0;
                         int d = h >= '0' && h <= '9' ? h - '0' : (h | 0x20) >= 'a' && (h | 0x20) <= 'f' ? (h | 0x20) - 'a' + 10 : -1;
-                        if (d < 0) fail();
+                        if (d < 0) fail("Bad Unicode escape in JSON");
                         v = v * 16 + d;
                         ++i;
                     }
@@ -626,7 +655,7 @@ struct JsonParser {
                 }
                 default:
                     --i;
-                    fail();
+                    fail("Bad escaped character in JSON");
             }
         }
         return out;
@@ -634,22 +663,25 @@ struct JsonParser {
     Value number() {
         size_t st = i;
         auto digit = [&] { return i < s.size() && s[i] >= '0' && s[i] <= '9'; };
-        if (s[i] == '-') ++i;
-        if (i < s.size() && s[i] == '0') {
+        if (s[i] == '-') {
             ++i;
-        } else if (digit()) {
+            if (!digit()) fail("No number after minus sign in JSON");
+        }
+        if (s[i] == '0') {
+            ++i;
+            if (digit()) unexpected();  // a leading zero
+        } else {
             while (digit()) ++i;
-        } else
-            fail();
+        }
         if (i < s.size() && s[i] == '.') {
             ++i;
-            if (!digit()) fail();
+            if (!digit()) fail("Unterminated fractional number in JSON");
             while (digit()) ++i;
         }
         if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
             ++i;
             if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
-            if (!digit()) fail();
+            if (!digit()) fail("Exponent part is missing a number in JSON");
             while (digit()) ++i;
         }
         if (i - st < 10) {  // short integers skip strtod
@@ -670,7 +702,7 @@ struct JsonParser {
     }
     Value value(JsonRecord* rec = nullptr) {
         ws();
-        if (i >= s.size()) fail();
+        if (i >= s.size()) unexpected();
         size_t st = i;
         Value v = scan(rec);
         if (rec) {
@@ -687,10 +719,19 @@ struct JsonParser {
         if (c == '[') return array(rec);
         if (c == '"') return vm.strv(string());
         if (c == '-' || (c >= '0' && c <= '9')) return number();
-        if (lit(u"true")) return Value::boolean(true);
-        if (lit(u"false")) return Value::boolean(false);
-        if (lit(u"null")) return Value::null();
-        fail();
+        if (c == 't') {
+            literal(u"true");
+            return Value::boolean(true);
+        }
+        if (c == 'f') {
+            literal(u"false");
+            return Value::boolean(false);
+        }
+        if (c == 'n') {
+            literal(u"null");
+            return Value::null();
+        }
+        unexpected();
     }
     Value array(JsonRecord* rec) {
         if (++depth > 1200) vm.throwError(Err::RangeError, "JSON nesting is too deep");
@@ -716,7 +757,7 @@ struct JsonParser {
                     ++i;
                     break;
                 }
-                fail();
+                fail("Expected ',' or ']' after array element in JSON");
             }
         }
         --depth;
@@ -730,12 +771,12 @@ struct JsonParser {
         if (i < s.size() && s[i] == '}') {
             ++i;
         } else {
-            for (;;) {
+            for (bool first = true;; first = false) {
                 ws();
-                if (i >= s.size() || s[i] != '"') fail();
+                if (i >= s.size() || s[i] != '"') fail(first ? "Expected property name or '}' in JSON" : "Expected double-quoted property name in JSON");
                 std::u16string key = string();
                 ws();
-                if (i >= s.size() || s[i] != ':') fail();
+                if (i >= s.size() || s[i] != ':') fail("Expected ':' after property name in JSON");
                 ++i;
                 PropKey pk = vm.toKey(V(vm.atom(std::u16string_view(key))));
                 JsonRecord* child = nullptr;
@@ -759,7 +800,7 @@ struct JsonParser {
                     ++i;
                     break;
                 }
-                fail();
+                fail("Expected ',' or '}' after property value in JSON");
             }
         }
         --depth;
@@ -812,7 +853,7 @@ JSFN(jsonParse) {
     if (!vm.isCallable(ci.arg(1))) {
         Value v = p.value();
         p.ws();
-        if (p.i < text->s.size()) p.fail();
+        if (p.i < text->s.size()) p.fail("Unexpected non-whitespace character after JSON");
         return v;
     }
     std::vector<Value> keep;
@@ -822,7 +863,7 @@ JSFN(jsonParse) {
     JsonRecord root;
     Value v = p.value(&root);
     p.ws();
-    if (p.i < text->s.size()) p.fail();
+    if (p.i < text->s.size()) p.fail("Unexpected non-whitespace character after JSON");
     JSObject* holder = vm.newObject();
     Value holderValue = V(holder);
     holder->add(PropKey::of(vm.a.empty), v, PF_ALL);
@@ -839,7 +880,7 @@ JSFN(jsonRawJSON) {
     if (s.front() == '{' || s.front() == '[') vm.throwError(Err::SyntaxError, "JSON.rawJSON cannot hold an object or an array");
     JsonParser p{vm, s};
     p.value();
-    if (p.i < s.size()) p.fail();
+    if (p.i < s.size()) p.fail("Unexpected non-whitespace character after JSON");
     JSObject* o = vm.newObject(nullptr, Cls::RawJSON);
     Value keep = V(o);
     o->add(PropKey::of(vm.atom("rawJSON")), textValue, PF_ALL);

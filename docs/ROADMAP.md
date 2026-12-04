@@ -1166,7 +1166,10 @@ and the new pages pass in a reference browser too.
   object pattern given null or undefined names its first property and the code of the value (`Cannot destructure
   property 'a' of 'o.m' as it is undefined.`), and a keyed read or write of null names the key. Spreading an array
   now goes through its iterator, so a replaced `Array.prototype[Symbol.iterator]`, an own one, getters and holes
-  filled from the prototype are seen. `errormessages.html` matches Edge.
+  filled from the prototype are seen, as they are by `for...of`, destructuring and the `Map`, `Set` and `WeakSet`
+  constructors. `JSON.parse` names what it expected and where, with the line and column (`Expected ',' or '}' after
+  property value in JSON at position 6 (line 1 column 7)`), or quotes a character that cannot be where it is with
+  the text around it (`Unexpected token 'x', ..."5,6,7,8,9,x]" is not valid JSON`). `errormessages.html` matches Edge.
 
 ## Known gaps
 
