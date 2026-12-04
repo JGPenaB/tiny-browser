@@ -35,4 +35,33 @@ test("appending to a long string takes time in step with its length", function (
   console.log("timings ms: append1M=" + appendMs);
   ok(appendMs < 3000, "appending is too slow: " + appendMs);
 });
+test("objects with many properties: delete and for-in", function () {
+  // (a delete leaves a hole where the property was, so the others keep their places; for-in checks the keys it has
+  // seen with a set: both were linear per key, and 40,000 keys took seconds)
+  const o = {}, n = 40000;
+  for (let i = 0; i < n; i++) o["k" + i] = i;
+  const t0 = Date.now(); for (let i = 0; i < n; i += 2) delete o["k" + i]; const deleteMs = Date.now() - t0;
+  const t1 = Date.now(); let count = 0, sum = 0; for (const k in o) { count++; sum += o[k]; } const forInMs = Date.now() - t1;
+  eq([count, sum, Object.keys(o).length], [20000, 400000000, 20000]);
+  eq(Object.keys(o).slice(0, 3), ["k1", "k3", "k5"]); eq(Object.keys(o).slice(-1), ["k39999"]);
+  eq(["k0" in o, o.hasOwnProperty("k2"), o.k2, o.k3], [false, false, undefined, 3]);
+  o.k0 = "again"; o.k39999 = "kept";  // a deleted key comes back at the end; an existing one keeps its place
+  eq(Object.keys(o).slice(-2), ["k39999", "k0"]); eq(Object.entries(o).slice(-1), [["k0", "again"]]);
+  const s1 = Symbol("a"), s2 = Symbol("b"); o[s1] = 1; o[s2] = 2; delete o[s1];
+  eq(Reflect.ownKeys(o).slice(-2), ["k0", s2]); eq(Object.getOwnPropertySymbols(o), [s2]);
+  eq(Object.keys({ ...o }).length, 20001); eq(Object.keys(Object.assign({}, o)).length, 20001); eq(JSON.stringify(o).length > 200000, true);
+  for (let i = 1; i < n - 2; i += 2) delete o["k" + i];  // most of them: the holes are closed up
+  eq(Object.keys(o), ["k39999", "k0"]); eq(JSON.stringify(o), '{"k39999":"kept","k0":"again"}');
+  Object.freeze(o); eq([Object.isFrozen(o), delete o.k0, o.k0], [true, false, "again"]);
+  const seen = []; const p = { a: 1, b: 2 }; for (let i = 0; i < 20; i++) p["x" + i] = i;
+  for (const k in p) { seen.push(k); if (k === "a") { delete p.b; delete p.x5; } }  // what is deleted before it is reached is not visited
+  eq([seen.length, seen.includes("b"), seen.includes("x5")], [20, false, false]);
+  const proto = { shadowed: 1, inherited: 2 }; const child = Object.create(proto);
+  for (let i = 0; i < 20; i++) child["c" + i] = i;
+  Object.defineProperty(child, "shadowed", { value: 3, enumerable: false });  // a non-enumerable own key hides the prototype's
+  const keys = []; for (const k in child) keys.push(k); eq([keys.length, keys.includes("shadowed"), keys[20]], [21, false, "inherited"]);
+  globalThis.manyPropsTemp = 1; delete globalThis.manyPropsTemp; let globals = 0; for (const k in globalThis) globals++; ok(globals >= 0);
+  console.log("timings ms: delete20k=" + deleteMs + " forIn20k=" + forInMs);
+  ok(deleteMs < 2000 && forInMs < 2000, "delete or for-in too slow: " + deleteMs + ", " + forInMs);
+});
 done();

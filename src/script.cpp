@@ -8391,7 +8391,7 @@ void webidlEnumerable(Vm& vm) {
     auto capitalized = [](std::u16string_view s) { return !s.empty() && s[0] >= u'A' && s[0] <= u'Z'; };
     auto enumerate = [](JSObject* o, std::initializer_list<std::u16string_view> skip) {
         for (Prop& p : o->props) {
-            if (!p.key.isString() || !(p.flags & PF_C) || (p.flags & PF_LAZY)) continue;
+            if (p.key.isHole() || !p.key.isString() || !(p.flags & PF_C) || (p.flags & PF_LAZY)) continue;
             std::u16string_view n = p.key.str()->s;
             if (!n.empty() && n[0] != u'_' && std::find(skip.begin(), skip.end(), n) == skip.end()) p.flags |= PF_E;
         }
@@ -8400,7 +8400,7 @@ void webidlEnumerable(Vm& vm) {
     std::vector<Value> names;  // (taken first: reading a value may add properties, which moves them)
     RootScope keep(vm, names);
     for (Prop& p : vm.global->props) {
-        if (!p.key.isString() || !(p.flags & PF_C) || (p.flags & PF_LAZY)) continue;
+        if (p.key.isHole() || !p.key.isString() || !(p.flags & PF_C) || (p.flags & PF_LAZY)) continue;
         std::u16string_view n = p.key.str()->s;
         if (!n.empty() && n[0] != u'_' && !language.count(n)) names.push_back(V(p.key.str()));
     }

@@ -349,7 +349,7 @@ bool Vm::setIntegrity(JSObject* o, bool frozen) {
     else if (frozen) o->oflags |= OF_FROZEN;
     auto fix = [&] {  // private members are not properties: freezing leaves them alone
         for (auto& p : o->props) {
-            if (p.key.isSymbol() && ((Symbol*)p.key.cell())->isPrivate) continue;
+            if (p.key.isHole() || (p.key.isSymbol() && ((Symbol*)p.key.cell())->isPrivate)) continue;
             p.flags &= ~PF_C;
             if (frozen && !(p.flags & PF_ACC)) p.flags &= ~PF_W;
         }

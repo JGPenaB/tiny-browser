@@ -158,6 +158,7 @@ struct PropKey {
     Cell* cell() const { return (Cell*)(uintptr_t)v; }
     bool isSymbol() const { return !isIndex() && cell()->kind == CK::Symbol; }
     bool isString() const { return !isIndex() && cell()->kind == CK::String; }
+    bool isHole() const { return v == 0; }  // the place of a deleted property in a large object (JSObject::remove)
     JSString* str() const { return (JSString*)cell(); }
     bool operator==(PropKey o) const { return v == o.v; }
 };
@@ -183,7 +184,10 @@ struct Accessor : Cell {
 
 struct JSObject : Cell {
     JSObject* proto = nullptr;
-    std::vector<Prop> props;  // insertion order
+    // In insertion order. Once an object has an index, deleting a property leaves a hole (a key that isHole()) where
+    // it was, so a delete does not move the others; the holes go when they are half the list. Code that walks the
+    // list skips them.
+    std::vector<Prop> props;
     std::unique_ptr<std::unordered_map<uint64_t, uint32_t>> index;  // built once an object has many properties
     Prop* find(PropKey k);
     Prop& add(PropKey k, Value v, uint8_t flags);

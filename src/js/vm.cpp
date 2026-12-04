@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <malloc.h>
 #include <thread>
+#include <unordered_set>
 
 #include "builtins.h"
 #include "bytecode.h"
@@ -307,16 +308,24 @@ Prop& JSObject::add(PropKey k, Value v, uint8_t flags) {
     return props.back();
 }
 bool JSObject::remove(PropKey k) {
-    for (size_t i = 0; i < props.size(); ++i)
-        if (props[i].key == k) {
-            props.erase(props.begin() + i);
-            if (index) {
-                index->clear();
-                for (size_t j = 0; j < props.size(); ++j) (*index)[props[j].key.v] = (uint32_t)j;
+    if (!index) {
+        for (size_t i = 0; i < props.size(); ++i)
+            if (props[i].key == k) {
+                props.erase(props.begin() + i);
+                return true;
             }
-            return true;
-        }
-    return false;
+        return false;
+    }
+    auto it = index->find(k.v);
+    if (it == index->end()) return false;
+    props[it->second] = Prop{};
+    index->erase(it);
+    while (!props.empty() && props.back().key.isHole()) props.pop_back();
+    if ((props.size() - index->size()) * 2 > props.size()) {  // half are holes: close them up
+        props.erase(std::remove_if(props.begin(), props.end(), [](const Prop& p) { return p.key.isHole(); }), props.end());
+        for (size_t j = 0; j < props.size(); ++j) (*index)[props[j].key.v] = (uint32_t)j;
+    }
+    return true;
 }
 
 size_t ValueHash::operator()(Value v) const {
@@ -1635,14 +1644,14 @@ void Vm::ownKeys(JSObject* o, std::vector<PropKey>& out, bool strings, bool symb
                 if (getOwn(o, PropKey::of(n), tmp) && (!onlyEnumerable || (tmp.flags & PF_E))) out.push_back(PropKey::of(n));
             }
         for (auto& p : o->props) {
-            if (!p.key.isString() || (onlyEnumerable && !(p.flags & PF_E))) continue;
+            if (p.key.isHole() || !p.key.isString() || (onlyEnumerable && !(p.flags & PF_E))) continue;
             if (fn && (p.key.cell() == a.length || p.key.cell() == a.name || p.key.cell() == a.prototype || p.key.cell() == a.arguments || p.key.cell() == callerAtom)) continue;
             out.push_back(p.key);
         }
     }
     if (symbols)
         for (auto& p : o->props)
-            if (p.key.isSymbol() && !((Symbol*)p.key.cell())->isPrivate && (!onlyEnumerable || (p.flags & PF_E))) out.push_back(p.key);
+            if (!p.key.isHole() && p.key.isSymbol() && !((Symbol*)p.key.cell())->isPrivate && (!onlyEnumerable || (p.flags & PF_E))) out.push_back(p.key);
 }
 
 uint32_t Vm::lengthOf(Value v) {
@@ -2594,7 +2603,7 @@ static void inspectInto(Vm& vm, Value v, int depth, bool quote, std::u16string& 
             else inspectInto(vm, arr->elems[i], depth - 1, true, out, seen);
         }
         for (auto& p : o->props)
-            if (p.key.isString() && (p.flags & PF_E)) {
+            if (!p.key.isHole() && p.key.isString() && (p.flags & PF_E)) {
                 sep();
                 out += p.key.str()->s + u": ";
                 inspectInto(vm, p.val, depth - 1, true, out, seen);
@@ -3727,19 +3736,13 @@ Value Vm::runFrames(size_t base) {
                         if (!src.isNullish()) {
                             JSObject* o = toObject(src);
                             it->target = Value::cell(o);
-                            std::vector<PropKey> keys, seen;
+                            std::vector<PropKey> keys;
+                            std::unordered_set<uint64_t> seen;  // (a key a nearer object has, enumerable or not, hides it)
                             for (JSObject* cur = o; cur; cur = getProto(cur)) {
                                 keys.clear();
                                 ownKeys(cur, keys, true, false, false);
                                 for (PropKey k : keys) {
-                                    bool dup = false;
-                                    for (PropKey s : seen)
-                                        if (s == k) {
-                                            dup = true;
-                                            break;
-                                        }
-                                    if (dup) continue;
-                                    seen.push_back(k);
+                                    if (!seen.insert(k.v).second) continue;
                                     Prop pr;
                                     if (getOwn(cur, k, pr) && (pr.flags & PF_E)) it->keys.push_back(keyToValue(k));
                                 }
