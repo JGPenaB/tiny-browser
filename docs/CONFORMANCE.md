@@ -41,6 +41,12 @@ proposal: the Hebrew, tabular Islamic, Coptic, Ethiopic, Indian and ISO-month ca
 `intl402` test262, 2026-11-28: 3,349 of 3,394. What fails needs locale or calendar data newer than the ICU 72 of this
 Windows: a few Chinese new years a day off, the `gara` digits, `und-150` as `en-Latn-150`, the 2024 zone links.
 
+`Date.parse` (and `new Date(string)`) reads the Date Time String Format as 21.4.1.32 has it. Other strings are left to
+each implementation (21.4.3.2); they are read by the rules of Chrome's parser, since pages pass whatever Chrome takes:
+`2024/01/15` and `1/15/24`, month names (`Jan 15, 2024`, `15-Jan-2024`), `AM` and `PM`, zone names and offsets
+(`GMT+0100`, `PST`, `-05:00`), text in parentheses skipped, and a date with a space before its time (`2024-01-15 10:00`)
+read as local time. The cases in `tests/js/builtins.js` give Edge's values, taken in two time zones.
+
 What still fails are proposals only, largest first: `import defer` and source-phase imports (about
 260), decorators (22).
 

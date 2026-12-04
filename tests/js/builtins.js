@@ -118,6 +118,36 @@ test("Date", function () {
   eq(new Date(new Date(5)).getTime(), 5); eq(new Date(2024, 0).getDate(), 1); eq(new Date(-1).toISOString(), "1969-12-31T23:59:59.999Z"); eq(new Date(Date.UTC(1900, 0, 1)).getUTCDay(), 1);
   eq(new Date(local.toString()).getTime(), local.getTime(), "toString round trip"); eq(new Date(local.toISOString()).getTime(), local.getTime());
 });
+test("Date.parse", function () {
+  // The Date Time String Format as 21.4.1.32 has it; other strings as Chrome reads them (each want is Edge's, in two time zones).
+  const L = (y, mo, d, h = 0, mi = 0, s = 0, ms = 0) => { const t = new Date(2000, 0, 1); t.setFullYear(y, mo, d); return t.setHours(h, mi, s, ms); };
+  const U = (y, mo, d, h = 0, mi = 0, s = 0, ms = 0) => { const t = new Date(0); t.setUTCFullYear(y, mo, d); return t.setUTCHours(h, mi, s, ms); };
+  const cases = [
+    ["2024-01-15", U(2024, 0, 15)], ["2024-01-15T10:00", L(2024, 0, 15, 10)], ["2024-01-15t10:00z", U(2024, 0, 15, 10)],
+    ["2024-01-15T10:00:00+0100", U(2024, 0, 15, 9)], ["2024-01-15T24:00:00Z", U(2024, 0, 16)], ["2024-01-15T24:30Z", NaN],
+    ["2024-01-15T10:00:00+01", NaN], ["2024-01-15T10:00:00,5Z", NaN], ["2024-01-15T10:00:00Z ", NaN],
+    ["2024-01-15T10:00:00.1234567Z", U(2024, 0, 15, 10, 0, 0, 123)], ["0049-03-01", U(49, 2, 1)], ["0049-03-01Z", U(2049, 2, 1)],
+    [" 2024-01-15", L(2024, 0, 15)], ["2024-01-15 ", L(2024, 0, 15)], ["2024-01-15 10:00", L(2024, 0, 15, 10)],
+    ["2024-01-15 10:00:00.123", L(2024, 0, 15, 10, 0, 0, 123)], ["2024-01-15 10:00:00Z", U(2024, 0, 15, 10)],
+    ["2024-01-15 10:00:00 -05:00", U(2024, 0, 15, 15)], ["2024/01/15", L(2024, 0, 15)], ["2024/1/15 10:00", L(2024, 0, 15, 10)],
+    ["2024-1-5", L(2024, 0, 5)], ["2024.01.15", L(2024, 0, 15)], ["1/15/24", L(2024, 0, 15)], ["1/1/50", L(1950, 0, 1)],
+    ["15/1/2024", NaN], ["3-1-2024", L(2024, 2, 1)], ["Jan 5", L(2001, 0, 5)], ["January 5, 2024", L(2024, 0, 5)],
+    ["5 January 2024", L(2024, 0, 5)], ["Jan-15-2024", L(2024, 0, 15)], ["15-Jan-2024", L(2024, 0, 15)], ["2024-Jan-15", L(2024, 0, 15)],
+    ["Feb 30 2024", L(2024, 2, 1)], ["Jan 32 2024", NaN], ["Thu, 26 Nov 2026 09:30:00 GMT", U(2026, 10, 26, 9, 30)],
+    ["Thu Nov 26 2026 10:30:00 GMT+0100 (Central European Standard Time)", U(2026, 10, 26, 9, 30)],
+    ["Sunday, 06-Nov-94 08:49:37 GMT", U(1994, 10, 6, 8, 49, 37)], ["Sun Nov  6 08:49:37 1994", L(1994, 10, 6, 8, 49, 37)],
+    ["Mon, 25 Dec 1995 13:30:00 +0430", U(1995, 11, 25, 9)], ["Jan 15 2024 10:00:00 PST", U(2024, 0, 15, 18)],
+    ["Jan 15 2024 10:00 GMT+5:30", U(2024, 0, 15, 4, 30)], ["Jan 15 2024 10:00 -5", U(2024, 0, 15, 15)], ["Jan 1 1970 +0100", NaN],
+    ["11/26/2026 4:05 PM", L(2026, 10, 26, 16, 5)], ["11/26/2026 12:00 AM", L(2026, 10, 26)], ["Jan 15 2024 13:00 pm", NaN],
+    ["Jan 15 2024 10:00pm", NaN], ["3/1/2024 1:2:3.4567", L(2024, 2, 1, 1, 2, 3, 456)], ["3/1/2024 1:2:3:4", L(2024, 2, 1, 1, 2, 3, 4)],
+    ["Jan 15 2024 10::", L(2024, 0, 15, 10)], ["Mar 1 2024 24:00", L(2024, 2, 2)], ["Mar 1 2024 ((nested) still) 10:00", L(2024, 2, 1, 10)],
+    ["Jan 15 2024 )", NaN], ["Jan 15 2024 junk", L(2024, 5, 15)], ["Jan 15 2024 XYZ", NaN], ["abc2024", NaN], ["abc 2024", L(2024, 0, 1)],
+    ["Jan 15th 2024", NaN], ["Mar 1 2024​10:00", NaN], ["Mar 1 2024　10:00", L(2024, 2, 1, 10)], ["Mar 1 2024 10:00 ", NaN], ["Mar 1 2024 10:00  ", NaN],
+    ["2024-01-15\u0000junk", U(2024, 0, 15)], ["10:00", NaN],
+  ];
+  for (const [s, want] of cases) eq(Date.parse(s), want, JSON.stringify(s));
+  const d = new Date(2024, 0, 15, 10, 30); eq([Date.parse(d.toString()), Date.parse(d.toUTCString())], [d.getTime(), d.getTime()]);
+});
 test("Temporal (a global built on first use)", function () {
   ok("Temporal" in globalThis); eq(Object.keys(globalThis).indexOf("Temporal"), -1);
   const desc = Object.getOwnPropertyDescriptor(globalThis, "Temporal");

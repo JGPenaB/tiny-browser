@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #include "builtins.h"
 #include "icu_bridge.h"
@@ -1199,174 +1200,286 @@ static std::string formatDate(double t, int kind) {  // 0 toString, 1 date, 2 ti
     return buf;
 }
 
-static double parseDate(const std::u16string& in) {
-    std::string s;
-    for (char16_t c : in) s += c < 128 ? (char)c : ' ';
-    while (!s.empty() && isspace((unsigned char)s.back())) s.pop_back();
-    size_t lead = 0;
-    while (lead < s.size() && isspace((unsigned char)s[lead])) ++lead;
-    s.erase(0, lead);
-    auto isDigit = [](char c) { return c >= '0' && c <= '9'; };
-    {  // ISO 8601: YYYY[-MM[-DD]][THH:mm[:ss[.sss]]][Z|+HH:MM]
-        const char* p = s.c_str();
-        int sign = 0;
-        if (*p == '+' || *p == '-') sign = *p++ == '-' ? -1 : 1;
-        auto digits = [&](int count, int& out) {
-            out = 0;
-            for (int k = 0; k < count; ++k) {
-                if (!isDigit(p[k])) return false;
-                out = out * 10 + (p[k] - '0');
-            }
-            p += count;
-            return true;
-        };
-        int y = 0, mo = 1, d = 1, h = 0, mi = 0, si = 0;
-        double frac = 0, zone = 0;
-        bool hasTime = false, hasZone = false;
-        if (digits(sign ? 6 : 4, y)) {
-            if (sign < 0 && y == 0) return NAN;  // -000000 is not a year (21.4.1.32)
-            bool ok = true;
-            if (*p == '-') {
-                ++p;
-                ok = digits(2, mo);
-                if (ok && *p == '-') {
-                    ++p;
-                    ok = digits(2, d);
-                }
-            }
-            if (ok && (*p == 'T' || *p == 't' || (*p == ' ' && isDigit(p[1]) && isDigit(p[2]) && p[3] == ':'))) {
-                ++p;
-                hasTime = true;
-                ok = digits(2, h) && *p == ':';
-                if (ok) {
-                    ++p;
-                    ok = digits(2, mi);
-                }
-                if (ok && *p == ':') {
-                    ++p;
-                    ok = digits(2, si);
-                    if (ok && (*p == '.' || *p == ',')) {
-                        ++p;
-                        double scale = 100;
-                        while (isDigit(*p)) {
-                            frac += (*p - '0') * scale;
-                            scale /= 10;
-                            ++p;
-                        }
-                    }
-                }
-            }
-            if (ok && (*p == 'Z' || *p == 'z')) {
-                ++p;
-                hasZone = true;
-            } else if (ok && hasTime && (*p == '+' || *p == '-')) {
-                int zs = *p++ == '-' ? -1 : 1, zh = 0, zm = 0;
-                ok = digits(2, zh);
-                if (ok && *p == ':') ++p;
-                if (ok && isDigit(*p)) ok = digits(2, zm);
-                zone = zs * (zh * 60 + zm) * 60000.0;
-                hasZone = true;
-            }
-            if (ok && *p == 0 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h <= 24 && mi < 60 && si < 60) {
-                double t = makeTime((sign < 0 ? -1.0 : 1.0) * y, mo - 1, d, h, mi, si, std::floor(frac));
-                if (hasZone) t -= zone;
-                else if (hasTime) t = localToUtc(t);  // date-only forms are UTC, date-times without a zone are local
-                return timeClip(t);
-            }
-        }
+// Date.parse (21.4.3.2). A string in the Date Time String Format (21.4.1.32) is read as that format has it. Any other
+// string is left to each implementation; these are read by the rules Chrome's parser has, since pages pass it whatever
+// Chrome takes: "2024/01/15", "Jan 15, 2024 10:00 PM", "Thu, 15 Jan 2024 10:00:00 GMT+0100 (CET)", "2024-01-15 10:00" ...
+// The string is cut into numbers, words, symbols and spaces; text in parentheses is skipped.
+namespace {
+enum class DateWord { Garbage, Month, AmPm, Zone, TimeSeparator };
+struct DateToken {
+    enum Kind { End, Invalid, Number, Symbol, Word, Space, Other } kind = End;
+    int value = 0;   // a number's value (of its first nine significant digits); a month, hour offset or zone offset
+    int length = 0;  // the digits of a number, the characters of a word
+    char16_t symbol = 0;
+    DateWord word = DateWord::Garbage;
+    bool is(char16_t c) const { return kind == Symbol && symbol == c; }
+    bool sign() const { return is('+') || is('-'); }
+    bool digits(int n) const { return kind == Number && length == n; }
+    bool z() const { return kind == Word && word == DateWord::Zone && length == 1; }
+};
+class DateScanner {
+public:
+    explicit DateScanner(const std::u16string& text) : s(text.substr(0, text.find(u'\0'))) { ahead = scan(); }  // a NUL ends the string
+    const DateToken& peek() const { return ahead; }
+    DateToken next() {
+        DateToken t = ahead;
+        ahead = scan();
+        return t;
     }
-    // Free-form: "Nov 26, 2026 10:30:00 GMT+0100", "Thu, 26 Nov 2026 09:30:00 GMT", "11/26/2026 4:05 PM" ...
-    int year = INT_MIN, month = -1, day = -1, hh = 0, mm = 0;
-    double ss = 0, zone = 0;
-    bool am = false, pm = false, hasZone = false, timeSeen = false;
-    size_t i = 0, n = s.size();
-    while (i < n) {
-        unsigned char c = (unsigned char)s[i];
-        if (isalpha(c)) {
-            std::string w;
-            while (i < n && isalpha((unsigned char)s[i])) w += (char)tolower((unsigned char)s[i++]);
+    bool skip(char16_t c) {
+        if (!ahead.is(c)) return false;
+        next();
+        return true;
+    }
+
+private:
+    std::u16string s;
+    size_t i = 0;
+    DateToken ahead;
+    static bool isDigit(char16_t c) { return c >= '0' && c <= '9'; }
+    // A word runs on through any character from 'A' up but white space; U+2028 and U+2029 are in words, as in Chrome.
+    static bool wordChar(char16_t c) { return c >= 'A' && (c == 0x2028 || c == 0x2029 || !isJsSpace(c)); }
+    DateToken scan() {
+        DateToken t;
+        if (i >= s.size()) return t;
+        char16_t c = s[i];
+        size_t start = i;
+        if (isDigit(c)) {
+            while (i < s.size() && s[i] == '0') ++i;
+            for (int significant = 0; i < s.size() && isDigit(s[i]); ++i)
+                if (significant++ < 9) t.value = t.value * 10 + (s[i] - '0');
+            t.kind = DateToken::Number;
+            t.length = (int)(i - start);
+        } else if (c == ':' || c == '-' || c == '+' || c == '.' || c == ')') {
+            ++i;
+            t.kind = DateToken::Symbol;
+            t.symbol = c;
+        } else if (wordChar(c)) {
+            char prefix[4] = {};
+            while (i < s.size() && wordChar(s[i])) {
+                if (i - start < 3) prefix[i - start] = s[i] < 128 ? (char)(s[i] | 0x20) : '\x7f';
+                ++i;
+            }
+            t.kind = DateToken::Word;
+            t.length = (int)(i - start);
             static const struct {
                 const char* name;
-                int hours;
-            } zones[] = {{"gmt", 0}, {"utc", 0}, {"ut", 0}, {"z", 0}, {"est", -5}, {"edt", -4}, {"cst", -6}, {"cdt", -5}, {"mst", -7}, {"mdt", -6}, {"pst", -8}, {"pdt", -7}};
-            bool known = false;
-            if (w == "am") am = known = true;
-            else if (w == "pm") pm = known = true;
-            for (auto& z : zones)
-                if (!known && w == z.name) {
-                    zone = z.hours * 3600000.0;
-                    hasZone = known = true;
+                DateWord word;
+                int value;
+            } words[] = {{"jan", DateWord::Month, 1}, {"feb", DateWord::Month, 2}, {"mar", DateWord::Month, 3}, {"apr", DateWord::Month, 4},
+                         {"may", DateWord::Month, 5}, {"jun", DateWord::Month, 6}, {"jul", DateWord::Month, 7}, {"aug", DateWord::Month, 8},
+                         {"sep", DateWord::Month, 9}, {"oct", DateWord::Month, 10}, {"nov", DateWord::Month, 11}, {"dec", DateWord::Month, 12},
+                         {"am", DateWord::AmPm, 0}, {"pm", DateWord::AmPm, 12}, {"ut", DateWord::Zone, 0}, {"utc", DateWord::Zone, 0},
+                         {"z", DateWord::Zone, 0}, {"gmt", DateWord::Zone, 0}, {"cdt", DateWord::Zone, -5}, {"cst", DateWord::Zone, -6},
+                         {"edt", DateWord::Zone, -4}, {"est", DateWord::Zone, -5}, {"mdt", DateWord::Zone, -6}, {"mst", DateWord::Zone, -7},
+                         {"pdt", DateWord::Zone, -7}, {"pst", DateWord::Zone, -8}, {"t", DateWord::TimeSeparator, 0}};
+            for (auto& w : words)  // by their first three letters; a month may be spelled out ("March", "Sept"), the others not
+                if (strcmp(prefix, w.name) == 0) {
+                    if (t.length <= 3 || w.word == DateWord::Month) t.word = w.word, t.value = w.value;
+                    break;
                 }
-            if (!known && w.size() >= 3)
-                for (int k = 0; k < 12; ++k)
-                    if (tolower(kMonthNames[k][0]) == w[0] && kMonthNames[k][1] == w[1] && kMonthNames[k][2] == w[2]) month = k;
-            continue;
-        }
-        if (!isDigit((char)c)) {
-            ++i;
-            continue;
-        }
-        size_t st = i;
-        double v = 0;
-        while (i < n && isDigit(s[i])) v = v * 10 + (s[i++] - '0');
-        size_t len = i - st;
-        auto readInt = [&] {
-            int r = 0;
-            while (i < n && isDigit(s[i])) r = r * 10 + (s[i++] - '0');
-            return r;
-        };
-        if (st > 0 && (s[st - 1] == '+' || s[st - 1] == '-') && timeSeen) {  // zone offset: +hhmm, +hh:mm or +hh
-            int zh = (int)v, zm = 0;
-            if (len == 4) {
-                zh = (int)v / 100;
-                zm = (int)v % 100;
-            } else if (i < n && s[i] == ':') {
-                ++i;
-                zm = readInt();
-            }
-            zone += (s[st - 1] == '-' ? -1 : 1) * (zh * 60 + zm) * 60000.0;
-            hasZone = true;
-        } else if (i < n && s[i] == ':') {  // time of day
-            hh = (int)v;
-            ++i;
-            mm = readInt();
-            if (i < n && s[i] == ':') {
-                ++i;
-                ss = readInt();
-                if (i < n && s[i] == '.') {
+        } else if (isJsSpace(c)) {
+            while (i < s.size() && isJsSpace(s[i]) && !wordChar(s[i])) ++i;
+            t.kind = DateToken::Space;
+        } else {
+            if (c == '(')
+                for (int depth = 0; i < s.size();) {
+                    depth += s[i] == '(' ? 1 : s[i] == ')' ? -1 : 0;
                     ++i;
-                    double scale = 0.1;
-                    while (i < n && isDigit(s[i])) {
-                        ss += (s[i++] - '0') * scale;
-                        scale /= 10;
-                    }
+                    if (depth <= 0) break;
                 }
-            }
-            timeSeen = true;
-        } else if (i < n && s[i] == '/' && month < 0) {  // month/day/year
-            month = (int)v - 1;
-            ++i;
-            day = readInt();
-            if (i < n && s[i] == '/') {
+            else
                 ++i;
-                size_t ys = i;
-                year = readInt();
-                if (i - ys <= 2) year += year < 50 ? 2000 : 1900;
-            }
-        } else if (len >= 3 || v > 31) {
-            year = (int)v;
-        } else if (day < 0) {
-            day = (int)v;
-        } else if (year == INT_MIN) {
-            year = (int)v + ((int)v < 50 ? 2000 : 1900);
+            t.kind = DateToken::Other;
+        }
+        return t;
+    }
+};
+bool dateIsDay(int n) { return n >= 1 && n <= 31; }
+bool dateIsMonth(int n) { return n >= 1 && n <= 12; }
+int dateMilliseconds(const DateToken& t) {  // the first three digits of a fraction
+    int v = t.value, length = std::min(t.length, 9);
+    if (length == 1) return v * 100;
+    if (length == 2) return v * 10;
+    for (; length > 3; --length) v /= 10;
+    return v;
+}
+struct DateFields {  // what has been read: up to three numbers of the date, a month by name, up to four of the time, the zone
+    int day[3] = {}, dayCount = 0, namedMonth = 0;
+    bool isoDate = false;
+    int time[4] = {}, timeCount = 0, hourOffset = -1;
+    int zoneSign = 0, zoneHour = -1, zoneMinute = -1;  // zoneSign 0: no zone was given
+
+    bool addDay(int n) { return dayCount < 3 ? (day[dayCount++] = n, true) : false; }
+    bool addTime(int n) { return timeCount < 4 ? (time[timeCount++] = n, true) : false; }
+    void addLastTime(int n) {
+        if (addTime(n))
+            while (timeCount < 4) time[timeCount++] = 0;
+    }
+    bool timeExpects(int n) const { return (timeCount == 1 || timeCount == 2) ? n <= 59 : timeCount == 3 && n <= 999; }
+    void setZone(int hours) {
+        zoneSign = hours < 0 ? -1 : 1;
+        zoneHour = std::abs(hours);
+        zoneMinute = 0;
+    }
+    bool zoneExpectsMinute(int n) const { return zoneHour >= 0 && zoneMinute < 0 && n <= 59; }
+    bool zoneIsUtc() const { return zoneHour == 0 && zoneMinute == 0; }
+};
+// The Date Time String Format: [+-yyyyyy | yyyy][-MM[-DD]][THH:mm[:ss[.s...]][Z | +-HH:mm | +-HHmm]]. What follows a
+// date that is not the format's ("2024-01-15 10:00", "2024-1-5") goes on to the other rules: the token returned.
+DateToken parseIsoDate(DateScanner& in, DateFields& f) {
+    const DateToken invalid{DateToken::Invalid};
+    if (in.peek().sign()) {
+        DateToken sign = in.next();
+        if (!in.peek().digits(6)) return sign;
+        int year = in.next().value;
+        if (sign.symbol == '-' && year == 0) return sign;  // -000000 is not a year (21.4.1.32.1)
+        f.addDay(sign.symbol == '-' ? -year : year);
+    } else if (in.peek().digits(4)) {
+        f.addDay(in.next().value);
+    } else {
+        return in.next();
+    }
+    if (in.skip('-')) {
+        if (!in.peek().digits(2) || !dateIsMonth(in.peek().value)) return in.next();
+        f.addDay(in.next().value);
+        if (in.skip('-')) {
+            if (!in.peek().digits(2) || !dateIsDay(in.peek().value)) return in.next();
+            f.addDay(in.next().value);
         }
     }
-    if (year == INT_MIN || month < 0 || month > 11) return NAN;
-    if (day < 0) day = 1;
-    if (pm && hh < 12) hh += 12;
-    if (am && hh == 12) hh = 0;
-    double t = makeTime(year, month, day, hh, mm, std::floor(ss), std::floor((ss - std::floor(ss)) * 1000 + 0.5));
-    return timeClip(hasZone ? t - zone : localToUtc(t));
+    if (!(in.peek().kind == DateToken::Word && in.peek().word == DateWord::TimeSeparator)) {
+        if (in.peek().kind != DateToken::End) return in.next();
+    } else {
+        in.next();
+        auto twoDigits = [&](int most) { return in.peek().digits(2) && in.peek().value <= most; };
+        if (!twoDigits(24)) return invalid;
+        bool hour24 = in.peek().value == 24;  // 24:00 is the end of the day; nothing later in that hour
+        f.addTime(in.next().value);
+        if (!in.skip(':') || !twoDigits(hour24 ? 0 : 59)) return invalid;
+        f.addTime(in.next().value);
+        if (in.skip(':')) {
+            if (!twoDigits(hour24 ? 0 : 59)) return invalid;
+            f.addTime(in.next().value);
+            if (in.skip('.')) {
+                if (in.peek().kind != DateToken::Number || (hour24 && in.peek().value > 0)) return invalid;
+                f.addTime(dateMilliseconds(in.next()));
+            }
+        }
+        if (in.peek().z()) {
+            in.next();
+            f.setZone(0);
+        } else if (in.peek().sign()) {
+            f.zoneSign = in.next().is('-') ? -1 : 1;
+            if (in.peek().digits(4)) {
+                int hhmm = in.next().value;
+                if (hhmm / 100 > 23 || hhmm % 100 > 59) return invalid;
+                f.zoneHour = hhmm / 100, f.zoneMinute = hhmm % 100;
+            } else {
+                if (!twoDigits(23)) return invalid;
+                f.zoneHour = in.next().value;
+                if (!in.skip(':') || !twoDigits(59)) return invalid;
+                f.zoneMinute = in.next().value;
+            }
+        }
+        if (in.peek().kind != DateToken::End) return invalid;
+    }
+    if (f.zoneSign == 0 && f.timeCount == 0) f.setZone(0);  // a date alone is UTC; a date and time without a zone is local
+    f.isoDate = true;
+    return DateToken{};
+}
+}  // namespace
+
+static double parseDate(const std::u16string& text) {
+    DateScanner in(text);
+    DateFields f;
+    DateToken token = parseIsoDate(in, f);
+    if (token.kind == DateToken::Invalid) return NAN;
+    // Otherwise: "n:" is a time field and "n.m" seconds and their fraction; a number of a date may be followed by '-';
+    // a sign after a time or a UTC zone starts an offset (+hh, +hhmm or +hh:mm); words other than months, AM, PM and
+    // zones may come only before the first number, and not right before it.
+    bool numberSeen = f.dayCount > 0;
+    for (; token.kind != DateToken::End; token = in.next()) {
+        if (token.kind == DateToken::Number) {
+            numberSeen = true;
+            int n = token.value;
+            if (in.skip(':')) {
+                if (in.skip(':')) {  // "n::" is n and zero minutes
+                    if (f.timeCount) return NAN;
+                    f.addTime(n), f.addTime(0);
+                } else {
+                    if (!f.addTime(n)) return NAN;
+                    in.skip('.');
+                }
+            } else if (in.skip('.') && f.timeExpects(n)) {
+                f.addTime(n);
+                if (in.peek().kind != DateToken::Number) return NAN;
+                f.addLastTime(dateMilliseconds(in.next()));
+            } else if (f.zoneExpectsMinute(n)) {
+                f.zoneMinute = n;
+            } else if (f.timeExpects(n)) {
+                f.addLastTime(n);
+                const DateToken& after = in.peek();
+                if (after.kind != DateToken::End && after.kind != DateToken::Space && !after.z() && !after.sign()) return NAN;
+            } else {
+                if (!f.addDay(n)) return NAN;
+                in.skip('-');
+            }
+        } else if (token.kind == DateToken::Word) {
+            if (token.word == DateWord::AmPm && f.timeCount) {
+                f.hourOffset = token.value;
+            } else if (token.word == DateWord::Month) {
+                f.namedMonth = token.value;
+                in.skip('-');
+            } else if (token.word == DateWord::Zone && numberSeen) {
+                f.setZone(token.value);
+            } else if (numberSeen || in.peek().kind == DateToken::Number) {
+                return NAN;
+            }
+        } else if (token.sign() && (f.zoneIsUtc() || f.timeCount)) {
+            f.zoneSign = token.is('-') ? -1 : 1;
+            int n = 0, length = 0;
+            if (in.peek().kind == DateToken::Number) {
+                DateToken d = in.next();
+                n = d.value, length = d.length;
+            }
+            numberSeen = true;
+            if (in.peek().is(':')) f.zoneHour = n, f.zoneMinute = -1;
+            else if (length == 1 || length == 2) f.zoneHour = n, f.zoneMinute = 0;
+            else if (length == 3 || length == 4) f.zoneHour = n / 100, f.zoneMinute = n % 100;
+            else return NAN;
+        } else if ((token.sign() || token.is(')')) && numberSeen) {
+            return NAN;
+        }
+    }
+    // The date: the numbers default to 1. With no month name, the first is the year when it cannot be a day (y/m/d),
+    // else the month (m/d/y); with one, the first is the day when it can be (d y), else the year (y d).
+    if (f.dayCount == 0) return NAN;
+    while (f.dayCount < 3) f.day[f.dayCount++] = 1;
+    int year = 0, month, day;
+    if (f.namedMonth == 0) {
+        bool ymd = f.isoDate || !dateIsDay(f.day[0]);
+        year = ymd ? f.day[0] : f.day[2], month = ymd ? f.day[1] : f.day[0], day = ymd ? f.day[2] : f.day[1];
+    } else {
+        bool dy = dateIsDay(f.day[0]);
+        month = f.namedMonth, day = dy ? f.day[0] : f.day[1], year = dy ? f.day[1] : f.day[0];
+    }
+    if (!f.isoDate && year >= 0 && year <= 99) year += year < 50 ? 2000 : 1900;
+    if (!dateIsMonth(month) || !dateIsDay(day)) return NAN;
+    // The time: fields default to 0; 24:00 is the end of the day.
+    while (f.timeCount < 4) f.time[f.timeCount++] = 0;
+    int hour = f.time[0];
+    if (f.hourOffset >= 0) {
+        if (hour > 12) return NAN;
+        hour = hour % 12 + f.hourOffset;
+    }
+    bool hour24 = hour == 24 && f.time[1] == 0 && f.time[2] == 0 && f.time[3] == 0;
+    if (!hour24 && (hour > 23 || f.time[1] > 59 || f.time[2] > 59 || f.time[3] > 999)) return NAN;
+    double t = makeTime(year, month - 1, day, hour, f.time[1], f.time[2], f.time[3]);
+    if (f.zoneSign == 0) return timeClip(localToUtc(t));
+    uint32_t offset = std::max(f.zoneHour, 0) * 3600u + std::max(f.zoneMinute, 0) * 60u;  // seconds, in Chrome's arithmetic
+    if (offset > 1073741823u) return NAN;
+    return timeClip(t - f.zoneSign * (double)offset * 1000);
 }
 
 static JSPrimitive* thisDate(CallInfo& ci) {
