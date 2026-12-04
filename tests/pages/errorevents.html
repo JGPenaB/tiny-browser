@@ -8,7 +8,7 @@
 // ("Script error."); window.onerror given five arguments (8.1.8.1); an exception in the error handler itself not
 // reported to it again; a worker's error at its own global, then at its Worker object, then at the window. The
 // expected values are Chromium's; the line of each throw is found in this page's own text, by the mark after it.
-// Columns are not compared: this browser gives 0 (docs/ROADMAP.md).
+// Columns are checked in errorstack.html.
 var seen = [], events = [];  // what the window's error listener was given, in order: described, and the events
 var describe = function (e) {
   var error = e.error instanceof Error || e.error instanceof DOMException ? e.error.name + ':' + e.error.message : String(e.error);

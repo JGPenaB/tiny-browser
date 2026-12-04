@@ -573,7 +573,82 @@ void Vm::markRoots(Gc& g) {
 }
 
 // ---------------------------------------------------------------------------- errors
-std::u16string Vm::captureStack() {
+// Where a frame is: the line and column of the instruction it runs (`pc`: where it is, when the frame itself does not
+// hold that yet)
+static void framePlace(const Frame& f, const Ins* pc, uint32_t& line, uint32_t& column) {
+    size_t at = (pc ? pc : f.pc) - f.code->code.data();
+    if (at > 0) --at;  // (the instruction before the one it goes on with)
+    line = at < f.code->lines.size() ? f.code->lines[at] : 0;
+    column = at < f.code->columns.size() ? f.code->columns[at] : 0;
+}
+// Code the engine or the browser brings ("<builtins>", "browser:prelude"), which an exception's place skips: the page
+// sees what it called throw, as a built-in function of another engine would
+static bool engineFile(const std::string& f) { return f.empty() || f[0] == '<' || f.rfind("browser:", 0) == 0; }
+// The name of code for stacks: the function's, else the one V8 would infer (FuncProto::debugName)
+static std::u16string codeName(const FuncProto* code) {
+    JSString* name = code->name && !code->name->s.empty() ? code->name : code->debugName;
+    return name ? name->s : std::u16string();
+}
+static std::u16string functionName(Value v) {
+    JSObject* f = v.isObject() ? v.asObject() : nullptr;
+    if (f && f->cls == Cls::Function) return codeName(((JSFunction*)f)->code);
+    if (f && f->cls == Cls::Native && ((JSNative*)f)->name) return ((JSNative*)f)->name->s;
+    return std::u16string();
+}
+// The key a method was called by, as V8 finds it (call-site-info.cc, GetMethodName): its name (a getter's or setter's
+// without "get " or "set ", or the end of the inferred one) where that holds it on the receiver's way up, else the
+// one key on the way up that holds it (none when there are more)
+std::u16string Vm::methodKey(Value receiver, JSFunction* fn) {
+    if (!receiver.isObject()) return std::u16string();
+    auto holds = [&](const Prop& p) {
+        if (p.flags & PF_LAZY) return false;
+        if (!(p.flags & PF_ACC)) return p.val == Value::cell(fn);
+        const Accessor* acc = (const Accessor*)p.val.asCell();
+        return acc->get == Value::cell(fn) || acc->set == Value::cell(fn);
+    };
+    std::u16string name = fn->code->name ? fn->code->name->s : std::u16string();
+    if (name.rfind(u"get ", 0) == 0 || name.rfind(u"set ", 0) == 0) name.erase(0, 4);
+    else if (name.empty() && fn->code->debugName) name = fn->code->debugName->s.substr(fn->code->debugName->s.rfind(u'.') + 1);
+    if (!name.empty())
+        for (JSObject* p = receiver.asObject(); p && p->cls != Cls::Proxy; p = p->proto)
+            if (Prop* found = p->find(PropKey::of(atom(name)))) {
+                if (holds(*found)) return name;
+                break;
+            }
+    const JSString* key = nullptr;
+    for (JSObject* p = receiver.asObject(); p && p->cls != Cls::Proxy; p = p->proto)
+        for (const Prop& prop : p->props)
+            if (!prop.key.isHole() && prop.key.isString() && holds(prop)) {
+                if (key && key != prop.key.str()) return std::u16string();
+                key = prop.key.str();
+            }
+    return key ? key->s : std::u16string();
+}
+// The type of a method's receiver as V8 names it (call-site-info.cc, GetTypeName, and JSReceiver::GetConstructorName):
+// a function's own name; a Symbol.toStringTag data property on the way up; the name of the function in a
+// "constructor" data property of its prototypes, but Object; else what it is. Nothing of the page's runs: no getter,
+// no proxy trap.
+std::u16string Vm::receiverType(Value v) {
+    if (!v.isObject()) return v.isString() ? u"String" : v.isNumber() ? u"Number" : v.isBool() ? u"Boolean" : v.isSymbol() ? u"Symbol" : u"BigInt";
+    JSObject* o = v.asObject();
+    if (o->cls == Cls::Proxy) return u"Proxy";
+    if (std::u16string name = functionName(v); !name.empty()) return name;
+    auto data = [](JSObject* p, PropKey k) {
+        Prop* d = p->find(k);
+        return d && !(d->flags & (PF_ACC | PF_LAZY)) ? d->val : Value::undef();
+    };
+    for (JSObject* p = o; p && p->cls != Cls::Proxy; p = p->proto)
+        if (Value tag = data(p, PropKey::of(symToStringTag)); tag.isString()) return tag.asString()->s;
+    for (JSObject* p = o->proto; p && p->cls != Cls::Proxy; p = p->proto)
+        if (std::u16string name = functionName(data(p, PropKey::of(a.constructor))); !name.empty() && name != u"Object") return name;
+    return o->cls == Cls::Array ? u"Array" : isCallable(v) ? u"Function" : u"Object";
+}
+// The frames as V8 writes them (the stack is no part of ECMA-262; call-site-info.cc, SerializeJSStackFrame): "at name
+// (file:line:column)", the place alone for code with no name, "new " before a constructor, and before a method's
+// name (when it is an identifier) its receiver's type. The engine's own built-ins are at "<anonymous>", and the
+// browser's own functions, which another browser has in native code, are left out (but for the browser's own console:
+// `all`).
+std::u16string Vm::captureStack(bool all) {
     std::u16string s;
     // as many frames as Error.stackTraceLimit says (V8's extension, which pages raise to see deeper stacks)
     int limit = 10;
@@ -581,14 +656,43 @@ std::u16string Vm::captureStack() {
     if (errorConstructor && getOwnDesc(errorConstructor, PropKey::of(atom("stackTraceLimit")), d))
         limit = d.hasValue && d.value.isNumber() ? (int)std::clamp(toNumber(d.value), 0.0, 200.0) : 0;
     int n = 0;
-    for (size_t i = frames.size(); i-- > 0 && n < limit; ++n) {
+    for (size_t i = frames.size(); i-- > 0 && n < limit;) {
         Frame& f = frames[i];
-        size_t at = f.pc - f.code->code.data();
-        if (at > 0) --at;
-        uint32_t line = at < f.code->lines.size() ? f.code->lines[at] : 0;
-        s += u"\n    at ";
-        s += (f.code->name && !f.code->name->s.empty()) ? f.code->name->s : std::u16string(u"<anonymous>");
-        s += u" (" + (f.code->isDynamic ? std::u16string(u"<eval>") : utf8to16(f.code->file)) + u":" + ascii16(std::to_string(line)) + u")";
+        const std::string& file = f.code->file;
+        if (!all && file.rfind("browser:", 0) == 0) continue;
+        ++n;
+        std::u16string name = codeName(f.code);
+        Value receiver = f.regs[1];
+        if (f.construct) {
+            name = u"new " + (name.empty() ? std::u16string(u"<anonymous>") : name);
+        } else if (!receiver.isUndef() && !receiver.isNull() && !receiver.isEmpty() && !f.code->isTop &&
+                   !(receiver.isObject() && receiver.asObject()->cls == Cls::Global)) {  // (a method: AppendMethodCall)
+            std::u16string type = receiverType(receiver);
+            bool identifier = !name.empty() && !(name[0] >= '0' && name[0] <= '9') &&
+                              std::all_of(name.begin(), name.end(), [](char16_t c) {
+                                  return c >= 0x80 || c == '$' || c == '_' || (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'z');
+                              });
+            std::u16string key = f.fn ? methodKey(receiver, f.fn) : std::u16string();
+            if (name.empty()) {
+                name = (type.empty() ? u"" : type + u".") + (key.empty() ? u"<anonymous>" : key);
+            } else {
+                // " [as key]" where the name does not already say the key (is it, or ends with "." or " " and it)
+                bool says = name == key || (name.size() > key.size() && name.compare(name.size() - key.size(), key.size(), key) == 0 &&
+                                            (name[name.size() - key.size() - 1] == '.' || name[name.size() - key.size() - 1] == ' '));
+                if (identifier && !type.empty() && name != type) name = type + u"." + name;
+                if (!key.empty() && !says) name += u" [as " + key + u"]";
+            }
+        }
+        std::u16string place;
+        if (engineFile(file) && !all) {
+            place = u"<anonymous>";
+        } else {
+            uint32_t line, column;
+            framePlace(f, nullptr, line, column);
+            place = (f.code->isDynamic ? std::u16string(u"<eval>") : utf8to16(file)) + u":" + ascii16(std::to_string(line)) + u":" +
+                    ascii16(std::to_string(column));
+        }
+        s += u"\n    at " + (name.empty() ? place : name + u" (" + place + u")");
     }
     return s;
 }
@@ -611,24 +715,19 @@ void Vm::rethrow(Value v) {
     if (!(v == throwSite.value)) throwSiteDue = true;  // (another exception came in between: this one is placed here)
     throw JSThrow{};
 }
-// Code the engine or the browser brings ("<builtins>", "browser:prelude"), which an exception's place skips: the page
-// sees what it called throw, as a built-in function of another engine would
-static bool engineFile(const std::string& f) { return f.empty() || f[0] == '<' || f.rfind("browser:", 0) == 0; }
-bool Vm::pageSite(const Ins* pc, std::string& file, uint32_t& line) const {
+bool Vm::pageSite(const Ins* pc, std::string& file, uint32_t& line, uint32_t& column) const {
     for (size_t i = frames.size(); i-- > 0;) {
         const Frame& f = frames[i];
         if (engineFile(f.code->file)) continue;
-        size_t at = (i + 1 == frames.size() && pc ? pc : f.pc) - f.code->code.data();
-        if (at > 0) --at;  // (the instruction before the one it goes on with)
         file = f.code->file;
-        line = at < f.code->lines.size() ? f.code->lines[at] : 0;
+        framePlace(f, i + 1 == frames.size() ? pc : nullptr, line, column);
         return true;
     }
     return false;
 }
 void Vm::throwError(Err type, const std::u16string& msg) {
     JSObject* e = newError(type, msg);
-    if (traceThrows && onConsole && !terminated) onConsole(2, u"[throw] " + utf8to16(kErrNames[(int)type]) + u": " + msg + captureStack());
+    if (traceThrows && onConsole && !terminated) onConsole(2, u"[throw] " + utf8to16(kErrNames[(int)type]) + u": " + msg + captureStack(true));
     freshError = e;
     throwValue(Value::cell(e));
 }
@@ -1910,9 +2009,9 @@ Value Vm::construct(Value fn, const Value* args, int argc, Value newTarget) {
     return construct(b->target, all.data(), (int)all.size(), newTarget == fn ? b->target : newTarget);
 }
 
-Value Vm::eval(std::u16string_view src, const std::string& file, uint32_t firstLine) {
+Value Vm::eval(std::u16string_view src, const std::string& file, uint32_t firstLine, uint32_t firstColumn) {
     auto sp = std::make_shared<const std::u16string>(src);
-    FuncProto* p = compileScript(*this, sp, file, false, nullptr, nullptr, firstLine);
+    FuncProto* p = compileScript(*this, sp, file, false, nullptr, nullptr, firstLine, firstColumn);
     JSFunction* f = makeClosure(p, nullptr, nullptr);
     return callFunction(f, Value::cell(global), nullptr, 0, Value::undef(), false);
 }
@@ -1971,9 +2070,8 @@ void Vm::profileSample(const JSNative* native) {
     if (native) key = u"[" + (native->name ? native->name->s : std::u16string(u"native")) + u"] ";
     for (size_t i = frames.size(), n = 0; i-- > 0 && n < 2; ++n) {
         Frame& f = frames[i];
-        size_t at = f.pc - f.code->code.data();
-        if (at > 0) --at;
-        uint32_t line = at < f.code->lines.size() ? f.code->lines[at] : 0;
+        uint32_t line, column;
+        framePlace(f, nullptr, line, column);
         std::string file = f.code->file;
         if (file.size() > 40) file = "..." + file.substr(file.size() - 37);
         if (n) key += u" < ";
@@ -1986,7 +2084,7 @@ void Vm::profileSample(const JSNative* native) {
 void Vm::pollInterrupt() {
     if (!terminated && deadlineTick && GetTickCount64() > deadlineTick) {
         terminated = true;
-        if (onConsole) onConsole(3, u"The script that ran too long was stopped here:" + captureStack());  // for the devtools console
+        if (onConsole) onConsole(3, u"The script that ran too long was stopped here:" + captureStack(true));  // for the devtools console
     }
     if (terminated) throwError(Err::Error, "Script stopped: it ran for too long");
 }
@@ -2710,6 +2808,9 @@ Value Vm::runFrames(size_t base) {
             }
             for (;;) {
                 const Ins i = *pc++;
+                // (the frame knows where it is, for the stacks and places of what the instruction calls: a getter, a
+                // conversion, an iterator)
+                fr->pc = pc;
                 switch (i.op) {
                     case OP_Nop:
                     case OP_Debugger: break;
@@ -3577,7 +3678,7 @@ Value Vm::runFrames(size_t base) {
                             Value thrown = R(i.a);
                             traceThrows = false;
                             std::u16string text = u"[throw] " + describeError(thrown);
-                            if (!(thrown.isObject() && thrown.asObject()->cls == Cls::Error)) text += captureStack();
+                            if (!(thrown.isObject() && thrown.asObject()->cls == Cls::Error)) text += captureStack(true);
                             traceThrows = true;
                             onConsole(2, text);
                         }
@@ -4028,9 +4129,9 @@ Value Vm::runFrames(size_t base) {
                 // (the engine's own code throwing on what the page threw keeps the page's place)
                 if (!(pending == throwSite.value && engineFile(frames.back().code->file)) || throwSite.line == 0) {
                     throwSite.value = pending;
-                    if (!pageSite(pc, throwSite.file, throwSite.line)) {
+                    if (!pageSite(pc, throwSite.file, throwSite.line, throwSite.column)) {
                         throwSite.file.clear();
-                        throwSite.line = 0;
+                        throwSite.line = throwSite.column = 0;
                     }
                 }
             }

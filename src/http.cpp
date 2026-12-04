@@ -1613,7 +1613,10 @@ std::unique_ptr<LoadResult> load_page(const std::string& url, const std::string*
         ScriptSource src{j.node, std::move(scriptCode[k]), j.isInline ? R->url : j.text, j.kind};
         src.external = !j.isInline;
         src.muted = scriptMuted[k];
-        if (auto it = R->doc->scriptLines.find(j.node); j.isInline && it != R->doc->scriptLines.end()) src.line = it->second;
+        if (auto it = R->doc->scriptPlaces.find(j.node); j.isInline && it != R->doc->scriptPlaces.end()) {
+            src.line = it->second.line;
+            src.column = it->second.column;
+        }
         src.async = j.node->attr("async") != nullptr;
         src.deferred = j.kind == ScriptSource::Module || (j.kind == ScriptSource::Classic && src.external && !src.async && j.node->attr("defer"));
         R->scripts.push_back(std::move(src));

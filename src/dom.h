@@ -195,8 +195,11 @@ struct Document {
     // what the next restyle has to do: everything (a change no element stands for), or the subtrees of the elements
     // marked styleDirty; sheetsMoved: a shadow root adopted other sheets (and is marked), so the rules are gathered again
     bool restyleAll = false, restyleSome = false, sheetsMoved = false;
-    // (as it is parsed) the line of the page each <script>'s text starts on, which the lines of its errors count from
-    std::unordered_map<const Node*, uint32_t> scriptLines;
+    // (as it is parsed) where in the page each <script>'s text starts, which the places of its errors count from
+    struct TextPlace {
+        uint32_t line, column;
+    };
+    std::unordered_map<const Node*, TextPlace> scriptPlaces;
 };
 
 std::string text_content(const Node* n);

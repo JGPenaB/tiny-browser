@@ -110,6 +110,7 @@ struct FunctionInfo {
     std::vector<Node*> params;
     std::vector<Node*> body;
     JSString* name = nullptr;
+    JSString* debugName = nullptr;  // FuncProto::debugName
     bool isArrow = false, isAsync = false, isGenerator = false, isMethod = false, isGetter = false, isSetter = false,
          isClassCtor = false, isDerived = false, strict = false, isDecl = false, exprBody = false, usesSuper = false,
          isFieldInit = false, isEvalBody = false, isStaticBlock = false, simpleParams = true, dupParams = false,
@@ -131,7 +132,12 @@ struct Ast {
     std::deque<FunctionInfo> fns;
     FunctionInfo* top = nullptr;
     std::shared_ptr<const std::u16string> src;
-    uint32_t firstLine = 1;  // the line of its file the text starts on (a script inside a page)
+    std::unordered_map<const Node*, JSString*> classDebugNames;  // of classes with no name: FuncProto::debugName
+    uint32_t firstLine = 1;    // the line of its file the text starts on (a script inside a page)
+    uint32_t firstColumn = 1;  // and the column of that line
+    std::vector<uint32_t> lineStarts;  // where each line of the text starts (made when first asked for)
+    // The column of a place in the text, from 1, in UTF-16 units, its lines ending where the lexer counts them
+    uint32_t column(uint32_t pos);
     // ES module being compiled (moduleFn is null for scripts). ECMA-262 16.2.1.7: the fields below are the
     // module record's [[RequestedModules]], import entries and local/indirect/star export entries.
     struct Export {
@@ -167,6 +173,7 @@ struct Ast {
 struct SyntaxErr {
     std::string msg;
     uint32_t line;
+    uint32_t pos = UINT32_MAX;  // the place in the text (none: not known)
 };
 
 // Parses a whole script, or with `asModule` an ES module.

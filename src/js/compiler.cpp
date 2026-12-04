@@ -92,9 +92,13 @@ private:
     int evalObjReg = -1;        // eval code: the register holding the caller's object of eval-made variables
     bool bindingParams = false; // the arguments are being put into the parameters: nothing to copy back yet
     bool tailCall = false;      // the call about to be compiled is in tail position (15.10.2)
-    uint32_t curLine = 1;
+    uint32_t curLine = 1, curCol = 0;  // where the code being compiled is: what errors and stacks report
 
     [[noreturn]] void fail(const std::string& m) { throw SyntaxErr{m, curLine}; }
+    void at(const Node* n) {
+        curLine = n->line;
+        curCol = ast.column(n->pos);
+    }
 
     // ---------------------------------------------------------------- emit helpers
     size_t emit(Op op, int a = 0, int b = 0, int c = 0) {
@@ -105,6 +109,7 @@ private:
         i.c = (uint16_t)c;
         f->p->code.push_back(i);
         f->p->lines.push_back(curLine);
+        f->p->columns.push_back(curCol);
         return f->p->code.size() - 1;
     }
     size_t emitX(Op op, int a, uint32_t bx) {
@@ -114,6 +119,7 @@ private:
         i.bx = bx;
         f->p->code.push_back(i);
         f->p->lines.push_back(curLine);
+        f->p->columns.push_back(curCol);
         return f->p->code.size() - 1;
     }
     size_t jump(Op op, int a = 0) { return emitX(op, a, 0); }
@@ -170,6 +176,7 @@ private:
         fn.info = info;
         fn.p = vm.alloc<FuncProto>();
         fn.p->name = info->name;
+        fn.p->debugName = info->debugName;
         fn.p->isArrow = info->isArrow;
         fn.p->isStrict = info->strict;
         fn.p->isGenerator = info->isGenerator;
@@ -230,9 +237,10 @@ private:
     FuncProto* compileFunction(FunctionInfo* info) {
         Fn fn;
         Fn* parent = f;
-        uint32_t savedLine = curLine;
+        uint32_t savedLine = curLine, savedCol = curCol;
         begin(fn, info);
         curLine = info->line;
+        curCol = ast.column(info->srcStart);
         Scope* sc = info->scope;
         int np = (int)info->params.size();
         fn.p->nparams = (uint16_t)np;
@@ -361,6 +369,7 @@ private:
             FuncProto* p = end(fn);
             f = parent;
             curLine = savedLine;
+            curCol = savedCol;
             return p;
         }
         if (info == ast.moduleFn) {
@@ -382,6 +391,7 @@ private:
         FuncProto* p = end(fn);
         f = parent;
         curLine = savedLine;
+        curCol = savedCol;
         return p;
     }
 
@@ -543,10 +553,11 @@ private:
 
     // ---------------------------------------------------------------- expressions
     int expr(Node* n, int dst = -1) {
-        uint32_t saved = curLine;
-        curLine = n->line;
+        uint32_t savedLine = curLine, savedCol = curCol;
+        at(n);
         int r = expr0(n, dst);
-        curLine = saved;
+        curLine = savedLine;
+        curCol = savedCol;
         return r;
     }
 
@@ -1144,6 +1155,8 @@ private:
     int call(Node* n, int dst) {
         bool tail = tailCall;
         tailCall = false;
+        // (where stacks place a call: as V8 does, at the name the callee ends with, else at the parenthesis)
+        if (!(n->a->flags & NF_PAREN) && (n->a->type == N::Ident || n->a->type == N::Member || n->a->type == N::Super)) at(n->a);
         int mark = f->nextReg;
         int base = newReg();
         newReg();
@@ -1567,7 +1580,7 @@ private:
         emit(OP_NewObject, obj);
         for (Node* p : n->list) {
             int m2 = f->nextReg;
-            curLine = p->line;
+            at(p);
             if (p->op == PK_SPREAD) {
                 emit(OP_ObjSpread, obj, expr(p->a));
             } else if (p->op == PK_INIT) {
@@ -1622,6 +1635,7 @@ private:
             i.c = (uint16_t)c;
             p->code.push_back(i);
             p->lines.push_back(curLine);
+            p->columns.push_back(curCol);
         };
         if (derived) {
             p->needsArgs = true;
@@ -1658,6 +1672,7 @@ private:
         } else
             ctor = defaultCtor(n->a != nullptr, name);
         ctor->name = name;
+        if (auto it = ast.classDebugNames.find(n); it != ast.classDebugNames.end()) ctor->debugName = it->second;
         ctor->source = ast.src;
         ctor->srcStart = n->pos;
         ctor->srcEnd = (uint32_t)n->num;
@@ -1673,7 +1688,7 @@ private:
         std::vector<Late> late;
         for (Node* m : n->list) {
             if (m->op == 255) continue;
-            curLine = m->line;
+            at(m);
             if (m->op == PK_STATIC_BLOCK) {
                 late.push_back({m, -1});
                 continue;
@@ -1710,7 +1725,7 @@ private:
         if (n->var) storeVar(n->var, n->var->name, rc, true);
         for (auto& l : late) {
             int m2 = f->nextReg;
-            curLine = l.m->line;
+            at(l.m);
             int fr = newReg();
             if (l.m->op == PK_STATIC_BLOCK) {
                 closure(l.m->b->fn, fr);
@@ -2070,7 +2085,7 @@ private:
     void varDecl(Node* n) {
         for (Node* d : n->list) {
             int mark = f->nextReg;
-            curLine = d->line;
+            at(d);
             Node* t = d->a;
             if ((n->flags & NF_USING) && d->b) {
                 if (f->disposeReg < 0) fail("internal: using declaration outside a disposal scope");
@@ -2235,7 +2250,7 @@ private:
         f->cptn = saved;
     }
     void stmt(Node* n) {
-        curLine = n->line;
+        at(n);
         int mark = f->nextReg;
         // these statements have the value undefined unless something inside them produces one (UpdateEmpty)
         if (f->cptn >= 0 && (n->type == N::If || n->type == N::While || n->type == N::DoWhile || n->type == N::For || n->type == N::ForIn ||
@@ -2463,10 +2478,11 @@ FuncProto* compileDynamicFunction(Vm& vm, std::shared_ptr<const std::u16string> 
 }
 
 FuncProto* compileScript(Vm& vm, std::shared_ptr<const std::u16string> src, const std::string& file, bool functionBody,
-                         const std::u16string* params, ModuleInfo* module, uint32_t firstLine) {
+                         const std::u16string* params, ModuleInfo* module, uint32_t firstLine, uint32_t firstColumn) {
     Ast ast;
     ast.src = std::move(src);
     ast.firstLine = firstLine;
+    ast.firstColumn = firstColumn;
     (void)functionBody;
     try {
         parseScript(vm, ast, module != nullptr, params);
@@ -2487,7 +2503,7 @@ FuncProto* compileScript(Vm& vm, std::shared_ptr<const std::u16string> src, cons
         std::string m = e.msg + " (" + file + ":" + std::to_string(e.line) + ")";
         // (no frame runs the script yet, so the error's place is the one in the text)
         JSObject* err = vm.newError(Err::SyntaxError, utf8to16(m));
-        vm.throwSite = {Value::cell(err), file, e.line};
+        vm.throwSite = {Value::cell(err), file, e.line, e.pos == UINT32_MAX ? 0 : ast.column(e.pos)};
         vm.throwSiteDue = false;
         vm.rethrow(Value::cell(err));
     }

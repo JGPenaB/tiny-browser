@@ -90,8 +90,8 @@ flat tree, and what had to wait for the next update is reported as a loop error,
 `onerror` takes five arguments (`tests/pages/resizeobserver.html`). An exception nothing catches is reported as HTML
 8.1.4.6 says (`tests/pages/errorevents.html`, which a reference browser passes too): an ErrorEvent at the window, or
 a worker's global, before the console has it, with Chromium's message ("Uncaught " and the value, described without
-running the page's code), the address and line where it was thrown in the page's own code (a browser API that throws
-is placed where the page called it, a script inside a page counts its lines from the top of the page, and an
+running the page's code), the address, line and column where it was thrown in the page's own code (a browser API that
+throws is placed where the page called it, a script inside a page counts its lines from the top of the page, and an
 exception a `finally` block held back keeps its place) and the exception itself. `onerror` is given five arguments
 and cancels it by giving back true; an exception in an error listener is not reported to it again; exceptions in
 callbacks, jobs and listeners are reported too, and `reportError()` reports where it was called. A script from
@@ -1149,6 +1149,15 @@ and the new pages pass in a reference browser too.
   typed or pasted; a read-only control is not edited. A textarea paints its selection and scrolls to keep the caret
   in view; Backspace and the arrows step over both halves of a character outside the BMP. Escape no longer blurs a
   text control. `inputediting.html` matches Chrome step by step but where noted below.
+- **Error stacks with columns**, as V8 writes them (the stack is no part of ECMA-262): each frame of an error's `stack`
+  is "at name (file:line:column)", the place alone for code with no name, `new` before a constructor and the type of
+  the receiver before a method's name (`Object.m`, `K.st`, `HTMLButtonElement.<anonymous>`), with " [as key]" when it
+  was called by another key. A function with no name of its own is named as V8 infers it, from the property it was
+  assigned to (`a.b.c`, `X.foo`, `a.<computed>`), and field initializers and static blocks as V8 names them. A call
+  is placed at the callee's name, or at its `(` when it ends in none, a property access at the property, a keyed one
+  at its `[` and `new` at itself. An uncaught exception's error event has its column (`colno`), from a worker too; an
+  inline script's first line counts its columns from the start of that line of the page, in UTF-16 units.
+  `errorstack.html` matches Edge.
 
 ## Known gaps
 
@@ -1265,8 +1274,11 @@ What the audit found still missing or approximate, roughly by how often pages me
   3.2), so it is reported again at the next update; Chromium keeps the observation when the box is the same, and
   reports nothing. Animation frame callbacks run as timers rather than in the update of the rendering, so they are
   not sure to come before the resize observer steps of the same frame.
-- **Errors.** An error event has no column (`colno` is 0): the engine keeps the line of each instruction, not its
-  column. A SyntaxError's message is this engine's, with its place in brackets, not V8's. An exception in a handler
+- **Errors.** A stack does not list the frames of built-in functions (V8's "at Array.map (<anonymous>)" and "at
+  JSON.parse (<anonymous>)") or of the async functions waiting on the one that threw (V8's "at async f"). A frame of
+  code from `eval()` is at `<eval>:line:column` (V8: "eval at caller (place), <anonymous>:line:column"). A method
+  whose receiver's prototype was replaced by a plain object (`F.prototype = {...}`) is named after `Object`, where V8
+  names it after the constructor that made the receiver (`F.fm`). A SyntaxError's message is this engine's, with its place in brackets, not V8's. An exception in a handler
   from an attribute is placed in a file named after the handler (`onclick`), at a line of the handler's own text, and
   one in code from `eval()` in the caller's file at a line of the evaluated text. A promise rejection that nothing
   handles is printed, but there are no `unhandledrejection` and `rejectionhandled` events yet.

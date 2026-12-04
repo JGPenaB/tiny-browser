@@ -133,10 +133,25 @@ public:
     std::string lastStartTag;
     bool allowCData = false;  // the tree builder's adjusted current node is not in the HTML namespace
 
-    // The line of the input the tokenizer has reached, counted as it goes: where a script's text starts
+    // The line of the input the tokenizer has reached, counted as it goes, and the column (from 1, in UTF-16 units,
+    // as scripts count them): where a script's text starts
     uint32_t line() {
-        for (size_t end = std::min(i_, in_.size()); lineAt_ < end; ++lineAt_) line_ += in_[lineAt_] == '\n';
+        for (size_t end = std::min(i_, in_.size()); lineAt_ < end; ++lineAt_)
+            if (in_[lineAt_] == '\n') {
+                ++line_;
+                lineStart_ = lineAt_ + 1;
+            }
         return line_;
+    }
+    uint32_t column() {
+        line();
+        uint32_t units = 1;
+        for (size_t k = lineStart_; k < lineAt_; ++k) {
+            unsigned char c = (unsigned char)in_[k];
+            units += (c & 0xC0) != 0x80;  // (a character's first byte; one of four bytes is two units)
+            units += c >= 0xF0;
+        }
+        return units;
     }
 
     // The next token; character tokens come as runs. Returns an Eof token at the end, and a Pause token where the
@@ -158,7 +173,7 @@ public:
 private:
     std::string in_;
     size_t i_ = 0;
-    size_t lineAt_ = 0;  // (line(): how far lines are counted, and how many there were)
+    size_t lineAt_ = 0, lineStart_ = 0;  // (line(): how far lines are counted, how many there were, where the last starts)
     uint32_t line_ = 1;
     std::deque<Token> out_;
     std::string chars_;  // character data not emitted yet
@@ -1758,7 +1773,7 @@ private:
         }
         if (isStart(t, {"script"})) {
             genericText(t, Tokenizer::ScriptData);
-            doc_.scriptLines[current()] = tok_.line();  // (the start tag has just been read: its text starts here)
+            doc_.scriptPlaces[current()] = {tok_.line(), tok_.column()};  // (the start tag has just been read: its text starts here)
             return false;
         }
         if (isEnd(t, {"head"})) {

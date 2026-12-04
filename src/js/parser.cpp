@@ -58,7 +58,7 @@ public:
     size_t pos = 0;
     uint32_t line = 1;
     Lexer(Vm& v, const std::u16string& src) : vm(v), s(src) {}
-    [[noreturn]] void fail(const std::string& m) { throw SyntaxErr{m, line}; }
+    [[noreturn]] void fail(const std::string& m) { throw SyntaxErr{m, line, (uint32_t)pos}; }
 
     // IdentifierName: letters, digits, $ and _, with \uXXXX escapes that must themselves spell a valid character.
     void name(std::u16string& id, bool& escaped) {
@@ -1127,7 +1127,7 @@ private:
     JSString* evalAtom = vm.atom("eval");
     JSString* usingAtom = vm.atom("using");
 
-    [[noreturn]] void fail(const std::string& m) { throw SyntaxErr{m, t.line}; }
+    [[noreturn]] void fail(const std::string& m) { throw SyntaxErr{m, t.line, t.pos}; }
     [[noreturn]] void unexpected() {
         if (t.type == Tok::End) fail("Unexpected end of input");
         std::string what = utf16to8(std::u16string_view(s).substr(t.pos, std::min<size_t>(t.end - t.pos, 20)));
@@ -2259,6 +2259,27 @@ private:
         if (value->type == N::Function && !value->fn->name) value->fn->name = name;
         else if (value->type == N::Class && !value->str) value->str2 = name;
     }
+    // The name V8 gives a function or class with no name of its own that is assigned to a property, for stacks only
+    // (its FuncNameInferrer): the names along the target but `this` and `prototype`, a computed key that is no string
+    // as <computed>, and in a chain of assignments each target in turn (a.w = a.e = function () {}: "a.w.a.e")
+    void inferName(Node* value, Node* target) {
+        std::u16string name;
+        for (Node* p = target; p; p = p->a) {
+            std::u16string part = p->type == N::Ident                                ? p->str->s
+                                  : p->type == N::Member && p->str != k.prototype_     ? p->str->s
+                                  : p->type == N::Index && (p->flags & NF_PRIVATE)     ? p->b->str->s
+                                  : p->type == N::Index && p->b->type == N::Str        ? p->b->str->s
+                                  : p->type == N::Index                                ? u"<computed>"
+                                                                                       : u"";
+            if (!part.empty()) name = part + (name.empty() ? u"" : u"." + name);
+            if (p->type != N::Member && p->type != N::Index) break;
+        }
+        while (value->type == N::Assign && value->op == P_Assign) value = value->b;
+        JSString** slot = value->type == N::Function && !value->fn->name             ? &value->fn->debugName
+                          : value->type == N::Class && !value->str && !value->str2 ? &ast.classDebugNames[value]
+                                                                                   : nullptr;
+        if (slot && !name.empty()) *slot = vm.str(name + (*slot ? u"." + (*slot)->s : u""));
+    }
 
     // ---------------------------------------------------------------- classes
     Node* classNode(bool isDecl) {
@@ -2353,6 +2374,7 @@ private:
                 f->isMethod = true;
                 f->isFieldInit = true;
                 f->isStaticBlock = true;
+                f->debugName = vm.atom("<static_initializer>");
                 f->strict = true;
                 advance();
                 while (!isP(P_RBrace)) {
@@ -2425,6 +2447,7 @@ private:
         FunctionInfo* f = beginFn(nullptr, t.pos);
         f->isMethod = true;
         f->isFieldInit = true;
+        f->debugName = vm.atom(isStatic ? "<static_initializer>" : "<instance_members_initializer>");
         f->strict = true;
         if (eatP(P_Assign)) {
             Node* r = mk(N::Return);
@@ -2524,6 +2547,7 @@ private:
             advance();
             n->b = assign(in);
             if (left->type == N::Ident && !(left->flags & NF_PAREN)) nameFn(n->b, left->str);
+            else if (n->op == P_Assign && (left->type == N::Member || left->type == N::Index)) inferName(n->b, left);
             return n;
         }
         return left;
@@ -3132,6 +3156,17 @@ private:
 };
 
 }  // namespace
+
+uint32_t Ast::column(uint32_t pos) {
+    if (lineStarts.empty()) {  // (a line ends at a line feed, or a carriage return without one after it)
+        const std::u16string& s = *src;
+        lineStarts.push_back(0);
+        for (size_t i = 0; i < s.size(); ++i)
+            if (s[i] == '\n' || (s[i] == '\r' && !(i + 1 < s.size() && s[i + 1] == '\n'))) lineStarts.push_back((uint32_t)i + 1);
+    }
+    size_t line = std::upper_bound(lineStarts.begin(), lineStarts.end(), pos) - lineStarts.begin() - 1;
+    return pos - lineStarts[line] + 1 + (line == 0 ? firstColumn - 1 : 0);
+}
 
 void parseEval(Vm& vm, Ast& ast, const EvalSite& site) {
     Parser p(vm, ast);

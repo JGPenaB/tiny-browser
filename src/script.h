@@ -22,6 +22,7 @@ struct ScriptSource {
     bool deferred = false;  // runs once the document is parsed, in document order: defer scripts and modules
     bool async = false;     // runs as soon as it is ready
     uint32_t line = 1;      // the line of `url` its text starts on (one in the page)
+    uint32_t column = 1;    // and the column of that line
     bool muted = false;     // its errors are reported as "Script error." (HTML 8.1.3.2: from another origin, without CORS)
 };
 

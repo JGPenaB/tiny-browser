@@ -1,0 +1,219 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Error stacks test</title>
+<style>body{font:14px sans-serif;margin:8px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style>
+<script>
+// Where errors are, as V8 has them (the stack is no part of ECMA-262; HTML 8.1.4.6 gives an error event the column):
+// each frame of an error's stack as "at name (file:line:column)", the place alone for code with no name, "new" before
+// a constructor and, before a method, its receiver's type; the name V8 infers for a function with none, from the
+// property it was assigned to; the column of each uncaught exception, which in an inline script's first line counts
+// from the start of that line of the page, in UTF-16 units. The expected values are Chromium's; the line of each is
+// found in this page's own text, by the mark on it. V8 also lists the frames of built-in functions ("at Array.map
+// (<anonymous>)"), which this browser leaves out (docs/ROADMAP.md): no check here has one.
+var reported = [], colnos = [];  // line:column of each uncaught error, as window.onerror and the error event have it
+window.onerror = function (message, file, line, column) { reported.push(line + ':' + column); };
+addEventListener('error', function (e) { colnos.push(e.lineno + ':' + e.colno); });
+</script>
+</head>
+<body><div id="results"></div>
+<script>var nothing = {}; nothing.a.b;  // mark:member</script>
+<script>  throw new Error('thrown');  // mark:throw</script>
+<script>var one = 1; one();  // mark:call</script>
+<script>   var u; u [0];  // mark:keyed</script>
+<script>  (function () { throw 5; })();  // mark:inner</script>
+<script>
+  var nothing2 = {}; nothing2.a.b;  // mark:nextline
+</script>
+<script>var oops = ;  // mark:syntax</script>
+<b>é😀</b><script>null.x;  // mark:wide</script>
+<script>var firstLine = new Error('first').stack;  // mark:first</script>
+<script src="errors/stack.js"></script>
+<script>
+var pass = 0, fail = 0;
+var t = function (name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+};
+var lines = {};  // mark -> its line in this page's text
+var dir = location.href.replace(/[^/]*$/, '');
+// a stack's lines, trimmed, its places by their file's path from this page's folder; `n`, the first n frames only
+var stack = function (s, n) { return String(s).split(dir).join('').split('\n').slice(0, n === undefined ? undefined : n + 1).map(function (l) { return l.trim(); }).join(' | '); };
+var top1 = function (s) { return s.split('\n')[1].trim().replace(/ \(.*/, ''); };  // the name of the top frame
+var at = function (name, mark, column) { return 'at ' + name + ' (errorstack.html:' + lines[mark] + ':' + column + ')'; };
+
+// a call is placed at the callee's name where it ends in one, else at its "("; a keyed access at its "["; "new" at it
+function keyed() { try { var u; u[0]; } catch (e) { return e.stack.split('\n')[1]; } }  // mark:fkeyed
+function comma() { try { (0, function () { return 1; })()(); } catch (e) { return e.stack.split('\n')[1]; } }  // mark:fcomma
+function lineBroken() { try { var q = {}; q
+   .nope(); } catch (e) { return e.stack.split('\n')[1]; } }  // mark:fbroken
+function tagged() { try { var q = { t: 1 }; q.t``; } catch (e) { return e.stack.split('\n')[1]; } }  // mark:ftagged
+class A { constructor() { this.s = new Error('a').stack; } }  // mark:fA
+class B extends A { constructor() { super(); } }  // mark:fB
+function supers() { return new B().s; }  // mark:fsupers
+function newMember() { try { new (function () {}.x)(); } catch (e) { return e.stack.split('\n')[1]; } }  // mark:fnew
+function optional() { try { var q = {}; q?.f(); } catch (e) { return e.stack.split('\n')[1]; } }  // mark:foptional
+function viaGetter() { return Object.getOwnPropertyDescriptor({ get g() { return new Error().stack; } }, 'g').get.call({}); }  // mark:fgetter
+
+// the names of methods' frames: the receiver's type and the key the method was called by
+var names = function () {
+  var R = [];
+  var o = { n: function () { return top1(new Error().stack); } };
+  R.push(o.n());
+  class C { f = top1(new Error().stack); static s = top1(new Error().stack); static { C.blk = top1(new Error().stack); } get g() { return top1(new Error().stack); } set h(v) { C.set = top1(new Error().stack); } meth() { return top1(new Error().stack); } }
+  var c = new C();
+  R.push(c.f, C.s, C.blk, c.g);
+  c.h = 1;
+  R.push(C.set, c.meth());
+  function sloppy() { return top1(new Error().stack); }
+  function strict() { 'use strict'; return top1(new Error().stack); }
+  R.push(sloppy(), strict(), sloppy.call(5), strict.call(5), strict.call('s'), sloppy.call(null));
+  Number.prototype.nm = function nm() { 'use strict'; return top1(new Error().stack); };
+  R.push((5).nm());
+  delete Number.prototype.nm;
+  Array.prototype.am = function am() { return top1(new Error().stack); };
+  R.push([1].am());
+  delete Array.prototype.am;
+  var p = new Proxy({ pm() { return top1(new Error().stack); } }, {});
+  R.push(p.pm());
+  var tagged = { [Symbol.toStringTag]: 'Tagged', tm() { return top1(new Error().stack); } };
+  R.push(tagged.tm());
+  var bare = Object.create(null);
+  bare.zm = function zm() { return top1(new Error().stack); };
+  R.push(bare.zm());
+  var o2 = {};
+  o2.bar = function foo() { return top1(new Error().stack); };
+  R.push(o2.bar());
+  o2.anon = function () { return top1(new Error().stack); };
+  R.push(o2.anon());
+  R.push(Reflect.apply(function ra() { return top1(new Error().stack); }, {}, []));
+  function G() {}
+  G.prototype.gm = function gm() { return top1(new Error().stack); };
+  R.push(new G().gm());
+  var b = document.createElement('button');
+  b.addEventListener('click', function () { R.push(top1(new Error().stack)); });
+  b.addEventListener('click', function named() { R.push(top1(new Error().stack)); });
+  b.onclick = function () { R.push(top1(new Error().stack)); };
+  b.click();
+  R.push((function () { return top1(new Error().stack); }).call({}));
+  R.push((() => top1(new Error().stack)).call({}));
+  var arrows = { af: () => top1(new Error().stack) };
+  R.push(arrows.af());
+  return R.join(' | ');
+};
+// the names V8 infers for functions with none, from the property they were assigned to
+var inferred = function () {
+  var R = [];
+  function X() { this.h = function () { return top1(new Error().stack); }; }
+  X.prototype.foo = function () { return top1(new Error().stack); };
+  var x = new X();
+  R.push(x.h(), x.foo());
+  var a = { b: { c: null } };
+  a.b.c = function () { return top1(new Error().stack); };
+  R.push(a.b.c());
+  var k = 'kk';
+  a[k] = function () { return top1(new Error().stack); };
+  R.push(a[k]());
+  a['lit'] = function () { return top1(new Error().stack); };
+  R.push(a.lit());
+  var v1 = a.q = function () { return top1(new Error().stack); };
+  R.push(a.q(), v1());
+  a.w = a.e = function () { return top1(new Error().stack); };
+  R.push(a.w(), a.e());
+  var obj = { inner: { deep: null } };
+  obj.inner.deep = () => top1(new Error().stack);
+  R.push(obj.inner.deep());
+  a.cls = class { static sm() { return top1(new Error().stack); } };
+  R.push(a.cls.sm());
+  var plain;
+  plain = function () { return top1(new Error().stack); };
+  R.push(plain());
+  a.r = function () { return top1(new Error().stack); };
+  var detached = a.r;
+  R.push(detached());
+  a.s = function () { return top1(new Error().stack); };
+  R.push(a.s.call({}));
+  var o2 = {};
+  o2.bar = function foo() { return top1(new Error().stack); };
+  var o3 = { baz: o2.bar };
+  R.push(o3.baz(), o2.bar.call(o3));
+  o2.qq = o2.bar;
+  R.push(o2.qq());
+  return R.join(' | ');
+};
+
+var checks = function () {
+  var f = fromFile;
+  t('a function', stack(f.named), 'Error: x | at named (errors/stack.js:3:27) | at errors/stack.js:18:10');
+  t('a function with no name of its own, named by its variable', stack(f.anon), 'Error: y | at anon (errors/stack.js:4:33) | at errors/stack.js:18:25');
+  t('methods: the type of their receiver before their name', [stack(f.method), stack(f.shorthand), stack(f.deep)].join(' || '), [
+    'Error: z | at Object.m (errors/stack.js:5:35) | at errors/stack.js:18:43',
+    'Error: x | at named (errors/stack.js:3:27) | at Object.n (errors/stack.js:5:73) | at errors/stack.js:18:61',
+    'Error: z | at Object.m (errors/stack.js:5:35) | at deep (errors/stack.js:6:28) | at errors/stack.js:18:72'].join(' || '));
+  // (the frames alone of the call of what is no function: its message is checked with the other messages)
+  t('a property of undefined, at the property; a call of what is no function, at its name, or at its "(" with none',
+    [stack(f.readUndefined), stack(f.callMissing.replace(/^.*\n/, '')), stack(f.callNull)].join(' || '), [
+      'TypeError: Cannot read properties of undefined (reading \'foo\') | at readUndefined (errors/stack.js:7:44) | at errors/stack.js:18:95',
+      'at callMissing (errors/stack.js:8:46) | at errors/stack.js:19:16',
+      'TypeError: null is not a function | at callNull (errors/stack.js:9:33) | at errors/stack.js:19:41'].join(' || '));
+  t('a constructor, its methods and static methods', [stack(f.construct), stack(f.classMethod), stack(f.staticMethod)].join(' || '), [
+    'Error: k | at new K (errors/stack.js:10:36) | at ctorCall (errors/stack.js:14:30) | at errors/stack.js:19:64',
+    'Error: m | at K.meth (errors/stack.js:10:76) | at errors/stack.js:19:97',
+    'Error: s | at K.st (errors/stack.js:10:121) | at errors/stack.js:19:121'].join(' || '));
+  t('an arrow function, a function called by call(), an exception thrown', [stack(f.arrow), stack(f.viaCall), stack(f.thrown)].join(' || '), [
+    'Error: a | at f (errors/stack.js:11:34) | at arrow (errors/stack.js:11:63) | at errors/stack.js:20:10',
+    'Error: x | at named (errors/stack.js:3:27) | at viaCall (errors/stack.js:12:35) | at errors/stack.js:20:28',
+    'TypeError: t | at thrown (errors/stack.js:13:33) | at errors/stack.js:20:47'].join(' || '));
+  t('a getter, and the place it was read in', stack(f.getter),
+    'Error: g | at get p (errors/stack.js:15:48) | at getter (errors/stack.js:15:84) | at errors/stack.js:20:65');
+  t('a function a built-in called', stack(f.callback, 1), 'Error: cb | at cb (errors/stack.js:16:61)');
+  t('a getter called on an object that does not have it', stack(viaGetter(), 1), 'Error | ' + at('get g', 'fgetter', 82));
+  t('the first line of an inline script, which counts its columns from the start of that line of the page', stack(firstLine),
+    'Error: first | at errorstack.html:' + lines.first + ':25');
+  t('uncaught errors: their columns, as window.onerror has them (a syntax error\'s at the mistake; after other text on the line, in UTF-16 units)',
+    reported.join(' '), [lines.member + ':37', lines.throw + ':11', lines.call + ':22', lines.keyed + ':21', lines.inner + ':26',
+                         lines.nextline + ':33', lines.syntax + ':20', lines.wide + ':24'].join(' '));
+  t('and the error event', colnos.join(' '), reported.join(' '));
+  t('a keyed access, a call of a call, a call across lines, a tagged template, new, an optional call',
+    [keyed(), comma(), lineBroken(), tagged(), newMember(), optional()].map(function (l) { return stack(l); }).join(' || '),
+    [at('keyed', 'fkeyed', 34), at('comma', 'fcomma', 58), at('lineBroken', 'fbroken', 5), at('tagged', 'ftagged', 48),
+     at('newMember', 'fnew', 30), at('optional', 'foptional', 44)].join(' || '));
+  t('a constructor called by super()', stack(supers(), 3), ['Error: a', at('new A', 'fA', 36), at('new B', 'fB', 37), at('supers', 'fsupers', 28)].join(' | '));
+  t('the names of methods\' frames', names(), [
+    'at Object.n', 'at <instance_members_initializer>', 'at <static_initializer>', 'at <static_initializer>', 'at get g', 'at set h', 'at C.meth',
+    'at sloppy', 'at strict', 'at Number.sloppy', 'at Number.strict', 'at String.strict', 'at sloppy', 'at Number.nm', 'at Array.am',
+    'at Proxy.pm', 'at Tagged.tm', 'at Object.zm', 'at Object.foo [as bar]', 'at o2.anon', 'at Object.ra', 'at G.gm',
+    'at HTMLButtonElement.<anonymous>', 'at HTMLButtonElement.named', 'at b.onclick', 'at Object.<anonymous>', 'at Object.<anonymous>',
+    'at Object.af'].join(' | '));
+  t('the names inferred from assignments', inferred(), [
+    'at X.h', 'at X.foo', 'at a.b.c', 'at a.<computed> [as kk]', 'at a.lit', 'at a.q', 'at a.q', 'at a.w.a.e', 'at a.w.a.e',
+    'at obj.inner.deep', 'at a.cls.sm', 'at plain', 'at a.r', 'at a.s', 'at Object.foo [as baz]', 'at Object.foo [as baz]',
+    'at Object.foo'].join(' | '));
+};
+
+var reportedDone = false;
+function done() {
+  if (reportedDone) return;
+  reportedDone = true;
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Error stacks test: ' + pass + ' passed, ' + fail + ' failed';
+}
+// the line of each mark in this page's text
+var xhr = new XMLHttpRequest();
+xhr.open('GET', location.href);
+xhr.onload = function () {
+  xhr.responseText.split('\n').forEach(function (line, i) {
+    var m = /\/\/ mark:(\w+)/.exec(line);
+    if (m) lines[m[1]] = i + 1;
+  });
+  checks();
+  // a worker's uncaught error: its place at its Worker object, the column of its throw
+  var w = new Worker('errors/worker.js');
+  w.onerror = function (e) { t('a worker\'s uncaught error, at its Worker object', e.lineno + ':' + e.colno, '7:1'); e.preventDefault(); done(); };
+  setTimeout(done, 3000);
+};
+xhr.send();
+</script></body></html>

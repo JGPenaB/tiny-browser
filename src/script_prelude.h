@@ -13735,7 +13735,7 @@ function resizeObserverSteps() {
   }
   if (!hasResizeObservations('skipped')) return called;
   var message = 'ResizeObserver loop completed with undelivered notifications.';
-  if (browserDispatch(G, trustedErrorEvent(message, document.URL, 0, null))) printError(message);
+  if (browserDispatch(G, trustedErrorEvent(message, document.URL, 0, 0, null))) printError(message);
   return true;
 }
 class ResizeObserver {
@@ -15285,8 +15285,8 @@ if (G.__workers) (function () {
     var w = workerObjects.get(id);
     if (!w) return;
     if (kind === 1) {  // an exception the worker did not handle: at the Worker object, then at the window (HTML 8.1.4.6)
-      var at = data.indexOf('\n'), at2 = data.indexOf('\n', at + 1);
-      var report = [data.slice(at2 + 1), data.slice(0, at), +data.slice(at + 1, at2), null];
+      var at = data.indexOf('\n'), at2 = data.indexOf('\n', at + 1), at3 = data.indexOf('\n', at2 + 1);
+      var report = [data.slice(at3 + 1), data.slice(0, at), +data.slice(at + 1, at2), +data.slice(at2 + 1, at3), null];
       if (browserDispatch(w, trustedErrorEvent.apply(null, report))) browserDispatch(G, trustedErrorEvent.apply(null, report));
       return;
     }

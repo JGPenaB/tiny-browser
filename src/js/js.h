@@ -290,8 +290,11 @@ struct FuncProto : Cell {
     std::vector<Handler> handlers;
     std::vector<EvalSite> evalSites;  // one per direct eval call in this function
     std::vector<Value> templates;     // the strings object of each tagged template, made the first time it runs (13.2.8.4)
-    std::vector<uint32_t> lines;
+    std::vector<uint32_t> lines, columns;  // of each instruction: where in its file the code that made it is
     JSString* name = nullptr;
+    // What stacks call it when it has no name, as V8 does: the property it was assigned to (o.f = function () {}:
+    // "o.f"), or what V8 calls the functions that set fields and run static blocks
+    JSString* debugName = nullptr;
     uint16_t nparams = 0, length = 0;
     uint32_t nregs = 2;
     bool isArrow = false, isStrict = false, needsArgs = false, isGenerator = false, isAsync = false, isClassCtor = false,
@@ -629,9 +632,9 @@ public:
     ~Vm();
 
     // ---- embedding API
-    // throws JSThrow; the value is in `pending`. `firstLine`: the line of the file the text starts on (a script inside
-    // a page), which line numbers count from
-    Value eval(std::u16string_view src, const std::string& file, uint32_t firstLine = 1);
+    // throws JSThrow; the value is in `pending`. `firstLine` and `firstColumn`: where in the file the text starts (a
+    // script inside a page), which lines and columns count from
+    Value eval(std::u16string_view src, const std::string& file, uint32_t firstLine = 1, uint32_t firstColumn = 1);
     bool run(std::u16string_view src, const std::string& file, std::u16string* result, std::u16string* error);
     void runMicrotasks();
     std::u16string describeError(Value err);
@@ -648,13 +651,13 @@ public:
     struct ThrowSite {
         Value value;
         std::string file;
-        uint32_t line = 0;  // 0: unknown
+        uint32_t line = 0, column = 0;  // 0: unknown
     };
     ThrowSite throwSite;
     bool throwSiteDue = false;  // an exception was thrown that no frame has seen yet
-    // The innermost frame of a page's own code: its file and the line it is at (`pc`: where the top frame is, which
-    // the frame itself may not hold yet). False when no such code is running.
-    bool pageSite(const Ins* pc, std::string& file, uint32_t& line) const;
+    // The innermost frame of a page's own code: its file and the line and column it is at (`pc`: where the top frame
+    // is, which the frame itself may not hold yet). False when no such code is running.
+    bool pageSite(const Ins* pc, std::string& file, uint32_t& line, uint32_t& column) const;
 
     // ---- realms: the engine starts with realm 0, and a function always runs in the realm it was made in
     std::vector<std::unique_ptr<RealmFields>> realms;  // realms[i]: the fields of realm i while it is not the running one
@@ -877,7 +880,9 @@ public:
     void asyncStep(JSGenerator* g, Value sent, int mode);
     void initFields(JSFunction* f, Value obj);
     JSFunction* makeClosure(FuncProto* p, Context* ctx, Frame* parent);
-    std::u16string captureStack();
+    std::u16string captureStack(bool all = false);
+    std::u16string receiverType(Value v);
+    std::u16string methodKey(Value receiver, JSFunction* fn);
     void markRoots(Gc& g);
     void runJob(const Job& j);
     void initRealm();  // builds the running realm's global object and intrinsics
@@ -971,7 +976,7 @@ struct ModuleInfo {
     bool hasTopLevelAwait = false;
 };
 FuncProto* compileScript(Vm& vm, std::shared_ptr<const std::u16string> src, const std::string& file, bool functionBody,
-                         const std::u16string* params, ModuleInfo* module = nullptr, uint32_t firstLine = 1);
+                         const std::u16string* params, ModuleInfo* module = nullptr, uint32_t firstLine = 1, uint32_t firstColumn = 1);
 void moduleInit(Vm& vm, Value ns, Context* ctx);
 FuncProto* compileEval(Vm& vm, std::shared_ptr<const std::u16string> src, const EvalSite& site, const std::string& callerFile);
 FuncProto* compileDynamicFunction(Vm& vm, std::shared_ptr<const std::u16string> src, const std::u16string& params, int kind, const std::string& file,

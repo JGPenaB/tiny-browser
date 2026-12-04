@@ -456,8 +456,8 @@ struct ScriptHost::Impl {
     bool reportingError = false;                   // the global object is in error reporting mode
     // The exception in vm.pending: an ErrorEvent at the global object, then, unless that was canceled, the console,
     // and from a worker, its Worker object in the page. The message is Chromium's; the place is where it was thrown in
-    // the page's own code, else the page's code running now (window.reportError()), with no column (0). A script from
-    // another origin fetched without CORS tells nothing of its errors: "Script error.", no place and no exception.
+    // the page's own code, else the page's code running now (window.reportError()). A script from another origin
+    // fetched without CORS tells nothing of its errors: "Script error.", no place and no exception.
     void reportError() {
         Value e = vm.pending;
         vm.pending = Value::undef();
@@ -466,24 +466,25 @@ struct ScriptHost::Impl {
         RootScope keepThrown(vm, keep);
         std::u16string message = u"Uncaught " + thrownText(e);
         std::string file;
-        uint32_t line = 0;
+        uint32_t line = 0, column = 0;
         if (!vm.throwSiteDue && vm.throwSite.value == e) {
             file = vm.throwSite.file;
             line = vm.throwSite.line;
+            column = vm.throwSite.column;
         } else
-            vm.pageSite(nullptr, file, line);
+            vm.pageSite(nullptr, file, line, column);
         Value error = e;
         if (mutedScripts.count(file)) {
             message = u"Script error.";
             file.clear();
-            line = 0;
+            line = column = 0;
             error = Value::null();
         }
         if (!reportingError && !dead) {  // (an exception in an error listener is not reported to it again)
             reportingError = true;
             bool notHandled = true;
             try {
-                notHandled = fire(nullptr, errorEvent(message, file, line, error));
+                notHandled = fire(nullptr, errorEvent(message, file, line, column, error));
             } catch (JSThrow&) {
                 vm.pending = Value::undef();
             }
@@ -491,7 +492,7 @@ struct ScriptHost::Impl {
             if (!notHandled) return;
         }
         printUncaught(e);
-        if (workerParent) postToPage(1, file + '\n' + std::to_string(line) + '\n' + utf16to8(message));
+        if (workerParent) postToPage(1, file + '\n' + std::to_string(line) + '\n' + std::to_string(column) + '\n' + utf16to8(message));
     }
     void printUncaught(Value e) {
         std::u16string text = vm.describeError(e);
@@ -499,14 +500,14 @@ struct ScriptHost::Impl {
         client.consoleMessage(3, std::wstring(text.begin(), text.end()));
     }
     // An ErrorEvent for an exception (HTML 8.1.4.6): trusted and cancelable, and it does not bubble
-    Value errorEvent(const std::u16string& message, const std::string& file, uint32_t line, Value error) {
+    Value errorEvent(const std::u16string& message, const std::string& file, uint32_t line, uint32_t column, Value error) {
         Value ev = makeEvent("error", false, true);
         JSObject* e = ev.asObject();
         if (auto it = eventProtos.find("ErrorEvent"); it != eventProtos.end()) e->proto = it->second;
         vm.def(e, "message", vm.strv(message), PF_ALL);
         vm.def(e, "filename", val8(file), PF_ALL);
         vm.def(e, "lineno", Value::num(line), PF_ALL);
-        vm.def(e, "colno", Value::i32(0), PF_ALL);
+        vm.def(e, "colno", Value::num(column), PF_ALL);
         vm.def(e, "error", error, PF_ALL);
         return ev;
     }
@@ -1069,8 +1070,9 @@ struct ScriptHost::Impl {
     }
 
     // ---- scripts added after the page loaded, and network requests made by script
-    // A classic script: `line` is the one of `file` its text starts on; `muted`, its errors are muted (HTML 8.1.3.2)
-    void runCode(Node* script, const std::string& code, const std::string& file, uint32_t line = 1, bool muted = false) {
+    // A classic script: `line` and `column` are where in `file` its text starts; `muted`, its errors are muted (HTML
+    // 8.1.3.2)
+    void runCode(Node* script, const std::string& code, const std::string& file, uint32_t line = 1, uint32_t column = 1, bool muted = false) {
         // (a script runs in its document's realm, as the entry and incumbent one, whoever inserted it: HTML 8.1.4.4,
         // prepare to run script)
         RealmScope entry(vm, realm, true);
@@ -1083,7 +1085,7 @@ struct ScriptHost::Impl {
         bool external = src && !src->empty();
         ignoreDestructiveWrites += external;
         try {
-            vm.eval(utf8to16(code), file, line);
+            vm.eval(utf8to16(code), file, line, column);
         } catch (JSThrow&) {
             reportError();
         }
@@ -1270,7 +1272,7 @@ struct ScriptHost::Impl {
             fireSimple(sc, "error");
             return;
         }
-        runCode(sc, bytes_to_utf8(r.body, r.contentType), u, 1, script_errors_muted(sc, u, r.finalUrl, origin));
+        runCode(sc, bytes_to_utf8(r.body, r.contentType), u, 1, 1, script_errors_muted(sc, u, r.finalUrl, origin));
         fireSimple(sc, "load");
     }
     // error, status, statusText, final URL, response headers, body
@@ -3509,7 +3511,7 @@ JSFN(deferredRun) {  // runs one deferred classic script; the callee's data is i
     size_t i = (size_t)ci.callee->data.asInt();
     if (i < im.deferred.size() && !im.dead) {
         const ScriptSource& s = im.deferred[i];
-        im.runCode(s.node, s.code, s.url, s.line, s.muted);
+        im.runCode(s.node, s.code, s.url, s.line, s.column, s.muted);
     }
     return Value::undef();
 }
@@ -6976,9 +6978,9 @@ JSFN(editHookSet) {  // __editHook(fn)
     I(ci.vm).editHook = ci.arg(0);
     return Value::undef();
 }
-JSFN(errorEventFn) {  // __errorEvent(message, filename, lineno, error): an ErrorEvent as reporting an exception makes it
+JSFN(errorEventFn) {  // __errorEvent(message, filename, lineno, colno, error): an ErrorEvent as reporting an exception makes it
     Impl& im = I(ci.vm);
-    return im.errorEvent(ci.vm.toStr16(ci.arg(0)), str8(ci.vm, ci.arg(1)), (uint32_t)ci.vm.toUint32(ci.arg(2)), ci.arg(3));
+    return im.errorEvent(ci.vm.toStr16(ci.arg(0)), str8(ci.vm, ci.arg(1)), ci.vm.toUint32(ci.arg(2)), ci.vm.toUint32(ci.arg(3)), ci.arg(4));
 }
 JSFN(trustedEventFn) {  // __trustedEvent(type, bubbles, cancelable): an event as the browser makes it (isTrusted)
     return I(ci.vm).makeEvent(str8(ci.vm, ci.arg(0)), ci.vm.toBool(ci.arg(1)), ci.vm.toBool(ci.arg(2)));
@@ -8735,7 +8737,7 @@ void ScriptHost::runScripts(const std::vector<ScriptSource>& scripts) {
         }
         // (what it writes goes right after it, and the scripts in that run, before the next: HTML 8.4.3)
         im.writingScript = s.node;
-        im.runCode(s.node, s.code, s.url, s.line, s.muted);
+        im.runCode(s.node, s.code, s.url, s.line, s.column, s.muted);
         im.writingScript = nullptr;
         if (im.writeParser && !im.writeParserOpened) {
             im.parserScriptNesting = 0;
