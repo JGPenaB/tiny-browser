@@ -101,6 +101,7 @@ struct DItem {
 struct BgPaint {
     std::shared_ptr<const Background> bg;
     size_t layer = 0;
+    bool colour = false;     // the background colour (the item's colour), clipped as the bottom layer `layer` is (3.10)
     int img = -1;            // the picture of a url() image: an index into the page's images, -1 while it has not come
     float b[4] = {}, p[4] = {};  // the box's border and padding widths, for the origin and clip boxes
     std::shared_ptr<const Radii> radii;  // the box's border-radius: the clip box's curve clips the background (5.3)

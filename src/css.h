@@ -183,6 +183,7 @@ CornerRadii used_radii(const Radii& r, float refW, float refH, float w, float h)
 CornerRadii moved_radii(const CornerRadii& r, float t, float rt, float b, float l);
 
 // clip-path: a basic shape (CSS Shapes 1, 3.1) in a reference box (CSS Masking 1, 3.1)
+inline constexpr const char* kGeometryBoxes[7] = {"border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"};
 struct ClipShape {
     enum K : uint8_t { Inset, Circle, Ellipse, Polygon, Url } k = Inset;
     Len len[4];               // inset: top right bottom left; circle: the radius in len[0]; ellipse: rx, ry
@@ -191,7 +192,11 @@ struct ClipShape {
     std::shared_ptr<const Radii> round;  // inset: its corners' radii (null: square)
     std::vector<std::pair<Len, Len>> points;  // polygon
     bool evenOdd = false;
-    uint8_t box = 0;          // 0 border-box, 1 padding-box, 2 content-box, 3 margin-box
+    bool at = false;          // circle and ellipse: their centre was given (it is serialized only then)
+    // the reference box: 0 border-box, 1 padding-box, 2 content-box, 3 margin-box, 4 fill-box, 5 stroke-box, 6 view-box;
+    // boxOnly: given with no shape, when the box itself clips
+    uint8_t box = 0;
+    bool boxOnly = false;
     // Url: the reference to a clipPath element, and once layout has found it, the outlines of the shapes in it (CSS
     // Masking 1, 6), each with its matrix to the clip's user space: the border box's, in its units when boxUnits
     // (clipPathUnits objectBoundingBox). Ops and args are as SvgShape has them.
@@ -325,7 +330,7 @@ struct Style {
     bool selStyled = false;
     Color color{0, 0, 0, 1};
     Color bg{};
-    std::shared_ptr<const Background> bgImages;  // null: no background-image
+    std::shared_ptr<const Background> bgImages;  // the background layers (null: the initial ones, one with no image)
     float fontSize = 16;
     // A font size derived from an absolute-size keyword, as a factor of medium (0: from a length). What medium is
     // depends on the generic family (CSS Fonts 4, 2.5): 16px, or 13px for monospace alone, as in other browsers.

@@ -3241,6 +3241,7 @@ bool parse_position(const std::vector<std::string>& T, float fs, Len& x, Len& y)
     }
     // three or four values: keyword [offset] keyword [offset]
     size_t i = 0;
+    bool given[2] = {};  // (each axis once)
     for (int axis = 0; axis < 2 && i < T.size(); ++axis) {
         bool h;
         float p;
@@ -3250,11 +3251,19 @@ bool parse_position(const std::vector<std::string>& T, float fs, Len& x, Len& y)
         bool hasOff = i < T.size() && parse_len(T[i], fs, off, false);
         if (hasOff) ++i;
         Len v{Len::Pct, p};
-        if (hasOff) {  // an offset from the right or bottom edge counts back from 100%
-            if (off.u == Len::Pct) v.v = word == "right" || word == "bottom" ? 100 - off.v : off.v;
-            else v.off = word == "right" || word == "bottom" ? -off.v : off.v;
+        if (word == "center") {  // (no offset; the axis the other keyword leaves, at 50%)
+            if (hasOff) return false;
+            continue;
+        }
+        bool fromEnd = word == "right" || word == "bottom";
+        if (hasOff && !fromEnd) v = off;  // an offset from the left or top edge is the position
+        else if (hasOff) {  // one from the right or bottom edge counts back from 100%
+            if (off.u == Len::Pct) v.v = 100 - off.v;
+            else v.off = -off.v;
         }
         bool vertical = word == "top" || word == "bottom";
+        if (given[vertical]) return false;
+        given[vertical] = true;
         (vertical ? y : x) = v;
     }
     return i == T.size();
@@ -5197,15 +5206,17 @@ bool parse_clip_path(std::string_view v, float fs, std::shared_ptr<const ClipSha
         return true;
     }
     auto shape = std::make_shared<ClipShape>();
-    bool any = false;
+    bool any = false, boxGiven = false;  // (each at most once)
     for (auto& t : tokens(l)) {
-        if (t == "border-box" || t == "padding-box" || t == "content-box" || t == "margin-box" || t == "fill-box" ||
-            t == "stroke-box" || t == "view-box") {
-            shape->box = t == "padding-box" ? 1 : t == "content-box" ? 2 : t == "margin-box" ? 3 : 0;
+        auto box = std::find(std::begin(kGeometryBoxes), std::end(kGeometryBoxes), t);
+        if (box != std::end(kGeometryBoxes)) {
+            if (boxGiven) return false;
+            boxGiven = true;
+            shape->box = (uint8_t)(box - std::begin(kGeometryBoxes));
             continue;
         }
         size_t open = t.find('(');
-        if (open == std::string::npos || t.back() != ')') return false;
+        if (open == std::string::npos || t.back() != ')' || any) return false;
         std::string fn = t.substr(0, open), args = t.substr(open + 1, t.size() - open - 2);
         any = true;
         if (fn == "inset") {  // inset(<length-percentage>{1,4} [round <border-radius>]?)
@@ -5240,11 +5251,14 @@ bool parse_clip_path(std::string_view v, float fs, std::shared_ptr<const ClipSha
                 }
                 if (T[i] == "closest-side") shape->radiusKw[r] = 1;
                 else if (T[i] == "farthest-side") shape->radiusKw[r] = 2;
-                else if (!parse_len(T[i], fs, shape->len[r], false)) return false;
+                else if (T[i][0] == '-' || !parse_len(T[i], fs, shape->len[r], false)) return false;  // (not negative)
                 ++i;
             }
-            if (i < T.size()) {
-                if (T[i] != "at" || !parse_position(std::vector<std::string>(T.begin() + i + 1, T.end()), fs, shape->cx, shape->cy)) return false;
+            if (i < T.size()) {  // at <position>, of one, two or four values (CSS Values 4, 9.1)
+                size_t n = T.size() - i - 1;
+                if (T[i] != "at" || n == 0 || n == 3 || !parse_position(std::vector<std::string>(T.begin() + i + 1, T.end()), fs, shape->cx, shape->cy))
+                    return false;
+                shape->at = true;
             }
         } else if (fn == "polygon") {  // polygon(<fill-rule>?, [<x> <y>]#)
             shape->k = ClipShape::Polygon;
@@ -5266,6 +5280,7 @@ bool parse_clip_path(std::string_view v, float fs, std::shared_ptr<const ClipSha
     }
     if (!any) {  // a reference box alone clips to that box
         shape->k = ClipShape::Inset;
+        shape->boxOnly = true;
     }
     out = std::move(shape);
     return true;
@@ -5321,10 +5336,10 @@ bool apply_logical(Style& s, const Style& parent, std::string_view prop, std::st
 }
 
 // The property a legacy name is an alias of (the Compatibility Standard's -webkit- aliases of the transform
-// properties): declarations of it are of that property, and serialize so
+// properties, background-clip and background-origin): declarations of it are of that property, and serialize so
 std::string_view aliased_property(std::string_view prop) {
     for (const char* alias : {"-webkit-transform", "-webkit-transform-origin", "-webkit-perspective", "-webkit-perspective-origin",
-                              "-webkit-transform-style", "-webkit-backface-visibility"})
+                              "-webkit-transform-style", "-webkit-backface-visibility", "-webkit-background-clip", "-webkit-background-origin"})
         if (prop == alias) return prop.substr(8);
     return prop;
 }
@@ -5443,9 +5458,7 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         bool hasColor = false;
         if (parse_background(trim(val), fs, *bg, c, hasColor)) {
             s.bg = hasColor ? c : Color{};
-            bool any = false;
-            for (auto& im : bg->images) any = any || im.k != BgImage::None;
-            s.bgImages = any ? std::shared_ptr<const Background>(std::move(bg)) : nullptr;
+            s.bgImages = std::move(bg);  // (with no image too: its clip clips the colour, and its lists are computed values)
         }
     } else if (istarts(prop, "background-")) {
         auto bg = s.bgImages ? std::make_shared<Background>(*s.bgImages) : std::make_shared<Background>();

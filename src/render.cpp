@@ -408,14 +408,32 @@ ID2D1Bitmap* image_bitmap(ID2D1RenderTarget* rt, ImageRes& im, uint64_t gen) {
     return im.bmp.Get();
 }
 
+// The curve of a background layer's clip box (5.3): the border box's, or that curve moved in by the borders
+// (padding-box) and the padding too (content-box)
+static CornerRadii clipRadii(const DItem& it, const BgPaint& p, int clipWhich) {
+    CornerRadii rad = p.radii ? used_radii(*p.radii, it.w, it.h) : CornerRadii{};
+    if (rad.any() && (clipWhich == 1 || clipWhich == 2)) {
+        float e[4];
+        for (int k = 0; k < 4; ++k) e[k] = p.b[k] + (clipWhich == 2 ? p.p[k] : 0);
+        rad = moved_radii(rad, e[0], e[1], e[2], e[3]);
+    }
+    return rad;
+}
+
 void paint_background(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DItem& it, std::vector<ImageRes>& imgs, uint64_t gen) {
     const BgPaint& p = *it.bg;
     const Background& bg = *p.bg;
-    const BgImage& image = bg.images[p.layer];
     RectF4 border{it.x, it.y, it.w, it.h};
-    RectF4 area = boxOf(border, p, cyclic(bg.origin, p.layer, (uint8_t)1));
     int clipWhich = cyclic(bg.clip, p.layer, (uint8_t)0);
     RectF4 clip = boxOf(border, p, clipWhich == 3 ? 0 : clipWhich);
+    if (p.colour) {  // the background colour, in its clip box
+        if (clip.w <= 0 || clip.h <= 0) return;
+        br->SetColor(cf(it.c));
+        fill_rounded(rt, br, D2D1::RectF(clip.x, clip.y, clip.x + clip.w, clip.y + clip.h), clipRadii(it, p, clipWhich));
+        return;
+    }
+    const BgImage& image = bg.images[p.layer];
+    RectF4 area = boxOf(border, p, cyclic(bg.origin, p.layer, (uint8_t)1));
     if (clip.w <= 0 || clip.h <= 0 || area.w <= 0 || area.h <= 0) return;
     // the tile size (3.9): an image's own size, a gradient's the positioning area's
     float iw = area.w, ih = area.h;
@@ -455,15 +473,9 @@ void paint_background(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DIt
     if (!repeatX) { x0 = std::max(x0, tx); x1 = std::min(x1, tx + tw); }
     if (!repeatY) { y0 = std::max(y0, ty); y1 = std::min(y1, ty + th); }
     if (x1 <= x0 || y1 <= y0) return;
-    // rounded corners clip the background to the clip box's curve (5.3): the border box's, or that curve moved in by
-    // the borders (padding-box) and the padding too (content-box)
+    // rounded corners clip the background to the clip box's curve
     bool layer = false;
-    if (CornerRadii rad = p.radii ? used_radii(*p.radii, it.w, it.h) : CornerRadii{}; rad.any()) {
-        if (clipWhich == 1 || clipWhich == 2) {
-            float e[4];
-            for (int k = 0; k < 4; ++k) e[k] = p.b[k] + (clipWhich == 2 ? p.p[k] : 0);
-            rad = moved_radii(rad, e[0], e[1], e[2], e[3]);
-        }
+    if (CornerRadii rad = clipRadii(it, p, clipWhich); rad.any()) {
         Microsoft::WRL::ComPtr<ID2D1Factory> factory;
         rt->GetFactory(&factory);
         if (auto rounded = rad.any() ? rounded_rect_geometry(factory.Get(), D2D1::RectF(clip.x, clip.y, clip.x + clip.w, clip.y + clip.h), rad) : nullptr) {

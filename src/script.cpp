@@ -4042,8 +4042,13 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
         if (l.u == Len::Px) return number(l.v, "px");
         if (l.u != Len::Pct) return keyword;
         if (l.off == 0) return number(l.v, "%");
-        snprintf(buf, sizeof buf, "calc(%g%% + %gpx)", l.v, l.off);
+        snprintf(buf, sizeof buf, l.off < 0 ? "calc(%g%% - %gpx)" : "calc(%g%% + %gpx)", l.v, std::fabs(l.off));
         return buf;
+    };
+    auto shortest = [](const std::string* v) {  // four sides' values the shortest way (CSSOM 6.7.3)
+        if (v[1] != v[3]) return v[0] + " " + v[1] + " " + v[2] + " " + v[3];
+        if (v[0] != v[2]) return v[0] + " " + v[1] + " " + v[2];
+        return v[0] == v[1] ? v[0] : v[0] + " " + v[1];
     };
     auto rgb = [&](const Color& given) {  // rgb(r, g, b), or rgba() when not opaque; currentcolor is the element's color
         const Color& c = given.a < 0 ? s.color : given;
@@ -4067,9 +4072,7 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     auto fourSides = [&](const std::string& prefix, const std::string& suffix) {
         std::string v[4];
         for (int i = 0; i < 4; ++i) v[i] = resolvedValue(n, s, prefix + sides[i] + suffix);
-        if (v[1] != v[3]) return v[0] + " " + v[1] + " " + v[2] + " " + v[3];
-        if (v[0] != v[2]) return v[0] + " " + v[1] + " " + v[2];
-        return v[0] == v[1] ? v[0] : v[0] + " " + v[1];
+        return shortest(v);
     };
     if (name == "margin" || name == "padding") return fourSides(name + "-", "");
     if (name == "inset") return fourSides("", "");
@@ -4089,26 +4092,49 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     // a corner's two radii, one when they are the same (CSS Backgrounds 3, 5.1); a negative math function is 0
     static const char* corners[] = {"top-left", "top-right", "bottom-right", "bottom-left"};
     auto radius = [&](const Len& l) { return l.u == Len::Px ? number(std::max(0.f, l.v), "px") : length(l, "0px"); };
-    auto cornerRadii = [&](int i, std::string& x, std::string& y) {
-        x = s.radii ? radius(s.radii->x[i]) : "0px";
-        y = s.radii ? radius(s.radii->y[i]) : "0px";
+    auto cornerRadii = [&](const Radii* r, int i, std::string& x, std::string& y) {
+        x = r ? radius(r->x[i]) : "0px";
+        y = r ? radius(r->y[i]) : "0px";
     };
     for (int i = 0; i < 4; ++i)
         if (name == std::string("border-") + corners[i] + "-radius") {
             std::string x, y;
-            cornerRadii(i, x, y);
+            cornerRadii(s.radii.get(), i, x, y);
             return x == y ? x : x + " " + y;
         }
-    if (name == "border-radius") {  // the horizontal radii, then the vertical ones when they differ, each the shortest way
+    auto radiiText = [&](const Radii* r) {  // the horizontal radii, then the vertical ones when they differ
         std::string x[4], y[4];
-        for (int i = 0; i < 4; ++i) cornerRadii(i, x[i], y[i]);
-        auto shortest = [](const std::string* v) {
-            if (v[1] != v[3]) return v[0] + " " + v[1] + " " + v[2] + " " + v[3];
-            if (v[0] != v[2]) return v[0] + " " + v[1] + " " + v[2];
-            return v[0] == v[1] ? v[0] : v[0] + " " + v[1];
-        };
+        for (int i = 0; i < 4; ++i) cornerRadii(r, i, x[i], y[i]);
         std::string h = shortest(x), w = shortest(y);
         return h == w ? h : h + " / " + w;
+    };
+    if (name == "border-radius") return radiiText(s.radii.get());
+    if (name == "clip-path") {  // the shape with its lengths absolute and its centre as offsets (CSS Shapes 1, 3.1.1)
+        if (!s.clipPath) return "none";
+        const ClipShape& c = *s.clipPath;
+        if (c.k == ClipShape::Url) return "url(\"" + c.ref + "\")";
+        if (c.boxOnly) return kGeometryBoxes[c.box];
+        std::string shape;
+        if (c.k == ClipShape::Inset) {
+            std::string v[4];
+            for (int i = 0; i < 4; ++i) v[i] = length(c.len[i], "0px");
+            shape = "inset(" + shortest(v) + (c.round ? " round " + radiiText(c.round.get()) : "") + ")";
+        } else if (c.k == ClipShape::Polygon) {
+            shape = c.evenOdd ? "polygon(evenodd, " : "polygon(";
+            for (size_t i = 0; i < c.points.size(); ++i)
+                shape += (i ? ", " : "") + length(c.points[i].first, "0px") + " " + length(c.points[i].second, "0px");
+            shape += ")";
+        } else {  // circle() and ellipse(), their radii left out when they are closest-side
+            int radii = c.k == ClipShape::Circle ? 1 : 2;
+            std::string r[2];
+            for (int i = 0; i < radii; ++i) r[i] = c.radiusKw[i] == 1 ? "closest-side" : c.radiusKw[i] == 2 ? "farthest-side" : length(c.len[i], "0px");
+            bool defaults = r[0] == "closest-side" && (radii == 1 || r[1] == "closest-side");
+            shape = c.k == ClipShape::Circle ? "circle(" : "ellipse(";
+            if (!defaults) shape += radii == 1 ? r[0] : r[0] + " " + r[1];
+            if (c.at) shape += (defaults ? "at " : " at ") + length(c.cx, "50%") + " " + length(c.cy, "50%");
+            shape += ")";
+        }
+        return c.box ? shape + " " + kGeometryBoxes[c.box] : shape;  // (border-box, the default, left out)
     }
     if (name == "flex") return cssNumber(s.flexGrow) + " " + cssNumber(s.flexShrink) + " " + length(s.flexBasis, "auto");
     if (name == "flex-basis") return length(s.flexBasis, "auto");
@@ -4300,16 +4326,18 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
     std::string_view layerProp = name;
     if (layerProp.rfind("-webkit-", 0) == 0) layerProp.remove_prefix(8);
     bool maskProp = layerProp == "mask-image" || layerProp == "mask-size" || layerProp == "mask-position";
-    if (layerProp == "background-image" || layerProp == "background-size" || layerProp == "background-position" || maskProp) {
-        const std::shared_ptr<const Background>& layers = maskProp ? s.mask : s.bgImages;
-        std::string_view what = layerProp.substr(layerProp.find('-') + 1);  // image, size or position
-        if (!layers || layers->images.empty()) return what == "image" ? "none" : what == "size" ? "auto" : "0% 0%";
-        const Background& b = *layers;
+    if (layerProp == "background-image" || layerProp == "background-size" || layerProp == "background-position" || layerProp == "background-clip" ||
+        layerProp == "background-origin" || layerProp == "background-repeat" || maskProp) {
+        static const Background noLayers;
+        const Background& b = maskProp ? (s.mask ? *s.mask : noLayers) : s.bgImages ? *s.bgImages : noLayers;
+        std::string_view what = layerProp.substr(layerProp.find('-') + 1);  // image, size, position, clip, origin or repeat
         std::string out;
-        for (size_t i = 0; i < b.images.size(); ++i) {
+        // as many layers as images (one when there are none), each list repeated to fit (CSS Backgrounds 3, 3.1)
+        for (size_t i = 0; i < std::max<size_t>(1, b.images.size()); ++i) {
             if (!out.empty()) out += ", ";
             if (what == "image") {
-                const BgImage& im = b.images[i];
+                static const BgImage none;
+                const BgImage& im = i < b.images.size() ? b.images[i] : none;
                 static const char* const kinds[] = {"none", "url", "linear-gradient", "radial-gradient", "conic-gradient"};
                 if (im.k == BgImage::None) out += "none";
                 else if (im.k == BgImage::Url) out += "url(\"" + im.url + "\")";
@@ -4352,6 +4380,15 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
                     }
                     out += ")";
                 }
+            } else if (what == "clip" || what == "origin") {
+                static const char* const boxes[] = {"border-box", "padding-box", "content-box", "text"};
+                const std::vector<uint8_t>& list = what == "clip" ? b.clip : b.origin;
+                out += boxes[list.empty() ? (what == "clip" ? 0 : 1) : list[i % list.size()]];
+            } else if (what == "repeat") {  // one keyword where it says both directions
+                static const char* const kinds[] = {"repeat", "no-repeat", "space", "round"};
+                uint16_t r = b.repeat.empty() ? 0 : b.repeat[i % b.repeat.size()];
+                int x = r & 0xff, y = r >> 8;
+                out += x == y ? kinds[x] : x == 0 && y == 1 ? "repeat-x" : x == 1 && y == 0 ? "repeat-y" : std::string(kinds[x]) + " " + kinds[y];
             } else if (what == "size") {
                 const BgSize& z = b.size.empty() ? BgSize{} : b.size[i % b.size.size()];
                 out += z.mode == 1 ? "cover" : z.mode == 2 ? "contain" : z.w.u == Len::Auto && z.h.u == Len::Auto ? "auto" : length(z.w, "auto") + " " + length(z.h, "auto");
@@ -4379,7 +4416,6 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
         return out;
     }
     if (name == "outline-style") return kLineStyles[std::min<int>(s.outlineStyle, LS_Auto)];
-    if (name == "clip-path") return s.clipPath ? styleValue(n, name) : "none";
     if (name == "outline-width") return number(s.outlineWidth, "px");  // (CSS UI 4, 4.2: not 0 with no outline)
     if (name == "outline-color") return rgb(s.outlineColor);
     return styleValue(n, name);

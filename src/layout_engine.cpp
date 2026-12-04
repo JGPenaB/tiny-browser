@@ -983,19 +983,40 @@ SvgImage svgFilters(Ctx& c, SvgImage img);
 
 int listImageOf(Ctx& c, const Style& s);
 
+// Whether a box has a background image to paint: a layer that is not none
+bool hasBackgroundImage(const Style& s) {
+    return s.bgImages && std::any_of(s.bgImages->images.begin(), s.bgImages->images.end(), [](const BgImage& im) { return im.k != BgImage::None; });
+}
+
 // What a box paints under its content (CSS Backgrounds 3): its colour with the outer shadows, its image layers (the
 // last first, 2.2) and then the borders and inset shadows over them; bw and pad are its border and padding widths.
 // Returns the first item. With images, [bgFirst, bgEnd) are their items and the borders' follows; else both SIZE_MAX.
 // The items get their box (the border box) later.
 size_t pushDecoration(Ctx& c, const Style& s, const float bw[4], const float pad[4], std::shared_ptr<const Radii> radii, size_t& bgFirst,
                       size_t& bgEnd) {
-    bool layers = s.bgImages && !s.bgImages->images.empty();
+    // the colour is clipped as the bottom layer is (CSS Backgrounds 3, 3.10): inside the borders or the padding, it is
+    // painted as a layer of its own
+    size_t bottom = s.bgImages ? std::max<size_t>(1, s.bgImages->images.size()) - 1 : 0;
+    uint8_t colourClip = s.bgImages && !s.bgImages->clip.empty() ? s.bgImages->clip[bottom % s.bgImages->clip.size()] : 0;
+    bool clippedColour = !s.bg.transparent() && (colourClip == 1 || colourClip == 2);
+    bool layers = hasBackgroundImage(s) || clippedColour;
     std::shared_ptr<const Shadows> shadows = boxShadows(s);
+    auto layerPaint = [&](size_t layer) {
+        auto paint = std::make_shared<BgPaint>();
+        paint->bg = s.bgImages;
+        paint->layer = layer;
+        paint->radii = radii;
+        for (int k = 0; k < 4; ++k) {
+            paint->b[k] = bw[k];
+            paint->p[k] = pad[k];
+        }
+        return paint;
+    };
     DItem d;
     d.k = DItem::K::Box;
     d.shadows = shadows;
     d.shadowParts = layers ? 1 : 3;
-    d.c = faded(s.bg, s);
+    d.c = clippedColour ? Color{0, 0, 0, 0} : faded(s.bg, s);
     d.radii = radii;
     for (int i = 0; i < 4; ++i) {
         d.bw[i] = layers ? 0 : bw[i];  // with images over the colour, the borders come after them
@@ -1006,17 +1027,19 @@ size_t pushDecoration(Ctx& c, const Style& s, const float bw[4], const float pad
     bgFirst = bgEnd = SIZE_MAX;
     if (!layers) return first;
     bgFirst = c.out.items.size();
+    if (clippedColour) {
+        DItem colour;
+        colour.k = DItem::K::Background;
+        colour.c = faded(s.bg, s);
+        auto paint = layerPaint(bottom);
+        paint->colour = true;
+        colour.bg = std::move(paint);
+        push(c, std::move(colour));
+    }
     for (size_t i = s.bgImages->images.size(); i-- > 0;) {
         const BgImage& im = s.bgImages->images[i];
         if (im.k == BgImage::None) continue;
-        auto paint = std::make_shared<BgPaint>();
-        paint->bg = s.bgImages;
-        paint->layer = i;
-        paint->radii = radii;
-        for (int k = 0; k < 4; ++k) {
-            paint->b[k] = bw[k];
-            paint->p[k] = pad[k];
-        }
+        auto paint = layerPaint(i);
         if (im.k == BgImage::Url && c.in.imgByUrl) {
             auto it = c.in.imgByUrl->find(resolve_url(c.in.doc->baseUrl, im.url));
             if (it != c.in.imgByUrl->end()) paint->img = it->second;
@@ -1049,7 +1072,7 @@ float inlineEdge(const Style& s, int side, bool margin) {
 }
 // Whether an inline element's box shows: a background, a border or a shadow
 bool paintsInlineBox(const Style& s) {
-    return !s.hidden && (!s.bg.transparent() || (s.bgImages && !s.bgImages->images.empty()) || s.border[0] > 0 || s.border[1] > 0 ||
+    return !s.hidden && (!s.bg.transparent() || hasBackgroundImage(s) || s.border[0] > 0 || s.border[1] > 0 ||
                          s.border[2] > 0 || s.border[3] > 0 || boxShadows(s));
 }
 
@@ -4275,7 +4298,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         d.mask = std::move(paint);
         maskIdx = push(c, std::move(d));
     }
-    if (own && !b.replaced && !s->hidden && (!s->bg.transparent() || (s->bgImages && !s->bgImages->images.empty()) || boxShadows(*s) ||
+    if (own && !b.replaced && !s->hidden && (!s->bg.transparent() || hasBackgroundImage(*s) || boxShadows(*s) ||
                                              b.b[0] > 0 || b.b[1] > 0 || b.b[2] > 0 || b.b[3] > 0))
         b.paintIdx = pushDecoration(c, *s, b.b, b.p, s->radii, b.bgFirst, b.bgEnd);
     bool clips = own && !b.replaced && s->overflow != 0 && &b != c.root && !(b.node && b.node->name == "body");
@@ -4565,7 +4588,9 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
     }
     if (shapeIdx != SIZE_MAX) {
         DItem& d = c.out.items[shapeIdx];
-        uint8_t box = s->clipPath->box;  // the reference box, from the border box out to the margins or in
+        // the reference box, from the border box out to the margins or in; a box of SVG's is its CSS counterpart: fill-box
+        // the content box, stroke-box and view-box the border box (CSS Masking 1, 3.1)
+        uint8_t box = s->clipPath->box == 4 ? 2 : s->clipPath->box > 4 ? 0 : s->clipPath->box;
         float out[4] = {};
         for (int i = 0; i < 4; ++i) out[i] = box == 3 ? b.m[i] : box == 0 ? 0 : -(b.b[i] + (box == 2 ? b.p[i] : 0));
         d.x = b.x - out[3];

@@ -17,7 +17,7 @@ the browser: dashed, dotted, double, groove, ridge, inset and outset drawn as Ch
 too; widths snapped to whole pixels, an animated one as well; `tests/pages/borders.html`), interactive forms with
 GET/POST, own cookie jar, password save + autofill, meta refresh, `::before` and `::after` with `content` (strings, escapes,
 `attr()`, quotes; `tests/pages/generated.html`), background images and gradients in layers (linear, radial, conic and
-repeating; position, size, repeat, origin, clip; mixed with premultiplied alpha, in the colour space of `in <space>`
+repeating; position, size, repeat, origin, clip, the colour clipped as the bottom layer is; mixed with premultiplied alpha, in the colour space of `in <space>`
 (sRGB for legacy colours, else Oklab), with transition hints; `tests/pages/backgrounds.html` is checked by eye,
 `tests/pages/gradients.html` checks parsing and serialization), floats with
 `clear` and block formatting contexts (CSS 2 9.5; `tests/pages/floats.html`), the Selectors 4 pseudo-classes: `:is()`,
@@ -29,7 +29,8 @@ styled again only when a state its rules look at changes; counters (CSS Lists 3:
 `repeat()` including `auto-fill` and `auto-fit`, named lines and areas, the `grid-template` and `grid` shorthands,
 line, span and area placement, auto-placement by rows or columns, sparse or dense, implicit tracks, the track
 sizing algorithm, and box alignment of tracks and items; `tests/pages/grid.html`). `clip-path` with the basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) in a reference box
-(`tests/pages/clippath.html`, checked by eye), `@supports` conditions evaluated (CSS Conditional 3 and
+(SVG's `fill-box` the content box, `stroke-box` and `view-box` the border box; `tests/pages/clippath.html`, checked by
+eye; computed values as Chrome serializes them, `tests/pages/clip-values.html`), `@supports` conditions evaluated (CSS Conditional 3 and
 `selector()`), nested style rules (CSS Nesting 1), cascade layers
 (`@layer`, CSS Cascade 5) and `@import` with `layer()`, `supports()` and media; the window's load event now waits
 for style sheets, their imports and pictures (`tests/pages/cascade.html`), and media queries evaluated by the
@@ -1146,10 +1147,15 @@ What the audit found still missing or approximate, roughly by how often pages me
   hit testing and scrolling ignore every transform but a translation. A transform in vertical writing keeps its
   horizontal sense.
 - **Borders and shadows.** Dashes and dots round a rounded border are laid out from the other end than Chrome's, and
-  border widths snap to whole CSS pixels rather than device pixels (styles are computed at a pixel ratio of 1). The
-  background colour covers the border box whatever `background-clip` says (images are clipped). A style declaration
-  keeps `-webkit-border-radius` under its own name (Chrome keeps the `border-radius` it stands for), and a computed
-  `clip-path` is read from the style attribute only.
+  border widths snap to whole CSS pixels rather than device pixels (styles are computed at a pixel ratio of 1).
+  `background-clip: text` clips to the border box, not to the text. `-webkit-background-size` is not applied (Chrome
+  takes one length as both). A style declaration keeps `-webkit-border-radius` under its own name (Chrome keeps the
+  `border-radius` it stands for), `background-repeat` as written (Chrome writes `repeat no-repeat` as `repeat-x`) and
+  a `background-position` that is no position (Chrome drops it). `clip-path` has no `path()`, `xywh()`, `rect()` or
+  `shape()`.
+- **Computed values of the properties kept as text.** About 300 of the properties `getComputedStyle` lists (the
+  transition and animation longhands, grid placement, the `font-variant` longhands, `text-decoration-color`, the
+  counters and others) give the style attribute's value or nothing: no style sheet's, and no initial value.
 - **Frames.** Of the permissions policy only fullscreen is applied. A frame's `contentWindow` is a proxy, not the
   `defaultView` of its `contentDocument` (they are the same window in other browsers), so inside the frame
   `parent.frames[0] === window` is false. An iframe with a `src` has no window until its page loads (others give it
