@@ -883,6 +883,11 @@ public:
     // Once terminated, try/catch in the script no longer sees the error, so it cannot keep itself alive.
     std::atomic<uint64_t> deadlineTick{0};  // another agent's thread may set it, to stop this one
     bool terminated = false;
+    // The host's tasks running on this engine, nested, and when the outermost began: documents that share the engine
+    // (same-origin frames) share one event loop, so a task one of them starts inside another's script is part of
+    // that script's task (its time limit, and the microtask checkpoint once it ends)
+    int taskDepth = 0;
+    uint64_t taskStart = 0;
     uint16_t pollTicks = 0;
     void pollInterrupt();
     // Sampling profiler (TB_PROFILE, a debugging aid): a thread raises profileDue every millisecond, and the next

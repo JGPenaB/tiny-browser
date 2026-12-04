@@ -200,7 +200,6 @@ struct ScriptHost::Impl {
              *radioListProto = nullptr, *formControlsProto = nullptr, *optionsProto = nullptr, *unknownProto = nullptr;
     std::vector<ReflSpec> reflSpecs;  // what each reflecting accessor reflects (its index in data2)
     Value currentScript = Value::null();
-    uint64_t taskStart = 0;  // when the outermost Entry began
     // The session history entries that belong to this document (HTML 7.4.1), each with its URL and its classic
     // history API state. The shell keeps the tab's whole history and says which of these is the current one.
     struct SessionEntry {
@@ -1696,23 +1695,38 @@ static uint64_t scriptTimeLimit() {
 struct Entry {
     Impl& im;
     RealmScope realmScope;  // a task of this page's runs in its realm
+    // A same-origin frame's document shares the engine, and so the event loop, with its parent's: a task of the
+    // frame's entered inside the parent's script (focus moved into the frame, say) is part of that script's task.
+    // Only the engine's outermost task arms the time limit and, when it ends, performs the microtask checkpoint
+    // (HTML 8.1.7.3: not while a script is running) and the rest; the page's own outermost one stops the page if the
+    // limit was hit.
     explicit Entry(Impl& i) : im(i), realmScope(i.vm, i.realm, true) {
-        if (im.depth++ == 0) {
+        ++im.depth;
+        if (im.vm.taskDepth++ == 0) {
             im.vm.deadlineTick = GetTickCount64() + scriptTimeLimit();
-            im.taskStart = GetTickCount64();
+            im.vm.taskStart = GetTickCount64();
             advance_animation_clock();  // (a task: its animations' time stays this through it)
         }
     }
     ~Entry() {
-        if (--im.depth) return;
+        if (im.vm.taskDepth == 1) endTask();  // (while it is still the task: what its microtasks start is part of it)
+        --im.vm.taskDepth;
+        if (--im.depth == 0 && im.vm.terminated && !im.dead) {
+            im.dead = true;
+            im.timers.clear();
+            im.client.consoleMessage(3, L"Scripts on this page were stopped: one of them ran for more than 8 seconds.");
+        }
+        if (im.vm.taskDepth == 0 && im.vm.gc.shouldCollect()) im.vm.gc.collect();
+    }
+    void endTask() {
         im.vm.runMicrotasks();
         // TB_SLOW_TASK_MS (a debugging aid): tasks that took at least this long are named in the console
         static const uint64_t slow = getenv("TB_SLOW_TASK_MS") ? strtoull(getenv("TB_SLOW_TASK_MS"), nullptr, 10) : 0;
-        if (slow && GetTickCount64() - im.taskStart >= slow) {
+        if (slow && GetTickCount64() - im.vm.taskStart >= slow) {
             Node* n = toNode(im.currentScript);
             const std::string* src = n ? n->attr("src") : nullptr;
             std::string what = src ? *src : n ? "an inline script" : "a callback";
-            im.client.consoleMessage(1, L"slow task: " + std::to_wstring(GetTickCount64() - im.taskStart) + L" ms, " + std::wstring(what.begin(), what.end()));
+            im.client.consoleMessage(1, L"slow task: " + std::to_wstring(GetTickCount64() - im.vm.taskStart) + L" ms, " + std::wstring(what.begin(), what.end()));
             if (!im.vm.profileHits.empty()) {  // TB_PROFILE: where its time went, most samples first
                 std::vector<std::pair<std::u16string, uint32_t>> hits(im.vm.profileHits.begin(), im.vm.profileHits.end());
                 std::sort(hits.begin(), hits.end(), [](auto& a, auto& b) { return a.second > b.second; });
@@ -1730,7 +1744,7 @@ struct Entry {
                 im.client.consoleMessage(1, std::wstring(out.begin(), out.end()));
             }
         }
-        if (slow && GetTickCount64() - im.taskStart >= slow) {  // TB_NATIVE_PROFILE: where the browser's own code spent it
+        if (slow && GetTickCount64() - im.vm.taskStart >= slow) {  // TB_NATIVE_PROFILE: where the browser's own code spent it
             std::string p = profiler_take();
             if (!p.empty()) im.client.consoleMessage(1, L"native profile: " + std::wstring(p.begin(), p.end()));
         } else
@@ -1741,12 +1755,6 @@ struct Entry {
         canvas2d_present(im.vm);  // what the script drew is shown once it has returned
         webgl_present(im.vm);
         im.vm.deadlineTick = 0;
-        if (im.vm.terminated && !im.dead) {
-            im.dead = true;
-            im.timers.clear();
-            im.client.consoleMessage(3, L"Scripts on this page were stopped: one of them ran for more than 8 seconds.");
-        }
-        if (im.vm.gc.shouldCollect()) im.vm.gc.collect();
     }
 };
 
@@ -8259,7 +8267,7 @@ ScriptHost::~ScriptHost() {
 void ScriptHost::hostTime(uint64_t ms) {
     Impl& im = *impl_;
     uint64_t deadline = im.vm.deadlineTick;
-    if (deadline) im.vm.deadlineTick = std::max(deadline, std::min(deadline + ms, im.taskStart + 4 * scriptTimeLimit()));
+    if (deadline) im.vm.deadlineTick = std::max(deadline, std::min(deadline + ms, im.vm.taskStart + 4 * scriptTimeLimit()));
 }
 
 bool ScriptHost::busy() const {
@@ -8513,7 +8521,8 @@ std::vector<ScriptHost::HighlightRange> ScriptHost::highlightRanges() {
     if (im.dead || !im.anyHighlights || !im.vm.isCallable(im.highlightHook)) return out;
     // (read while painting: not a task, so no microtasks run after it; its own short deadline)
     RealmScope realmScope(im.vm, im.realm, true);
-    if (im.depth == 0) im.vm.deadlineTick = GetTickCount64() + 1000;
+    bool ownDeadline = im.vm.taskDepth == 0;  // (inside a script's task, that task's limit stands)
+    if (ownDeadline) im.vm.deadlineTick = GetTickCount64() + 1000;
     try {
         Value list = im.vm.call(im.highlightHook, Value::undef(), nullptr, 0);
         uint32_t n = (uint32_t)im.vm.toNumber(im.vm.get(list, "length"));
@@ -8529,6 +8538,7 @@ std::vector<ScriptHost::HighlightRange> ScriptHost::highlightRanges() {
     } catch (JSThrow&) {
         im.reportError();
     }
+    if (ownDeadline) im.vm.deadlineTick = 0;
     return out;
 }
 
@@ -8954,7 +8964,7 @@ bool ScriptHost::restoresScroll() const { return !impl_->manualScrollRestoration
 void ScriptHost::pump() {
     Impl& im = *impl_;
     RealmScope realmScope(im.vm, im.realm, true);
-    if (im.dead || im.depth) return;
+    if (im.dead || im.vm.taskDepth) return;  // (never inside a script of its event loop, a frame's sharing the engine included)
     drainNet(im);
     deliverPorts(im);
     {

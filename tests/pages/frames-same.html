@@ -33,6 +33,24 @@ t('its built-ins are its own', function () {
   var el = bd.createElement('div');
   return [bw.Array !== Array, Array.isArray(new bw.Array(1)), el instanceof bw.HTMLElement, el instanceof HTMLElement, bw.JSON.parse('[1]')[0]].join();
 }, 'true,true,true,false,1');
+// A frame of the same origin shares this page's event loop (HTML 8.1.2: one similar-origin window agent): a script
+// that runs in it while a script of this page is running is not a task of its own, so promise callbacks, this page's
+// and the frame's, wait in one queue for that script to end (HTML 8.1.7.3, cleaning up after a script: no microtask
+// checkpoint while the JavaScript execution context stack is not empty). (Here in a task of its own, a timer.)
+var order = [];
+setTimeout(function () {
+  Promise.resolve().then(function () { order.push('page microtask'); });
+  var made = document.body.appendChild(document.createElement('iframe'));
+  var inFrame = made.contentDocument.createElement('script');
+  inFrame.textContent = 'parent.order.push(parent !== window ? "frame script" : "a script in the wrong window");' +
+    'Promise.resolve().then(function () { parent.order.push("frame microtask"); });';
+  made.contentDocument.body.appendChild(inFrame);
+  order.push('after the frame');
+  setTimeout(function () {
+    t('promise callbacks wait for the script that made a frame and ran a script in it', function () { return order.join(); },
+      'frame script,after the frame,page microtask,frame microtask');
+  }, 0);
+}, 0);
 var child = document.getElementById('child'), got = [];
 addEventListener('message', function (e) {
   if (e.data && e.data.kind === 'hello') got.push(e.source === child.contentWindow);
@@ -44,9 +62,21 @@ child.addEventListener('load', function () {
   }, 'child,Child document,child got x,Same-origin frames test,true');
   setTimeout(function () {
     t('its messages come from its window', function () { return got.join(); }, 'true');
+    // (the focus events of a field in it, focused and blurred by this script, are fired while this script runs: a
+    // promise callback waits for this script to end. Headless Chromium fires none unless it emulates having focus.)
+    var focusing = [], field = cd.body.appendChild(cd.createElement('input'));
+    field.addEventListener('focus', function () { focusing.push('focus'); });
+    field.addEventListener('blur', function () { focusing.push('blur'); });
+    Promise.resolve().then(function () { focusing.push('microtask'); });
+    field.focus();
+    field.blur();
+    focusing.push('after');
     child.remove();
     t('a removed frame: no window, and its old window is closed', function () { return [child.contentWindow === null, cw.closed].join(); }, 'true,true');
-    finish();
+    setTimeout(function () {
+      t('focus events in it, fired by a script of this page, are part of that script\'s task', function () { return focusing.join(); }, 'focus,blur,after,microtask');
+      finish();
+    }, 0);
   }, 100);
 });
 setTimeout(finish, 5000);

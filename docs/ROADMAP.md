@@ -461,6 +461,12 @@ and the new pages pass in a reference browser too.
   Turnstile drops a message that is not trusted, so its widget never finished; with its test sitekey it now shows
   "Success!" and hands the page its token, as in Chrome. `eventtrust.html` passes in Chromium too (whose window
   `load` event stays "being dispatched" after it is over, so the page re-dispatches an image's `error` event).
+- **One event loop with same-origin frames** (HTML 8.1.2, 8.1.7.3): a same-origin frame shares its parent's engine,
+  and now its event loop too. Events its document gets while a script of the parent runs (focus moved into it, say)
+  are part of that script's task: promise callbacks wait until the script ends, the time limit is the script's own
+  (the frame's events ending had lifted it, so a script that went on running was never stopped), and the slow task
+  report covers the whole task. `frames-same.html` passes in Chromium too (headless, it fires focus events only
+  when it emulates having focus).
 - **Traversal** (DOM 6): `NodeIterator` and `TreeWalker` follow the spec's algorithms. They cannot be constructed,
   their members are on the prototype, and the filter is a function or an object whose `acceptNode` is looked up
   for each node. The filter's answer is an unsigned short, and a filter that runs its own walker throws
