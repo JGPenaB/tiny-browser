@@ -8,6 +8,41 @@ namespace tb {
 std::unique_ptr<Document> parse_html(std::string_view src, const std::string& url, bool scripting = true);
 // The HTML fragment parsing algorithm (13.4): the nodes that markup makes as the children of `context`
 std::vector<std::unique_ptr<Node>> parse_fragment(std::string_view src, const Node* context, bool quirks);
+// What a parser fed by script tells the host of the document it builds in (document.write(): HTML 8.4.3), so that
+// the host keeps up with each change, as with a script's own
+struct ParseSink {
+    virtual void inserted(Node* parent, size_t index) = 0;  // the child at index came
+    virtual void removing(Node* parent, size_t index) = 0;  // the child at index is about to go
+    virtual void textAppended(Node* text) = 0;
+    virtual void attributeAdded(Node* el, const std::string& name, const std::string& value) = 0;  // the host adds it
+    virtual void detached(std::unique_ptr<Node> node) = 0;  // a node the parser took off the tree and is done with
+protected:
+    ~ParseSink() = default;
+};
+// A parser a script feeds (HTML 8.4): a script-created parser (document.open()), or the document's own parser
+// continued at one of its scripts, for what that script writes (the document is parsed whole before its scripts
+// run, so this stands in for the parser stopped there). Its input comes from write() at the insertion point; run()
+// parses what there is, stopping where the input stops, at its end once close() was called, or after a script
+// element's end tag, for the host to run that script.
+class ScriptParser {
+public:
+    ScriptParser(Document& doc, ParseSink& sink);
+    ScriptParser(Document& doc, ParseSink& sink, Node* script);
+    ~ScriptParser();
+    void write(std::string_view s);
+    void close();
+    enum class Stop { Pause, Eof, Script };
+    Stop run(Node** script);
+    // (while a script it stopped for runs, the insertion point is just after that script's end tag)
+    size_t position() const;
+    size_t insertionPoint() const;  // std::string::npos: none, the end of the input
+    void setInsertionPoint(size_t at);
+    bool quirks() const;
+
+private:
+    struct State;
+    std::unique_ptr<State> s_;
+};
 // How the DOM spells an SVG or MathML element's or attribute's name, which the engine keeps in lower case (ns 1 SVG,
 // 2 MathML; other names are returned as they are)
 std::string_view foreign_element_name(uint8_t ns, std::string_view lower);

@@ -167,6 +167,8 @@ bool unknownElement(const std::string& name) {
 namespace {
 std::string minimized_mime(const std::string& type);
 static Value eventIsTrustedGet(CallInfo& ci);
+static Value resumeWriteParserFn(CallInfo& ci);
+std::string documentTitle(Node* d);
 }
 struct ScriptHost::Impl {
     Document& doc;
@@ -1062,11 +1064,17 @@ struct ScriptHost::Impl {
         Value prev = currentScript;
         currentScript = wrap(script);
         if (muted) mutedScripts.insert(file);  // (whatever else runs from the same address: muting more is safe)
+        // (an external script's document.write() with no insertion point does nothing: HTML 8.1.?.?, execute the
+        // script element, and 8.4.3)
+        const std::string* src = script ? script->attr("src") : nullptr;
+        bool external = src && !src->empty();
+        ignoreDestructiveWrites += external;
         try {
             vm.eval(utf8to16(code), file, line);
         } catch (JSThrow&) {
             reportError();
         }
+        ignoreDestructiveWrites -= external;
         currentScript = prev;
     }
     // A Resource Timing entry (Resource Timing 4, mark resource timing): its times from the time origin, what the TAO
@@ -1217,33 +1225,40 @@ struct ScriptHost::Impl {
         if (kind != ScriptSource::Classic || sc->attr("nomodule")) return;
         if (src && !src->empty()) {
             if (!startedScripts.insert(sc).second) return;
-            std::string u = resolve_url(doc.baseUrl, *src);
-            if (url.rfind("https:", 0) == 0 && u.rfind("http:", 0) == 0) {
-                client.consoleMessage(2, L"Blocked insecure script on a secure page: " + widen(u));
-                fireSimple(sc, "error");
-                return;
-            }
+            std::string u, origin;
             FetchOpts o;
-            o.purpose = FetchOpts::For::Other;
-            o.referrer = url;
-            o.firstPartySite = firstParty();
-            Url page = Url::parse(url);
-            std::string origin = page.valid && page.special && !(sandbox & SB_Origin) ? page.origin() : "null";
-            script_request(o, sc, origin);
-            startFetch(u, o, [this, sc, u, origin](FetchResult& r) {
-                if (!r.error.empty() || r.status >= 400) {  // (why: its network error, or its status)
-                    client.consoleMessage(2, L"Could not load script " + widen(u) + L" (" + (r.error.empty() ? std::to_wstring(r.status) : widen(r.error)) + L")");
-                    fireSimple(sc, "error");
-                    return;
-                }
-                runCode(sc, bytes_to_utf8(r.body, r.contentType), u, 1, script_errors_muted(sc, u, r.finalUrl, origin));
-                fireSimple(sc, "load");
-            }, "script");
+            if (!scriptFetch(sc, *src, u, origin, o)) return;
+            startFetch(u, o, [this, sc, u, origin](FetchResult& r) { scriptFetched(sc, u, origin, r); }, "script");
         } else if (!src) {
             std::string code = text_content(sc);
             if (trim(code).empty() || !startedScripts.insert(sc).second) return;
             runCode(sc, code, url);
         }
+    }
+    // The request for a classic script's src (false: blocked, with its error event fired), and running what came
+    bool scriptFetch(Node* sc, const std::string& src, std::string& u, std::string& origin, FetchOpts& o) {
+        u = resolve_url(doc.baseUrl, src);
+        if (url.rfind("https:", 0) == 0 && u.rfind("http:", 0) == 0) {
+            client.consoleMessage(2, L"Blocked insecure script on a secure page: " + widen(u));
+            fireSimple(sc, "error");
+            return false;
+        }
+        o.purpose = FetchOpts::For::Other;
+        o.referrer = url;
+        o.firstPartySite = firstParty();
+        Url page = Url::parse(url);
+        origin = page.valid && page.special && !(sandbox & SB_Origin) ? page.origin() : "null";
+        script_request(o, sc, origin);
+        return true;
+    }
+    void scriptFetched(Node* sc, const std::string& u, const std::string& origin, FetchResult& r) {
+        if (!r.error.empty() || r.status >= 400) {  // (why: its network error, or its status)
+            client.consoleMessage(2, L"Could not load script " + widen(u) + L" (" + (r.error.empty() ? std::to_wstring(r.status) : widen(r.error)) + L")");
+            fireSimple(sc, "error");
+            return;
+        }
+        runCode(sc, bytes_to_utf8(r.body, r.contentType), u, 1, script_errors_muted(sc, u, r.finalUrl, origin));
+        fireSimple(sc, "load");
     }
     // error, status, statusText, final URL, response headers, body
     void netResult(FetchResult& r, bool binary, Value out[6]) {
@@ -1295,6 +1310,210 @@ struct ScriptHost::Impl {
         if (!gone.empty() || !came.empty()) record("childList", el, came, gone, nullptr, nullptr, nullptr, nullptr);  // (one record: replace all)
         for (auto& k : el->kids)
             if (isConnected) noteTree(k.get(), true);
+    }
+    // ---- document.write() and document.open() (HTML 8.4)
+    // The parser a script feeds: a script-created one (document.open()), or the document's own continued at the
+    // page script running now (writingScript), for what that script writes. The document is parsed whole before
+    // its scripts run, so what a page script writes goes right after it, and the scripts in that run before the
+    // page's next one.
+    std::unique_ptr<ScriptParser> writeParser;
+    bool writeParserOpened = false;   // (script-created: until its end, its insertion point is the end of its input)
+    Node* writingScript = nullptr;    // the page's parser-inserted script running now
+    int parserScriptNesting = 0;      // the parser's script nesting level (HTML 13.2.1)
+    Node* blockingScript = nullptr;   // the pending parsing-blocking script (HTML 8.1.?: a classic one with src)
+    int ignoreDestructiveWrites = 0;  // above zero while an external script runs
+    bool parserResumeDue = false;
+    struct WriteSink final : ParseSink {
+        Impl& im;
+        explicit WriteSink(Impl& i) : im(i) {}
+        void inserted(Node* parent, size_t index) override { im.parsedInsert(parent, index); }
+        void removing(Node* parent, size_t index) override { im.parsedRemove(parent, index); }
+        void textAppended(Node* text) override { im.changed(text->parent && im.holdsSheet(text->parent) ? nullptr : text->parent); }
+        void attributeAdded(Node* el, const std::string& name, const std::string& value) override { im.changeAttribute(el, name, &value); }
+        void detached(std::unique_ptr<Node> n) override { im.adopt(std::move(n)); }
+    } writeSink{*this};
+    // What the parser put into the tree, kept up with as a script's own insertion is; its scripts are the parser's
+    // to run (when their end tags come)
+    void parsedInsert(Node* parent, size_t index) {
+        Node* child = parent->kids[index].get();
+        prepare_subtree(child);
+        reindex(parent);
+        if (!connected(parent)) return;  // (a template's contents)
+        rangeChange(0, parent, nullptr, (int)index);
+        if (holdsSheet(child) || holdsSheet(parent)) changed();
+        else childrenChanged(parent, child);
+        record("childList", parent, child, nullptr, nullptr, index > 0 ? parent->kids[index - 1].get() : nullptr,
+               index + 1 < parent->kids.size() ? parent->kids[index + 1].get() : nullptr);
+        std::vector<Node*> scripts;
+        collectScripts(child, scripts);
+        for (Node* sc : scripts) startedScripts.insert(sc);
+        noteTree(child, true);
+    }
+    void parsedRemove(Node* parent, size_t index) {
+        Node* n = parent->kids[index].get();
+        if (!connected(parent)) return;
+        rangeChange(1, n, parent, (int)index);
+        record("childList", parent, nullptr, n, nullptr, index > 0 ? parent->kids[index - 1].get() : nullptr,
+               index + 1 < parent->kids.size() ? parent->kids[index + 1].get() : nullptr);
+        if (holdsSheet(n)) changed();
+        else childrenChanged(parent, nullptr);
+        noteTree(n, false);
+    }
+    void refreshDocumentParts() {  // (the document's html, head and body elements and its title, as the parser made them)
+        std::string title = documentTitle(doc.root.get());
+        if (title != doc.title) {
+            doc.title = std::move(title);
+            client.titleChanged();
+        }
+        doc.html = doc.head = doc.body = nullptr;
+        for (auto& k : doc.root->kids)
+            if (k->type == Node::T::Element) {
+                doc.html = k.get();
+                break;
+            }
+        if (doc.html)
+            for (auto& k : doc.html->kids) {
+                if (!doc.head && k->is("head")) doc.head = k.get();
+                if (!doc.body && (k->is("body") || k->is("frameset"))) doc.body = k.get();
+            }
+    }
+    bool insertionPointDefined() const { return writingScript || parserScriptNesting > 0 || (writeParser && writeParserOpened); }
+    // HTML 8.4.3, document.write(): without an insertion point (no parser, or one that is through), the document is
+    // opened anew, unless it is unloading or an external script is running; with one, the text goes there and is
+    // parsed unless a script it must wait for is pending
+    void documentWrite(const std::string& text) {
+        if (dead) return;
+        if (!insertionPointDefined()) {
+            if (terminating > 0 || ignoreDestructiveWrites > 0) return;
+            documentOpen();
+        }
+        if (!writeParser) writeParser = std::make_unique<ScriptParser>(doc, writeSink, writingScript);
+        writeParser->write(text);
+        if (!blockingScript) pumpParser(true);
+    }
+    // HTML 8.4.2, the document open steps: a no-op while the parser runs a script or the document unloads; else the
+    // document's nodes and the window lose their listeners, the nodes go, and a script-created parser comes, in
+    // no-quirks mode, with the document loading again
+    void documentOpen() {
+        if (writingScript || parserScriptNesting > 0 || terminating > 0) return;
+        treeMayChange();
+        std::vector<Node*> st{doc.root.get()};
+        while (!st.empty()) {
+            Node* n = st.back();
+            st.pop_back();
+            listeners.erase(n);
+            handlers.erase(n);
+            for (auto& k : n->kids) st.push_back(k.get());
+            if (n->shadow) st.push_back(n->shadow.get());
+        }
+        listeners.erase(this);
+        handlers.erase(this);
+        blockingScript = nullptr;
+        writeParser.reset();
+        clearChildren(doc.root.get());
+        doc.html = doc.head = doc.body = nullptr;
+        doc.quirks = false;
+        changed();
+        writeParser = std::make_unique<ScriptParser>(doc, writeSink);
+        writeParserOpened = true;
+        readyState = "loading";
+    }
+    // HTML 8.4.2, close(): the end of a script-created parser's input
+    void documentClose() {
+        if (!writeParser || !writeParserOpened) return;
+        writeParser->close();
+        if (!blockingScript) pumpParser(true);
+    }
+    // Parses what the parser has, running the scripts whose end tags come. A classic script with src (not async
+    // or defer) is waited for: the parser stops until it is fetched and has run, which a script that wrote it
+    // (fromScript) leaves to the parser's own turn, once that script is over (HTML 13.2.6.4.8).
+    void pumpParser(bool fromScript) {
+        while (writeParser) {
+            Node* sc = nullptr;
+            ScriptParser::Stop stop = writeParser->run(&sc);
+            if (writeParserOpened) refreshDocumentParts();
+            if (stop == ScriptParser::Stop::Pause) return;
+            if (stop == ScriptParser::Stop::Eof) return writtenDocumentEnd();
+            runParserScript(sc);
+            if (blockingScript) {
+                if (fromScript || parserScriptNesting > 0) return queueParserResume();
+                runBlockingScripts();
+            }
+        }
+    }
+    // A script the parser came to the end tag of: run now (inline), started as one a script inserted is (async or
+    // defer, which is read as async here, or a module), or the pending parsing-blocking one. While it runs, what
+    // it writes goes just after its end tag.
+    void runParserScript(Node* sc) {
+        size_t old = writeParser->insertionPoint();
+        writeParser->setInsertionPoint(writeParser->position());
+        ++parserScriptNesting;
+        startedScripts.erase(sc);
+        const std::string* src = sc->attr("src");
+        if (scriptKind(sc) == ScriptSource::Classic && !sc->attr("nomodule") && src && !src->empty() && !sc->attr("async") && !sc->attr("defer")) {
+            startedScripts.insert(sc);
+            blockingScript = sc;
+        } else
+            startScript(sc);
+        --parserScriptNesting;
+        if (writeParser) writeParser->setInsertionPoint(old);
+    }
+    void runBlockingScripts() {
+        while (blockingScript && writeParser && !dead) {
+            Node* sc = blockingScript;
+            blockingScript = nullptr;
+            size_t old = writeParser->insertionPoint();
+            writeParser->setInsertionPoint(writeParser->position());
+            ++parserScriptNesting;
+            std::string u, origin;
+            FetchOpts o;
+            if (connected(sc) && scriptFetch(sc, *sc->attr("src"), u, origin, o)) {
+                uint64_t start = GetTickCount64();
+                FetchResult r = fetch(u, o);  // (the parser waits for it)
+                if (uint64_t d = vm.deadlineTick) vm.deadlineTick = d + (GetTickCount64() - start);  // (not the page's time)
+                reportResource(net_entry(u, r, "", "script", originText, !o.corsOrigin.empty()));
+                scriptFetched(sc, u, origin, r);
+            }
+            --parserScriptNesting;
+            if (writeParser) writeParser->setInsertionPoint(old);
+        }
+    }
+    // A task that goes on with a script-created parser a script left waiting for a script (a page script's own goes
+    // on once that script is over)
+    void queueParserResume() {
+        if (parserResumeDue || !writeParserOpened) return;
+        parserResumeDue = true;
+        Timer t;
+        t.id = nextTimer++;
+        t.due = now_ms();
+        t.fn = Value::cell(vm.newNative(resumeWriteParserFn, "", 0));
+        timers.push_back(std::move(t));
+        client.wake(0);
+    }
+    // The end of a script-created parser (HTML 13.2.7, the end): its document is interactive with
+    // DOMContentLoaded, then complete with the window's load event. The parser continued at a page script just
+    // ends with what that script wrote.
+    void writtenDocumentEnd() {
+        bool opened = writeParserOpened, quirks = writeParser->quirks();
+        writeParser.reset();
+        writeParserOpened = false;
+        if (!opened) return;
+        refreshDocumentParts();
+        doc.quirks = quirks;
+        changed();
+        auto fireAt = [&](Node* target, const char* type, bool bubbles) {
+            try {
+                fire(target, makeEvent(type, bubbles, false), target == nullptr);
+            } catch (JSThrow&) {
+                reportError();
+            }
+        };
+        readyState = "interactive";
+        fireAt(docNode(), "readystatechange", false);
+        fireAt(docNode(), "DOMContentLoaded", true);
+        readyState = "complete";
+        fireAt(docNode(), "readystatechange", false);
+        fireAt(nullptr, "load", false);
     }
     void setText(Node* n, const std::string& text) {
         bool sheets = n->type == Node::T::Element && holdsSheet(n);
@@ -1761,6 +1980,15 @@ struct Entry {
 Impl& I(Vm& vm) {
     if (!vm.hostData) vm.throwError(Err::TypeError, "The document of this window is gone");
     return *(Impl*)vm.hostData;
+}
+JSFN(resumeWriteParserFn) {
+    Impl& im = I(ci.vm);
+    im.parserResumeDue = false;
+    if (im.writeParser && im.blockingScript) {
+        im.runBlockingScripts();
+        im.pumpParser(false);
+    }
+    return Value::undef();
 }
 
 
@@ -4351,6 +4579,10 @@ JSFN(eventStopImmediate) {
 }
 JSFN(eventDefaultPrevented) { return Value::boolean(thisHost(ci, HK_Event)->flagC); }
 JSFN(eventIsTrustedGet) { return Value::boolean(thisHost(ci, HK_Event)->flagD); }
+JSFN(isEventFn) {  // __isEvent(value): whether it is an Event, of any window (an instanceof check sees only its own)
+    Value v = ci.arg(0);
+    return Value::boolean(v.isObject() && v.asObject()->cls == Cls::Host && ((JSHost*)v.asObject())->hostKind == HK_Event);
+}
 JSFN(trustEventFn) {  // __trustEvent(event, trusted = true): the event, its isTrusted set (one the browser fires, or not)
     Value ev = ci.arg(0);
     if (ev.isObject() && ev.asObject()->cls == Cls::Host && ((JSHost*)ev.asObject())->hostKind == HK_Event)
@@ -5678,18 +5910,21 @@ Node* titleElement(Node* d) {  // a document's first title element
     });
     return found;
 }
-JSFN(docTitleGet) {
-    Impl& im = I(ci.vm);
-    Node* d = thisNode(ci);
-    if (d == im.doc.root.get()) return val8(ci.vm, im.doc.title);
-    std::string text, out;  // (another document's: its title element's text, stripped and collapsed)
+std::string documentTitle(Node* d) {  // its title element's text, stripped and collapsed (HTML 3.1.4)
+    std::string text, out;
     if (Node* t = titleElement(d)) text = text_content(t);
     for (char c : text) {
         if (!isws(c)) out += c;
         else if (!out.empty() && out.back() != ' ') out += ' ';
     }
     if (!out.empty() && out.back() == ' ') out.pop_back();
-    return val8(ci.vm, out);
+    return out;
+}
+JSFN(docTitleGet) {
+    Impl& im = I(ci.vm);
+    Node* d = thisNode(ci);
+    if (d == im.doc.root.get()) return val8(ci.vm, im.doc.title);
+    return val8(ci.vm, documentTitle(d));  // (another document's)
 }
 JSFN(docTitleSet) {
     Impl& im = I(ci.vm);
@@ -6264,16 +6499,37 @@ const HostHooks* nodeHooks(const Node* n) {
     if (n->type == Node::T::Element && n->ns == 0 && n->name == "form") return &kFormHooks;
     return nullptr;
 }
-JSFN(docWrite) {  // late document.write: the text is parsed and appended to the body
+// document.write() and writeln() (HTML 8.4.3), into the window's document (a document no window shows takes none
+// here), and open() and close() (8.4.2); open() with three arguments is window.open()
+static Impl& writableDocument(CallInfo& ci, const char* what) {
     Impl& im = I(ci.vm);
+    if (im.doc.contentType.find("xml") != std::string::npos)
+        throwDom(im, "InvalidStateError", (std::string("Failed to execute '") + what + "' on 'Document': Only HTML documents support " + what + "().").c_str());
+    return im;
+}
+static Value documentWriteWith(CallInfo& ci, const char* what, bool newline) {
+    Impl& im = writableDocument(ci, what);
+    if (toNode(ci.thisv) != im.docNode()) return Value::undef();
     std::string html;
     for (int i = 0; i < ci.argc; ++i) html += str8(ci.vm, ci.args[i]);
-    if (!im.doc.body) return Value::undef();
-    Node* tmp = im.newElement("div");
-    im.setInner(tmp, html);
-    std::vector<Node*> kids;
-    for (auto& k : tmp->kids) kids.push_back(k.get());
-    for (Node* k : kids) im.insert(im.doc.body, k, nullptr);
+    if (newline) html += '\n';
+    im.documentWrite(html);
+    return Value::undef();
+}
+JSFN(docWrite) { return documentWriteWith(ci, "write", false); }
+JSFN(docWriteln) { return documentWriteWith(ci, "writeln", true); }
+JSFN(docOpen) {
+    if (ci.argc >= 3) {
+        Value open = ci.vm.get(V(ci.vm.global), "open");
+        return ci.vm.call(open, V(ci.vm.global), ci.args, 3);
+    }
+    Impl& im = writableDocument(ci, "open");
+    if (toNode(ci.thisv) == im.docNode()) im.documentOpen();
+    return ci.thisv;
+}
+JSFN(docClose) {
+    Impl& im = writableDocument(ci, "close");
+    if (toNode(ci.thisv) == im.docNode()) im.documentClose();
     return Value::undef();
 }
 JSFN(trueFn) { return Value::boolean(true); }
@@ -7466,8 +7722,10 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__adoptNode", adoptInto, 2);
     method(documentProto, "createEvent", createEvent, 1);
     method(documentProto, "getElementsByName", getElementsByName, 1);
-    method(documentProto, "write", ce<docWrite>, 1);
-    method(documentProto, "writeln", docWrite, 1);
+    method(documentProto, "write", ce<docWrite>, 0);
+    method(documentProto, "writeln", ce<docWriteln>, 0);
+    method(documentProto, "open", ce<docOpen>, 0);
+    method(documentProto, "close", ce<docClose>, 0);
     method(documentProto, "hasFocus", docHasFocus, 0);
     for (const char* name : {"characterSet", "charset", "inputEncoding"}) getter(documentProto, name, docCharacterSet);
     getter(documentProto, "compatMode", docCompatMode);
@@ -7738,6 +7996,7 @@ void ScriptHost::Impl::setup() {
     vm.defFn(G, "__featureAllowed", featureAllowedFn, 1);
     vm.defFn(G, "__trustedEvent", trustedEventFn, 3);
     vm.defFn(G, "__trustEvent", trustEventFn, 1);
+    vm.defFn(G, "__isEvent", isEventFn, 1);
     vm.defFn(G, "__designMode", designModeSet, 1);
     vm.defFn(G, "__fileBytes", fileBytesFn, 1);
     vm.defFn(G, "__fileState", fileStateFn, 2);
@@ -8332,7 +8591,17 @@ void ScriptHost::runScripts(const std::vector<ScriptSource>& scripts) {
             im.registerImportMap(s.code);
             continue;
         }
+        // (what it writes goes right after it, and the scripts in that run, before the next: HTML 8.4.3)
+        im.writingScript = s.node;
         im.runCode(s.node, s.code, s.url, s.line, s.muted);
+        im.writingScript = nullptr;
+        if (im.writeParser && !im.writeParserOpened) {
+            im.parserScriptNesting = 0;
+            if (im.blockingScript) im.runBlockingScripts();
+            im.pumpParser(false);
+            im.writeParser.reset();
+            im.blockingScript = nullptr;
+        }
     }
     im.readyState = "interactive";  // the document is parsed; deferred scripts see this state
     im.timeNow(0);

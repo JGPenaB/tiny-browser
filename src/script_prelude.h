@@ -25,6 +25,8 @@ delete G.__domException;
 
 // ---- event targets that are not DOM nodes (XMLHttpRequest, AbortSignal, MessagePort...)
 // DOM 2.7: listeners are kept per type, once each for a callback and capture; options once, passive and signal
+var isEvent = G.__isEvent;  // (an Event of any window)
+delete G.__isEvent;
 var listenerLists = new WeakMap(), immediatelyStopped = new WeakSet(), propagationStopped = new WeakSet(), listenerThrew = new WeakSet();
 var nativeStopImmediate = Event.prototype.stopImmediatePropagation, nativeStopPropagation = Event.prototype.stopPropagation;
 Event.prototype.stopImmediatePropagation = function () { immediatelyStopped.add(this); propagationStopped.add(this); return nativeStopImmediate.call(this); };
@@ -64,7 +66,7 @@ class EventTarget {
   // DOM 2.9: the path is this target and each "get the parent" (_parentFor) of the one before; capture listeners
   // run from the top down to the target, then the target's, then on the way back up when the event bubbles
   dispatchEvent(e) {
-    if (!(e instanceof Event)) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
+    if (!isEvent(e)) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
     var path = [this];
     for (var p = this._parentFor && this._parentFor(e); p; p = p._parentFor && p._parentFor(e)) path.push(p);
     e.target = this;
@@ -172,7 +174,7 @@ Object.setPrototypeOf(Node, EventTarget);
     },
     // (DOM 2.7: an event being dispatched cannot be dispatched again; one a script dispatches is not trusted)
     dispatchEvent(event) {
-      if (event instanceof Event && event.eventPhase !== 0)
+      if (isEvent(event) && event.eventPhase !== 0)
         throw new DOMException("Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched.", 'InvalidStateError');
       trustEvent(event, false);
       return inEngine(this) ? engine.dispatchEvent.call(this, event) : own.dispatch.call(this, event);
@@ -15309,7 +15311,10 @@ function proxyFor(id) {
       if (w === remote) { if (!(key in remote)) { var c = child(key); if (c) return c; } return Reflect.get(remote, key, remote); }
       if (typeof key === 'string' && !(key in w)) { var c2 = child(key); if (c2) return c2; }
       var v = w[key];
-      if (typeof v === 'function' && /^[a-z]/.test(v.name || '') && /\{\s*\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(v))) {
+      // (a method called on the proxy acts on the window, as WebIDL takes a WindowProxy for its Window: the
+      // natives, and the event target methods, whose listeners must be the window's own to hear its events)
+      if (typeof v === 'function' && /^[a-z]/.test(v.name || '') && (key === 'addEventListener' || key === 'removeEventListener' || key === 'dispatchEvent' ||
+          /\{\s*\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(v)))) {
         var forWindow = boundNatives.get(w);
         if (!forWindow) boundNatives.set(w, forWindow = new Map());
         if (!forWindow.has(v)) forWindow.set(v, v.bind(w));

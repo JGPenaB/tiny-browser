@@ -467,6 +467,14 @@ and the new pages pass in a reference browser too.
   (the frame's events ending had lifted it, so a script that went on running was never stopped), and the slow task
   report covers the whole task. `frames-same.html` passes in Chromium too (headless, it fires focus events only
   when it emulates having focus).
+- **document.write() and document.open()** (HTML 8.4): what a script writes while the page is parsed goes right
+  after that script, as one input with its other writes (a table written in three calls is one table). A written
+  inline script runs at once, and one with `src` is fetched and run before the page's next script; what they write
+  goes after them. Without an insertion point (an external script that runs once the page is parsed), `write()` does
+  nothing. `open()` makes the document anew: its nodes and the window lose their listeners, and a script-created
+  parser builds it from what is written, in no-quirks mode unless the doctype says otherwise, waiting for each
+  written external script; `close()` ends it with `DOMContentLoaded` and the window's `load`. A `write()` once that
+  parser is through opens the document anew. `docwrite.html` passes 11/11 here and in Chromium.
 - **Traversal** (DOM 6): `NodeIterator` and `TreeWalker` follow the spec's algorithms. They cannot be constructed,
   their members are on the prototype, and the filter is a function or an object whose `acceptNode` is looked up
   for each node. The filter's answer is an unsigned short, and a filter that runs its own walker throws
@@ -1053,6 +1061,13 @@ What the audit found still missing or approximate, roughly by how often pages me
   `defaultView` of its `contentDocument` (they are the same window in other browsers). A removed
   same-origin frame's document can no longer be reached from its old window (browsers keep it). A window opened by
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
+  A removed frame fires no `pagehide` or `unload`, setting a frame's `location.hash` from its parent fires no
+  `navigate` event in it, and `storage` events do not reach a same-origin `about:blank` frame.
+- **document.write().** Since the page is parsed whole before its scripts run, what a head script writes that
+  belongs in the body goes at the start of the body, and the head's later elements stay in the head (in other
+  browsers the parser stopped at that script puts them in the body after it). A written
+  script with `defer` runs as an `async` one. `open()` does not change the document's URL to the calling one's,
+  and documents with no window (`DOMParser`'s, `createHTMLDocument()`'s) ignore `write()`.
 - **Pseudo-elements.** `::spelling-error` and `::grammar-error` are not there (no spell checking), and of custom
   highlights and `::target-text` only their colour and background are painted. Text directives do not yet skip text
   that is hidden other than by `display: none`, nor follow the spec's word segmentation beyond letters and digits.

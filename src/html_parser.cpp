@@ -63,7 +63,7 @@ bool startsIgnoreCase(std::string_view s, std::string_view prefix) {
 
 // ------------------------------------------------------------------ tokens and the tokenizer (13.2.5)
 struct Token {
-    enum Kind { Doctype, StartTag, EndTag, Comment, Characters, Eof } kind = Characters;
+    enum Kind { Doctype, StartTag, EndTag, Comment, Characters, Eof, Pause } kind = Characters;  // (Pause: no more input yet)
     std::string name, data;  // tag or DOCTYPE name; comment or character data
     std::vector<std::pair<std::string, std::string>> attrs;
     bool selfClosing = false;
@@ -95,18 +95,39 @@ public:
         CDataBracket, CDataEnd
     };
 
-    explicit Tokenizer(std::string_view input) {
-        // Preprocessing the input stream (13.2.3.5): CR LF and lone CR become LF
-        in_.reserve(input.size());
+    explicit Tokenizer(std::string_view input, bool closed = true) : closed_(closed) { feed(input); }
+
+    // Input inserted at the insertion point, or at the end when there is none (document.write(): HTML 8.4.3).
+    // Preprocessed as the input stream is (13.2.3.5): CR LF and lone CR become LF, also across two inputs.
+    void feed(std::string_view input) {
+        std::string s;
+        s.reserve(input.size());
         for (size_t i = 0; i < input.size(); ++i) {
             char c = input[i];
+            if (pendingCR_) {
+                pendingCR_ = false;
+                if (c == '\n') continue;
+            }
             if (c == '\r') {
-                in_ += '\n';
-                if (i + 1 < input.size() && input[i + 1] == '\n') ++i;
+                s += '\n';
+                if (i + 1 == input.size()) pendingCR_ = !closed_;
+                else if (input[i + 1] == '\n') ++i;
             } else
-                in_ += c;
+                s += c;
+        }
+        if (insertAt_ == npos) in_ += s;
+        else {
+            in_.insert(insertAt_, s);
+            insertAt_ += s.size();
         }
     }
+    // The end of the input (an explicit EOF: document.close()); until then the tokenizer stops where the input
+    // stops, and at the insertion point if there is one, as a script-created parser does
+    void close() { closed_ = true; }
+    static constexpr size_t npos = std::string::npos;
+    size_t insertionPoint() const { return insertAt_; }
+    void setInsertionPoint(size_t at) { insertAt_ = at; }
+    size_t position() const { return i_; }
 
     State state = Data;
     std::string lastStartTag;
@@ -118,9 +139,17 @@ public:
         return line_;
     }
 
-    // The next token; character tokens come as runs. Returns an Eof token at the end.
+    // The next token; character tokens come as runs. Returns an Eof token at the end, and a Pause token where the
+    // input stops before it ends.
     Token next() {
-        while (out_.empty()) step();
+        while (out_.empty()) {
+            if (mustWait()) {
+                flushChars();
+                if (out_.empty()) return Token{Token::Pause};
+                break;
+            }
+            step();
+        }
         Token t = std::move(out_.front());
         out_.pop_front();
         return t;
@@ -138,6 +167,24 @@ private:
     bool inAttr_ = false;
     std::string temp_;  // the temporary buffer
     bool eofEmitted_ = false;
+    bool closed_ = true, pendingCR_ = false;
+    size_t insertAt_ = npos;
+
+    // Whether to stop for more input: at the insertion point, or at the end of input not closed yet; and before what
+    // could read differently once more comes (a character reference, "<!--", "<!DOCTYPE", "PUBLIC", "SYSTEM")
+    bool mustWait() const {
+        if (eofEmitted_ || (closed_ && insertAt_ == npos)) return false;
+        size_t stop = insertAt_ == npos ? in_.size() : std::min(insertAt_, in_.size());
+        if (i_ >= stop) return !(closed_ && i_ >= in_.size());
+        size_t left = stop - i_;
+        if ((state == MarkupDeclOpen && left < 7) || (state == AfterDoctypeName && left < 6)) return true;
+        if (in_[i_] == '&' && (state == Data || state == RCData || state == AttrValueDq || state == AttrValueSq || state == AttrValueUnq)) {
+            size_t j = i_ + 1;
+            while (j < stop && (isAlnum(in_[j]) || in_[j] == '#')) ++j;
+            return j == stop;
+        }
+        return false;
+    }
 
     static constexpr int kEof = -1;
     int peek(size_t ahead = 0) const { return i_ + ahead < in_.size() ? (unsigned char)in_[i_ + ahead] : kEof; }
@@ -937,6 +984,56 @@ bool among(std::string_view n, std::initializer_list<std::string_view> l) {
 class TreeBuilder {
 public:
     TreeBuilder(std::string_view src, Document& d, bool scripting) : tok_(src), doc_(d), scripting_(scripting) {}
+    // A parser a script feeds, building in a document a host keeps (HTML 8.4.3): its input comes from write(), and
+    // the host is told of every change it makes
+    TreeBuilder(Document& d, ParseSink& sink) : tok_("", false), doc_(d), scripting_(true), sink_(&sink) {}
+    ~TreeBuilder() {
+        if (sink_)
+            for (auto& n : detached_) sink_->detached(std::move(n));
+    }
+    Tokenizer& tokenizer() { return tok_; }
+
+    // The parser of a document parsed whole already, continued at a script in it: what the script writes goes right
+    // after the script, with the script's ancestors as the stack of open elements (as when the parser had just run
+    // it) and what came after each of them in the document still after it. A head's script writes into the body
+    // the document already has, at its start.
+    void continueAfter(Node* script) {
+        for (Node* n = script->parent; n && n->type == Node::T::Element; n = n->parent) open_.insert(open_.begin(), n);
+        for (Node* child = script; child->parent && child->parent->type == Node::T::Element; child = child->parent) {
+            size_t i = indexOf(child);
+            anchors_[child->parent] = i + 1 < child->parent->kids.size() ? child->parent->kids[i + 1].get() : nullptr;
+        }
+        head_ = doc_.head;
+        existingBody_ = doc_.body;
+        quirks_ = doc_.quirks;
+        for (Node* n = script->parent; n; n = n->parent)
+            if (isHtml(n, "form")) {
+                form_ = n;
+                break;
+            }
+        if (open_.empty()) mode_ = Mode::Initial;
+        else resetInsertionMode();
+    }
+
+    // Parses what input there is: Pause when it is used up, Eof at its end, or a script element whose end tag was
+    // just reached, for the host to run (the parser stops there: HTML 13.2.6.4.8, an end tag whose tag name is
+    // "script")
+    enum class Stop { Pause, Eof, Script };
+    Stop runSome(Node** script) {
+        for (;;) {
+            tok_.allowCData = !open_.empty() && adjustedCurrent()->ns != HTML;
+            Token t = tok_.next();
+            if (t.kind == Token::Pause) return Stop::Pause;
+            bool done = t.kind == Token::Eof;
+            dispatch(t);
+            if (done) return Stop::Eof;
+            if (scriptDone_) {
+                *script = scriptDone_;
+                scriptDone_ = nullptr;
+                return Stop::Script;
+            }
+        }
+    }
 
     void run() {
         tok_.allowCData = !open_.empty() && adjustedCurrent()->ns != HTML;
@@ -980,6 +1077,10 @@ private:
     Tokenizer tok_;
     Document& doc_;
     bool scripting_;
+    ParseSink* sink_ = nullptr;
+    Node* scriptDone_ = nullptr;                   // (runSome: the script element whose end tag came)
+    std::unordered_map<Node*, Node*> anchors_;     // (continueAfter: what is inserted into one of these goes before)
+    Node* existingBody_ = nullptr;                 // (continueAfter: the body the document has)
     Mode mode_ = Mode::Initial, original_ = Mode::Initial;
     std::vector<Mode> templateModes_;
     std::vector<Node*> open_;  // the stack of open elements: [0] is the bottom (html)
@@ -1054,7 +1155,18 @@ private:
         }
         return n;
     }
-    static Node* append(Node* parent, std::unique_ptr<Node> n) { return parent->append(std::move(n)); }
+    static Node* append(Node* parent, std::unique_ptr<Node> n) { return parent->append(std::move(n)); }  // (not in the tree yet)
+    // Into the tree: told to the host of a document a script feeds
+    Node* appendChild(Node* parent, std::unique_ptr<Node> n) { return insertAt({parent, placeIndex(parent)}, std::move(n)); }
+    size_t placeIndex(Node* parent) const {  // (continueAfter: before the anchor of one of the script's ancestors)
+        auto a = anchors_.find(parent);
+        if (a == anchors_.end() || !a->second || a->second->parent != parent) return parent->kids.size();
+        return indexOf(a->second);
+    }
+    void addAttribute(Node* el, const std::pair<std::string, std::string>& a) {
+        if (sink_) sink_->attributeAdded(el, a.first, a.second);
+        else el->attrs.push_back(a);
+    }
     static size_t indexOf(const Node* n) {
         auto& k = n->parent->kids;
         for (size_t i = 0; i < k.size(); ++i)
@@ -1065,6 +1177,7 @@ private:
         Node* p = n->parent;
         if (!p) return nullptr;
         size_t i = indexOf(n);
+        if (sink_) sink_->removing(p, i);
         std::unique_ptr<Node> u = std::move(p->kids[i]);
         p->kids.erase(p->kids.begin() + i);
         u->parent = nullptr;
@@ -1088,7 +1201,7 @@ private:
     Place appropriatePlace(Node* overrideTarget = nullptr) {
         Node* target = overrideTarget ? overrideTarget : current();
         if (open_.size() >= kMaxDepth && !overrideTarget) target = open_[kMaxDepth - 1];
-        Place p{target, target->kids.size()};
+        Place p{target, placeIndex(target)};
         if (fosterParenting_ && isHtmlAmong(target, {"table", "tbody", "tfoot", "thead", "tr"})) {
             long lastTemplate = -1, lastTable = -1;
             for (long i = (long)open_.size() - 1; i >= 0; --i) {
@@ -1099,11 +1212,11 @@ private:
                 Node* c = contentsOf(open_[lastTemplate]);
                 return {c, c->kids.size()};
             }
-            if (lastTable < 0) return {open_[0], open_[0]->kids.size()};
+            if (lastTable < 0) return {open_[0], placeIndex(open_[0])};
             Node* table = open_[lastTable];
             if (table->parent) return {table->parent, indexOf(table)};
             Node* prev = open_[lastTable - 1];
-            return {prev, prev->kids.size()};
+            return {prev, placeIndex(prev)};
         }
         if (isTemplate(target)) {
             Node* c = contentsOf(target);
@@ -1114,6 +1227,7 @@ private:
     Node* insertAt(Place p, std::unique_ptr<Node> n) {
         n->parent = p.parent;
         p.parent->kids.insert(p.parent->kids.begin() + p.index, std::move(n));
+        if (sink_) sink_->inserted(p.parent, p.index);
         return p.parent->kids[p.index].get();
     }
     // Insert an element for a token (13.2.6.1) in a namespace, pushed onto the stack of open elements
@@ -1134,7 +1248,7 @@ private:
         auto n = std::make_unique<Node>();
         n->type = Node::T::Comment;
         n->text = t.data;
-        if (at) append(at, std::move(n));
+        if (at) appendChild(at, std::move(n));
         else insertAt(appropriatePlace(), std::move(n));
     }
     // Insert characters (13.2.6.1): onto the text node before the insertion place, or as a new one
@@ -1144,6 +1258,7 @@ private:
         if (p.parent->type == Node::T::Document) return;
         if (p.index > 0 && p.parent->kids[p.index - 1]->type == Node::T::Text) {
             p.parent->kids[p.index - 1]->text += s;
+            if (sink_) sink_->textAppended(p.parent->kids[p.index - 1].get());
             return;
         }
         auto n = std::make_unique<Node>();
@@ -1383,7 +1498,7 @@ private:
                 node = raw;
                 if (last == furthest) bookmark = (size_t)ni + 1;
                 std::unique_ptr<Node> moved = last->parent ? detach(last) : takeDetached(last);
-                append(node, std::move(moved));
+                appendChild(node, std::move(moved));
                 last = node;
             }
             std::unique_ptr<Node> lastOwned = last->parent ? detach(last) : takeDetached(last);
@@ -1392,11 +1507,10 @@ private:
             fresh->attrs = fe.attrs;
             Node* raw = fresh.get();
             while (!furthest->kids.empty()) {
-                std::unique_ptr<Node> k = std::move(furthest->kids.front());
-                furthest->kids.erase(furthest->kids.begin());
-                append(raw, std::move(k));
+                std::unique_ptr<Node> k = detach(furthest->kids.front().get());
+                appendChild(raw, std::move(k));
             }
-            append(furthest, std::move(fresh));
+            appendChild(furthest, std::move(fresh));
             active_.erase(active_.begin() + fi);
             if (bookmark > (size_t)fi) --bookmark;
             active_.insert(active_.begin() + std::min(bookmark, active_.size()), Formatting{raw, fe.name, fe.attrs});
@@ -1525,7 +1639,7 @@ private:
             n->type = Node::T::Doctype;
             n->name = t.name;
             n->text = doctype_text(t.publicId, t.systemId);
-            append(doc_.root.get(), std::move(n));
+            appendChild(doc_.root.get(), std::move(n));
             doctypeHasIds = t.hasPublic || t.hasSystem;
             quirks_ = quirksFor(t);
             mode_ = Mode::BeforeHtml;
@@ -1581,12 +1695,12 @@ private:
         if (isStart(t, {"html"})) {
             auto e = element("html", HTML);
             e->attrs = t.attrs;
-            open_.push_back(append(doc_.root.get(), std::move(e)));
+            open_.push_back(appendChild(doc_.root.get(), std::move(e)));
             mode_ = Mode::BeforeHead;
             return false;
         }
         if (t.kind == Token::EndTag && !among(t.name, {"head", "body", "html", "br"})) return false;
-        open_.push_back(append(doc_.root.get(), element("html", HTML)));
+        open_.push_back(appendChild(doc_.root.get(), element("html", HTML)));
         mode_ = Mode::BeforeHead;
         return true;
     }
@@ -1718,6 +1832,7 @@ private:
         if (t.kind == Token::Doctype) return false;
         if (isStart(t, {"html"})) return inBody(t);
         if (isStart(t, {"body"})) {
+            if (existingBody_) return enterExistingBody(&t);
             insertElement(t);
             framesetOk_ = false;
             mode_ = Mode::InBody;
@@ -1736,9 +1851,27 @@ private:
         }
         if (isEnd(t, {"template"})) return inHead(t);
         if (isStart(t, {"head"}) || (t.kind == Token::EndTag && !among(t.name, {"body", "html", "br"}))) return false;
+        if (existingBody_) {
+            enterExistingBody(nullptr);
+            return true;
+        }
         insertElement("body");
         mode_ = Mode::InBody;
         return true;
+    }
+    // (continueAfter, from a script of the head: the document's body, parsed already, is where the body would be
+    // made; what comes goes at its start, and a body tag's attributes are added to it)
+    bool enterExistingBody(const Token* bodyTag) {
+        Node* body = existingBody_;
+        existingBody_ = nullptr;
+        if (!anchors_.count(body)) anchors_[body] = body->kids.empty() ? nullptr : body->kids.front().get();
+        open_.push_back(body);
+        if (bodyTag)
+            for (auto& a : bodyTag->attrs)
+                if (!body->attr(a.first)) addAttribute(body, a);
+        framesetOk_ = false;
+        mode_ = Mode::InBody;
+        return false;
     }
 
     // 13.2.6.4.7
@@ -1770,7 +1903,7 @@ private:
         if (n == "html") {
             if (templateOnStack()) return false;
             for (auto& a : t.attrs)
-                if (!open_[0]->attr(a.first)) open_[0]->attrs.push_back(a);
+                if (!open_[0]->attr(a.first)) addAttribute(open_[0], a);
             return false;
         }
         if (among(n, {"base", "basefont", "bgsound", "link", "meta", "noframes", "script", "style", "template", "title"})) return inHead(t);
@@ -1778,7 +1911,7 @@ private:
             if (open_.size() == 1 || !isHtml(open_[1], "body") || templateOnStack()) return false;
             framesetOk_ = false;
             for (auto& a : t.attrs)
-                if (!open_[1]->attr(a.first)) open_[1]->attrs.push_back(a);
+                if (!open_[1]->attr(a.first)) addAttribute(open_[1], a);
             return false;
         }
         if (n == "frameset") {
@@ -2080,8 +2213,10 @@ private:
             insertText(t.data);
             return false;
         }
+        Node* ended = open_.back();
         open_.pop_back();
         mode_ = original_;
+        if (sink_ && t.kind == Token::EndTag && isHtml(ended, "script")) scriptDone_ = ended;  // (at EOF it never runs)
         return t.kind == Token::Eof;
     }
     // 13.2.6.4.9
@@ -2535,6 +2670,29 @@ std::unique_ptr<Document> parse_html(std::string_view src, const std::string& ur
     finalize_document(*d);
     return d;
 }
+
+struct ScriptParser::State {
+    TreeBuilder builder;
+    State(Document& doc, ParseSink& sink) : builder(doc, sink) {}
+};
+ScriptParser::ScriptParser(Document& doc, ParseSink& sink) : s_(std::make_unique<State>(doc, sink)) {}
+ScriptParser::ScriptParser(Document& doc, ParseSink& sink, Node* script) : s_(std::make_unique<State>(doc, sink)) {
+    s_->builder.continueAfter(script);
+}
+ScriptParser::~ScriptParser() = default;
+void ScriptParser::write(std::string_view s) { s_->builder.tokenizer().feed(s); }
+void ScriptParser::close() { s_->builder.tokenizer().close(); }
+ScriptParser::Stop ScriptParser::run(Node** script) {
+    switch (s_->builder.runSome(script)) {
+        case TreeBuilder::Stop::Pause: return Stop::Pause;
+        case TreeBuilder::Stop::Eof: return Stop::Eof;
+        default: return Stop::Script;
+    }
+}
+size_t ScriptParser::position() const { return s_->builder.tokenizer().position(); }
+size_t ScriptParser::insertionPoint() const { return s_->builder.tokenizer().insertionPoint(); }
+void ScriptParser::setInsertionPoint(size_t at) { s_->builder.tokenizer().setInsertionPoint(at); }
+bool ScriptParser::quirks() const { return s_->builder.quirks(); }
 
 std::vector<std::unique_ptr<Node>> parse_fragment(std::string_view src, const Node* context, bool quirks) {
     Document d;

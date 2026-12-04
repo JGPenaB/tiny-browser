@@ -1,0 +1,111 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>document.write test</title>
+<script>
+// document.write() and document.open() (HTML 8.4). While the page is parsed, what a script writes goes right after
+// that script, the scripts written there run before the page's next one (an external one is waited for), and what
+// a head's script writes that belongs in the body goes there. A script-created parser (open(), write(), close())
+// makes a document anew, which ends with DOMContentLoaded and load. Without an insertion point, write() opens the
+// document anew, unless an external script is running (then it does nothing).
+var early = [];
+document.write('<meta name="written" content="in the head">');
+early.push(document.querySelector('meta[name=written]').previousElementSibling.localName);
+</script>
+<style>body{font:14px sans-serif;margin:20px}.ok{color:#080}.bad{color:#c00;font-weight:bold}iframe{width:80px;height:40px}</style></head>
+<body><div id="results"></div>
+<script id="s1">
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+document.write('<p id="w1">written</p>');
+var w1 = document.getElementById('w1');
+early.push(w1.previousElementSibling.id, w1.parentNode === document.body);
+document.write('<table id="t1">');
+document.write('<tr><td>1</td></tr>');
+document.write('</table>');
+early.push(document.getElementById('t1').rows.length, document.getElementById('t1').rows[0].cells[0].textContent);
+document.write('<script>window.ranInline = (window.ranInline || 0) + 1<\/script>');
+early.push(window.ranInline);
+document.write('<span id="ab"><script>document.write("A")<\/script>B</span>');
+document.write('<script src="/xhr?type=text/javascript&body=' + encodeURIComponent('window.ext = (window.ext || 0) + 1; document.write("<i id=fromExt>e</i>");') + '&t=' + Math.random() + '"><\/script>');
+early.push(typeof window.ext);
+document.writeln('<b id="wl">x</b>');
+</script>
+<p id="after">after</p>
+<script>
+var ab = document.getElementById('ab');
+t('what a page script writes goes right after it, split writes as one input',
+  early.slice(1, 5).concat(document.getElementById('w1').nextElementSibling.id).join(), 's1,true,1,1,t1');
+t('a written inline script runs at once; one with src is waited for, and runs before the next page script',
+  [early[5], early[6], window.ext, document.getElementById('fromExt') && document.getElementById('fromExt').previousElementSibling.localName].join(), '1,undefined,1,script');
+t('what a written script writes goes after it, before the rest', Array.prototype.filter.call(ab.childNodes, function (n) { return n.nodeType === 3; }).map(function (n) { return n.data; }).join(), 'AB');
+t('writeln() ends with a newline; the page goes on after what was written',
+  [JSON.stringify(document.getElementById('wl').nextSibling.data.slice(0, 1)), document.getElementById('after').previousElementSibling.localName].join(), '"\\n",b');
+t('a head script\'s write goes into the head after it', early[0], 'script');
+t('the methods', [document.write.length, document.writeln.length, document.open.length, document.close.length, typeof Document.prototype.open].join(), '0,0,0,0,function');
+
+addEventListener('load', function () {
+  (async function () {
+    // an external script that runs once the page is parsed has no insertion point: its write() does nothing
+    var before = document.body.childNodes.length;
+    await new Promise(function (r) {
+      var s = document.createElement('script');
+      s.src = '/xhr?type=text/javascript&body=' + encodeURIComponent('window.lateRan = true; document.write("<p>gone</p>");') + '&t=' + Math.random();
+      s.onload = r;
+      document.body.appendChild(s);
+    });
+    t('an external script that has no insertion point writes nothing', [window.lateRan, document.body.childNodes.length - before, !!document.getElementById('results')].join(), 'true,1,true');
+
+    // a script-created parser in a frame: open(), write(), close()
+    var f = document.body.appendChild(document.createElement('iframe')), d = f.contentDocument, seen = [];
+    d.body.innerHTML = '<p id="old">old</p>';
+    d.addEventListener('custom', function () { seen.push('old listener'); });
+    f.contentWindow.addEventListener('custom', function () { seen.push('old window listener'); });
+    var opened = d.open();
+    seen.push('opened ' + (opened === d) + ' ' + d.readyState + ' ' + d.childNodes.length);
+    d.addEventListener('DOMContentLoaded', function () { seen.push('DOMContentLoaded ' + d.readyState); });
+    f.contentWindow.addEventListener('load', function () { seen.push('load ' + d.readyState); });
+    d.write('<!doctype html><html><head><title>fi</title></head><body><p id="x">hi');
+    seen.push('x ' + (d.getElementById('x') ? d.getElementById('x').textContent : 'none'));
+    d.write('</p><script>parent.fiRan = document.getElementById("x").textContent + " " + (document === parent.document.querySelector(\"iframe\").contentDocument);<\/script></body></html>');
+    seen.push('ran ' + window.fiRan);
+    d.close();
+    seen.push('closed ' + d.readyState);
+    d.dispatchEvent(new Event('custom'));
+    f.contentWindow.dispatchEvent(new Event('custom'));
+    await new Promise(function (r) { setTimeout(r, 100); });
+    t('a script-created parser makes the document anew, with its events', seen.join(' | '),
+      'opened true loading 0 | x hi | ran hi true | DOMContentLoaded interactive | load complete | closed complete');
+    t('its document: no quirks, its title and parts', [d.compatMode, d.title, d.body.firstChild.id, d.documentElement.childNodes.length, d.getElementById('old')].join(), 'CSS1Compat,fi,x,2,');
+
+    // a written external script stops a script-created parser until it is fetched and has run
+    var f2 = document.body.appendChild(document.createElement('iframe')), d2 = f2.contentDocument, order = [];
+    window.noteOrder = function (what) { order.push(what); };
+    d2.open();
+    var loaded2 = new Promise(function (r) { f2.contentWindow.addEventListener('load', r); });
+    d2.write('<script src="/xhr?type=text/javascript&body=' + encodeURIComponent('parent.noteOrder("external " + !!document.getElementById("y"))') + '&t=' + Math.random() + '"><\/script><p id="y">y</p>' +
+      '<script>parent.noteOrder("inline " + !!document.getElementById("y"))<\/script>');
+    order.push('written ' + !!d2.getElementById('y'));
+    d2.close();
+    order.push('closed ' + d2.readyState);
+    await loaded2;
+    t('a written external script is waited for: what follows is parsed once it has run', order.join(), 'written false,closed loading,external false,inline true');
+
+    // write() with no insertion point opens the document anew
+    var d3 = f.contentDocument;
+    d3.write('<p id="z">new</p>');
+    t('write() once the parser is through opens the document anew', [d3.getElementById('x'), d3.getElementById('z').textContent, d3.readyState].join(), ',new,loading');
+    d3.close();
+  })().catch(function (e) { t('the checks ran to their end', e && e.stack || e, 'no exception'); }).then(function () {
+    console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+    document.title = 'document.write test: ' + pass + ' passed, ' + fail + ' failed';
+  });
+});
+</script>
+</body></html>
