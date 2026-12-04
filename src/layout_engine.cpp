@@ -103,7 +103,7 @@ struct Mark {
 struct Box;
 
 struct Item {
-    enum K : uint8_t { Word, Space, Break, Image, Widget, Atomic, Gap } k = Word;
+    enum K : uint8_t { Word, Space, Break, Image, Widget, Atomic, Gap, Float } k = Word;
     bool brk = false;  // a line break is allowed before this item
     std::wstring text;
     const Node* src = nullptr;  // Word, Space: the text node it is from, from UTF-16 offset srcOff
@@ -119,7 +119,7 @@ struct Item {
     int svg = -1;              // Image: an svg element, LayoutOut::svgs[svg]
     float aspect = 0;          // Image of an svg: its viewBox width / height, 0 when it has none
     float edge[4] = {};        // Image: border plus padding on each side (top right bottom left), inside w and h
-    std::shared_ptr<Box> box;  // Atomic: inline-block / inline-flex
+    std::shared_ptr<Box> box;  // Atomic: inline-block / inline-flex; Float: the float, which the lines place where they reach it
     Mark m0, m1;
     uint8_t level = 0;  // its bidi embedding level (UAX #9): odd reads right to left
     uint8_t override = 0;  // inside unicode-bidi: bidi-override (or isolate-override): 1 left to right, 2 right to left
@@ -380,7 +380,7 @@ bool containsBlock(const Node* n, int depth = 0) {
     for (Node* k : BoxKids(n)) {
         if (k->type != Node::T::Element || !k->style) continue;
         Display d = k->style->display;
-        if (d == Display::None || isAbs(k->style.get())) continue;
+        if (d == Display::None || isAbs(k->style.get()) || k->style->floatSide) continue;  // (out of flow)
         if (blockLevel(d)) return true;
         if (d == Display::Inline && containsBlock(k, depth + 1)) return true;
     }
@@ -673,6 +673,11 @@ template <class Nodes> void flowNodes(Ctx& c, Box& box, Node* e, const Nodes& no
             box.kids.push_back(std::move(mkr));
             continue;
         }
+        // a float after inline content goes on among it, and the lines place it where they reach it (CSS 2 9.5.1)
+        if (n->style->floatSide && meaningfulRun(run, pre)) {
+            run.push_back(n);
+            continue;
+        }
         if (blockLevel(d) || (d == Display::Inline && containsBlock(n))) {
             flush();
             box.kids.push_back(buildBox(c, n, cb));
@@ -839,10 +844,11 @@ void addText(Box& b, const std::string& utf8, const Style* st, Node* link, Node*
     if (st->textTransform) w = transformText(std::move(w), st->textTransform);
     uint8_t ws = st->whiteSpace;
     size_t from = 0;  // where in w the item being pushed starts
-    // the item the text follows, past the edges of inline boxes: they neither end a run of spaces nor stop a break
+    // the item the text follows, past the edges of inline boxes and floats: they neither end a run of spaces nor stop
+    // a break
     auto before = [&]() -> const Item* {
         for (size_t k = b.items.size(); k-- > 0;)
-            if (b.items[k].k != Item::Gap) return &b.items[k];
+            if (b.items[k].k != Item::Gap && b.items[k].k != Item::Float) return &b.items[k];
         return nullptr;
     };
     auto pushItem = [&](Item::K k, std::wstring t, bool brk) {
@@ -1086,6 +1092,18 @@ void walk(Ctx& c, Box& b, Node* n, const Style* st, Node* link, Node* inl) {
     if (s->display == Display::None) return;
     if (isAbs(s) && n != b.node) {
         b.inlineAbs.push_back({b.items.size(), addAbs(c, n, b.cb)});
+        return;
+    }
+    if (s->floatSide && n != b.node) {
+        Item it;
+        it.k = Item::Float;
+        it.st = s;
+        it.node = n;
+        it.inl = inl;
+        it.w = 0;
+        it.box = std::shared_ptr<Box>(buildBox(c, n, b.cb).release());
+        if (c.turned) turnTree(c, *it.box);
+        b.items.push_back(std::move(it));
         return;
     }
     const std::string& nm = n->name;
@@ -1398,7 +1416,7 @@ void bidiLevels(Box& b) {
             text += it.text.empty() ? std::wstring(1, L'\u2060') : it.text;
             for (wchar_t ch : it.text) any = any || rightToLeftChar(ch);
         } else {
-            text += it.k == Item::Break ? L'\u2029' : it.k == Item::Gap ? L'\u2060' : L'\uFFFC';
+            text += it.k == Item::Break ? L'\u2029' : it.k == Item::Gap || it.k == Item::Float ? L'\u2060' : L'\uFFFC';  // (a float is out of the flow)
         }
     }
     for (; !open.empty(); open.pop_back()) closing(*open.back()->style);
@@ -2107,6 +2125,12 @@ void intrinsic(Ctx& c, Box& b) {
                 line += space;
                 if (!spaceBreaks) word += space;
                 space = 0;
+                if (it.k == Item::Float) {
+                    intrinsic(c, *it.box);
+                    line += it.box->maxW;
+                    mn = std::max(mn, it.box->minW);
+                    continue;
+                }
                 if (it.k == Item::Atomic) {
                     intrinsic(c, *it.box);
                     line += it.box->maxW;
@@ -2246,6 +2270,8 @@ void intrinsic(Ctx& c, Box& b) {
 // ---------------------------------------------------------------- layout
 
 void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center = false);
+float floatWidth(Ctx& c, Box& k, float contentW);
+void placeFloat(Ctx& c, Box& k, float ix, float contentW, float top);
 
 // A character that stands upright in vertical writing (UAX #50, Vertical_Orientation U and Tu): the CJK scripts
 // (ideographs, kana, hangul, bopomofo, yi), their symbols, punctuation and full-width forms; but the brackets, the
@@ -2428,6 +2454,14 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
         }
     };
     band();
+    // floats among the content (CSS 2 9.5.1): one goes on the line it comes on when it fits beside what is on that line
+    // already, and the line is shortened round it; one that does not fit waits, as do the floats after it, and goes
+    // below the line, at the top of the next one
+    std::vector<Box*> waiting;
+    auto placeWaiting = [&] {
+        for (Box* f : waiting) placeFloat(c, *f, x0, avail, y);
+        waiting.clear();
+    };
 
     // vertical-align (CSS 2 10.8.1): how far below its parent's baseline a box's baseline goes, the box reaching
     // `above` over its baseline and `below` under it. top and bottom align with the line box instead (lineEdge).
@@ -2854,6 +2888,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
         y += lineH;
         line.clear();
         x = 0;
+        placeWaiting();
         band();
     };
     // The line ends before the item at hand: the starts of the inline boxes it opens go on with it to the next line
@@ -2915,6 +2950,24 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                 line.push_back({&it, x});
                 x += it.w;
                 break;
+            case Item::Float: {
+                Box& fb = *it.box;
+                edges(fb, avail);
+                // whether it fits beside the line's content: less the spaces at its end, which go if the line ends
+                // there, and with the ends of the inline boxes that close right after the float (as Chrome has it)
+                float used = x + floatWidth(c, fb, avail) + fb.m[1] + fb.m[3];
+                for (size_t k = line.size(); k-- > 0 && (line[k].it->k == Item::Space || line[k].it->k == Item::Gap);)
+                    if (line[k].it->k == Item::Space) used -= line[k].it->w;
+                for (size_t k = at + 1; k < b.items.size() && b.items[k].k == Item::Gap && b.items[k].gapSide == (b.items[k].st->rtl ? 3 : 1); ++k)
+                    used += b.items[k].w;
+                if (waiting.empty() && (!lineHasContent() || used <= lineAvail + 0.01f)) {
+                    placeFloat(c, fb, x0, avail, y);
+                    band();
+                } else {
+                    waiting.push_back(&fb);
+                }
+                break;
+            }
             case Item::Atomic: {
                 Box& ab = *it.box;
                 ab.forcedW = ab.forcedH = -1;
@@ -2983,6 +3036,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
     }
     at = b.items.size();
     if (!line.empty()) commit(false);
+    placeWaiting();
     placeAbs(SIZE_MAX, lastEndX, lastLineY);
     return y - y0;
 }
@@ -3821,12 +3875,12 @@ void applyPerspective(Ctx& c, Box& b, const Mark& m0) {
     }
 }
 
-// A float (CSS 2 9.5.1): its width shrinks to fit (10.3.5), then it goes as high as it may and as far to its side as
-// the floats already placed let it, and joins them.
-void placeFloat(Ctx& c, Box& k, float ix, float contentW, float top) {
+// The border box width of a float (its edges worked out) in a containing block contentW wide: its own, or one that
+// shrinks to fit (CSS 2 10.3.5)
+float floatWidth(Ctx& c, Box& k, float contentW) {
     const Style* ks = k.node->style.get();
     float hm = k.m[1] + k.m[3], hpb = hpbOf(k);
-    float bw;  // the border box width
+    float bw;
     if (ks->width.definite() && !k.replaced) bw = ks->width.resolve(contentW) + (ks->borderBox ? 0 : hpb);
     else {
         intrinsic(c, k);
@@ -3834,8 +3888,14 @@ void placeFloat(Ctx& c, Box& k, float ix, float contentW, float top) {
         if (ks->maxWidth.definite()) bw = std::min(bw, ks->maxWidth.resolve(contentW) + (ks->borderBox ? 0 : hpb));
         if (ks->minWidth.definite()) bw = std::max(bw, ks->minWidth.resolve(contentW) + (ks->borderBox ? 0 : hpb));
     }
-    bw = std::max(bw, hpb);
-    float outer = bw + hm;
+    return std::max(bw, hpb);
+}
+// A float (CSS 2 9.5.1): it goes as high as it may and as far to its side as the floats already placed let it, and
+// joins them.
+void placeFloat(Ctx& c, Box& k, float ix, float contentW, float top) {
+    const Style* ks = k.node->style.get();
+    float bw = floatWidth(c, k, contentW);  // the border box width
+    float outer = bw + k.m[1] + k.m[3];
     if (c.floats) {  // a float is not higher than an earlier one (9.5.1 rule 5)
         for (const auto& f : *c.floats) top = std::max(top, f.y0);
     }

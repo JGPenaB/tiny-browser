@@ -1,0 +1,86 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Floats among inline content test</title>
+<style>
+  body { margin: 16px; font: 16px/20px Arial, sans-serif; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+  /* each case in a context of its own, so that no float reaches into the next case */
+  .p { width: 300px; margin: 0 0 20px; background: #eee; display: flow-root; }
+  .f { background: #cfc; }
+</style>
+</head>
+<body>
+<!-- CSS 2 9.5.1: a float that comes after content on a line goes on that line when it fits beside that content (its
+     top no higher than the line's), and the line is shortened round it; one that does not fit goes below the line -->
+<div class="p" id="a">Hello world <span class="f" style="float: right">right</span> more text after the float here</div>
+<div class="p" id="b">long text long text long text long <span class="f" style="float: left; width: 200px">wide</span> after</div>
+<div class="p" id="c">Some words <span class="f" style="float: left; width: 40px">left</span> then more</div>
+<div class="p" id="d">text <b>bold <i class="f" style="float: right">nested</i> more</b> end</div>
+<ul class="p" style="padding-left: 20px; width: 280px"><li id="e">Item <span class="f" style="float: right">3</span></li><li id="e2">Item two</li></ul>
+<div class="p" id="g">one <span class="f" style="float: right; width: 20px">r1</span><span class="f" style="float: right; width: 20px">r2</span><span class="f" style="float: left; width: 30px">l1</span> two three</div>
+<div class="p" id="h">x <span class="f" style="float: right; width: 40px; height: 50px"></span> y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y</div>
+<!-- what counts toward the room a float needs on the line: the widths are set below, so that each float fits only
+     when the space before it is left out (it goes at the end of a line) and the end of the box around it is counted -->
+<div class="p" id="i">text before <span class="f" style="float: right">&nbsp;</span>after</div>
+<div class="p" id="j">text before&nbsp;<span class="f" style="float: right">&nbsp;</span>after</div>
+<div class="p" id="k">text <span style="padding-right: 40px">before <span class="f" style="float: right">&nbsp;</span></span> after</div>
+<div class="p" id="l">text <span style="padding-right: 40px">before <span class="f" style="float: right">&nbsp;</span> x</span> after</div>
+<div class="p" id="m"><span class="f" style="float: left; width: 50px; height: 30px">A</span>text <span class="f" style="float: left; clear: left; width: 30px">B</span> more <img class="f" style="float: right; width: 40px; height: 40px" alt=""> words after the picture</div>
+<div id="results"></div>
+<script>
+var pass = 0, fail = 0;
+function t(name, got, want) {
+  var ok = String(got) === String(want);
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(String(got)) + ', want ' + JSON.stringify(String(want)) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function box(e) { return e.getBoundingClientRect(); }
+// where a float sits in its box: left, top, right edge from the box's
+function at(id, n) {
+  var p = document.getElementById(id), f = p.querySelectorAll('.f')[n || 0], a = box(p), b = box(f);
+  return Math.round(b.left - a.left) + ',' + Math.round(b.top - a.top) + ',' + Math.round(b.right - a.left);
+}
+// the line (0 the first) and left edge of the first piece of the text that starts with `word`
+function word(id, w) {
+  var p = document.getElementById(id), walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT), n;
+  while ((n = walker.nextNode())) {
+    var i = n.data.indexOf(w);
+    if (i < 0) continue;
+    var r = document.createRange();
+    r.setStart(n, i);
+    r.setEnd(n, i + w.length);
+    var q = r.getClientRects()[0], a = box(p);
+    return Math.round((q.top - a.top) / 20) + '@' + Math.round(q.left - a.left);
+  }
+  return 'missing';
+}
+function height(id) { return Math.round(box(document.getElementById(id)).height); }
+t('a right float after text: on its line, the text going on beside it', at('a') + ' | ' + word('a', 'more').split('@')[0] + ' | ' + height('a'), '269,0,300 | 0 | 40');
+t('a float too wide for what is left of the line: below it, the text going on on it', at('b') + ' | ' + word('b', 'after').split('@')[0] + ' | ' + height('b'), '0,20,200 | 0 | 40');
+t('a left float after text: the text before it moves aside', at('c') + ' | ' + word('c', 'Some') + ' | ' + word('c', 'then').split('@')[0], '0,0,40 | 0@40 | 0');
+t('a float inside an inline element: the element is not split', at('d').split(',')[1] + ',' + at('d').split(',')[2] + ' | ' + word('d', 'more').split('@')[0] + ' | ' + word('d', 'end').split('@')[0] + ' | ' + height('d'), '0,300 | 0 | 0 | 20');
+t('a float in a list item', Math.round(box(document.querySelector('#e .f')).top - box(document.getElementById('e')).top) + ' | ' + height('e'), '0 | 20');
+t('floats on both sides of one line', at('g', 0) + ' | ' + at('g', 1) + ' | ' + at('g', 2) + ' | ' + word('g', 'one') + ' | ' + word('g', 'two').split('@')[0], '280,0,300 | 260,0,280 | 0,0,30 | 0@30 | 0');
+t('a tall float shortens the lines beside it', at('h') + ' | ' + height('h') + ' | ' + word('h', 'y y').split('@')[0], '260,0,300 | 50 | 0');
+// "text before" is as wide in each; the float is made as wide as fits beside it, less half a space or 20px
+var room = 300 - (function () { var r = document.createElement('span'); r.textContent = 'text before'; document.body.appendChild(r);
+  var w = box(r).width; r.remove(); return w; })(), space = (function () { var r = document.createElement('span'); r.textContent = 'a a';
+  document.body.appendChild(r); var w = box(r).width; r.textContent = 'aa'; w -= box(r).width; r.remove(); return w; })();
+[['i', room - space / 2], ['j', room - space / 2], ['k', room - 20], ['l', room - 20]].forEach(function (c) {
+  document.querySelector('#' + c[0] + ' .f').style.width = c[1] + 'px';
+});
+t('what counts toward the room a float needs: not the space before it, the end of the box it ends',
+  ['i', 'j', 'k', 'l'].map(function (id) { return at(id).split(',')[1]; }).join(' | '), '0 | 20 | 20 | 0');
+t('a float that clears another, and a picture no higher than it', at('m', 0) + ' | ' + at('m', 1) + ' | ' + at('m', 2) + ' | ' + word('m', 'text') + ' | ' + word('m', 'more') +
+  ' | ' + word('m', 'words') + ' | ' + height('m'), '0,0,50 | 0,30,30 | 260,30,300 | 0@50 | 0@80 | 0@121 | 70');
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Floats among inline content test: ' + pass + ' passed, ' + fail + ' failed';
+</script>
+</body>
+</html>

@@ -20,7 +20,8 @@ GET/POST, own cookie jar, password save + autofill, meta refresh, `::before` and
 repeating; position, size, repeat, origin, clip, the colour clipped as the bottom layer is; mixed with premultiplied alpha, in the colour space of `in <space>`
 (sRGB for legacy colours, else Oklab), with transition hints; `tests/pages/backgrounds.html` is checked by eye,
 `tests/pages/gradients.html` checks parsing and serialization), floats with
-`clear` and block formatting contexts (CSS 2 9.5; `tests/pages/floats.html`), the Selectors 4 pseudo-classes: `:is()`,
+`clear` and block formatting contexts, and floats among a line's text, which go on that line when they fit beside
+what is on it and below it when not (CSS 2 9.5; `tests/pages/floats.html`, `tests/pages/floats-inline.html`), the Selectors 4 pseudo-classes: `:is()`,
 `:where()`, `:not()` and `:has()` with selector lists, the of-type ones, `:hover`, `:active`, `:focus`,
 `:focus-within`, `:focus-visible`, `:target`, `:lang()` and the form states (`tests/pages/selectors.html`); a page is
 styled again only when a state its rules look at changes; counters (CSS Lists 3: `counter-reset`, `counter-increment`,
