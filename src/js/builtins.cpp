@@ -1007,20 +1007,6 @@ JSFN(numberToStringFn) {
     return V(vm.numberToString(d, (int)radix));
 }
 JSFN(numberValueOf) { return Value::num(thisNumber(ci)); }
-JSFN(numberToFixed) {
-    Vm& vm = ci.vm;
-    double d = thisNumber(ci), fd = vm.toInteger(ci.arg(0));
-    if (fd < 0 || fd > 100) vm.throwError(Err::RangeError, "toFixed() digits argument must be between 0 and 100");
-    int f = (int)fd;
-    if (!std::isfinite(d) || std::fabs(d) >= 1e21) return V(vm.numberToString(d));
-    double scaled = std::fabs(d) * std::pow(10.0, f);
-    if (scaled < 9e15 && scaled - std::floor(scaled) == 0.5) d = std::copysign((std::floor(scaled) + 1) / std::pow(10.0, f), d);
-    char buf[512];
-    snprintf(buf, sizeof buf, "%.*f", f, d);
-    std::string s = buf;
-    if (d == 0 && s[0] == '-') s.erase(0, 1);
-    return vm.strv(s);
-}
 static std::string fixExponent(const std::string& s) {  // C prints e+01, JavaScript prints e+1
     size_t e = s.find('e');
     if (e == std::string::npos) return s;
@@ -1056,6 +1042,33 @@ static void roundDigits(std::string& digits, int& point, int count) {
         digits.pop_back();
         ++point;
     }
+}
+// Number.prototype.toFixed (21.1.3.3): n is the integer for which n / 10^f - x is nearest zero, the larger of two, worked
+// out from x's exact decimal digits (the product x * 10^f in doubles can land on a tie that x is not: 1.45 is
+// 1.4499999999999999556, so (1.45).toFixed(1) is "1.4")
+JSFN(numberToFixed) {
+    Vm& vm = ci.vm;
+    double d = thisNumber(ci), fd = vm.toInteger(ci.arg(0));
+    if (fd < 0 || fd > 100) vm.throwError(Err::RangeError, "toFixed() digits argument must be between 0 and 100");
+    int f = (int)fd;
+    if (!std::isfinite(d) || std::fabs(d) >= 1e21) return V(vm.numberToString(d));
+    std::string n = "0";
+    if (d != 0) {
+        int point = 0;
+        std::string digits = exactDecimal(std::fabs(d), point);  // |d| = 0.digits * 10^point
+        int keep = point + f;                                  // the digits of n
+        if (keep == 0 && digits[0] >= '5') n = "1";
+        else if (keep > 0) {
+            int before = point;
+            roundDigits(digits, point, keep);
+            n = digits + std::string((size_t)(point - before), '0');  // (a carry past the first digit adds one)
+        }
+    }
+    if (f > 0) {
+        if ((int)n.size() <= f) n.insert(0, (size_t)(f + 1 - n.size()), '0');
+        n.insert(n.size() - (size_t)f, 1, '.');
+    }
+    return vm.strv((d < 0 ? "-" : "") + n);
 }
 static std::string exponentText(const std::string& digits, int e) {
     std::string out = digits.substr(0, 1);

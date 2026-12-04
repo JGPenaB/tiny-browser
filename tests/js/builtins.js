@@ -96,6 +96,11 @@ test("Math and Number", function () {
   eq([Number.isInteger(5), Number.isInteger(5.5), Number.isNaN("x"), isNaN("x"), Number.isFinite("5"), isFinite("5"), Number.isSafeInteger(2 ** 53)], [true, false, false, true, false, true, false]);
   eq([Number.MAX_SAFE_INTEGER, Number.EPSILON > 0, (1234.5).toLocaleString(), (1e6).toLocaleString(), 0.1 + 0.2], [9007199254740991, true, "1,234.5", "1,000,000", 0.30000000000000004]);
   eq([(5).toString(2), (-255).toString(16), (3.7).toFixed(0), 1e21 + "", 1e-7 + "", 123456789 * 1000 + "", (0.1).toFixed(20)], ["101", "-ff", "4", "1e+21", "1e-7", "123456789000", "0.10000000000000000555"]);
+  // toFixed rounds the exact value the number holds, not a product of doubles: 1.45 is 1.4499999999999999556
+  eq([(1.45).toFixed(1), (-1.5).toFixed(0), (0.000001).toFixed(7), (1.255).toFixed(2), (8.345).toFixed(2), (2.675).toFixed(2), (999.995).toFixed(2), (9.5).toFixed(0), (-0.0001).toFixed(2), (-0).toFixed(2)],
+     ["1.4", "-2", "0.0000010", "1.25", "8.35", "2.67", "1000.00", "10", "-0.00", "0.00"]);
+  eq([(5e-324).toFixed(3), (1e20).toFixed(2), (1e21).toFixed(2), (12345678901234567890).toFixed(0), (1.45).toFixed(20), (1e15 + 0.3).toFixed(2)],
+     ["0.000", "100000000000000000000.00", "1e+21", "12345678901234567168", "1.44999999999999995559", "1000000000000000.25"]);
   eq([typeof new Number(5), new Number(5) + 1, new Boolean(false) ? 1 : 2, Boolean(""), Boolean("0"), !!NaN], ["object", 6, 1, false, true, false]);
   eq([5 / 0, -5 / 0, 0 / 0, 2 ** 31, 2 ** 32, 2 ** -1, (-8) ** (1 / 3)], [Infinity, -Infinity, NaN, 2147483648, 4294967296, 0.5, NaN]);
   eq([1e300 * 1e10, 5 % 0, -5 % 2, 5.5 % 2, 2 ** 53 + 1, 0.1 * 0.2], [Infinity, NaN, -1, 1.5, 9007199254740992, 0.020000000000000004]);
