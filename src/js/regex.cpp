@@ -1,10 +1,12 @@
 // Regular expression engine. A pattern is parsed into a tree, compiled into instructions for a backtracking
 // matcher with an explicit stack (so long inputs cannot overflow the native stack), and run on UTF-16 text.
 #include <windows.h>
+#include <icu.h>
 
 #include <algorithm>
 #include <cstring>
 #include <deque>
+#include <unordered_map>
 
 #include "emoji_data.h"
 #include "regex.h"
@@ -33,36 +35,48 @@ bool isLow(char16_t c) { return c >= 0xDC00 && c <= 0xDFFF; }
 bool isLineEnd(uint32_t c) { return c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029; }
 bool isWord(uint32_t c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
 
-uint32_t upperOf(uint32_t c) {
-    if (c < 128) return (c >= 'a' && c <= 'z') ? c - 32 : c;
-    if (c > 0xFFFF) return c;
-    return (uint32_t)(uintptr_t)CharUpperW((LPWSTR)(uintptr_t)(wchar_t)c) & 0xFFFF;
-}
-uint32_t lowerOf(uint32_t c) {
-    if (c < 128) return (c >= 'A' && c <= 'Z') ? c + 32 : c;
-    if (c > 0xFFFF) return c;
-    return (uint32_t)(uintptr_t)CharLowerW((LPWSTR)(uintptr_t)(wchar_t)c) & 0xFFFF;
-}
-
-// Characters whose simple case folding (CaseFolding.txt, status C and S) is not what lower(upper(c)) gives here.
-struct FoldPair {
-    uint32_t from, to;
-};
-const FoldPair kFoldSpecial[] = {{0xB5, 0x3BC},    {0x130, 0x130},   {0x131, 0x131},   {0x17F, 's'},     {0x345, 0x3B9},  {0x3C2, 0x3C3},
-                                 {0x3D0, 0x3B2},   {0x3D1, 0x3B8},   {0x3D5, 0x3C6},   {0x3D6, 0x3C0},   {0x3F0, 0x3BA},  {0x3F1, 0x3C1},
-                                 {0x3F4, 0x3B8},   {0x3F5, 0x3B5},   {0x1E9B, 0x1E61}, {0x1E9E, 0xDF},   {0x1FBE, 0x3B9}, {0x1FD3, 0x390},
-                                 {0x1FE3, 0x3B0},  {0x2126, 0x3C9},  {0x212A, 'k'},    {0x212B, 0xE5},   {0xFB05, 0xFB06}};
-uint32_t foldOf(uint32_t c) {
-    if (c < 128) return (c >= 'A' && c <= 'Z') ? c + 32 : c;
-    for (const FoldPair& f : kFoldSpecial)
-        if (f.from == c) return f.to;
-    return lowerOf(upperOf(c));
-}
-// The canonical form two characters share when they match under the i flag.
+// The canonical form two characters share when they match under the i flag (22.2.2.7.3): with u or v, the simple case
+// folding of CaseFolding.txt; without, the uppercase form when it is one code unit and does not make a non-ASCII
+// character an ASCII one. Both come from ICU, the second as a table of the code units made the first time it is needed.
 uint32_t canonOf(uint32_t c, bool unicode) {
-    if (unicode) return foldOf(c);
-    uint32_t u = upperOf(c);
-    return c >= 128 && u < 128 ? c : u;  // a non-ASCII character does not become an ASCII one
+    if (c < 128) {
+        if (unicode) return (c >= 'A' && c <= 'Z') ? c + 32 : c;
+        return (c >= 'a' && c <= 'z') ? c - 32 : c;
+    }
+    if (unicode) return (uint32_t)u_foldCase((UChar32)c, U_FOLD_CASE_DEFAULT);
+    if (c > 0xFFFF) return c;
+    static const std::vector<char16_t> upper = [] {
+        std::vector<char16_t> t(0x10000);
+        for (uint32_t u = 0; u < 0x10000; ++u) {
+            t[u] = (char16_t)u;
+            if (u < 128 || (u >= 0xD800 && u <= 0xDFFF) || u_toupper((UChar32)u) == (UChar32)u) continue;
+            // (only a character whose simple uppercase differs can have a full one of a single other unit)
+            UChar in = (UChar)u, out[4];
+            UErrorCode err = U_ZERO_ERROR;
+            int32_t n = u_strToUpper(out, 4, &in, 1, "", &err);
+            if (U_SUCCESS(err) && n == 1 && out[0] >= 128) t[u] = out[0];
+        }
+        return t;
+    }();
+    return upper[c];
+}
+// The characters other than c whose canonical form is c's, for the i flag on a class: a table of the groups of more
+// than one, made the first time it is needed for each mode
+const std::vector<uint32_t>& sameCanon(uint32_t c, bool unicode) {
+    using Groups = std::unordered_map<uint32_t, std::vector<uint32_t>>;
+    auto build = [](bool uni) {
+        Groups g;
+        for (uint32_t u = 0; u < (uni ? 0x110000u : 0x10000u); ++u)
+            if (uint32_t k = canonOf(u, uni); k != u) g[k].push_back(u);
+        for (auto& [k, members] : g)
+            if (canonOf(k, uni) == k) members.push_back(k);
+        return g;
+    };
+    static const Groups unicodeGroups = build(true), plainGroups = build(false);
+    static const std::vector<uint32_t> none;
+    const Groups& g = unicode ? unicodeGroups : plainGroups;
+    auto it = g.find(canonOf(c, unicode));
+    return it == g.end() ? none : it->second;
 }
 
 // Unicode properties come from generated tables (unicode_data.h). A property is the number of its table.
@@ -114,15 +128,12 @@ bool rawIn(const CharClass& cc, uint32_t cp) {
 bool classMatchSlow(const CharClass& cc, uint32_t cp, bool ignoreCase) {
     bool in = rawIn(cc, cp);
     if (!in && ignoreCase) {
-        // some character with the same canonical form is in the class: the usual candidates are the two cases of cp
-        uint32_t canon = canonOf(cp, cc.uni);
-        auto same = [&](uint32_t other) { return other != cp && canonOf(other, cc.uni) == canon && rawIn(cc, other); };
-        in = same(upperOf(cp)) || same(lowerOf(cp)) || same(canon) || same(upperOf(canon));
-        if (!in && cc.uni) {
-            static const uint32_t extra[] = {0x17F, 0x212A, 0x2126, 0x212B, 0x1E9E, 0x1FD3, 0x1FE3, 0xFB05, 0xFB06, 0x390, 0x3B0, 0xDF, 0x3C2, 0x3F4, 0x1E9B};
-            for (uint32_t other : extra)
-                if (same(other)) in = true;
-        }
+        // some character with the same canonical form is in the class
+        for (uint32_t other : sameCanon(cp, cc.uni))
+            if (other != cp && rawIn(cc, other)) {
+                in = true;
+                break;
+            }
     }
     return in != cc.negate;
 }
@@ -1482,13 +1493,5 @@ bool regexValidate(const std::u16string& pattern, const std::u16string& flags, s
 
 bool unicodeIdStart(uint32_t cp) { return hasProp(kUniIdStart, cp); }
 bool unicodeIdContinue(uint32_t cp) { return hasProp(kUniIdContinue, cp); }
-bool unicodeCased(uint32_t cp) {
-    static const int prop = findProp("Cased");
-    return hasProp(prop, cp);
-}
-bool unicodeCaseIgnorable(uint32_t cp) {
-    static const int prop = findProp("Case_Ignorable");
-    return hasProp(prop, cp);
-}
 
 }  // namespace tb::js

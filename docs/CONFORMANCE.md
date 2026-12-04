@@ -32,7 +32,10 @@ use them pay nothing. After changing those files, run `python tools/gen_js_parts
 set up (`prelude.cpp snapshotIntrinsics`), so a page that replaced `Array.prototype.sort` cannot change them.
 
 Locale data, time zone rules and the formatters themselves come from ICU, the Unicode library that Windows 10 (1903)
-and later ship as `icu.dll`; `src/js/icu.cpp` is the bridge. Temporal's calendars follow the Intl era and month code
+and later ship as `icu.dll`; `src/js/icu.cpp` is the bridge. So do `toUpperCase` and `toLowerCase` (the root locale's
+mappings, which are Unicode's default case conversion) and the canonical forms the regular expression `i` flag
+compares; this ICU knows Unicode 15.0, so the case pairs Unicode 16 and 17 added (Garay, some Latin and Cyrillic
+letters) are not mapped yet. Temporal's calendars follow the Intl era and month code
 proposal: the Hebrew, tabular Islamic, Coptic, Ethiopic, Indian and ISO-month calendars are computed in JavaScript
 (`src/js/temporal/3b_calendars.js`), the Chinese, Korean, Persian and Umm al-Qura ones are read from ICU.
 `intl402` test262, 2026-11-28: 3,349 of 3,394. What fails needs locale or calendar data newer than the ICU 72 of this
@@ -41,6 +44,6 @@ Windows: a few Chinese new years a day off, the `gara` digits, `und-150` as `en-
 What still fails are proposals only, largest first: `import defer` and source-phase imports (about
 260), decorators (22).
 
-The Unicode tables are generated: `tools/gen_unicode.py` and `tools/gen_casing.py` read the test262 clone, and
+The Unicode tables are generated: `tools/gen_unicode.py` reads the test262 clone, and
 `tools/gen_emoji.py` reads Unicode's `emoji-sequences.txt` and `emoji-zwj-sequences.txt`, downloaded into the
 git-ignored `third_party/unicode-emoji`.

@@ -609,23 +609,9 @@ JSFN(collatorDefaults) {
 // changeCase(text, language, upper): the full case mapping of the language's rules (Turkish dotted i, Lithuanian ...)
 JSFN(changeCase) {
     Vm& vm = ci.vm;
-    std::u16string text = ustring(vm, ci.arg(0));
+    std::u16string text = ustring(vm, ci.arg(0)), out;
     std::string language = toAscii(ustring(vm, ci.arg(1)));
-    bool upper = vm.toBool(ci.arg(2));
-    std::u16string out(text.size() + 16, u'\0');
-    UErrorCode err = U_ZERO_ERROR;
-    auto run = [&] {
-        return upper ? u_strToUpper((UChar*)out.data(), (int32_t)out.size(), (const UChar*)text.data(), (int32_t)text.size(), language.c_str(), &err)
-                     : u_strToLower((UChar*)out.data(), (int32_t)out.size(), (const UChar*)text.data(), (int32_t)text.size(), language.c_str(), &err);
-    };
-    int32_t n = run();
-    if (err == U_BUFFER_OVERFLOW_ERROR) {
-        out.assign(n, u'\0');
-        err = U_ZERO_ERROR;
-        n = run();
-    }
-    if (U_FAILURE(err)) return V(vm.str(std::move(text)));
-    out.resize(n);
+    if (!icuChangeCase(text, language.c_str(), vm.toBool(ci.arg(2)), out)) vm.throwError(Err::Error, "the case mapping failed");
     return V(vm.str(std::move(out)));
 }
 // listFormat(locale, type, width, items, parts): type 0 and, 1 or, 2 unit; width 0 long, 1 short, 2 narrow.
@@ -849,6 +835,24 @@ JSObject* icuNatives(Vm& vm) {
     vm.defFn(o, "calendarYear", calendarYear, 2);
     vm.defFn(o, "calendarYearOf", calendarYearOf, 2);
     return o;
+}
+
+bool icuChangeCase(const std::u16string& text, const char* language, bool upper, std::u16string& out) {
+    out.assign(text.size() + 16, u'\0');
+    UErrorCode err = U_ZERO_ERROR;
+    auto run = [&] {
+        return upper ? u_strToUpper((UChar*)out.data(), (int32_t)out.size(), (const UChar*)text.data(), (int32_t)text.size(), language, &err)
+                     : u_strToLower((UChar*)out.data(), (int32_t)out.size(), (const UChar*)text.data(), (int32_t)text.size(), language, &err);
+    };
+    int32_t n = run();
+    if (err == U_BUFFER_OVERFLOW_ERROR) {
+        out.assign(n, u'\0');
+        err = U_ZERO_ERROR;
+        n = run();
+    }
+    if (U_FAILURE(err)) return false;
+    out.resize(n);
+    return true;
 }
 
 }  // namespace tb::js

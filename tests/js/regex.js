@@ -120,4 +120,13 @@ test("properties of strings: the emoji sequences (table 68)", function () {
   for (const src of ["\\p{RGI_Emoji}", "\\p{Basic_Emoji}"]) throws(() => new RegExp(src, "u"), SyntaxError, src);
   for (const src of ["\\P{RGI_Emoji}", "[^\\p{RGI_Emoji}]", "\\p{RGI_Emoji_Sequence}"]) throws(() => new RegExp(src, "v"), SyntaxError, src);
 });
+test("the i flag compares characters by their canonical forms", function () {
+  // without u: the uppercase form, when it is one unit and keeps a non-ASCII character non-ASCII; with u: simple case
+  // folding; a class matches when any character of the same form is in it
+  eq([/\u0131/i.test("I"), /\u0131/iu.test("I"), /\u017f/i.test("S"), /[\u03d1]/iu.test("\u03b8"), /[\u03b8]/iu.test("\u03d1"),
+      /[\u03d1]/i.test("\u0398"), /\u1f80/i.test("\u1f88"), /\u1f80/iu.test("\u1f88"), /[\u03f4]/i.test("\u03b8"), /\u03f4/iu.test("\u03b8"),
+      /[\u00b5]/i.test("\u039c"), /[\u00b5]/iu.test("\u03bc"), /\u1e9e/i.test("\u00df"), /[\u{10400}]/iu.test("\u{10428}"), /[^\u03c3]/iu.test("\u03c2")],
+     [false, false, false, true, true, true, false, true, false, true, true, true, false, true, false]);
+  eq(["\u10d0\u10e1".match(/\u1c90\u1ca1/i)[0], "\u13a0".match(/\uab70/iu)[0], /^[\u00e0-\u00ff]+$/i.test("\u00c0\u00dd\u0178")], ["\u10d0\u10e1", "\u13a0", true]);
+});
 done();

@@ -131,4 +131,11 @@ test("Temporal (a global built on first use)", function () {
   eq(Temporal.ZonedDateTime.from("2020-07-01T10:00[europe/paris]").toString(), "2020-07-01T10:00:00+02:00[Europe/Paris]");
   eq(Temporal.ZonedDateTime.from("2020-03-29T02:30[Europe/Paris]").hour, 3, "a skipped time moves forward");
 });
+test("case mapping is Unicode's default, with the mappings that change the length and the final sigma", function () {
+  // (Windows' own tables left about 900 characters out: the micro sign, Georgian, Cherokee, the titlecase digraphs)
+  eq(["\u00b5\u01c5\u01c8\u10d0\u13a0\uab70\u1e9e\u2c2f\ua7c0".toUpperCase(), "\u01c5\u01c8\u01cb\u01f2\u13a0\u1e9e\u2c2f\ua7c0\u{10400}".toLowerCase()],
+     ["\u039c\u01c4\u01c7\u1c90\u13a0\u13a0\u1e9e\u2c2f\ua7c0", "\u01c6\u01c9\u01cc\u01f3\uab70\u00df\u2c5f\ua7c1\u{10428}"]);
+  eq(["stra\u00dfe \ufb03 \u0149 \u1f80".toUpperCase(), "\u0130 \u03a3\u03a3 \u03a3a \u0391\u03a3. A\u03a3'".toLowerCase(), "\u{1e900}\u{10cb0}".toLowerCase(), "\u{1e922}\u{16e60}".toUpperCase()],
+     ["STRASSE FFI \u02bcN \u1f08\u0399", "i\u0307 \u03c3\u03c2 \u03c3a \u03b1\u03c2. a\u03c2'", "\u{1e922}\u{10cf0}", "\u{1e900}\u{16e40}"]);
+});
 done();
