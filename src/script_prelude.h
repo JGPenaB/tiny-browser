@@ -15298,7 +15298,17 @@ function proxyFor(id) {
   if (p) return p;
   if (!framesNative.parentOf(id)) { var top = framesNative.windowOf(id); if (top) return top; }
   var remote = new RemoteWindow(proxyKey, id);
-  var current = function () { return framesNative.windowOf(id) || remote; };
+  // the window it reaches: the frame's, when it is in this engine; once the frame is discarded (gone), the last one
+  // it had (a WindowProxy keeps its Window when its browsing context goes: its built-ins and globals stay there,
+  // HTML 7.2.3); else the remote stand-in
+  var last = null, gone = false;
+  var current = function () {
+    var w = framesNative.windowOf(id);
+    gone = !w && !framesNative.alive(id);
+    if (w) return (last = w);
+    if (!gone) last = null;  // (it went to another origin)
+    return last || remote;
+  };
   var child = function (key) {  // its child windows by index and by name (HTML 7.2.3.3)
     if (typeof key !== 'string') return undefined;
     var c = framesNative.childOf(id, /^(0|[1-9][0-9]*)$/.test(key) ? +key : key);
@@ -15308,9 +15318,21 @@ function proxyFor(id) {
     get: function (t, key) {
       var w = current();
       if (key === 'postMessage') return remote.postMessage;  // (messages are always serialized, ports bridged, from here)
+      if (gone) {  // (a window without a navigable, HTML 7.2.2; what needs its document went with it)
+        switch (key) {
+          case 'closed': return true;
+          case 'length': return 0;
+          case 'name': return '';
+          case 'parent': case 'top': case 'opener': case 'frameElement': return null;
+          case 'self': case 'window': case 'frames': return p;
+        }
+        if (w === remote) return Reflect.get(remote, key, remote);
+        try { return w[key]; } catch (e) { return undefined; }
+      }
       if (w === remote) { if (!(key in remote)) { var c = child(key); if (c) return c; } return Reflect.get(remote, key, remote); }
       if (typeof key === 'string' && !(key in w)) { var c2 = child(key); if (c2) return c2; }
       var v = w[key];
+      if (v === w) return p;  // (self, window, frames: the WindowProxy, HTML 7.2.3)
       // (a method called on the proxy acts on the window, as WebIDL takes a WindowProxy for its Window: the
       // natives, and the event target methods, whose listeners must be the window's own to hear its events)
       if (typeof v === 'function' && /^[a-z]/.test(v.name || '') && (key === 'addEventListener' || key === 'removeEventListener' || key === 'dispatchEvent' ||
@@ -15415,8 +15437,8 @@ class RemoteWindow {
   close() {}
 }
 Object.defineProperty(RemoteWindow.prototype, Symbol.toStringTag, { value: 'Window', configurable: true });
-// this window's own parent, frames and their number; an iframe's window
-Object.defineProperty(G, 'parent', { get: function () { return proxyFor(framesNative.parent()) || G; }, set: function (v) { Object.defineProperty(G, 'parent', { value: v, writable: true, configurable: true, enumerable: true }); }, enumerable: true, configurable: true });
+// this window's own parent (null once its frame is discarded: HTML 7.2.2), frames and their number; an iframe's window
+Object.defineProperty(G, 'parent', { get: function () { return framesNative.alive(framesNative.self()) ? proxyFor(framesNative.parent()) || G : null; }, set: function (v) { Object.defineProperty(G, 'parent', { value: v, writable: true, configurable: true, enumerable: true }); }, enumerable: true, configurable: true });
 Object.defineProperty(G, 'length', { get: function () { return framesNative.children().length; }, set: function (v) { Object.defineProperty(G, 'length', { value: v, writable: true, configurable: true, enumerable: true }); }, enumerable: true, configurable: true });
 // an iframe whose document is about:blank has a window of this origin: a realm with its own built-ins, which pages
 // take pristine ones from (its document is not reachable from here yet); other frames are reached by proxy

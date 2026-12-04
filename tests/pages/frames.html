@@ -46,6 +46,10 @@ addEventListener('message', function (e) {
     t('setting location.href navigates the frame, and its window stays', function () { return [e.data, a.contentWindow === win].join(); }, 'navigated:/pages/frames/other.html,true');
     a.remove();
     t('a removed iframe has no window, and its proxy says closed', function () { return [a.contentWindow === null, win.closed].join(); }, 'true,true');
+    // (its window has no navigable: no parent or top, no frames, and it is still its own self, HTML 7.2.2)
+    t('the proxy of a removed frame has no parent, top or frames', function () {
+      return [win.parent === null, win.top === null, win.length, win.self === win, win.frames === win].join();
+    }, 'true,true,0,true,true');
     finish();
   }
 });

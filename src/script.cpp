@@ -666,6 +666,7 @@ struct ScriptHost::Impl {
             before = nullptr;
         }
         bool wasConnected = connected(child);
+        if (wasConnected && child->parent) client.framesLeaving(child);  // (moved: its frames are made anew where it goes)
         // (a node that had a parent is removed from it first, which is a mutation of its own: DOM 4.2.3, insert)
         Node *from = child->parent, *fromPrev = nullptr, *fromNext = nullptr;
         if (from && !from->isShadowRoot())
@@ -707,6 +708,7 @@ struct ScriptHost::Impl {
         Node* parent = n->parent;
         if (!parent) return;
         bool wasConnected = connected(n);
+        if (wasConnected) client.framesLeaving(n);
         Node *prev = nullptr, *next = nullptr;  // (its siblings, for the record)
         for (size_t i = 0; i < parent->kids.size(); ++i)
             if (parent->kids[i].get() == n) {
@@ -736,6 +738,7 @@ struct ScriptHost::Impl {
     void clearChildren(Node* el, std::vector<Node*>* silent = nullptr) {
         treeMayChange();
         bool wasConnected = connected(el);
+        if (wasConnected && !el->kids.empty()) client.framesLeaving(el, false);
         for (auto& k : el->kids) rangeChange(1, k.get(), el, 0, true);  // (each goes from the front, in tree order)
         std::vector<Node*> gone;
         for (auto& k : el->kids) {
@@ -5207,6 +5210,7 @@ void deliverPorts(Impl& im) {  // what other environments sent to the ends this 
 // window.top (HTML 7.3.1): this window, or the proxy of the top-level one when this is a frame's
 JSFN(windowTopFn) {
     Impl& im = I(ci.vm);
+    if (!im.client.windowAlive(im.client.windowId())) return Value::null();  // (a discarded frame's: HTML 7.2.2)
     int top = im.client.windowTop();
     if (!top || top == im.client.windowId() || !im.framesHook.isObject()) return V(ci.vm.global);
     Value fn = ci.vm.get(im.framesHook, "proxy"), arg = Value::i32(top);
@@ -5259,7 +5263,7 @@ JSFN(framesOp) {  // data: 0 self, 1 parent, 2 top, 3 children, 4 ofElement(el),
         case 16: {  // frameElement(): this window's iframe, when the parent's window is in this engine
             Node* el = im.client.frameElementNode();
             ScriptHost* parent = im.client.windowHost(im.client.windowParent());
-            if (!el || sharedWindow(im, parent).isNull()) return Value::null();
+            if (!el || !im.client.windowAlive(im.client.windowId()) || sharedWindow(im, parent).isNull()) return Value::null();
             Impl& other = *parent->impl();
             RealmScope there(vm, other.realm);
             return other.wrap(el);
@@ -5978,7 +5982,10 @@ JSFN(adoptInto) {  // __adoptNode(document, node): the node, out of its parent, 
     else im.noteMadeBy(d, n);
     return Value::undef();
 }
-JSFN(docDefaultView) { return thisNode(ci) == I(ci.vm).doc.root.get() ? V(ci.vm.global) : Value::null(); }
+JSFN(docDefaultView) {  // (none once its browsing context is gone: a discarded frame's, HTML 7.2.2)
+    Impl& im = I(ci.vm);
+    return thisNode(ci) == im.doc.root.get() && im.client.windowAlive(im.client.windowId()) ? V(ci.vm.global) : Value::null();
+}
 JSFN(docCompatMode) {
     Impl& im = I(ci.vm);
     Node* d = thisNode(ci);
@@ -8531,6 +8538,7 @@ bool ScriptHost::busy() const {
 }
 
 bool ScriptHost::stopped() const { return impl_->dead; }
+bool ScriptHost::running() const { return impl_->vm.taskDepth > 0; }
 void ScriptHost::toggleDetails(Node* details) {
     Impl& im = *impl_;
     RealmScope realmScope(im.vm, im.realm, true);

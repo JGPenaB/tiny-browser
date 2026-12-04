@@ -425,6 +425,11 @@ struct Tab {
     double timingStartMs = -1;
     std::string timingUrl;
     std::unordered_map<const Node*, std::unique_ptr<Tab>> frames;  // the frames of this tab's page, by iframe
+    // A frame whose iframe left the document (HTML 4.8.5, destroy a child navigable): out of its parent's frames, so
+    // nothing of it runs any more and an iframe put back gets a new one, and kept in its parent's discardedFrames
+    // until no script runs (one of its own may be on the stack)
+    bool discarded = false;
+    std::vector<std::unique_ptr<Tab>> discardedFrames;
     struct Message {
         std::string data, origin, targetOrigin;
         int source = 0;
@@ -1515,15 +1520,21 @@ public:
             f.frameH = h;
         }
         for (auto it = t.frames.begin(); it != t.frames.end();) {
-            if (seen.count(it->first)) {
-                ++it;
-                continue;
-            }
-            eachTab(*it->second, [&](Tab& x) {
-                if (hwnd) KillTimer(hwnd, kScriptTimerBase + x.id);
-            });
-            it = t.frames.erase(it);
+            if (seen.count(it->first)) ++it;
+            else it = discardFrame(t, it);
         }
+        if (!t.page->script || !t.page->script->running()) t.discardedFrames.clear();
+    }
+    // Takes a frame out of t's frames (its iframe left the document, HTML 4.8.5: destroy a child navigable): its
+    // timers and tasks, and its frames', are dropped; it is kept until no script runs
+    using FrameSlot = std::unordered_map<const Node*, std::unique_ptr<Tab>>::iterator;
+    FrameSlot discardFrame(Tab& t, FrameSlot it) {
+        eachTab(*it->second, [&](Tab& x) {
+            if (hwnd) KillTimer(hwnd, kScriptTimerBase + x.id);
+        });
+        it->second->discarded = true;
+        t.discardedFrames.push_back(std::move(it->second));
+        return t.frames.erase(it);
     }
 
     // ------------------------------------------------------------------ page scripts
@@ -1628,6 +1639,16 @@ public:
             return t && t->page ? t->page->script.get() : nullptr;
         }
         Node* frameElementNode() override { return tab.frameElement; }
+        // The frames of iframes (objects, embeds) in a subtree leaving the document are discarded: their documents are
+        // destroyed without unloading (HTML 4.8.5, the iframe removing steps: destroy a child navigable)
+        void framesLeaving(Node* root, bool withRoot) override {
+            for (auto it = tab.frames.begin(); it != tab.frames.end();) {
+                // (in root's subtree, shadow trees included: a shadow root's parent is its host)
+                const Node* n = withRoot ? it->first : it->first->parent;
+                while (n && n != root) n = n->parent;
+                it = n ? app.discardFrame(tab, it) : std::next(it);
+            }
+        }
         void highlightsChanged() override { app.invalidate(); }
         void textRects(const Node* text, uint32_t from, uint32_t to, std::vector<float>& out) override {
             if (Page* p = page()) pageTextRects(*p, text, from, to, out);
@@ -1653,7 +1674,7 @@ public:
             return true;
         }
         bool featureAllowed(const std::string& feature) override { return app.featureAllowed(tab, feature); }
-        std::string windowName() override { return tab.windowName; }
+        std::string windowName() override { return tab.discarded ? "" : tab.windowName; }  // (HTML 7.2.2: none without a navigable)
         void setWindowName(const std::string& name) override { tab.windowName = name; }
         int windowParent() override { return tab.parent ? tab.parent->id : 0; }
         int windowTop() override {
@@ -1667,7 +1688,7 @@ public:
             return app.frameFor(tab, n).id;
         }
         bool windowAlive(int id) override {  // a frame whose iframe left its document is discarded (HTML 4.8.5)
-            Tab* t = app.findTab(id);
+            Tab* t = id != tab.id ? app.findTab(id) : tab.discarded ? nullptr : &tab;  // (a discarded frame is not found)
             if (!t || !t->parent) return t != nullptr;
             const Node* root = t->frameElement;
             while (root && root->parent) root = root->parent;

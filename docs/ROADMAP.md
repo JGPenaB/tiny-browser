@@ -487,6 +487,13 @@ and the new pages pass in a reference browser too.
   working, but the language's built-ins (`Array`, `JSON`, `Function.prototype[Symbol.hasInstance]`...) go on working,
   as in other browsers. Pages take them from a frame they make and remove, as ones no script has changed;
   reCAPTCHA's checks with them threw. `frames-same.html` checks it, in Chromium too.
+- **A removed frame is destroyed** (HTML 4.8.5, destroy a child navigable; 7.2.2): when its iframe leaves the
+  document, the frame goes at once: its timers, animation frames and messages are dropped (they ran until the next
+  layout), its old window is closed with no `parent`, `top`, `frameElement`, `opener` or name, its document's
+  `defaultView` is null, and no unload events fire, as the spec says (Chrome fires `pagehide` and
+  `visibilitychange`). An iframe that is moved gets a new frame, which loads its page again. From the parent, a
+  frame's `self`, `window` and `frames` are its `contentWindow`, of any origin. `frames-same.html` and `frames.html`
+  check it, in Chromium too (save the unload events).
 - **Traversal** (DOM 6): `NodeIterator` and `TreeWalker` follow the spec's algorithms. They cannot be constructed,
   their members are on the prototype, and the filter is a function or an object whose `acceptNode` is looked up
   for each node. The filter's answer is an unsigned short, and a filter that runs its own walker throws
@@ -1070,14 +1077,16 @@ and the new pages pass in a reference browser too.
 What the audit found still missing or approximate, roughly by how often pages meet it.
 
 - **Frames.** Of the permissions policy only fullscreen is applied. A frame's `contentWindow` is a proxy, not the
-  `defaultView` of its `contentDocument` (they are the same window in other browsers). A removed
-  same-origin frame's document can no longer be reached from its old window (browsers keep it). A window opened by
-  `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
-  A removed frame fires no `pagehide` or `unload`, setting a frame's `location.hash` from its parent fires no
-  `navigate` event in it, and `storage` events do not reach a same-origin `about:blank` frame. A task after a
-  same-origin frame is removed, its old `contentWindow` no longer reaches that window's built-ins (Chrome's still does;
-  ones taken before work). reCAPTCHA's frames report two `reCAPTCHA null` promise rejections that Chrome's do not
-  (one side of its message channel answers a request it has no handler for); the widget shows as in Chrome.
+  `defaultView` of its `contentDocument` (they are the same window in other browsers), so inside the frame
+  `parent.frames[0] === window` is false. An iframe with a `src` has no window until its page loads (others give it
+  an initial `about:blank` one at once, so its `location` reads `about:blank` rather than throwing). Once the next
+  layout frees a removed same-origin frame, its document, location and the browser's own methods of its old window
+  can no longer be reached from that window (browsers keep them while referenced; its built-ins and globals work).
+  A window opened by `window.open` is a tab with an engine of its own, so even one of the same origin is reached
+  through a proxy. Setting a frame's `location.hash` from its parent fires no `navigate` event in it, and `storage`
+  events do not reach a same-origin `about:blank` frame. reCAPTCHA's frames report two `reCAPTCHA null` promise
+  rejections that Chrome's do not (one side of its message channel answers a request it has no handler for); the
+  widget shows as in Chrome.
 - **document.write().** Since the page is parsed whole before its scripts run, what a head script writes that
   belongs in the body goes at the start of the body, and the head's later elements stay in the head (in other
   browsers the parser stopped at that script puts them in the body after it). A written

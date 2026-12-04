@@ -72,8 +72,21 @@ child.addEventListener('load', function () {
     field.blur();
     focusing.push('after');
     var its = { Array: cw.Array, Function: cw.Function, JSON: cw.JSON, parseInt: cw.parseInt, Math: cw.Math };
+    // (a removed frame's document is destroyed, not unloaded: no events, and its timers and animation frames are
+    // dropped; its window loses its navigable: no parent, top, frame element or name. HTML 4.8.5, 7.2.2, 7.5.10)
+    var ended = [], ran = [];
+    cw.addEventListener('pagehide', function (e) { ended.push(e.type); });
+    cw.addEventListener('unload', function (e) { ended.push(e.type); });
+    cd.addEventListener('visibilitychange', function (e) { ended.push(e.type); });
+    cw.setTimeout(function () { ran.push('timer'); }, 0);
+    cw.requestAnimationFrame(function () { ran.push('animation frame'); });
+    cw.Promise.resolve().then(function () { ran.push('microtask'); });
+    cw.name = 'kid';
     child.remove();
     t('a removed frame: no window, and its old window is closed', function () { return [child.contentWindow === null, cw.closed].join(); }, 'true,true');
+    t('its old window has no parent, top, frame element or name at once, and its document no window', function () {
+      return [cw.parent === null, cw.top === null, cw.frameElement === null, JSON.stringify(cw.name), cw.length, cw.self === cw, cd.defaultView === null].join();
+    }, 'true,true,true,"",0,true,true');
     setTimeout(function () {
       t('focus events in it, fired by a script of this page, are part of that script\'s task', function () { return focusing.join(); }, 'focus,blur,after,microtask');
       // (its built-ins, taken before it went, keep working once it is gone: pages take them from a frame they remove,
@@ -83,6 +96,23 @@ child.addEventListener('load', function () {
           return [its.Array.isArray(new its.Array(2)), new its.Array() instanceof its.Array, its.Function.prototype[Symbol.hasInstance].call(Object, {}),
             its.JSON.stringify({ a: 1 }), its.parseInt('12'), its.Math.max(1, 2)].join();
         }, 'true,true,true,{"a":1},12,2');
+        t('a task later its old window still has none, its timers and animation frames never ran, and it takes messages', function () {
+          return [cw.closed, cw.parent === null, cw.top === null, cw.frameElement === null, JSON.stringify(cw.name), cw.length, cw.self === cw, ran.join(),
+            cw.postMessage('late', '*') === undefined].join();
+        }, 'true,true,true,true,"",0,true,microtask,true');
+        // (Chrome fires pagehide and visibilitychange at a removed frame)
+        t('it was destroyed without unloading: no pagehide, unload or visibilitychange', function () { return ended.join(); }, '');
+        // (an iframe that is moved is removed and inserted: its frame is destroyed and a new one made, HTML 4.8.5)
+        var oldBlank = blank.contentWindow;
+        document.body.appendChild(blank);
+        t('a moved iframe gets a new window, and its old one is closed', function () {
+          return [blank.contentWindow !== oldBlank, oldBlank.closed, blank.contentDocument.getElementById('made') === null, blank.contentWindow.parent === window].join();
+        }, 'true,true,true,true');
+        var box = document.body.appendChild(document.createElement('div'));
+        box.innerHTML = '<p><iframe></iframe></p>';
+        var inBox = box.querySelector('iframe').contentWindow;
+        box.textContent = '';
+        t('an iframe goes when its ancestor loses its children', function () { return [inBox.closed, inBox.parent === null].join(); }, 'true,true');
         finish();
       }, 200);
     }, 0);

@@ -185,6 +185,9 @@ public:
         virtual ScriptHost* frameHost(Node* iframe, bool create) { return nullptr; }
         virtual ScriptHost* windowHost(int id) { return nullptr; }
         virtual Node* frameElementNode() { return nullptr; }
+        // A subtree of this window's document is leaving it (root's descendants, and root itself `withRoot`): the
+        // frames of the iframes in it are discarded
+        virtual void framesLeaving(Node* root, bool withRoot = true) {}
         // Whether the document's permissions policy lets it use a feature (Permissions Policy, 9.8): the container
         // policy of the frames it is in, which their allow attribute sets
         virtual bool featureAllowed(const std::string& feature) { return true; }
@@ -337,6 +340,7 @@ public:
     const std::string* sheetEdit(const Node* owner, const std::string& source) const;
     bool stopped() const;  // scripts were halted (time limit)
     bool busy() const;     // network requests started by script are still in flight
+    bool running() const;  // a task of its event loop is running (a script, of its or of a frame sharing its engine)
     // Time the browser spent on its own work (styling, layout) while page script was running: it does not count
     // towards the limit that stops scripts which run too long
     void hostTime(uint64_t ms);
