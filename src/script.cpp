@@ -3065,18 +3065,6 @@ JSFN(xmlDocumentFn) {  // __xmlDocument(document): it is of an XML type (DOM 4.5
 }
 // Properties that mirror an attribute. data: attribute name, data2: 0 text, 1 boolean, 2 URL, 3 number.
 [[noreturn]] void throwDom(Impl& im, const char* name, const char* message);  // (below)
-// The rules for parsing integers (HTML 2.3.4.1); false when there is no number
-bool htmlInteger(const std::string& s, double& out) {
-    size_t i = 0;
-    while (i < s.size() && isws(s[i])) ++i;
-    double sign = 1;
-    if (i < s.size() && (s[i] == '-' || s[i] == '+')) sign = s[i++] == '-' ? -1 : 1;
-    if (i >= s.size() || s[i] < '0' || s[i] > '9') return false;
-    double v = 0;
-    while (i < s.size() && s[i] >= '0' && s[i] <= '9') v = v * 10 + (s[i++] - '0');
-    out = sign * v;
-    return true;
-}
 // The rules for parsing floating-point number values (HTML 2.3.4.3); false when there is none, or it is not finite
 bool htmlDouble(const std::string& s, double& out) {
     size_t i = 0;
@@ -7379,6 +7367,11 @@ void ScriptHost::Impl::setup() {
     if (double s = client.navigationInfo().startMs; s >= 0 && s <= startMs) startMs = s;  // (the time origin: the navigation's start)
     if (!ownedVm) realm = vm.createRealm();  // a frame's window beside its parent's
     RealmScope inRealm(vm, realm, true);
+    struct HostNatives {  // (what is made from here on is the window's: its natives throw once its document is gone)
+        Vm& vm;
+        explicit HostNatives(Vm& v) : vm(v) { ++vm.hostNatives; }
+        ~HostNatives() { --vm.hostNatives; }
+    } hostNatives(vm);
     vm.hostData = this;
     if (ownedVm) {
         vm.traceThrows = getenv("TB_TRACE_THROWS") != nullptr;

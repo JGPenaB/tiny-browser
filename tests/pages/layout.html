@@ -174,6 +174,35 @@
     eq('border-spacing across and down, and cellspacing as its hint', [px(c.left - b.left), px(c.top - b.top), px($('tblE').getBoundingClientRect().left - $('tblD').getBoundingClientRect().left)].join(), '5,3,0');
     holder.remove();
   })();
+  // ---- an iframe's frameborder (HTML 15.4.3): zero or not an integer is no border, a hint an author's rule overrides
+  (function () {
+    var holder = document.createElement('div');
+    holder.innerHTML = '<iframe></iframe><iframe frameborder="0"></iframe><iframe frameborder="1"></iframe><iframe frameborder="no"></iframe>' +
+      '<iframe frameborder=" 0px"></iframe><iframe frameborder="-1"></iframe><iframe frameborder="0" style="border-width:3px"></iframe>';
+    document.body.appendChild(holder);
+    eq('frameborder', Array.prototype.map.call(holder.children, function (f) { return getComputedStyle(f).borderTopWidth + '/' + getComputedStyle(f).borderLeftWidth; }).join(),
+      '2px/2px,0px/0px,2px/2px,0px/0px,0px/0px,2px/2px,3px/3px');
+    holder.remove();
+  })();
+  // ---- an inline-block's baseline (CSS Align 3, 4.2 and 9.1): its last; from its last line box or block that has one,
+  // not a replaced box's nor a table's; a scroll container's last is its bottom margin edge; none: its bottom margin edge
+  (function () {
+    var holder = document.createElement('div');
+    holder.style.cssText = 'font:16px/20px sans-serif';
+    var ib = 'display:inline-block;vertical-align:baseline';
+    holder.innerHTML =
+      '<div><span id="blRef1" style="' + ib + '">two</span><span id="blLines" style="' + ib + '">one<br>two</span><span id="blBlocks" style="' + ib + '"><div>one</div><div>two</div></span></div>' +
+      '<div><span id="blRef2" style="' + ib + ';height:40px;width:10px"></span><span id="blScroll" style="' + ib + '"><div>one</div><div style="height:30px;overflow:hidden">two</div></span>' +
+      '<span id="blSvg" style="' + ib + ';height:74px;width:44px"><svg width="44" height="50" style="display:block"></svg></span>' +
+      '<span id="blTable" style="' + ib + '"><table style="height:50px"><tr><td>t</td></tr></table></span></div>' +
+      '<div><span id="blRef3" style="' + ib + '">t</span><span id="blFlex" style="display:inline-flex;vertical-align:baseline"><div><svg width="10" height="30" style="display:block"></svg>t</div></span></div>';
+    document.body.appendChild(holder);
+    var bottom = function (id) { return px($(id).getBoundingClientRect().bottom); };
+    eq('an inline-block sits on its last line, of its own or of its last block', [bottom('blLines') - bottom('blRef1'), bottom('blBlocks') - bottom('blRef1')].join(), '0,0');
+    eq('a scroll container\'s last baseline is its bottom; a block-level picture or a table gives none', [bottom('blScroll') - bottom('blRef2'), bottom('blSvg') - bottom('blRef2'), bottom('blTable') - bottom('blRef2')].join(), '0,0,0');
+    eq('a block\'s first baseline is not a block-level picture\'s', bottom('blFlex') - bottom('blRef3'), 0);
+    holder.remove();
+  })();
   // ---- max-height and min-height
   eq('max-height holds a box with visible overflow', heightOf('capped'), 60);
   eq('what follows starts at the capped edge', px(topOf('afterCapped') - topOf('capped')), 160);

@@ -334,6 +334,7 @@ struct JSNative : JSObject {
     int length = 0;
     Value data, data2;
     bool htmlDda = false;  // [[IsHTMLDDA]] (B.3.6): document.all and its like, which pass for undefined in typeof, == and conditions
+    bool host = false;     // the embedder's (made while Vm::hostNatives was above 0): it throws once its realm is detached
     JSNative() { cls = Cls::Native; }
     void trace(Gc&) override;
 };
@@ -590,8 +591,9 @@ struct RealmFields {
     Value temporalNatives, intlNatives;
     Value pristine;  // the built-ins as they were before any script ran (prelude.cpp snapshotIntrinsics)
     void* hostData = nullptr;  // the embedder's context for this realm (the page whose window it is)
-    // The embedder's document for this realm is gone (a frame's window after its iframe went): its natives throw and
-    // its host objects show no properties of their own any more; its scripts' own functions still run
+    // The embedder's document for this realm is gone (a frame's window after its iframe went): the embedder's natives
+    // throw and its host objects show no properties of their own any more; the language's built-ins and its scripts'
+    // own functions still work, as in other browsers (pages keep a removed frame's built-ins as pristine ones)
     bool detached = false;
     struct PropWatch {  // one property of RegExp.prototype as the engine made it (regexp.cpp)
         PropKey key;
@@ -901,6 +903,7 @@ public:
     double gcTime = 0;
     Value callNativeTimed(struct JSNative* n, struct CallInfo& ci);
     bool traceThrows = false;  // debugging aid: report every exception to the console when it is thrown
+    int hostNatives = 0;       // while above 0, the natives made are the embedder's (JSNative::host)
     JSObject* freshError = nullptr;
     std::unordered_map<std::u16string_view, JSString*> atomTable;
     void setupGlobals();

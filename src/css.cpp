@@ -5508,6 +5508,11 @@ void hints(const Node* e, std::vector<Decl>& out) {
         }
     if (n == "img")
         if (auto b = e->attr("border")) add("border", dim_attr(*b) + " solid");
+    if (n == "iframe")  // (HTML 15.4.3: frameborder zero or not a number, no border)
+        if (auto b = e->attr("frameborder")) {
+            double v;
+            if (!htmlInteger(*b, v) || v == 0) add("border-width", "0");
+        }
     if (n == "hr") {
         if (e->attr("noshade")) add("border-style", "solid");
         if (auto c = e->attr("color")) {

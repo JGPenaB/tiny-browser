@@ -71,11 +71,20 @@ child.addEventListener('load', function () {
     field.focus();
     field.blur();
     focusing.push('after');
+    var its = { Array: cw.Array, Function: cw.Function, JSON: cw.JSON, parseInt: cw.parseInt, Math: cw.Math };
     child.remove();
     t('a removed frame: no window, and its old window is closed', function () { return [child.contentWindow === null, cw.closed].join(); }, 'true,true');
     setTimeout(function () {
       t('focus events in it, fired by a script of this page, are part of that script\'s task', function () { return focusing.join(); }, 'focus,blur,after,microtask');
-      finish();
+      // (its built-ins, taken before it went, keep working once it is gone: pages take them from a frame they remove,
+      // as ones no script has changed)
+      setTimeout(function () {
+        t('a removed frame\'s built-ins still work', function () {
+          return [its.Array.isArray(new its.Array(2)), new its.Array() instanceof its.Array, its.Function.prototype[Symbol.hasInstance].call(Object, {}),
+            its.JSON.stringify({ a: 1 }), its.parseInt('12'), its.Math.max(1, 2)].join();
+        }, 'true,true,true,{"a":1},12,2');
+        finish();
+      }, 200);
     }, 0);
   }, 100);
 });

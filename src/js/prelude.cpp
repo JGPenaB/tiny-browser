@@ -165,6 +165,12 @@ const std::u16string* joinParts(const char* const* parts, size_t count) {
 // it fills in; the object is kept in the realm (slot) so the bundle runs once per realm.
 JSObject* bundleNatives(Vm& vm, Value& slot, const std::u16string* source) {
     if (slot.isObject()) return slot.asObject();
+    struct EngineNatives {  // (the language's, even when the embedder's code asks for them first)
+        Vm& vm;
+        int was;
+        explicit EngineNatives(Vm& v) : vm(v), was(v.hostNatives) { vm.hostNatives = 0; }
+        ~EngineNatives() { vm.hostNatives = was; }
+    } engineNatives(vm);
     JSObject* natives = vm.newObject();
     slot = V(natives);
     vm.defFn(natives, "protoFor", bundleProtoFor, 2);

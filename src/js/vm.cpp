@@ -485,6 +485,7 @@ JSNative* Vm::newNative(NativeFn fn, std::string_view name, int length) {
     n->name = atom(name);
     n->length = length;
     n->realm = currentRealm;
+    n->host = hostNatives > 0;
     return n;
 }
 JSIter* Vm::newIter(Cls cls, Value target, uint8_t mode) {
@@ -1782,7 +1783,7 @@ Value Vm::call(Value fn, Value thisv, const Value* args, int argc) {
                 JSNative* n = (JSNative*)o;
                 if (profileDue.load(std::memory_order_relaxed)) profileSample(n);
                 RealmScope realm(*this, n->realm);
-                if (detached) throwError(Err::TypeError, "The document of this window is gone");
+                if (detached && n->host) throwError(Err::TypeError, "The document of this window is gone");
                 CallInfo ci{*this, thisv, (Value*)args, argc, Value::undef(), n};
                 return profiling ? callNativeTimed(n, ci) : n->fn(ci);
             }
@@ -1883,7 +1884,7 @@ Value Vm::construct(Value fn, const Value* args, int argc, Value newTarget) {
         DepthGuard guard(*this);
         JSNative* n = (JSNative*)o;
         RealmScope realm(*this, n->realm);
-        if (detached) throwError(Err::TypeError, "The document of this window is gone");
+        if (detached && n->host) throwError(Err::TypeError, "The document of this window is gone");
         CallInfo ci{*this, Value::undef(), (Value*)args, argc, newTarget, n};
         return n->fn(ci);
     }

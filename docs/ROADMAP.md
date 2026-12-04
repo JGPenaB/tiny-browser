@@ -475,6 +475,18 @@ and the new pages pass in a reference browser too.
   parser builds it from what is written, in no-quirks mode unless the doctype says otherwise, waiting for each
   written external script; `close()` ends it with `DOMContentLoaded` and the window's `load`. A `write()` once that
   parser is through opens the document anew. `docwrite.html` passes 11/11 here and in Chromium.
+- **Baselines of inline-blocks** (CSS Align 3, 4.2 and 9.1): an inline-block sits on its last baseline, from its last
+  line box or the last block in it that has one, as other browsers place it (it sat on its first line, so a two-line
+  button or label stood a line too low beside text). A block-level picture (an image or `<svg>` with `display:
+  block`) gives its container no baseline, a table gives an inline-block none, and a block that is a scroll container
+  has its last baseline at its bottom margin edge (the legacy rule). hCaptcha's widget, whose logo stood a line too
+  low over its links, now lays out as in Chrome. `layout.html` checks it, in Chromium too.
+- **An iframe's `frameborder`** (HTML 15.4.3): zero, or a value that is not an integer, takes its border away, as a
+  presentational hint an author's rule overrides. reCAPTCHA's frames were 4 pixels too big on each side.
+- **A removed frame's built-ins**: once a same-origin frame is removed, the browser's own methods of its window stop
+  working, but the language's built-ins (`Array`, `JSON`, `Function.prototype[Symbol.hasInstance]`...) go on working,
+  as in other browsers. Pages take them from a frame they make and remove, as ones no script has changed;
+  reCAPTCHA's checks with them threw. `frames-same.html` checks it, in Chromium too.
 - **Traversal** (DOM 6): `NodeIterator` and `TreeWalker` follow the spec's algorithms. They cannot be constructed,
   their members are on the prototype, and the filter is a function or an object whose `acceptNode` is looked up
   for each node. The filter's answer is an unsigned short, and a filter that runs its own walker throws
@@ -1062,7 +1074,10 @@ What the audit found still missing or approximate, roughly by how often pages me
   same-origin frame's document can no longer be reached from its old window (browsers keep it). A window opened by
   `window.open` is a tab with an engine of its own, so even one of the same origin is reached through a proxy.
   A removed frame fires no `pagehide` or `unload`, setting a frame's `location.hash` from its parent fires no
-  `navigate` event in it, and `storage` events do not reach a same-origin `about:blank` frame.
+  `navigate` event in it, and `storage` events do not reach a same-origin `about:blank` frame. A task after a
+  same-origin frame is removed, its old `contentWindow` no longer reaches that window's built-ins (Chrome's still does;
+  ones taken before work). reCAPTCHA's frames report two `reCAPTCHA null` promise rejections that Chrome's do not
+  (one side of its message channel answers a request it has no handler for); the widget shows as in Chrome.
 - **document.write().** Since the page is parsed whole before its scripts run, what a head script writes that
   belongs in the body goes at the start of the body, and the head's later elements stay in the head (in other
   browsers the parser stopped at that script puts them in the body after it). A written
@@ -1105,7 +1120,8 @@ What the audit found still missing or approximate, roughly by how often pages me
 - **APIs not there yet.** Service and shared workers, Web Audio's HRTF panning
   (it pans as "equalpower"), `MediaElementAudioSourceNode`, `ScriptProcessorNode` and `AudioWorklet`, `OffscreenCanvas` in
   workers, the Reporting API.
-- **CSS not there yet.** A spanner deeper than a multi-column container's child. In vertical writing: a vertical
+- **CSS not there yet.** A spanner deeper than a multi-column container's child. A flex or grid container's last
+  baseline is taken to be its first (for an inline-block that holds one). In vertical writing: a vertical
   root element (the whole page), horizontal content inside vertical content, `text-orientation`,
   `text-combine-upright`, and moving the caret by lines; CSS transforms inside it keep their horizontal sense. A
   filter on an element inside another filtered element of an `<svg>` is not drawn (the outer one is). In right-to-left

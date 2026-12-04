@@ -139,7 +139,7 @@ struct Box {
     bool itemsBuilt = false;
     float x = 0, y = 0, w = 0, h = 0;  // border box
     float m[4] = {}, b[4] = {}, p[4] = {};
-    float firstBaseline = -1;
+    float firstBaseline = -1, lastBaseline = -1;  // (-1: none; CSS Align 3, 9.1)
     int span = 1;
     bool intrinsicDone = false;
     float minW = 0, maxW = 0;
@@ -764,12 +764,28 @@ void setHeight(Ctx& c, Box& b, float h) {
     if (b.node && b.kind != BK::Anon) b.node->bh = h;
 }
 
+// The baselines a block container takes from an in-flow block-level child (CSS Align 3, 9.1): its first from the first
+// child that has one, its last from the last. A replaced box has none. A table gives no last one, as that is only asked
+// for an inline-block's, which skips what table boxes give (the legacy quirk). A block that is a scroll container has
+// its last at its bottom margin edge (the legacy rule). (A flex or grid container's last is taken to be its first.)
+void takeBaselines(Box& b, const Box& k) {
+    if (k.replaced) return;
+    if (b.firstBaseline < 0 && k.firstBaseline >= 0) b.firstBaseline = k.firstBaseline;
+    const Style* ks = k.kind != BK::Anon && k.node ? k.node->style.get() : nullptr;
+    if (k.kind == BK::Block && ks && ks->scrollContainer()) b.lastBaseline = k.y + k.h + k.m[2];
+    else if (k.kind == BK::Flex || k.kind == BK::Grid) {
+        if (k.firstBaseline >= 0) b.lastBaseline = k.firstBaseline;
+    } else if (k.kind != BK::Table && k.lastBaseline >= 0)
+        b.lastBaseline = k.lastBaseline;
+}
+
 void moveBox(Ctx& c, Box& b, const Mark& a, const Mark& e, float dx, float dy) {
     if (dx == 0 && dy == 0) return;
     shift(c, a, e, dx, dy);
     b.x += dx;
     b.y += dy;
     if (b.firstBaseline >= 0) b.firstBaseline += dy;
+    if (b.lastBaseline >= 0) b.lastBaseline += dy;
 }
 
 // ---------------------------------------------------------------- inline items
@@ -2516,6 +2532,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
             }
             i = j;
         }
+        b.lastBaseline = baseline;
         if (first) {
             b.firstBaseline = baseline;
             first = false;
@@ -2594,7 +2611,10 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                 it.m1 = mark(c);
                 it.w = ab.m[3] + ab.w + ab.m[1];
                 it.h = ab.y + ab.h + ab.m[2];
-                it.base = (ab.firstBaseline >= 0 && !ab.st->scrollContainer()) ? ab.firstBaseline : it.h;
+                // an inline-block by its last baseline; an inline table, flex or grid container by its first (CSS Align
+                // 3, 4.2); one that has none, or is a scroll container, by its bottom margin edge (9.1)
+                float base = ab.kind == BK::Block && !ab.replaced ? ab.lastBaseline : ab.firstBaseline;
+                it.base = (base >= 0 && !ab.st->scrollContainer()) ? base : it.h;
                 if (!line.empty() && x + it.w > lineAvail + 0.01f && wraps(&bs)) commit(false);
                 makeRoom(it.w);
                 line.push_back({&it, x});
@@ -3717,7 +3737,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
     const Style* s = b.st;
     b.paintIdx = b.clipIdx = SIZE_MAX;
     b.bgFirst = b.bgEnd = SIZE_MAX;
-    b.firstBaseline = -1;
+    b.firstBaseline = b.lastBaseline = -1;
     bool own = s && b.kind != BK::Anon && b.kind != BK::Marker;
     Mark m0 = mark(c);
     int savedLayer = c.layer;
@@ -4065,7 +4085,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
                     ownFloats.clear();
                     edges(*k, contentW);
                     layoutBox(c, *k, ix, segTop + colH + k->m[0], contentW, s && s->centerBlocks);
-                    if (b.firstBaseline < 0 && k->firstBaseline >= 0) b.firstBaseline = k->firstBaseline;
+                    takeBaselines(b, *k);
                     y = segTop = k->y + k->h + k->m[2];
                     pend = 0;
                     firstKid = false;
@@ -4113,7 +4133,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
                 y = k->y + k->h;
                 pend = k->m[2];
                 firstKid = false;
-                if (b.firstBaseline < 0 && k->firstBaseline >= 0) b.firstBaseline = k->firstBaseline;
+                takeBaselines(b, *k);
             }
             contentH = firstKid ? 0 : std::max(0.f, y + pend - iy);
             // the last child's bottom margin and this box's adjoin when its height is auto (CSS 2 8.3.1): the
@@ -4367,7 +4387,7 @@ void layoutTurned(Ctx& c, Box& b, float cx, float top, float cw) {
     }
     b.x = X0, b.y = Y0, b.w = h, b.h = w;
     for (int k = 0; k < 4; ++k) b.m[k] = outer[k];
-    b.firstBaseline = -1;
+    b.firstBaseline = b.lastBaseline = -1;
     c.turned = 0;
 }
 

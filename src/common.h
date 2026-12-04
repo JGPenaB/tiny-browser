@@ -30,6 +30,18 @@ inline std::string_view trim(std::string_view s) {
     while (!s.empty() && isws(s.back())) s.remove_suffix(1);
     return s;
 }
+// The rules for parsing integers (HTML 2.3.4.1); false when there is no number
+inline bool htmlInteger(std::string_view s, double& out) {
+    size_t i = 0;
+    while (i < s.size() && isws(s[i])) ++i;
+    double sign = 1;
+    if (i < s.size() && (s[i] == '-' || s[i] == '+')) sign = s[i++] == '-' ? -1 : 1;
+    if (i >= s.size() || !isdigit_(s[i])) return false;
+    double v = 0;
+    while (i < s.size() && isdigit_(s[i])) v = v * 10 + (s[i++] - '0');
+    out = sign * v;
+    return true;
+}
 inline bool ieq(std::string_view a, std::string_view b) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i)
