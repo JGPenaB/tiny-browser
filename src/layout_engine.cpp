@@ -2109,6 +2109,14 @@ void intrinsic(Ctx& c, Box& b) {
                 mx = std::max(mx, k->maxW);
             }
     }
+    if (b.st && b.kind != BK::Anon && !b.replaced && b.st->aspectRatio > 0 && b.st->width.u == Len::Auto && b.st->height.u == Len::Px) {
+        // a preferred aspect ratio with a height: the width that height makes, through the ratio, is the width it
+        // asks for (CSS Sizing 4, 5.1 and 5.2), of the box box-sizing names
+        float vpb = vpbOf(b), h = b.st->height.v - (b.st->borderBox ? vpb : 0);
+        if (b.st->maxHeight.u == Len::Px) h = std::min(h, b.st->maxHeight.v - (b.st->borderBox ? vpb : 0));
+        if (b.st->minHeight.u == Len::Px) h = std::max(h, b.st->minHeight.v - (b.st->borderBox ? vpb : 0));
+        mn = mx = std::max(0.f, b.st->borderBox ? (h + vpb) * b.st->aspectRatio - hpb : h * b.st->aspectRatio);
+    }
     b.contentMinW = mn + hpb;
     if (b.st && b.kind != BK::Anon && !b.replaced) {
         if (b.st->width.u == Len::Px) {
@@ -2931,6 +2939,7 @@ float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float
         struct CI {
             Box* b;
             Mark m0, m1;
+            float base, floor;  // the flex base size and the automatic or given minimum, both border-box heights
         };
         std::vector<CI> ci;
         for (Box* it : items) {
@@ -2952,24 +2961,42 @@ float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float
             }
             if (st && it->forcedW >= 0 && st->maxWidth.definite())
                 it->forcedW = std::min(it->forcedW, st->maxWidth.resolve(W) + (st->borderBox ? 0 : hpbOf(*it)));
-            float cap = -1, floor = -1;
+            // base: a flex-basis the item starts from (9.2 A), its border-box height; a percentage is of the
+            // container's height when that is definite (flex: 1 is 0%), else the item counts with its content
+            float cap = -1, floor = -1, base = -1;
             if (st && !it->replaced) {
-                bool byBasis = st->flexBasis.u == Len::Px;
-                const Len& hb = byBasis ? st->flexBasis : st->height;
-                float basis = hb.v + (st->borderBox ? 0 : vpbOf(*it));
-                if (hb.u == Len::Px && (definiteH || !byBasis)) {
-                    it->forcedH = basis;
-                } else if (hb.u == Len::Px) {
+                bool pxBasis = st->flexBasis.u == Len::Px, pctBasis = st->flexBasis.u == Len::Pct;
+                float edge = st->borderBox ? 0 : vpbOf(*it);
+                if (definiteH && (pxBasis || pctBasis)) {
+                    base = st->flexBasis.resolve(lower) + edge;
+                    it->forcedH = base;
+                } else if (pxBasis) {
                     // Flexbox 9.9.1: in a container whose height is not definite an item counts with its content
                     // height; its flex basis only caps one that cannot grow and floors one that cannot shrink
-                    if (st->flexGrow <= 0) cap = basis;
-                    if (st->flexShrink <= 0) floor = basis;
+                    if (st->flexGrow <= 0) cap = st->flexBasis.v + edge;
+                    if (st->flexShrink <= 0) floor = st->flexBasis.v + edge;
+                } else if (st->height.u == Len::Px) {
+                    it->forcedH = st->height.v + edge;
                 }
             }
             Mark a = mark(c);
             layoutBox(c, *it, ix, y + it->m[0], W);
             if (cap >= 0 && it->h > cap) setHeight(c, *it, cap);
             else if (floor >= 0 && it->h < floor) setHeight(c, *it, floor);
+            // the least the item may take (Flexbox 4.5): its min-height, else nothing for a scroll container and its
+            // content's height for any other
+            float edge = vpbOf(*it), least = it->naturalH + edge;
+            if (st && st->minHeight.definite() && (st->minHeight.u == Len::Px || definiteH))
+                least = st->minHeight.resolve(lower) + (st->borderBox ? 0 : edge);
+            else if (st && st->scrollContainer())
+                least = edge;
+            if (base >= 0) {  // the hypothetical size (9.2 C): the base, but not below the minimum or above max-height
+                float hyp = std::max(base, least);
+                if (st->maxHeight.u == Len::Px) hyp = std::min(hyp, std::max(least, st->maxHeight.v + (st->borderBox ? 0 : edge)));
+                if (std::fabs(hyp - it->h) > 0.01f) setHeight(c, *it, hyp);
+            } else {
+                base = it->h;
+            }
             float freeX = W - (it->m[3] + it->w + it->m[1]), dx = 0;
             if (freeX > 0.01f) {
                 if (mlA && mrA) dx = freeX / 2;
@@ -2979,7 +3006,7 @@ float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float
                 else if (al == 3) dx = freeX;
             }
             moveBox(c, *it, a, mark(c), dx, 0);
-            ci.push_back({it, a, mark(c)});
+            ci.push_back({it, a, mark(c), base, std::min(least, it->h)});
             y = it->y + it->h + it->m[2] + gap;
             if (b.firstBaseline < 0 && it->firstBaseline >= 0) b.firstBaseline = it->firstBaseline;
         }
@@ -2989,14 +3016,39 @@ float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float
             for (auto& e : ci)
                 if (const Style* st = fst(e.b)) sumGrow += st->flexGrow;
             if (sumGrow > 0) {
+                // Resolving the flexible lengths (9.7): the free space is what the flex base sizes leave (the
+                // hypothetical size of an item that cannot grow, or whose base is above it), shared by flex-grow
+                // (all of it only when the factors add up to 1 or more); an item that would come out below its
+                // minimum is held there, and the rest is shared again
+                std::vector<float> target(ci.size());
+                std::vector<bool> frozen(ci.size());
+                for (size_t i = 0; i < ci.size(); ++i) {
+                    const Style* st = fst(ci[i].b);
+                    frozen[i] = !st || st->flexGrow <= 0 || ci[i].base > ci[i].b->h;
+                    target[i] = ci[i].b->h;
+                }
+                for (size_t round = 0; round <= ci.size(); ++round) {
+                    float free = lower - total, grows = 0;
+                    for (size_t i = 0; i < ci.size(); ++i) {
+                        free += ci[i].b->h - (frozen[i] ? target[i] : ci[i].base);
+                        if (!frozen[i]) grows += fst(ci[i].b)->flexGrow;
+                    }
+                    if (grows <= 0) break;
+                    if (grows < 1) free *= grows;
+                    bool violated = false;
+                    for (size_t i = 0; i < ci.size(); ++i) {
+                        if (frozen[i]) continue;
+                        target[i] = ci[i].base + std::max(0.f, free) * fst(ci[i].b)->flexGrow / grows;
+                        if (target[i] < ci[i].floor) target[i] = ci[i].floor, frozen[i] = violated = true;
+                    }
+                    if (!violated) break;
+                }
                 float acc = 0;
-                for (auto& e : ci) {
-                    moveBox(c, *e.b, e.m0, e.m1, 0, acc);
-                    const Style* st = fst(e.b);
-                    float g = st ? st->flexGrow : 0;
-                    if (g > 0) {
-                        float extra = freeY * g / std::max(1.f, sumGrow);
-                        setHeight(c, *e.b, e.b->h + extra);
+                for (size_t i = 0; i < ci.size(); ++i) {
+                    moveBox(c, *ci[i].b, ci[i].m0, ci[i].m1, 0, acc);
+                    float extra = target[i] - ci[i].b->h;
+                    if (std::fabs(extra) > 0.01f) {
+                        setHeight(c, *ci[i].b, target[i]);
                         acc += extra;
                     }
                 }
@@ -3093,8 +3145,17 @@ float layoutFlex(Ctx& c, Box& b, float ix, float iy, float W, float lower, float
         f.grow = st ? st->flexGrow : 0;
         f.shrink = st ? st->flexShrink : 1;
         bool defBasis = st && st->flexBasis.definite(), defW = st && st->width.definite() && !it->replaced;
+        // an item with an aspect ratio whose height is that of a stretched single line in a container of definite
+        // height: its width through the ratio (Flexbox 9.2 B; CSS Sizing 4, 5.1)
+        float stretchedW = -1;
+        if (st && !it->replaced && st->aspectRatio > 0 && st->height.u == Len::Auto && alignOf(it) == 0 && !s.flexWrap && lower >= 0 &&
+            lower == upper && st->margin[0].u != Len::Auto && st->margin[2].u != Len::Auto) {
+            float vpb = vpbOf(*it), h = std::max(0.f, lower - it->m[0] - it->m[2]) - (st->borderBox ? 0 : vpb);
+            stretchedW = std::max(0.f, st->borderBox ? h * st->aspectRatio : h * st->aspectRatio + hpb);
+        }
         if (defBasis) f.base = st->flexBasis.resolve(W) + (st->borderBox ? 0 : hpb);
         else if (defW) f.base = st->width.resolve(W) + (st->borderBox ? 0 : hpb);
+        else if (stretchedW >= 0) f.base = stretchedW;
         else f.base = cMax;
         f.base = std::max(f.base, hpb);
         f.mx = (st && st->maxWidth.definite()) ? st->maxWidth.resolve(W) + (st->borderBox ? 0 : hpb) : 1e9f;

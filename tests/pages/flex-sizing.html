@@ -1,0 +1,92 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Flex sizing test</title>
+<style>
+  body { margin: 8px; font: 14px Segoe UI, sans-serif; }
+  .ok { color: #1a7f37; } .bad { color: #c5221f; font-weight: bold; }
+  section { margin: 0 0 6px; }
+  .c { display: flex; width: 300px; background: #ddd; }
+  .col { flex-direction: column; }
+  .c > * { background: #8cf; outline: 1px solid #036; }
+  i { display: block; width: 10px; }
+</style>
+</head>
+<body>
+<!-- Flexbox 9 and CSS Sizing 4: percentage flex bases in columns, resolving the flexible lengths with minimums, and
+     items with aspect-ratio. Each item's place and size in its container as a reference browser gives them -->
+<section title="a percentage flex-basis is of a definite column&#x27;s height"><div class="c col" style="height:100px"><div style="flex:0 0 20%"></div><div style="flex:1"></div></div></section>
+<section title="a percentage flex-basis that can grow and shrink, beside a fixed item"><div class="c col" style="height:100px"><div style="flex-basis:50%"></div><div style="height:10px"></div></div></section>
+<section title="a percentage flex-basis of a column with no definite height counts as the content"><div class="c col"><div style="flex:0 0 20%"><i style="height:7px"></i></div><div><i style="height:9px"></i></div></div></section>
+<section title="a percentage of the content box: padding left out"><div class="c col" style="height:100px;padding:10px;box-sizing:border-box"><div style="flex:0 0 50%"></div></div></section>
+<section title="flex: 1 items share the column whatever their content holds"><div class="c col" style="height:100px"><div style="flex:1"><i style="height:50px"></i></div><div style="flex:1"><i style="height:10px"></i></div></div></section>
+<section title="an item does not grow less than its content: the other takes the rest"><div class="c col" style="height:100px"><div style="flex:1"><i style="height:80px"></i></div><div style="flex:1"><i style="height:10px"></i></div></div></section>
+<section title="min-height: 0 lets an item be smaller than its content"><div class="c col" style="height:100px"><div style="flex:1;min-height:0"><i style="height:80px"></i></div><div style="flex:1"><i style="height:10px"></i></div></div></section>
+<section title="a scroll container&#x27;s minimum is nothing"><div class="c col" style="height:100px"><div style="flex:1;overflow:hidden"><i style="height:80px"></i></div><div style="flex:1"><i style="height:10px"></i></div></div></section>
+<section title="flex-grow shares in proportion, after the fixed item"><div class="c col" style="height:100px"><div style="flex:2"></div><div style="flex:1"></div><div style="height:10px"></div></div></section>
+<section title="flex-grow factors adding up to less than 1 share only that much"><div class="c col" style="height:100px"><div style="flex:0.25 0 0%"></div><div style="flex:0.25 0 0%"></div></div></section>
+<section title="percentage bases with gaps and margins"><div class="c col" style="height:100px;gap:10px"><div style="flex:1 1 30%"></div><div style="flex:1 1 10%;margin:5px 0"></div></div></section>
+<section title="max-height holds a growing item, the other takes the rest"><div class="c col" style="height:100px"><div style="flex:1 1 50%;max-height:20px"></div><div style="flex:1"></div></div></section>
+<section title="a percentage basis is of the content box, or the border box with box-sizing"><div class="c col" style="height:100px"><div style="flex:1 1 50%;padding:5px;border:2px solid"></div><div style="flex:1 1 50%;box-sizing:border-box;padding:5px"></div></div></section>
+<section title="an aspect-ratio item with a height takes its width from it"><div class="c"><div style="aspect-ratio:2/1;height:20px"></div><div style="flex:1;height:5px"></div></div></section>
+<section title="a stretched aspect-ratio item takes its width from the line&#x27;s height"><div class="c" style="height:50px"><div style="aspect-ratio:2/1"></div><div style="flex:1"></div></div></section>
+<section title="an aspect-ratio item that is not stretched and has no size is empty"><div class="c" style="height:50px;align-items:flex-start"><div style="aspect-ratio:2/1"></div><div style="flex:1"></div></div></section>
+<section title="in a column, the width makes the height"><div class="c col"><div style="aspect-ratio:3/1"></div><div style="aspect-ratio:3/1;width:60px"></div></div></section>
+<section title="in a column not stretched, the height makes the width"><div class="c col" style="align-items:flex-start"><div style="aspect-ratio:2/1;height:30px"></div></div></section>
+<section title="the ratio is of the content box, or the border box with box-sizing; a square stretched"><div class="c" style="height:40px"><div style="aspect-ratio:2/1;height:20px;padding:0 5px"></div><div style="aspect-ratio:2/1;height:20px;box-sizing:border-box;padding:0 5px"></div><div style="aspect-ratio:1"></div></div></section>
+<section title="max-height limits the height the ratio takes"><div class="c" style="height:40px;align-items:center"><div style="aspect-ratio:2/1;height:20px;max-height:10px"></div><div style="aspect-ratio:1;height:30px;flex-shrink:0"></div></div></section>
+<section title="a stretched ratio item without its margins, and with box-sizing"><div class="c" style="height:40px"><div style="aspect-ratio:2/1;margin:5px 0"></div><div style="aspect-ratio:2/1;border:5px solid;box-sizing:border-box"></div></div></section>
+<section title="a tall ratio in a row"><div class="c" style="height:60px"><div style="aspect-ratio:1/2;min-width:0"></div></div></section>
+<section title="an inline-block with a ratio and a height"><div class="c" style="display:block;height:40px"><span style="display:inline-block;aspect-ratio:3/1;height:10px;vertical-align:top"></span></div></section>
+<section title="a float with a ratio and a height"><div class="c" style="display:block;height:40px"><div style="float:left;aspect-ratio:1/2;height:40px"></div></div></section>
+<div id="results"></div>
+<script>
+var pass = 0, fail = 0;
+var want = [
+  "0,0,300,20 | 0,20,300,80",
+  "0,0,300,50 | 0,50,300,10",
+  "0,0,300,7 | 0,7,300,9",
+  "10,10,280,40",
+  "0,0,300,50 | 0,50,300,50",
+  "0,0,300,80 | 0,80,300,20",
+  "0,0,300,50 | 0,50,300,50",
+  "0,0,300,50 | 0,50,300,50",
+  "0,0,300,60 | 0,60,300,30 | 0,90,300,10",
+  "0,0,300,25 | 0,25,300,25",
+  "0,0,300,50 | 0,65,300,30",
+  "0,0,300,20 | 0,20,300,80",
+  "0,0,300,56.22 | 0,56.22,300,43.78",
+  "0,0,40,20 | 40,0,260,5",
+  "0,0,100,50 | 100,0,200,50",
+  "0,0,0,0 | 0,0,300,0",
+  "0,0,300,100 | 0,100,60,20",
+  "0,0,60,30",
+  "0,0,50,20 | 50,0,40,20 | 90,0,40,40",
+  "0,15,20,10 | 20,5,30,30",
+  "0,5,60,30 | 60,0,80,40",
+  "0,0,30,60",
+  "0,0,30,10",
+  "0,0,20,40"
+];
+function shape(sec) {
+  var c = sec.firstElementChild, cr = c.getBoundingClientRect();
+  return [].map.call(c.children, function (k) {
+    var r = k.getBoundingClientRect();
+    return [r.left - cr.left, r.top - cr.top, r.width, r.height].map(function (v) { return Math.round(v * 100) / 100; }).join(',');
+  }).join(' | ');
+}
+[].forEach.call(document.querySelectorAll('section'), function (sec, i) {
+  var got = shape(sec), ok = want && got === want[i];
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + sec.title + (ok ? '' : ' (got ' + got + ', want ' + (want && want[i]) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+});
+console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+document.title = 'Flex sizing test: ' + pass + ' passed, ' + fail + ' failed';
+</script>
+</body>
+</html>

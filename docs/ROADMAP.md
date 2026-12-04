@@ -1082,6 +1082,13 @@ and the new pages pass in a reference browser too.
   its columns), and shares what is left evenly among the others; what the cells hold counts for nothing. `col` and
   `colgroup` (with `span`) give their columns widths in the automatic layout too, and a table with a width is never
   narrower than its columns need (it overflowed its width before). `tests/pages/table-layout.html` matches Edge.
+- **Flexible lengths in columns** (Flexbox 9.2 and 9.7): a percentage `flex-basis` is of a column container's
+  definite height (`flex: 1` is `0%`, so such items share the column whatever they hold); an item starts from its
+  basis but not below its minimum (its `min-height`, nothing for a scroll container, else its content's height),
+  and growing shares the space the bases leave, holding an item at its minimum and sharing the rest again.
+  **`aspect-ratio` with a height** (CSS Sizing 4, 5): an item, inline-block or float with a height and no width takes
+  its width through the ratio, and a stretched flex item through its line's height. `tests/pages/flex-sizing.html`
+  matches Edge.
 - **The address bar's text field** has a selection of its own (it had all or nothing): a press puts the caret there
   and a drag selects, a press that focuses the bar without a drag selects all of it, a double press a word and a
   triple press all; Shift with the arrows, Home and End extends the selection and Ctrl moves by words; typing and
