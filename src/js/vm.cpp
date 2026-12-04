@@ -1383,8 +1383,10 @@ Value Vm::get(Value target, PropKey k) {
         if (k.cell() == a.length) return Value::i32((int32_t)s.size());
         return getObj(stringProto, k, target);
     }
-    if (target.isNullish() || target.isEmpty())
+    if (target.isNullish() || target.isEmpty()) {
+        if (k.isSymbol() && k.cell() == symIterator && !target.isEmpty()) throwNotIterable(target, nullptr);  // as V8 says it
         throwError(Err::TypeError, "Cannot read properties of %s (reading '%s')", target.isNull() ? "null" : "undefined", keyName(*this, k).c_str());
+    }
     return getObj(protoOf(target), k, target);
 }
 
@@ -2164,7 +2166,7 @@ bool Vm::iterStep(JSIter* it, Value& out) {
     }
 }
 
-bool Vm::iterate(Value iterable, const std::function<bool(Value)>& each) {
+bool Vm::iterate(Value iterable, const std::function<bool(Value)>& each, const Ins* site) {
     if (iterable.isObject() && iterable.asObject()->cls == Cls::Array && iterable.asObject()->proto == arrayProto &&
         !(iterable.asObject()->oflags & OF_SLOWIDX) && !iterable.asObject()->find(PropKey::of(symIterator)) && !protoIndexProps && plainArrayIteration()) {
         JSArray* arr = (JSArray*)iterable.asObject();
@@ -2181,8 +2183,9 @@ bool Vm::iterate(Value iterable, const std::function<bool(Value)>& each) {
             if (!each(v)) return false;
         return true;
     }
+    if (iterable.isNullish()) throwNotIterable(iterable, site);
     Value m = get(iterable, PropKey::of(symIterator));
-    if (!isCallable(m)) throwError(Err::TypeError, "%s is not iterable", utf16to8(inspect(iterable, 0)).c_str());
+    if (!isCallable(m)) throwNotIterable(iterable, site);
     Value itv = call(m, iterable, nullptr, 0);
     if (!itv.isObject()) throwError(Err::TypeError, "Result of the Symbol.iterator method is not an object");
     JSObject* ito = itv.asObject();
@@ -2758,20 +2761,6 @@ std::u16string Vm::inspect(Value v, int depth, bool quoteStrings) {
 }
 
 // ---------------------------------------------------------------------------- the interpreter
-// For "x is not a function" errors: names the thing that was called by finding the instruction that loaded it.
-static std::string calleeText(const FuncProto* p, const Ins* callIns, uint16_t reg) {
-    const Ins* first = p->code.data();
-    for (const Ins* q = callIns - 1; q >= first && callIns - q < 64; --q) {
-        if (q->a != reg) continue;
-        if (q->op == OP_GetProp && q->c < p->consts.size() && p->consts[q->c].isString()) return "." + utf16to8(p->consts[q->c].asString()->s);
-        if ((q->op == OP_GetGlobal || q->op == OP_GetGlobalTypeof) && q->bx < p->consts.size() && p->consts[q->bx].isString())
-            return utf16to8(p->consts[q->bx].asString()->s);
-        if (q->op == OP_GetElem) return "[...]";
-        if (q->op == OP_Move || q->op == OP_GetCtx || q->op == OP_Closure || q->op == OP_Call || q->op == OP_LoadK) break;
-    }
-    return "";
-}
-
 static const Handler* findHandler(FuncProto* p, uint32_t at, bool finallyOnly) {
     for (auto& h : p->handlers)
         if (at >= h.start && at < h.end && (h.isFinally || !finallyOnly)) return &h;
@@ -3091,16 +3080,11 @@ Value Vm::runFrames(size_t base) {
                     case OP_ArrayHole: ((JSArray*)R(i.a).asCell())->elems.push_back(Value::empty()); break;
                     case OP_ArraySpread: {
                         JSArray* arr = (JSArray*)R(i.a).asCell();
-                        Value src = R(i.b);
                         fr->pc = pc;
-                        if (src.isObject() && src.asObject()->cls == Cls::Array) {
-                            JSArray* s = (JSArray*)src.asObject();
-                            for (size_t k = 0; k < s->elems.size(); ++k) arr->elems.push_back(s->elems[k].isEmpty() ? Value::undef() : s->elems[k]);
-                        } else
-                            iterate(src, [arr](Value v) {
-                                arr->elems.push_back(v);
-                                return true;
-                            });
+                        iterate(R(i.b), [arr](Value v) {
+                            arr->elems.push_back(v);
+                            return true;
+                        }, pc - 1);
                         break;
                     }
                     case OP_NewRegExp: {
@@ -3150,8 +3134,11 @@ Value Vm::runFrames(size_t base) {
                                 break;
                             }
                         }
-                        if (o.isNullish()) throwError(Err::TypeError, "Cannot read properties of %s (reading '%s')", o.isNull() ? "null" : "undefined",
-                                                      utf16to8(inspect(kv, 0, false)).c_str());
+                        if (o.isNullish()) {
+                            if (kv.isSymbol() && kv.asCell() == symIterator) throwNotIterable(o, nullptr);  // as V8 says it
+                            throwError(Err::TypeError, "Cannot read properties of %s (reading '%s')", o.isNull() ? "null" : "undefined",
+                                       utf16to8(inspect(kv, 0, false)).c_str());
+                        }
                         R(i.a) = get(o, toKey(kv));
                         break;
                     }
@@ -3176,7 +3163,9 @@ Value Vm::runFrames(size_t base) {
                                 }
                             }
                         }
-                        if (o.isNullish()) throwError(Err::TypeError, "Cannot set properties of %s", o.isNull() ? "null" : "undefined");
+                        if (o.isNullish())
+                            throwError(Err::TypeError, "Cannot set properties of %s (setting '%s')", o.isNull() ? "null" : "undefined",
+                                       utf16to8(inspect(kv, 0, false)).c_str());
                         PropKey k = toKey(kv);
                         if (!set(o, k, R(i.c)) && fr->code->isStrict) {
                             fr->pc = pc;
@@ -3264,7 +3253,8 @@ Value Vm::runFrames(size_t base) {
                     case OP_RequireObj:
                         if (R(i.a).isNullish()) {
                             fr->pc = pc;
-                            throwError(Err::TypeError, "Cannot read properties of %s", R(i.a).isNull() ? "null" : "undefined");
+                            throwError(Err::TypeError, "Cannot read properties of %s (reading '%s')", R(i.a).isNull() ? "null" : "undefined",
+                                       utf16to8(inspect(R(i.b), 0, false)).c_str());
                         }
                         break;
                     case OP_DefMethod:
@@ -3317,7 +3307,10 @@ Value Vm::runFrames(size_t base) {
                         break;
                     }
                     case OP_CheckObj:
-                        if (R(i.a).isNullish()) throwError(Err::TypeError, "Cannot destructure '%s' as it is %s.", utf16to8(inspect(R(i.a), 0)).c_str(), R(i.a).isNull() ? "null" : "undefined");
+                        if (R(i.a).isNullish()) {
+                            fr->pc = pc;
+                            throwNotCoercible(R(i.a), pc - 1);
+                        }
                         break;
 
                     case OP_Add: {
@@ -3566,16 +3559,7 @@ Value Vm::runFrames(size_t base) {
                                 break;
                             }
                         }
-                        if (!isCallable(callee)) {
-                            std::string what = calleeText(fr->code, pc - 1, i.b);
-                            std::string shown = utf16to8(inspect(callee, 0));
-                            if (what.empty()) throwError(Err::TypeError, "%s is not a function", shown.c_str());
-                            if (what[0] == '.' || what[0] == '[') {
-                                std::string owner = b2[1].isObject() ? "object" : utf16to8(inspect(b2[1], 0));
-                                throwError(Err::TypeError, "%s%s is not a function (it is %s)", b2[1].isObject() ? "(...)" : owner.c_str(), what.c_str(), shown.c_str());
-                            }
-                            throwError(Err::TypeError, "%s is not a function (it is %s)", what.c_str(), shown.c_str());
-                        }
+                        if (!isCallable(callee)) throwNotCallable(callee, pc - 1);
                         Value r = call(callee, b2[1], b2 + 2, i.c);
                         regs[i.a] = r;
                         break;
@@ -3583,6 +3567,7 @@ Value Vm::runFrames(size_t base) {
                     case OP_New: {
                         Value* b2 = regs + i.b;
                         fr->pc = pc;
+                        if (!isConstructor(b2[0])) throwNotCallable(b2[0], pc - 1, true);
                         if (gc.shouldCollect()) gc.collect();
                         Value r = construct(b2[0], b2 + 2, i.c, b2[0]);
                         regs[i.a] = r;
@@ -3592,6 +3577,7 @@ Value Vm::runFrames(size_t base) {
                     case OP_NewSpread: {
                         Value* b2 = regs + i.b;
                         fr->pc = pc;
+                        if (i.op == OP_CallSpread ? !isCallable(b2[0]) : !isConstructor(b2[0])) throwNotCallable(b2[0], pc - 1, i.op == OP_NewSpread);
                         JSArray* arr = (JSArray*)b2[2].asCell();
                         Value r = i.op == OP_CallSpread ? call(b2[0], b2[1], arr->elems.data(), (int)arr->elems.size())
                                                          : construct(b2[0], arr->elems.data(), (int)arr->elems.size(), b2[0]);
@@ -3698,8 +3684,9 @@ Value Vm::runFrames(size_t base) {
                             R(i.a) = Value::cell(newIter(Cls::StringIter, src, 0));
                             R(i.a + 1) = Value::empty();
                         } else {
+                            if (src.isNullish()) throwNotIterable(src, pc - 1);
                             Value m = get(src, PropKey::of(symIterator));
-                            if (!isCallable(m)) throwError(Err::TypeError, "%s is not iterable", utf16to8(inspect(src, 0)).c_str());
+                            if (!isCallable(m)) throwNotIterable(src, pc - 1);
                             Value itv = call(m, src, nullptr, 0);
                             if (!itv.isObject()) throwError(Err::TypeError, "Result of the Symbol.iterator method is not an object");
                             Cls c = itv.asObject()->cls;
@@ -3770,7 +3757,7 @@ Value Vm::runFrames(size_t base) {
                     case OP_GetAsyncIter: {
                         fr->pc = pc;
                         Value next;
-                        Value it = getAsyncIterator(R(i.b), next);
+                        Value it = getAsyncIterator(R(i.b), next, pc - 1);
                         R(i.a) = it;
                         R(i.a + 1) = next;
                         break;
@@ -4022,8 +4009,10 @@ Value Vm::runFrames(size_t base) {
                             FuncProto* code = compileEval(*this, src, fr->code->evalSites[site], fr->code->file);
                             JSFunction* fn = makeClosure(code, fr->ctx, fr);
                             R(i.a) = callFunction(fn, Value::undef(), nullptr, 0, Value::undef(), false);
-                        } else
+                        } else {
+                            if (!isCallable(callee)) throwNotCallable(callee, pc - 2);  // (pc has passed the eval site's word too)
                             R(i.a) = call(callee, R(i.b + 1), argv, argc);
+                        }
                         break;
                     }
                     case OP_ClassInit: {

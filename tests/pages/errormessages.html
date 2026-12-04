@@ -1,0 +1,691 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Error messages test</title>
+<style>body{font:14px sans-serif;margin:8px}.ok{color:#080}.bad{color:#c00;font-weight:bold}</style>
+</head>
+<body><div id="results"></div>
+<script>
+// How a TypeError names the code that failed, as V8 words it (ECMA-262 leaves the text of error messages to
+// implementations; this browser follows Chrome's): the expression as written for what is not a function, not a
+// constructor or not iterable ("o.a.b is not a function", "one is not a function or its return value is not
+// iterable"), with what V8 does not spell out as "(intermediate value)" and literals folded as its parser folds
+// them; the value described by its type where V8 names no code ("number 5 is not iterable (cannot read property
+// Symbol(Symbol.iterator))", "object null is not a function"); object patterns given null or undefined ("Cannot
+// destructure property 'a' of 'o.m' as it is undefined."). Each wanted message is Chromium's. Not followed: names
+// of V8's internal variables that its messages let out (".for" in for-of heads) and its text for yield*.
+var pass = 0, fail = 0;
+function report(name, got, want) {
+  var ok = got === want;
+  ok ? pass++ : fail++;
+  var row = document.createElement('div');
+  row.className = ok ? 'ok' : 'bad';
+  row.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' (got ' + JSON.stringify(got) + ', want ' + JSON.stringify(want) + ')');
+  document.getElementById('results').appendChild(row);
+  console.log(row.textContent);
+}
+function describe(e) { return (e && e.constructor && e.constructor.name) + ': ' + (e && e.message); }
+function check(name, f, want) {
+  var got = '(no error)';
+  try { f(); } catch (e) { got = describe(e); }
+  report(name, got, want);
+}
+var pending = [];
+function later(name, f, want) {
+  pending.push(f().then(function () { report(name, '(no error)', want); }, function (e) { report(name, describe(e), want); }));
+}
+
+var g = 1, k = 'zz', arr = [], o;
+function reset() {
+  o = { a: { b: {} }, n: null, s: 'str', c: 1, f: function () { return 1; }, g: function () { return { f: undefined }; } };
+}
+function one() { return 1; }
+function none() {}
+function Foo() {}
+var aa = function () { return { b: function () { return 1; } }; };
+class Cls { m() { return super.nope(); } static x() { return this.nope(); } }
+class P { #f = 1; m() { this.#f(); } static s() { return P.#g(); } static #g = 2; }
+
+reset();
+check("global call", function () { g(); },
+  "TypeError: g is not a function");
+check("local call", function () { var l = 1; l(); },
+  "TypeError: l is not a function");
+check("param call", function (p) { p(); },
+  "TypeError: p is not a function");
+check("member", function () { o.m(); },
+  "TypeError: o.m is not a function");
+check("this member", function () { this.m(); }.bind({}),
+  "TypeError: this.m is not a function");
+check("chain", function () { o.a.b.c(); },
+  "TypeError: o.a.b.c is not a function");
+check("optional", function () { o?.m(); },
+  "TypeError: o?.m is not a function");
+check("optional chain", function () { o?.a.m(); },
+  "TypeError: o?.a.m is not a function");
+check("string key", function () { o['m'](); },
+  "TypeError: o.m is not a function");
+check("odd string key", function () { o['m-n'](); },
+  "TypeError: o.m-n is not a function");
+check("number key", function () { o[0](); },
+  "TypeError: o[0] is not a function");
+check("var key", function () { o[k](); },
+  "TypeError: o[k] is not a function");
+check("member key", function () { o[o.s](); },
+  "TypeError: o[o.s] is not a function");
+check("expr key", function () { o[1 + 1](); },
+  "TypeError: o[2] is not a function");
+check("call result", function () { one()(); },
+  "TypeError: one(...) is not a function");
+check("call then member", function () { one().m(); },
+  "TypeError: one(...).m is not a function");
+check("comma", function () { (0, o.m)(); },
+  "TypeError: (0 , o.m) is not a function");
+check("paren", function () { (o.m)(); },
+  "TypeError: o.m is not a function");
+check("or", function () { (o.n || o.m)(); },
+  "TypeError: (o.n || o.m) is not a function");
+check("new then member", function () { new Foo().m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("object literal", function () { ({}).m(); },
+  "TypeError: {}.m is not a function");
+check("array literal", function () { [].m(); },
+  "TypeError: [].m is not a function");
+check("string literal", function () { 'str'.m(); },
+  "TypeError: \"str\".m is not a function");
+check("number literal", function () { (1).m(); },
+  "TypeError: 1.m is not a function");
+check("template", function () { `t`.m(); },
+  "TypeError: \"t\".m is not a function");
+check("regexp", function () { /r/.m(); },
+  "TypeError: /r/.m is not a function");
+check("function literal", function () { (function () {}).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("arrow literal", function () { (() => 1).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("super", function () { new Cls().m(); },
+  "TypeError: (intermediate value).nope is not a function");
+check("static this", function () { Cls.x(); },
+  "TypeError: this.nope is not a function");
+check("spread call", function () { var a = []; o.m(...a); },
+  "TypeError: o.m is not a function");
+check("tagged", function () { o.m`x`; },
+  "TypeError: o.m is not a function");
+check("long chain", function () { var z = { a: { b: { c: { d: {} } } } }; z.a.b.c.d.e(); },
+  "TypeError: z.a.b.c.d.e is not a function");
+check("multi-line", function () { o
+  .m(); },
+  "TypeError: o.m is not a function");
+check("comment", function () { o /* c */ . m(); },
+  "TypeError: o.m is not a function");
+check("array element", function () { arr[0](); },
+  "TypeError: arr[0] is not a function");
+check("nested key call", function () { o[one()](); },
+  "TypeError: o[one(...)] is not a function");
+check("new number", function () { new 5; },
+  "TypeError: 5 is not a constructor");
+check("new member", function () { new o.m(); },
+  "TypeError: o.m is not a constructor");
+check("new member no args", function () { new o.m; },
+  "TypeError: o.m is not a constructor");
+check("new local", function () { var l = 1; new l(); },
+  "TypeError: l is not a constructor");
+check("new global", function () { new g(); },
+  "TypeError: g is not a constructor");
+check("new arrow", function () { var ar = () => 1; new ar(); },
+  "TypeError: ar is not a constructor");
+check("new method", function () { new o.a.b(); },
+  "TypeError: o.a.b is not a constructor");
+check("for of number", function () { for (var x of 5); },
+  "TypeError: 5 is not iterable");
+check("for of member", function () { for (var x of o.a); },
+  "TypeError: o.a is not iterable");
+check("for of local", function () { var l = {}; for (var x of l); },
+  "TypeError: l is not iterable");
+check("spread number", function () { [...5]; },
+  "TypeError: 5 is not iterable");
+check("spread member", function () { [...o.a]; },
+  "TypeError: o.a is not iterable");
+check("spread arg", function () { one(...o.a); },
+  "TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function");
+check("spread undefined", function () { [...o.m]; },
+  "TypeError: o.m is not iterable");
+check("array destructure", function () { var [a] = o.a; },
+  "TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("array destructure number", function () { var [a] = 5; },
+  "TypeError: 5 is not iterable");
+check("array destructure undefined", function () { var [a] = o.m; },
+  "TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("read undefined", function () { o.m.n; },
+  "TypeError: Cannot read properties of undefined (reading 'n')");
+check("read null", function () { o.n.x; },
+  "TypeError: Cannot read properties of null (reading 'x')");
+check("read undefined keyed", function () { o.m[k]; },
+  "TypeError: Cannot read properties of undefined (reading 'zz')");
+check("read undefined symbol", function () { o.m[Symbol.iterator]; },
+  "TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("write undefined", function () { o.m.n = 1; },
+  "TypeError: Cannot set properties of undefined (setting 'n')");
+check("write null keyed", function () { o.n[0] = 1; },
+  "TypeError: Cannot set properties of null (setting '0')");
+check("destructure null", function () { var { a } = null; },
+  "TypeError: Cannot destructure property 'a' of 'null' as it is null.");
+check("destructure undefined", function () { var { a } = undefined; },
+  "TypeError: Cannot destructure property 'a' of 'undefined' as it is undefined.");
+check("destructure param", function () { (function ({ a }) {})(); },
+  "TypeError: Cannot destructure property 'a' of 'undefined' as it is undefined.");
+check("destructure empty", function () { var {} = null; },
+  "TypeError: Cannot destructure 'null' as it is null.");
+check("destructure member", function () { var { a } = o.m; },
+  "TypeError: Cannot destructure property 'a' of 'o.m' as it is undefined.");
+check("map callback", function () { [1].map(5); },
+  "TypeError: number 5 is not a function");
+check("map undefined", function () { [1].map(o.m); },
+  "TypeError: undefined is not a function");
+check("forEach object", function () { [1].forEach({}); },
+  "TypeError: object is not a function");
+reset();
+check("spread arg undefined", function () { one(...o.m); },
+  "TypeError: o.m is not iterable (cannot read property undefined)");
+check("spread arg null", function () { one(...null); },
+  "TypeError: null is not iterable (cannot read property null)");
+check("spread arg number", function () { one(...5); },
+  "TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function");
+check("spread arg object", function () { one(...o.a); },
+  "TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function");
+check("spread arg call", function () { one(...one()); },
+  "TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function");
+check("spread arg second", function () { one(1, ...o.a); },
+  "TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function");
+check("new spread object", function () { new Foo(...o.a); },
+  "TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function");
+check("new spread undefined", function () { new Foo(...o.m); },
+  "TypeError: o.m is not iterable (cannot read property undefined)");
+check("array spread call", function () { [...one()]; },
+  "TypeError: one is not a function or its return value is not iterable");
+check("array spread null", function () { [...null]; },
+  "TypeError: null is not iterable");
+check("array spread second", function () { [1, ...o.a]; },
+  "TypeError: o.a is not iterable");
+check("for of call", function () { for (var x of one()); },
+  "TypeError: one is not a function or its return value is not iterable");
+check("for of member call", function () { for (var x of o.a.b.f?.()); },
+  "TypeError: o.a.b.f is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("for of undefined", function () { for (var x of o.m); },
+  "TypeError: o.m is not iterable");
+check("for of null", function () { for (var x of null); },
+  "TypeError: null is not iterable");
+check("for of paren", function () { for (var x of (o.a)); },
+  "TypeError: o.a is not iterable");
+check("for of let", function () { for (let x of o.a); },
+  "TypeError: o.a is not iterable");
+check("var array number", function () { var [a] = 5; },
+  "TypeError: 5 is not iterable");
+check("var array null", function () { var [a] = null; },
+  "TypeError: null is not iterable");
+check("var array call", function () { var [a] = one(); },
+  "TypeError: one is not a function or its return value is not iterable");
+check("let array member", function () { let [b] = o.a; },
+  "TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("assign array member", function () { var a; [a] = o.a; },
+  "TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("assign array number", function () { var a; [a] = 5; },
+  "TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("assign array call", function () { var a; [a] = one(); },
+  "TypeError: number 1 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("param array number", function () { (function ([a]) {})(5); },
+  "TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("param array null", function () { (function ([a]) {})(null); },
+  "TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("var object null", function () { var { a } = null; },
+  "TypeError: Cannot destructure property 'a' of 'null' as it is null.");
+check("var object member", function () { var { a } = o.m; },
+  "TypeError: Cannot destructure property 'a' of 'o.m' as it is undefined.");
+check("var object call", function () { var { a } = (function () {})(); },
+  "TypeError: Cannot destructure property 'a' of '(intermediate value)(...)' as it is undefined.");
+check("assign object member", function () { var a; ({ a } = o.m); },
+  "TypeError: Cannot destructure property 'a' of 'o.m' as it is undefined.");
+check("assign object null", function () { var a; ({ a } = null); },
+  "TypeError: Cannot destructure property 'a' of 'null' as it is null.");
+check("var object computed", function () { var { [k]: a } = null; },
+  "TypeError: Cannot destructure 'null' as it is null.");
+check("var object rest", function () { var { ...r } = null; },
+  "TypeError: Cannot destructure 'null' as it is null.");
+check("var object empty", function () { var {} = null; },
+  "TypeError: Cannot destructure 'null' as it is null.");
+check("var object nested", function () { var { a: { b } } = { a: null }; },
+  "TypeError: Cannot read properties of null (reading 'b')");
+check("var object nested undefined", function () { var { a: { b } } = {}; },
+  "TypeError: Cannot read properties of undefined (reading 'b')");
+check("var object default", function () { var { a = 1 } = null; },
+  "TypeError: Cannot read properties of null (reading 'a')");
+check("var object string key", function () { var { 'q-r': a } = null; },
+  "TypeError: Cannot destructure property 'q-r' of 'null' as it is null.");
+check("var object number key", function () { var { 0: a } = null; },
+  "TypeError: Cannot destructure property '0' of 'null' as it is null.");
+check("var object second", function () { var { a, b } = undefined; },
+  "TypeError: Cannot destructure property 'a' of 'undefined' as it is undefined.");
+check("param object null", function () { (function ({ a }) {})(null); },
+  "TypeError: Cannot destructure property 'a' of 'object null' as it is null.");
+check("param object undefined", function () { (function ({ a }) {})(); },
+  "TypeError: Cannot destructure property 'a' of 'undefined' as it is undefined.");
+check("arrow param object", function () { (({ a }) => a)(null); },
+  "TypeError: Cannot destructure property 'a' of 'object null' as it is null.");
+check("object in array", function () { var [{ a }] = [null]; },
+  "TypeError: Cannot read properties of null (reading 'a')");
+check("yield star", function () { function* gen() { yield* 5; } gen().next(); },
+  "TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("new Map", function () { new Map(5); },
+  "TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("new Set member", function () { new Set(o.a); },
+  "TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("fromEntries", function () { Object.fromEntries(5); },
+  "TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("void call", function () { (void 0)(); },
+  "TypeError: (void 0) is not a function");
+check("typeof call", function () { (typeof o)(); },
+  "TypeError: (typeof o) is not a function");
+check("not call", function () { (!o)(); },
+  "TypeError: (!o) is not a function");
+check("negative member", function () { (-1).m(); },
+  "TypeError: -1.m is not a function");
+check("negative call", function () { (-o.c)(); },
+  "TypeError: (-o.c) is not a function");
+check("sum call", function () { (1 + 1)(); },
+  "TypeError: 2 is not a function");
+check("string sum call", function () { ('a' + 'b')(); },
+  "TypeError: \"ab\" is not a function");
+check("var sum call", function () { (o.c + o.c)(); },
+  "TypeError: (o.c + o.c) is not a function");
+check("triple sum", function () { (o.c + o.c + o.c)(); },
+  "TypeError: (o.c + o.c + o.c) is not a function");
+check("mixed ops", function () { (o.c + o.c * o.c)(); },
+  "TypeError: (o.c + (o.c * o.c)) is not a function");
+check("comma three", function () { (o.c, o.c, o.c)(); },
+  "TypeError: (o.c , o.c , o.c) is not a function");
+check("nullish", function () { (o.n ?? o.m)(); },
+  "TypeError: (o.n ?? o.m) is not a function");
+check("and", function () { (o.c && o.m)(); },
+  "TypeError: (o.c && o.m) is not a function");
+check("conditional", function () { (o.n ? 1 : 2)(); },
+  "TypeError: (intermediate value)(intermediate value)(intermediate value) is not a function");
+check("assign call", function () { (o.x = 5)(); },
+  "TypeError: o.x is not a function");
+check("compound assign call", function () { (o.c += 5)(); },
+  "TypeError: o.c is not a function");
+check("update call", function () { (o.c++)(); },
+  "TypeError: (o.c++) is not a function");
+check("prefix update call", function () { (++o.c)(); },
+  "TypeError: (++o.c) is not a function");
+check("in call", function () { ('a' in o)(); },
+  "TypeError: (\"a\" in o) is not a function");
+check("instanceof call", function () { (o instanceof Object)(); },
+  "TypeError: (o instanceof Object) is not a function");
+check("compare call", function () { (o.c < 2)(); },
+  "TypeError: (o.c < 2) is not a function");
+check("holes", function () { [1, , 2].m(); },
+  "TypeError: [1,,2].m is not a function");
+check("array values", function () { [o.c, 'x', one()].m(); },
+  "TypeError: [o.c,\"x\",one(...)].m is not a function");
+check("object values", function () { ({ a: 1, b: 2 }).m(); },
+  "TypeError: {(intermediate value)(intermediate value)}.m is not a function");
+check("object shorthand", function () { var a = 1; ({ a, b() {} }).m(); },
+  "TypeError: {(intermediate value)(intermediate value)}.m is not a function");
+check("function two statements", function () { (function () { 1; 2; }).m(); },
+  "TypeError: (intermediate value)(intermediate value).m is not a function");
+check("function one statement", function () { (function () { return 1; }).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("arrow block", function () { (() => { 1; 2; }).m(); },
+  "TypeError: (intermediate value)(intermediate value).m is not a function");
+check("async arrow", function () { (async () => 1).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("class empty", function () { (class {}).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("class methods", function () { (class { a() {} b() {} }).m(); },
+  "TypeError: (intermediate value)(intermediate value).m is not a function");
+check("class extends", function () { (class extends Object { a() {} }).m(); },
+  "TypeError: (intermediate value)(intermediate value).m is not a function");
+check("template subs", function () { `a${1}b${o.s}`.m(); },
+  "TypeError: 1o.s.m is not a function");
+check("bigint", function () { 1n.m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("regexp flags", function () { /a/gi.m(); },
+  "TypeError: /a/gi.m is not a function");
+check("regexp flags order", function () { /a/yimgsu.m(); },
+  "TypeError: /a/gimsuy.m is not a function");
+check("private field call", function () { new P().m(); },
+  "TypeError: this[#f] is not a function");
+check("private static", function () { P.s(); },
+  "TypeError: P[#g] is not a function");
+check("optional member call", function () { o.a.b?.c(); },
+  "TypeError: o.a.b?.c is not a function");
+check("optional key", function () { o?.['m'](); },
+  "TypeError: o?.m is not a function");
+check("optional key var", function () { o?.[k](); },
+  "TypeError: o?.[k] is not a function");
+check("optional deep", function () { o.a?.b.c(); },
+  "TypeError: o.a?.b.c is not a function");
+check("new call result", function () { new (one()); },
+  "TypeError: one(...) is not a constructor");
+check("new deep", function () { new o.a.b.c(); },
+  "TypeError: o.a.b.c is not a constructor");
+check("new or", function () { new (o.m || 1)(); },
+  "TypeError: (o.m || 1) is not a constructor");
+check("new new", function () { new new Foo(); },
+  "TypeError: (intermediate value) is not a constructor");
+check("tagged call result", function () { one()`x`; },
+  "TypeError: one(...) is not a function");
+check("this deep", function () { this.a.m(); }.bind({ a: {} }),
+  "TypeError: this.a.m is not a function");
+check("string key literal digits", function () { o['0'](); },
+  "TypeError: o.0 is not a function");
+check("number key float", function () { o[1.5](); },
+  "TypeError: o[1.5] is not a function");
+check("key negative", function () { o[-1](); },
+  "TypeError: o[-1] is not a function");
+check("key string concat", function () { o['a' + 'b'](); },
+  "TypeError: o[\"ab\"] is not a function");
+check("key template", function () { o[`t`](); },
+  "TypeError: o.t is not a function");
+check("key call", function () { o[one()](); },
+  "TypeError: o[one(...)] is not a function");
+check("key bool", function () { o[true](); },
+  "TypeError: o[true] is not a function");
+check("key null", function () { o[null](); },
+  "TypeError: o[null] is not a function");
+check("array literal key", function () { o[[]](); },
+  "TypeError: o[[]] is not a function");
+check("unicode name", function () { var é = {}; é.ü(); },
+  "TypeError: é.ü is not a function");
+check("long name", function () { var veryLongVariableNameThatGoesOnAndOnForAWhileToSeeIfAnythingIsCut = {}; veryLongVariableNameThatGoesOnAndOnForAWhileToSeeIfAnythingIsCut.alsoAVeryLongPropertyNameThatKeepsGoing(); },
+  "TypeError: veryLongVariableNameThatGoesOnAndOnForAWhileToSeeIfAnythingIsCut.alsoAVeryLongPropertyNameThatKeepsGoing is not a function");
+check("read symbol iterator undefined", function () { o.m[Symbol.iterator]; },
+  "TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("read symbol other", function () { o.m[Symbol.asyncIterator]; },
+  "TypeError: Cannot read properties of undefined (reading 'Symbol(Symbol.asyncIterator)')");
+check("read symbol desc", function () { o.m[Symbol('q')]; },
+  "TypeError: Cannot read properties of undefined (reading 'Symbol(q)')");
+check("read number key", function () { o.m[5]; },
+  "TypeError: Cannot read properties of undefined (reading '5')");
+check("set undefined member", function () { o.m.x = 1; },
+  "TypeError: Cannot set properties of undefined (setting 'x')");
+check("set null symbol", function () { o.n[Symbol.iterator] = 1; },
+  "TypeError: Cannot set properties of null (setting 'Symbol(Symbol.iterator)')");
+reset();
+check("decl member call", function () { var [a] = o.f(); },
+  "TypeError: number 1 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("decl optional member", function () { var [a] = o?.a; },
+  "TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("decl paren member", function () { var [a] = (o.a); },
+  "TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("decl optional call", function () { var [a] = o.f?.(); },
+  "TypeError: number 1 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("decl new", function () { var [a] = new Foo(); },
+  "TypeError: Foo is not a function or its return value is not iterable");
+check("decl assign", function () { var x, [a] = x = 5; },
+  "TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("decl sum", function () { var [a] = 1 + 1; },
+  "TypeError: number 2 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("for of optional member", function () { for (var x of o?.a); },
+  "TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("for of optional undefined", function () { for (var x of o?.m); },
+  "TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("for of call chain", function () { for (var x of aa().b()); },
+  "TypeError: aa.b is not a function or its return value is not iterable");
+check("for of call then optional call", function () { for (var x of o.g().f?.()); },
+  "TypeError: o.g(...).f is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("array spread optional", function () { [...o?.a]; },
+  "TypeError: (intermediate value) is not iterable");
+check("array spread string member", function () { [...'a'.b]; },
+  "TypeError: \"a\".b is not iterable");
+check("spread arg call undefined", function () { one(...none()); },
+  "TypeError: none(...) is not iterable (cannot read property undefined)");
+check("paren nary left", function () { ((o.c + o.c) + o.c)(); },
+  "TypeError: (o.c + o.c + o.c) is not a function");
+check("paren nary right", function () { (o.c + (o.c + o.c))(); },
+  "TypeError: (o.c + (o.c + o.c)) is not a function");
+check("mod fold", function () { (5 % 3)(); },
+  "TypeError: 2 is not a function");
+check("exp fold", function () { (2 ** 3)(); },
+  "TypeError: 8 is not a function");
+check("not zero", function () { (!0)(); },
+  "TypeError: true is not a function");
+check("not string", function () { (!'a')(); },
+  "TypeError: false is not a function");
+check("tilde", function () { (~5)(); },
+  "TypeError: -6 is not a function");
+check("negative sum", function () { (-(1 + 1))(); },
+  "TypeError: -2 is not a function");
+check("paren optional", function () { (o?.m)(); },
+  "TypeError: (intermediate value) is not a function");
+check("paren optional deep", function () { (o.n?.x)(); },
+  "TypeError: (intermediate value) is not a function");
+check("optional not function", function () { o.c?.(); },
+  "TypeError: o.c is not a function");
+check("optional member missing", function () { o.a?.b(); },
+  "TypeError: o.a?.b is not a function");
+check("generator empty", function () { (function* () {}).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("generator one", function () { (function* () { 1; }).m(); },
+  "TypeError: (intermediate value)(intermediate value).m is not a function");
+check("async two", function () { (async function () { 1; 2; }).m(); },
+  "TypeError: (intermediate value)(intermediate value).m is not a function");
+check("default param", function () { (function (a = 1) { 1; }).m(); },
+  "TypeError: (intermediate value)(intermediate value).m is not a function");
+check("var statement", function () { (function () { var a; }).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("function declaration", function () { (function () { function g() {} }).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("directive", function () { (function () { 'use strict'; 1; }).m(); },
+  "TypeError: (intermediate value)(intermediate value).m is not a function");
+check("assign object nested", function () { var b; ({ a: b } = null); },
+  "TypeError: Cannot destructure property 'a' of 'null' as it is null.");
+check("nested with default", function () { var { a: { b } = {} } = { a: null }; },
+  "TypeError: Cannot destructure property 'b' of '{}' as it is null.");
+check("static block", function () { (class { static {} }).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("fields", function () { (class { x = 1; #y = 2; }).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("comma literals", function () { (1, 2)(); },
+  "TypeError: (1 , 2) is not a function");
+check("tagged member", function () { o.a.b.m`x`; },
+  "TypeError: o.a.b.m is not a function");
+check("new paren member", function () { new (o.m)(); },
+  "TypeError: o.m is not a constructor");
+check("new object", function () { new o.a(); },
+  "TypeError: o.a is not a constructor");
+check("void member", function () { (void o.m)(); },
+  "TypeError: (void o.m) is not a function");
+check("delete member", function () { (delete o.m)(); },
+  "TypeError: (delete o.m) is not a function");
+check("typeof member", function () { (typeof o.m)(); },
+  "TypeError: (typeof o.m) is not a function");
+check("paren chain call", function () { (o.a?.b)(); },
+  "TypeError: (intermediate value) is not a function");
+check("decl object optional", function () { var { a } = o?.m; },
+  "TypeError: Cannot destructure property 'a' of '(intermediate value)' as it is undefined.");
+check("quote in string", function () { ('a"b').m(); },
+  "TypeError: \"a\"b\".m is not a function");
+check("big number", function () { (1e21).m(); },
+  "TypeError: 1e+21.m is not a function");
+check("big number key", function () { o[1e21](); },
+  "TypeError: o[1e+21] is not a function");
+check("float sum", function () { (0.1 + 0.2)(); },
+  "TypeError: 0.30000000000000004 is not a function");
+check("infinity", function () { (1 / 0)(); },
+  "TypeError: Infinity is not a function");
+check("string member call", function () { 'x'.y(); },
+  "TypeError: \"x\".y is not a function");
+check("compound", function () { var x = 1; (x += 1)(); },
+  "TypeError: x is not a function");
+check("new target", function () { function F() { new.target(); } F(); },
+  "TypeError: .new.target is not a function");
+check("super in object", function () { ({ m() { super.x(); } }).m(); },
+  "TypeError: (intermediate value).x is not a function");
+check("arguments", function () { (function () { arguments[0](); })(1); },
+  "TypeError: arguments[0] is not a function");
+check("global this", function () { globalThis.nope(); },
+  "TypeError: globalThis.nope is not a function");
+check("line comment", function () { o // c
+  .m(); },
+  "TypeError: o.m is not a function");
+check("cond", function () { (o.c ? o.c : o.c)(); },
+  "TypeError: (intermediate value)(intermediate value)(intermediate value) is not a function");
+check("comma nested", function () { (o.c, (o.c, o.c))(); },
+  "TypeError: (o.c , (o.c , o.c)) is not a function");
+check("yield", function () { function* g() { (yield)(); } var it = g(); it.next(); it.next(5); },
+  "TypeError: (intermediate value) is not a function");
+check("yield value", function () { function* g() { (yield 1)(); } var it = g(); it.next(); it.next(5); },
+  "TypeError: (intermediate value) is not a function");
+check("logical chain", function () { (o.n || o.n || o.c)(); },
+  "TypeError: (o.n || o.n || o.c) is not a function");
+check("mixed logical", function () { (o.n || o.c && o.n)(); },
+  "TypeError: (o.n || (o.c && o.n)) is not a function");
+check("compare chain", function () { (o.c < o.c < o.c)(); },
+  "TypeError: ((o.c < o.c) < o.c) is not a function");
+check("minus chain", function () { (o.c - o.c - o.c)(); },
+  "TypeError: (o.c - o.c - o.c) is not a function");
+check("exp chain", function () { (o.c ** o.c ** o.c)(); },
+  "TypeError: (o.c ** (o.c ** o.c)) is not a function");
+check("in key", function () { o['a' in o](); },
+  "TypeError: o[(\"a\" in o)] is not a function");
+check("folded neg key", function () { o[-(1 + 1)](); },
+  "TypeError: o[-2] is not a function");
+check("string key with dot", function () { o['a.b'](); },
+  "TypeError: o.a.b is not a function");
+check("empty string key", function () { o[''](); },
+  "TypeError: o. is not a function");
+check("empty string call", function () { ''(); },
+  "TypeError: \"\" is not a function");
+check("long string literal", function () { 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'(); },
+  "TypeError: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" is not a function");
+check("call long string value", function () { var s = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; [1].map(s); },
+  "TypeError: string \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa<...>\" is not a function");
+check("map string", function () { [1].map('x'); },
+  "TypeError: string \"x\" is not a function");
+check("map true", function () { [1].map(true); },
+  "TypeError: boolean true is not a function");
+check("map symbol", function () { [1].map(Symbol('q')); },
+  "TypeError: symbol is not a function");
+check("map bigint", function () { [1].map(5n); },
+  "TypeError: bigint is not a function");
+check("map function", function () { [1].map(null); },
+  "TypeError: object null is not a function");
+check("array from null", function () { Array.from(null); },
+  "TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("map from object", function () { new Map({}); },
+  "TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("weakmap number", function () { new WeakMap(5); },
+  "TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("set update null", function () { var k = 'zz'; o.n[k]++; },
+  "TypeError: Cannot read properties of null (reading 'zz')");
+check("set update undefined", function () { o.m[0] += 1; },
+  "TypeError: Cannot read properties of undefined (reading '0')");
+check("decl array in decl list", function () { var q = 1, [a] = q; },
+  "TypeError: q is not iterable");
+check("array pattern default", function () { var [a] = [], [b = 1] = 5; },
+  "TypeError: 5 is not iterable");
+check("object assign in for", function () { var a; for ({ a } of [null]); },
+  "TypeError: Cannot read properties of null (reading 'a')");
+reset();
+check("class public fields", function () { (class { x = 1; y = 2; }).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("class private fields", function () { (class { #x = 1; #y = 2; }).m(); },
+  "TypeError: (intermediate value)(intermediate value).m is not a function");
+check("class static field", function () { (class { static x = 1; }).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("class static private", function () { (class { static #x = 1; }).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("class accessors", function () { (class { get a() {} set a(v) {} }).m(); },
+  "TypeError: (intermediate value)(intermediate value).m is not a function");
+check("class private method", function () { (class { #m() {} }).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("class blocks and method", function () { (class { static {} static {} m() {} }).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("class three fields", function () { (class { x = 1; y = 2; z = 3; }).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("for of new", function () { for (var x of new Foo()); },
+  "TypeError: Foo is not a function or its return value is not iterable");
+check("array spread new", function () { [...new Foo()]; },
+  "TypeError: Foo is not a function or its return value is not iterable");
+check("array spread optional call", function () { [...o.f?.()]; },
+  "TypeError: (intermediate value) is not iterable");
+check("decl negative", function () { var [a] = -o.c; },
+  "TypeError: (-o.c) is not iterable");
+check("decl void", function () { var [a] = void 0; },
+  "TypeError: (void 0) is not iterable");
+check("decl postfix", function () { var [a] = o.c++; },
+  "TypeError: number 1 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("decl prefix", function () { var [a] = ++o.c; },
+  "TypeError: number 3 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("decl paren literal", function () { var [a] = (5); },
+  "TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("decl function", function () { var [a] = function () {}; },
+  "TypeError: (intermediate value) is not iterable");
+check("decl arrow", function () { var [a] = () => 1; },
+  "TypeError: (intermediate value) is not iterable");
+check("decl class", function () { var [a] = class {}; },
+  "TypeError: (intermediate value) is not iterable");
+check("decl regexp", function () { var [a] = /x/; },
+  "TypeError: /x/ is not iterable");
+check("decl object", function () { var [a] = {}; },
+  "TypeError: {} is not iterable");
+check("decl this", function () { var [a] = this; }.bind({}),
+  "TypeError: this is not iterable");
+check("decl tagged", function () { var [a] = one`x`; },
+  "TypeError: number 1 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("decl true", function () { var [a] = true; },
+  "TypeError: true is not iterable");
+check("decl not", function () { var [a] = !o; },
+  "TypeError: (!o) is not iterable");
+check("nested array default", function () { var [[x] = []] = [5]; },
+  "TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))");
+check("nested object default in array", function () { var [{ a } = {}] = [null]; },
+  "TypeError: Cannot destructure property 'a' of '{}' as it is null.");
+check("comma paren left", function () { ((o.c, o.c), o.c)(); },
+  "TypeError: ((o.c , o.c) , o.c) is not a function");
+check("async arrow default param", function () { (async (a = 1) => { 1; }).m(); },
+  "TypeError: (intermediate value)(intermediate value).m is not a function");
+check("rest param", function () { (function (a, ...b) { 1; 2; 3; }).m(); },
+  "TypeError: (intermediate value)(intermediate value)(intermediate value)(intermediate value).m is not a function");
+check("pattern param", function () { (function ({ a }) { }).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("default param three statements", function () { (function (a = 1) { 1; 2; 3; }).m(); },
+  "TypeError: (intermediate value)(intermediate value)(intermediate value)(intermediate value).m is not a function");
+check("default param empty", function () { (function (a = 1) { }).m(); },
+  "TypeError: (intermediate value).m is not a function");
+check("generator default param", function () { (function* (a = 1) { 1; }).m(); },
+  "TypeError: (intermediate value)(intermediate value)(intermediate value).m is not a function");
+reset();
+later("for await number", async function () { for await (var x of 5); },
+  "TypeError: 5 is not async iterable");
+later("for await member", async function () { for await (var x of o.a); },
+  "TypeError: o.a is not async iterable");
+later("for await call", async function () { for await (var x of one()); },
+  "TypeError: one(...) is not a function or its return value is not async iterable");
+later("for await null", async function () { for await (var x of null); },
+  "TypeError: Cannot read properties of null (reading 'Symbol(Symbol.asyncIterator)')");
+later("for await undefined member", async function () { for await (var x of o.m); },
+  "TypeError: Cannot read properties of undefined (reading 'Symbol(Symbol.asyncIterator)')");
+later("await call", async function () { (await 5)(); },
+  "TypeError: (intermediate value) is not a function");
+later("yield star async", async function () { async function* g() { yield* 5; } await g().next(); },
+  "TypeError: undefined is not a function");
+later("await in member", async function () { (await o).m(); },
+  "TypeError: (intermediate value).m is not a function");
+later("await in callee", async function () { o[await 'm'](); },
+  "TypeError: o[(intermediate value)] is not a function");
+later("for await new", async function () { for await (var x of new Foo()); },
+  "TypeError: (intermediate value) is not a function or its return value is not async iterable");
+later("for await optional call", async function () { for await (var x of o.f?.()); },
+  "TypeError: o.f is not a function");
+later("for await optional member", async function () { for await (var x of o?.a); },
+  "TypeError: undefined is not a function");
+later("for await member call", async function () { for await (var x of o.f()); },
+  "TypeError: o.f(...) is not a function or its return value is not async iterable");
+later("for await nested call", async function () { for await (var x of one(one())); },
+  "TypeError: one(...) is not a function or its return value is not async iterable");
+Promise.all(pending).then(function () {
+  console.log('SUMMARY ' + pass + ' passed, ' + fail + ' failed');
+  document.title = 'Error messages test: ' + pass + ' passed, ' + fail + ' failed';
+});
+</script>
+</body></html>

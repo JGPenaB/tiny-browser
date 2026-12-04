@@ -1382,7 +1382,7 @@ private:
                 noteDynamic(sc, node, crossed);
                 sc->parent->refs.push_back({node, crossed || sc->kind == Scope::Function});
             } else if (node->flags & NF_PRIVATE) {
-                throw SyntaxErr{"Private field '" + utf16to8(node->str->s) + "' must be declared in an enclosing class", node->line};
+                if (!ast.quoting) throw SyntaxErr{"Private field '" + utf16to8(node->str->s) + "' must be declared in an enclosing class", node->line};
             } else
                 noteDynamic(sc, node, crossed);
         }
@@ -2499,8 +2499,19 @@ private:
         return seq;
     }
 
+    // Records where the text of an expression is, for the error messages that quote it
+    static Node* quoted(Node* n, uint32_t start, uint32_t end) {
+        n->start = start;
+        n->end = end;
+        return n;
+    }
+
     Node* assign(bool in = true) {
         uint32_t start = t.pos;
+        Node* n = assignment(in, start);
+        return quoted(n, start, prevEnd);
+    }
+    Node* assignment(bool in, uint32_t start) {
         if (t.type == Tok::Ident && !t.esc) {
             if (t.str == k.async_) {
                 Tok nx = peek();
@@ -2728,6 +2739,7 @@ private:
     }
 
     Node* lhs() {
+        uint32_t start = t.pos;
         Node* e;
         if (isK(k.new_)) {
             e = newExpr();
@@ -2769,6 +2781,7 @@ private:
         }
         bool chain = false;
         for (;;) {
+            uint32_t end = prevEnd;  // of what has been read: the callee, if a call follows
             if (isP(P_Dot)) {
                 advance();
                 e = memberName(e, false);
@@ -2777,7 +2790,7 @@ private:
                 chain = true;
                 if (isP(P_LParen)) {
                     Node* c = mk(N::Call);
-                    c->a = e;
+                    c->a = quoted(e, start, end);
                     c->flags = NF_OPTIONAL;
                     arguments(c);
                     e = c;
@@ -2800,14 +2813,14 @@ private:
                 e = n;
             } else if (isP(P_LParen)) {
                 Node* c = mk(N::Call);
-                c->a = e;
+                c->a = quoted(e, start, end);
                 arguments(c);
                 if (e->type == N::Ident && e->str == evalAtom) markEval(c);
                 e = c;
             } else if (t.type == Tok::Templ) {
                 if (chain) fail("A tagged template cannot be part of an optional chain");
                 Node* tt = mk(N::TaggedTemplate);
-                tt->a = e;
+                tt->a = quoted(e, start, end);
                 tt->b = templateLit(true);
                 e = tt;
             } else
@@ -2835,6 +2848,7 @@ private:
             n->var = pseudo(&FunctionInfo::newTargetVar, "new.target");
             return n;
         }
+        uint32_t start = t.pos;
         Node* callee;
         if (isK(k.import_)) {  // only import.meta can follow new
             advance();
@@ -2864,7 +2878,7 @@ private:
             } else
                 break;
         }
-        n->a = callee;
+        n->a = quoted(callee, start, prevEnd);
         if (isP(P_LParen)) arguments(n);
         return n;
     }

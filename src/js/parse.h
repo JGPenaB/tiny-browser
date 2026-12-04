@@ -56,6 +56,8 @@ struct Node {
     uint8_t op = 0;
     uint16_t flags = 0;
     uint32_t line = 0, pos = 0;
+    // The text of an expression that error messages may quote (see quoteExpression), when end > start
+    uint32_t start = 0, end = 0;
     Node *a = nullptr, *b = nullptr, *c = nullptr, *d = nullptr;
     std::vector<Node*> list;
     JSString* str = nullptr;
@@ -135,6 +137,7 @@ struct Ast {
     std::unordered_map<const Node*, JSString*> classDebugNames;  // of classes with no name: FuncProto::debugName
     uint32_t firstLine = 1;    // the line of its file the text starts on (a script inside a page)
     uint32_t firstColumn = 1;  // and the column of that line
+    bool quoting = false;      // a piece of code read again to quote it in an error message: its private names need no class
     std::vector<uint32_t> lineStarts;  // where each line of the text starts (made when first asked for)
     // The column of a place in the text, from 1, in UTF-16 units, its lines ending where the lexer counts them
     uint32_t column(uint32_t pos);

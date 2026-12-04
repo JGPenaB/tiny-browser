@@ -15,7 +15,7 @@
 namespace tb::js {
 
 static void needFn2(Vm& vm, Value f) {
-    if (!vm.isCallable(f)) vm.throwError(Err::TypeError, "%s is not a function", utf16to8(vm.inspect(f, 0)).c_str());
+    if (!vm.isCallable(f)) vm.throwError(Err::TypeError, vm.callSite(f) + u" is not a function");
 }
 static double clampIndex(Vm& vm, Value v, double len, double def) {  // negative values count from the end
     if (v.isUndef()) return def;
@@ -44,7 +44,7 @@ static bool patternMethod(CallInfo& ci, Value pattern, Symbol* sym, Value second
     if (!pattern.isObject()) return false;
     Value m = vm.get(pattern, PropKey::of(sym));
     if (m.isNullish()) return false;
-    if (!vm.isCallable(m)) vm.throwError(Err::TypeError, "%s is not a function", utf16to8(vm.inspect(m, 0)).c_str());
+    if (!vm.isCallable(m)) vm.throwError(Err::TypeError, vm.callSite(m) + u" is not a function");
     Value args[2] = {ci.thisv, second};
     out = vm.call(m, pattern, args, argc);
     return true;
@@ -1756,7 +1756,7 @@ JSFN(collectionCtor) {
         return self;
     }
     Value method = vm.get(src, PropKey::of(vm.symIterator));
-    if (!vm.isCallable(method)) vm.throwError(Err::TypeError, "%s is not iterable", utf16to8(vm.inspect(src, 0)).c_str());
+    if (!vm.isCallable(method)) vm.throwNotIterable(src, nullptr);
     Value itv = vm.call(method, src, nullptr, 0);
     if (!itv.isObject()) vm.throwError(Err::TypeError, "Result of the Symbol.iterator method is not an object");
     Value next = vm.get(itv, vm.a.next);

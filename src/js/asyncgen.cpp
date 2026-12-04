@@ -295,17 +295,17 @@ Value Vm::startAsyncGenerator(JSFunction* f, Value thisv, const Value* args, int
 }
 
 // GetIterator(value, async): the object's own async iterator, or its sync iterator behind a wrapper (7.4.3)
-Value Vm::getAsyncIterator(Value src, Value& next) {
+Value Vm::getAsyncIterator(Value src, Value& next, const Ins* site) {
     Value method = get(src, PropKey::of(symAsyncIterator));
     if (!method.isNullish()) {
-        if (!isCallable(method)) throwError(Err::TypeError, "%s is not async iterable", utf16to8(inspect(src, 0)).c_str());
+        if (!isCallable(method)) throwNotIterable(src, site, true, method);
         Value it = call(method, src, nullptr, 0);
         if (!it.isObject()) throwError(Err::TypeError, "Result of the Symbol.asyncIterator method is not an object");
         next = get(it, a.next);
         return it;
     }
     Value syncMethod = get(src, PropKey::of(symIterator));
-    if (!isCallable(syncMethod)) throwError(Err::TypeError, "%s is not async iterable", utf16to8(inspect(src, 0)).c_str());
+    if (!isCallable(syncMethod)) throwNotIterable(src, site, true, syncMethod);
     Value syncIt = call(syncMethod, src, nullptr, 0);
     if (!syncIt.isObject()) throwError(Err::TypeError, "Result of the Symbol.iterator method is not an object");
     Value wrapper = asyncFromSyncIterator(syncIt);

@@ -186,7 +186,7 @@ double lengthOfArrayLike(Vm& vm, Value o) {
 Value getMethod(Vm& vm, Value o, PropKey k) {
     Value m = vm.get(o, k);
     if (m.isNullish()) return Value::undef();
-    if (!vm.isCallable(m)) vm.throwError(Err::TypeError, "%s is not a function", utf16to8(vm.inspect(m, 0)).c_str());
+    if (!vm.isCallable(m)) vm.throwError(Err::TypeError, vm.callSite(m) + u" is not a function");
     return m;
 }
 // IteratorToList(GetIteratorFromMethod(obj, method))
@@ -482,7 +482,7 @@ JSFN(typedLoop) {  // data: 0 every, 1 some, 2 forEach, 3 find, 4 findIndex, 5 f
     uint32_t len = typedLength(t);
     int mode = ci.callee->data.asInt();
     Value fn = ci.arg(0);
-    if (!vm.isCallable(fn)) vm.throwError(Err::TypeError, "%s is not a function", utf16to8(vm.inspect(fn, 0)).c_str());
+    if (!vm.isCallable(fn)) vm.throwError(Err::TypeError, vm.callSite(fn) + u" is not a function");
     for (uint32_t n = 0; n < len; ++n) {
         uint32_t k = mode >= 5 ? len - 1 - n : n;
         Value v = element(vm, t, k);
@@ -513,7 +513,7 @@ JSFN(typedFilter) {
     JSTypedArray* t = valid(vm, ci.thisv);
     uint32_t len = typedLength(t);
     Value fn = ci.arg(0);
-    if (!vm.isCallable(fn)) vm.throwError(Err::TypeError, "%s is not a function", utf16to8(vm.inspect(fn, 0)).c_str());
+    if (!vm.isCallable(fn)) vm.throwError(Err::TypeError, vm.callSite(fn) + u" is not a function");
     std::vector<Value> kept;
     RootScope keep(vm, kept);
     for (uint32_t k = 0; k < len; ++k) {
@@ -579,7 +579,7 @@ JSFN(typedMap) {
     JSTypedArray* t = valid(vm, ci.thisv);
     uint32_t len = typedLength(t);
     Value fn = ci.arg(0);
-    if (!vm.isCallable(fn)) vm.throwError(Err::TypeError, "%s is not a function", utf16to8(vm.inspect(fn, 0)).c_str());
+    if (!vm.isCallable(fn)) vm.throwError(Err::TypeError, vm.callSite(fn) + u" is not a function");
     Value n = Value::num(len);
     JSTypedArray* r = speciesCreate(vm, t, &n, 1, true);
     for (uint32_t k = 0; k < len; ++k) {
@@ -594,7 +594,7 @@ JSFN(typedReduce) {  // data: 1 = reduceRight
     uint32_t len = typedLength(t);
     bool right = ci.callee->data.asInt() == 1;
     Value fn = ci.arg(0);
-    if (!vm.isCallable(fn)) vm.throwError(Err::TypeError, "%s is not a function", utf16to8(vm.inspect(fn, 0)).c_str());
+    if (!vm.isCallable(fn)) vm.throwError(Err::TypeError, vm.callSite(fn) + u" is not a function");
     if (len == 0 && ci.argc < 2) vm.throwError(Err::TypeError, "Reduce of empty array with no initial value");
     uint32_t n = 0;
     Value acc = ci.argc >= 2 ? ci.args[1] : element(vm, t, right ? len - 1 - n++ : n++);

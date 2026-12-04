@@ -1158,6 +1158,15 @@ and the new pages pass in a reference browser too.
   at its `[` and `new` at itself. An uncaught exception's error event has its column (`colno`), from a worker too; an
   inline script's first line counts its columns from the start of that line of the page, in UTF-16 units.
   `errorstack.html` matches Edge.
+- **Error messages that name the code**, as V8 words them (ECMA-262 leaves their text to implementations): what is not
+  a function, not a constructor or not iterable is named as written (`o.a.b is not a function`, `one is not a function
+  or its return value is not iterable`), with what V8 does not spell out as "(intermediate value)" and literals folded
+  as its parser folds them. Where V8 names no code the value is described by its type (`number 5 is not iterable
+  (cannot read property Symbol(Symbol.iterator))`, `object null is not a function` for a built-in's callback). An
+  object pattern given null or undefined names its first property and the code of the value (`Cannot destructure
+  property 'a' of 'o.m' as it is undefined.`), and a keyed read or write of null names the key. Spreading an array
+  now goes through its iterator, so a replaced `Array.prototype[Symbol.iterator]`, an own one, getters and holes
+  filled from the prototype are seen. `errormessages.html` matches Edge.
 
 ## Known gaps
 
@@ -1278,7 +1287,9 @@ What the audit found still missing or approximate, roughly by how often pages me
   JSON.parse (<anonymous>)") or of the async functions waiting on the one that threw (V8's "at async f"). A frame of
   code from `eval()` is at `<eval>:line:column` (V8: "eval at caller (place), <anonymous>:line:column"). A method
   whose receiver's prototype was replaced by a plain object (`F.prototype = {...}`) is named after `Object`, where V8
-  names it after the constructor that made the receiver (`F.fm`). A SyntaxError's message is this engine's, with its place in brackets, not V8's. An exception in a handler
+  names it after the constructor that made the receiver (`F.fm`). A SyntaxError's message is this engine's, with its place in brackets, not V8's.
+  V8's messages let out the names of its internal variables in for-of heads (".for is not iterable") and give `yield*`
+  and a parameter's default object pattern texts of their own: these are not followed. An exception in a handler
   from an attribute is placed in a file named after the handler (`onclick`), at a line of the handler's own text, and
   one in code from `eval()` in the caller's file at a line of the evaluated text. A promise rejection that nothing
   handles is printed, but there are no `unhandledrejection` and `rejectionhandled` events yet.

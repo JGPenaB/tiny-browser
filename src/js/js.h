@@ -291,6 +291,12 @@ struct FuncProto : Cell {
     std::vector<EvalSite> evalSites;  // one per direct eval call in this function
     std::vector<Value> templates;     // the strings object of each tagged template, made the first time it runs (13.2.8.4)
     std::vector<uint32_t> lines, columns;  // of each instruction: where in its file the code that made it is
+    // Where the text of the expression an instruction works on is in `source`, for the error messages that quote it
+    // (quoteExpression): ordered by instruction
+    struct Quote {
+        uint32_t at, start, end;
+    };
+    std::vector<Quote> quotes;
     JSString* name = nullptr;
     // What stacks call it when it has no name, as V8 does: the property it was assigned to (o.f = function () {}:
     // "o.f"), or what V8 calls the functions that set fields and run static blocks
@@ -697,6 +703,13 @@ public:
     [[noreturn]] void rethrow(Value v);
     [[noreturn]] void throwError(Err type, const char* fmt, ...);
     [[noreturn]] void throwError(Err type, const std::u16string& msg);
+    // TypeErrors that name the code the value came from as V8 does ("o.f is not a function"), when `site`, an
+    // instruction of the running frame, recorded it; else they describe the value (callsite.cpp)
+    [[noreturn]] void throwNotCallable(Value v, const Ins* site, bool construct = false);
+    // async: for-await, where V8 may speak of the method it was to call instead
+    [[noreturn]] void throwNotIterable(Value v, const Ins* site, bool async = false, Value method = Value::undef());
+    [[noreturn]] void throwNotCoercible(Value v, const Ins* site);  // an object pattern given null or undefined
+    std::u16string callSite(Value v);                                // "number 5": how V8 describes a value
 
     // ---- conversions
     bool toBool(Value v);
@@ -807,7 +820,8 @@ public:
     std::string activeFile(const char* otherwise) const;  // the file of the script that is running, or `otherwise`
 
     // ---- iteration helpers for natives
-    bool iterate(Value iterable, const std::function<bool(Value)>& each);  // false from the callback stops early
+    // false from the callback stops early; site: the instruction that iterates, as for throwNotIterable
+    bool iterate(Value iterable, const std::function<bool(Value)>& each, const Ins* site = nullptr);
     Value makeIterResult(Value v, bool done);
     bool iterStep(JSIter* it, Value& out);
 
@@ -872,7 +886,7 @@ public:
     Value startGenerator(JSFunction* f, Value thisv, const Value* args, int argc);
     bool plainArrayIteration();
     Value startAsyncGenerator(JSFunction* f, Value thisv, const Value* args, int argc);
-    Value getAsyncIterator(Value src, Value& next);
+    Value getAsyncIterator(Value src, Value& next, const Ins* site = nullptr);  // site: as for throwNotIterable
     Value asyncFromSyncIterator(Value syncIterator);
     Value delegateCall(Value* regs);
     void delegateResult(Value* regs, Value& value, bool& done);

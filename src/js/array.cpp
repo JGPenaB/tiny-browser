@@ -76,7 +76,7 @@ struct Arr {
 };
 
 void needCallable(Vm& vm, Value f) {
-    if (!vm.isCallable(f)) vm.throwError(Err::TypeError, "%s is not a function", utf16to8(vm.inspect(f, 0)).c_str());
+    if (!vm.isCallable(f)) vm.throwError(Err::TypeError, vm.callSite(f) + u" is not a function");
 }
 
 // CreateDataPropertyOrThrow
@@ -757,7 +757,8 @@ JSFN(from) {
     Value c = ci.thisv, items = ci.arg(0), mapper = ci.arg(1), thisArg = ci.arg(2);
     bool mapping = !mapper.isUndef();
     if (mapping) needCallable(vm, mapper);
-    Value usingIterator = items.isNullish() ? Value::undef() : vm.get(items, PropKey::of(vm.symIterator));
+    if (items.isNullish()) vm.throwNotIterable(items, nullptr);  // GetMethod(items, @@iterator) throws
+    Value usingIterator = vm.get(items, PropKey::of(vm.symIterator));
     if (!usingIterator.isNullish()) {
         needCallable(vm, usingIterator);
         JSObject* a = constructWith(vm, c, false, 0);

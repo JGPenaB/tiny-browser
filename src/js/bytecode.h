@@ -22,7 +22,7 @@ enum Op : uint16_t {
     OP_CheckTDZ,    // throw ReferenceError if a is uninitialised (name = consts[bx])
     OP_ThrowConst,  // TypeError: assignment to constant (name = consts[bx])
     OP_Closure,     // a = closure of inner[bx]
-    OP_NewObject, OP_NewArray, OP_ArrayPush /* a.push(b) */, OP_ArrayHole, OP_ArraySpread, OP_NewRegExp /* a = /consts[b]/consts[c] */,
+    OP_NewObject, OP_NewArray, OP_ArrayPush /* a.push(b) */, OP_ArrayHole, OP_ArraySpread /* the elements of b onto a; c 1: b is a spread argument */, OP_NewRegExp /* a = /consts[b]/consts[c] */,
     OP_GetProp,     // a = b[consts[c]]
     OP_SetProp,     // a[consts[b]] = c
     OP_GetElem,     // a = b[c]
@@ -41,7 +41,7 @@ enum Op : uint16_t {
     OP_SetProto,    // a.__proto__ = b (object literal)
     OP_ObjSpread,   // copy own enumerable properties of b into a
     OP_ObjRest,     // a = copy of b without the keys listed in array c
-    OP_CheckObj,    // TypeError if a is null or undefined
+    OP_CheckObj,    // TypeError if a, given to an object pattern, is null or undefined; b: 1 + its first key's const, c 1: say it as a read
     OP_Add, OP_Sub, OP_Mul, OP_Div, OP_Mod, OP_Exp, OP_BitAnd, OP_BitOr, OP_BitXor, OP_Shl, OP_Shr, OP_UShr,
     OP_Neg, OP_Plus, OP_Not, OP_BitNot, OP_Inc, OP_Dec, OP_ToNumeric, OP_Typeof, OP_ToPropKey, OP_StrCat,
     OP_Eq, OP_Ne, OP_SEq, OP_SNe, OP_Lt, OP_Le, OP_Gt, OP_Ge, OP_In, OP_InstanceOf,
@@ -112,7 +112,7 @@ enum Op : uint16_t {
     OP_InitFields,    // run the field initialisers of class constructor a on object b
     OP_IterCloseAbrupt,  // close iterator a because of b: quietly for an exception, checked when b is a generator's return
     OP_ThrowUnresolved,  // ReferenceError: consts[bx] is not defined
-    OP_RequireObj,  // TypeError unless a can have properties (not undefined or null); consts[bx]: the key, for the message
+    OP_RequireObj,  // TypeError unless a can have properties (not undefined or null); b: the key, for the message
     OP_SetFnName,   // the anonymous function a is named after the property key b; c: 1 a getter, 2 a setter
     OP_Debugger,
     OP_Rethrow,  // throw a again, an exception caught to run code on the way out (a finally block, closing an iterator)

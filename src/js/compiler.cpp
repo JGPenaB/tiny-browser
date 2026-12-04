@@ -123,6 +123,10 @@ private:
         return f->p->code.size() - 1;
     }
     size_t jump(Op op, int a = 0) { return emitX(op, a, 0); }
+    // Records the expression the instruction at `at` works on, for the error messages that quote it
+    void quote(size_t at, const Node* n) {
+        if (n->end > n->start) f->p->quotes.push_back({(uint32_t)at, n->start, n->end});
+    }
     size_t here() { return f->p->code.size(); }
     void patch(size_t at) { f->p->code[at].bx = (uint32_t)here(); }
     void patchTo(size_t at, size_t target) { f->p->code[at].bx = (uint32_t)target; }
@@ -772,7 +776,7 @@ private:
                     expr(e, r);
                     f->nextReg = r + 1;
                 }
-                emit(tail ? OP_TailCall : OP_Call, dst, base, 1 + (int)tl->list.size());
+                quote(emit(tail ? OP_TailCall : OP_Call, dst, base, 1 + (int)tl->list.size()), n->a);
                 f->nextReg = mark;
                 return dst;
             }
@@ -784,7 +788,7 @@ private:
                 for (Node* e : n->list) {
                     int m2 = f->nextReg;
                     if (e->type == N::Hole) emit(OP_ArrayHole, arr);
-                    else if (e->type == N::Spread) emit(OP_ArraySpread, arr, expr(e->a));
+                    else if (e->type == N::Spread) quote(emit(OP_ArraySpread, arr, expr(e->a)), e->a);
                     else emit(OP_ArrayPush, arr, expr(e));
                     f->nextReg = m2;
                 }
@@ -965,8 +969,8 @@ private:
                 newReg();
                 expr(n->a, base);
                 emit(OP_LoadUndef, base + 1);
-                if (args(n, base)) emit(OP_NewSpread, dst, base);
-                else emit(OP_New, dst, base, (int)n->list.size());
+                if (args(n, base)) quote(emit(OP_NewSpread, dst, base), n->a);
+                else quote(emit(OP_New, dst, base, (int)n->list.size()), n->a);
                 f->nextReg = mark;
                 return dst;
             }
@@ -1111,7 +1115,7 @@ private:
         emit(OP_NewArray, arr);
         for (Node* a : n->list) {
             int m2 = f->nextReg;
-            if (a->type == N::Spread) emit(OP_ArraySpread, arr, expr(a->a));
+            if (a->type == N::Spread) quote(emit(OP_ArraySpread, arr, expr(a->a), 1), a->a);  // c 1: a spread argument
             else emit(OP_ArrayPush, arr, expr(a));
             f->nextReg = m2;
         }
@@ -1198,17 +1202,19 @@ private:
         calleeInto(n->a, base);
         if (n->flags & NF_OPTIONAL) bail(base);
         bool spread = args(n, base);
+        size_t callAt;
         if (spread && (n->flags & NF_EVAL)) {
-            emit(OP_DirectEval, dst, base, 0xFFFF);
+            callAt = emit(OP_DirectEval, dst, base, 0xFFFF);
             emitX(OP_Nop, 0, evalSite((n->flags & NF_INPARAM) != 0));
         } else if (spread)
-            emit(OP_CallSpread, dst, base);
+            callAt = emit(OP_CallSpread, dst, base);
         else if (n->flags & NF_EVAL) {
             // eval(...) by name: if the callee turns out to be the real eval, it runs with the scopes described here
-            emit(OP_DirectEval, dst, base, (int)n->list.size());
+            callAt = emit(OP_DirectEval, dst, base, (int)n->list.size());
             emitX(OP_Nop, 0, evalSite((n->flags & NF_INPARAM) != 0) | (tail ? 0x80000000u : 0));
         } else
-            emit(tail ? OP_TailCall : OP_Call, dst, base, (int)n->list.size());
+            callAt = emit(tail ? OP_TailCall : OP_Call, dst, base, (int)n->list.size());
+        quote(callAt, n->a);
         f->nextReg = mark;
         return dst;
     }
@@ -1430,7 +1436,7 @@ private:
             int o = expr(t->a);
             int k = newReg();
             int kv = expr(t->b);
-            if (!(t->flags & NF_PRIVATE)) emit(OP_RequireObj, o);
+            if (!(t->flags & NF_PRIVATE)) emit(OP_RequireObj, o, kv);
             emit(OP_ToPropKey, k, kv);
             emit((t->flags & NF_PRIVATE) ? OP_GetPrivate : OP_GetElem, oldv, o, k);
             emit(OP_ToNumeric, oldv, oldv);
@@ -1522,7 +1528,7 @@ private:
                 storeResolved(t, base, dst);
             } else {
                 expr(n->b, dst);
-                bindTarget(t, dst, false);
+                bindTarget(t, dst, false, t->type == N::ObjectPat ? n->b : nullptr);  // as V8 quotes it
             }
             f->nextReg = mark;
             return dst;
@@ -1551,7 +1557,7 @@ private:
             o = expr(t->a);
             k = newReg();
             int kv = expr(t->b);
-            if (!(t->flags & NF_PRIVATE)) emit(OP_RequireObj, o);
+            if (!(t->flags & NF_PRIVATE)) emit(OP_RequireObj, o, kv);
             emit(OP_ToPropKey, k, kv);
             emit((t->flags & NF_PRIVATE) ? OP_GetPrivate : OP_GetElem, cur, o, k);
         }
@@ -1795,7 +1801,21 @@ private:
         else emit((r.t->flags & NF_PRIVATE) ? OP_SetPrivate : OP_SetElem, r.o, r.k, v);
         f->nextReg = mark;
     }
-    void bindTarget(Node* t, int src, bool init) {
+    // Whether V8 names the initializer an array pattern cannot iterate: only when the position it gives the expression
+    // is where its text starts (`var [a] = p` says "p is not iterable", `var [a] = o.p` "object is not iterable (...)")
+    static bool quotedByV8(const Node* n) {
+        if (n->flags & NF_PAREN) return false;
+        switch (n->type) {
+            case N::Ident: case N::This: case N::Num: case N::Str: case N::Template: case N::Regex: case N::Null: case N::True:
+            case N::False: case N::Array: case N::Object: case N::Function: case N::Class: case N::New: case N::Unary:
+            case N::Await: case N::Yield:
+                return true;
+            case N::Call: return n->a->type == N::Ident && !(n->a->flags & NF_PAREN);  // V8 places such a call at the name
+            default: return false;
+        }
+    }
+    // `value`: the expression that gave src, which error messages quote. `nested`: t is part of a pattern.
+    void bindTarget(Node* t, int src, bool init, const Node* value = nullptr, bool nested = false) {
         int mark = f->nextReg;
         switch (t->type) {
             case N::Ident: storeIdent(t, src, init); break;
@@ -1821,13 +1841,17 @@ private:
                 size_t j = jump(OP_JmpNotUndef, tmp);
                 expr(t->b, tmp);
                 patch(j);
-                bindTarget(t->a, tmp, init);
+                // V8 names the default of an object pattern inside another, whatever the value was: in
+                // `var { a: { b } = {} } = { a: null }` the null is "'{}'"
+                if (nested && t->a->type == N::ObjectPat) bindTarget(t->a, tmp, init, t->b);
+                else bindTarget(t->a, tmp, init, nullptr, nested);
                 break;
             }
             case N::ArrayPat: {
                 int it = newReg();
                 newReg();
-                emit(OP_GetIter, it, src);
+                size_t iterAt = emit(OP_GetIter, it, src);
+                if (value) quote(iterAt, value);
                 int v = newReg(), done = newReg();
                 size_t start = here();
                 for (Node* e : t->list) {
@@ -1843,14 +1867,14 @@ private:
                         patchTo(jump(OP_Jmp), top);
                         patch(out);
                         if (ref.t) storeRef(ref, e->a, arr);
-                        else bindTarget(e->a, arr, init);
+                        else bindTarget(e->a, arr, init, nullptr, true);
                     } else if (e->type == N::Hole) {
                         emit(OP_IterNext, v, it, done);
                     } else {
                         Ref ref = prepareRef(e, init);
                         emit(OP_IterNext, v, it, done);
                         if (ref.t) storeRef(ref, e, v);
-                        else bindTarget(e, v, init);
+                        else bindTarget(e, v, init, nullptr, true);
                     }
                     f->nextReg = m3;
                 }
@@ -1868,7 +1892,14 @@ private:
                 break;
             }
             case N::ObjectPat: {
-                emit(OP_CheckObj, src);
+                // What V8 says of null or undefined: the first property's name if it has a plain one, and as a failed
+                // property read when that property has a default or the pattern is inside another
+                const Node* first = t->list.empty() ? nullptr : t->list[0];
+                uint32_t key = first && first->type != N::Rest && !(first->flags & NF_COMPUTED) ? kstr(first->a->str) + 1 : 0;
+                if (key > 0xFFFF) key = 0;
+                bool asRead = key && (nested || first->b->type == N::AssignPat);
+                size_t checkAt = emit(OP_CheckObj, src, (int)key, asRead ? 1 : 0);
+                if (value) quote(checkAt, value);
                 bool hasRest = false;
                 for (Node* p : t->list)
                     if (p->type == N::Rest) hasRest = true;
@@ -1884,7 +1915,7 @@ private:
                         Ref ref = prepareRef(p->a, init);
                         emit(OP_ObjRest, v, src, excluded);
                         if (ref.t) storeRef(ref, p->a, v);
-                        else bindTarget(p->a, v, init);
+                        else bindTarget(p->a, v, init, nullptr, true);
                     } else {
                         Ref ref;
                         if (!(p->flags & NF_COMPUTED)) {
@@ -1903,7 +1934,7 @@ private:
                             if (hasRest) emit(OP_ArrayPush, excluded, kr);
                         }
                         if (ref.t) storeRef(ref, p->b, v);
-                        else bindTarget(p->b, v, init);
+                        else bindTarget(p->b, v, init, nullptr, true);
                     }
                     f->nextReg = m2;
                 }
@@ -2108,7 +2139,8 @@ private:
                     if (v && !v->captured && !v->isGlobal && !(t->flags & NF_DYN) && directOk(d->b) && !mentions(d->b, v)) expr(d->b, v->reg);
                     else storeIdent(t, expr(d->b), true);
                 } else {
-                    bindTarget(t, expr(d->b), true);
+                    bool quotable = t->type == N::ObjectPat || quotedByV8(d->b);
+                    bindTarget(t, expr(d->b), true, quotable ? d->b : nullptr);
                 }
             } else if (n->op != VK_VAR && t->type == N::Ident) {
                 int r = newReg();
@@ -2131,7 +2163,8 @@ private:
         int src = expr(n->b);
         int state = newReg();
         newReg();
-        emit(isAwait ? OP_GetAsyncIter : isOf ? OP_GetIter : OP_ForInPrep, state, src);
+        size_t iterAt = emit(isAwait ? OP_GetAsyncIter : isOf ? OP_GetIter : OP_ForInPrep, state, src);
+        if (isOf) quote(iterAt, n->b);
         int v = newReg(), done = newReg();
         Loop& L = pushLoop(true);
         if (isOf) L.iterReg = state;
@@ -2155,7 +2188,7 @@ private:
             });
         } else {
             if (n->a->type == N::VarDecl) bindTarget(n->a->list[0]->a, v, true);
-            else bindTarget(n->a, v, false);
+            else bindTarget(n->a, v, false, nullptr, true);  // (V8 words an object pattern's failure here as a failed read)
             stmt(n->d);
         }
         size_t bodyEnd = here();

@@ -39,7 +39,7 @@ void defSym(Vm& vm, JSObject* o, Symbol* sym, NativeFn fn, const char* name, int
 static JSArray* fastArray(JSObject* o) { return o->cls == Cls::Array && !(o->oflags & OF_SLOWIDX) ? (JSArray*)o : nullptr; }
 
 static void needFn(Vm& vm, Value f) {
-    if (!vm.isCallable(f)) vm.throwError(Err::TypeError, "%s is not a function", utf16to8(vm.inspect(f, 0)).c_str());
+    if (!vm.isCallable(f)) vm.throwError(Err::TypeError, vm.callSite(f) + u" is not a function");
 }
 
 // ---------------------------------------------------------------------------- Object
@@ -436,37 +436,6 @@ JSFN(arrayCtor) {
         a->elems.assign(ci.args, ci.args + ci.argc);
     return V(a);
 }
-JSFN(arrayIsArray) { return Value::boolean(ci.vm.isArray(ci.arg(0))); }
-JSFN(arrayOf) {
-    JSArray* a = ci.vm.newArray();
-    if (ci.argc) a->elems.assign(ci.args, ci.args + ci.argc);
-    return V(a);
-}
-JSFN(arrayFrom) {
-    Vm& vm = ci.vm;
-    Value src = ci.arg(0), mapFn = ci.arg(1), thisArg = ci.arg(2);
-    if (src.isNullish()) vm.throwError(Err::TypeError, "%s is not iterable", src.isNull() ? "null" : "undefined");
-    if (!mapFn.isUndef()) needFn(vm, mapFn);
-    JSArray* out = vm.newArray();
-    uint32_t idx = 0;
-    auto push = [&](Value v) {
-        if (!mapFn.isUndef()) {
-            Value args[2] = {v, Value::num(idx)};
-            v = vm.call(mapFn, thisArg, args, 2);
-        }
-        out->elems.push_back(v);
-        ++idx;
-        return true;
-    };
-    if (src.isString() || (src.isObject() && !vm.get(src, PropKey::of(vm.symIterator)).isNullish())) {
-        vm.iterate(src, push);
-    } else {
-        uint32_t n = vm.lengthOf(src);
-        for (uint32_t i = 0; i < n; ++i) push(vm.get(src, PropKey::index(i)));
-    }
-    return V(out);
-}
-
 // Runs a mutating operation directly on real arrays; for other array-likes it works on a copy and writes it back.
 template <class F>
 static Value mutate(CallInfo& ci, F op) {

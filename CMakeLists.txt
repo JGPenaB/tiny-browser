@@ -35,6 +35,7 @@ add_executable(tinybrowser WIN32
   src/js/parser.cpp
   src/js/compiler.cpp
   src/js/vm.cpp
+  src/js/callsite.cpp
   src/js/builtins.cpp
   src/js/builtins2.cpp
   src/js/regex.cpp

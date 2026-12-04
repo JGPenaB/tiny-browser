@@ -378,4 +378,16 @@ test("ShadowRealm: only primitives and wrapped functions cross the boundary", fu
   eq(r.evaluate("Object.getPrototypeOf(globalThis) === Object.prototype && delete globalThis.Array && typeof Array"), "undefined");
   eq(new ShadowRealm().evaluate("typeof Array + typeof ShadowRealm + typeof __modules"), "functionfunctionundefined");
 });
+test("spread goes through the array iterator as it is", function () {
+  eq([...[1, , 3]], [1, undefined, 3]);
+  const own = [1, 2]; own[Symbol.iterator] = function* () { yield 9; };
+  eq([[...own], ((...r) => r)(...own)], [[9], [9]]);
+  const getter = [1, 2]; Object.defineProperty(getter, 0, { get() { return 7; } });
+  eq([...getter], [7, 2]);
+  Array.prototype[1] = "proto";
+  try { eq([...[0, , 2]], [0, "proto", 2]); } finally { delete Array.prototype[1]; }
+  const saved = Array.prototype[Symbol.iterator];
+  Array.prototype[Symbol.iterator] = function* () { yield "replaced"; };
+  try { eq([[...[1, 2]], ((...r) => r)(...[1, 2])], [["replaced"], ["replaced"]]); } finally { Array.prototype[Symbol.iterator] = saved; }
+});
 done();
