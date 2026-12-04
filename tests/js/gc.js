@@ -24,4 +24,15 @@ test("speed sanity", function () {
   console.log("timings ms: loop3M=" + loopMs + " fib27=" + fibMs + " array300k=" + arrMs + " props+strings=" + strMs);
   ok(typeof x === "number" && total > 0 && str.length === 200000); ok(loopMs < 3000 && fibMs < 3000, "too slow");
 });
+test("appending to a long string takes time in step with its length", function () {
+  // (a rope's text is counted when it is flattened; when each append counted a share of the whole string, the
+  // collector ran every few appends once the string was long, and walked all of it: a million took 13 s)
+  const t0 = Date.now(); let s = ""; for (let i = 0; i < 1000000; i++) s += "ab"; const appendMs = Date.now() - t0;
+  eq(s.length, 2000000); eq(s.slice(-3), "bab"); eq(s.charCodeAt(1999999), 98);
+  let grown = "", sum = 0; const piece = "x".repeat(500);
+  for (let i = 0; i < 2000; i++) { grown += piece; sum += grown.charCodeAt(grown.length - 1); }  // flattened at each step
+  eq([grown.length, sum], [1000000, 240000]);
+  console.log("timings ms: append1M=" + appendMs);
+  ok(appendMs < 3000, "appending is too slow: " + appendMs);
+});
 done();

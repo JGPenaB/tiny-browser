@@ -191,6 +191,7 @@ void flattenRope(JSString* root) {
     }
     root->s = std::move(out);
     root->left = root->right = nullptr;
+    Gc::t_flattenedBytes += root->s.size() * 2;
 }
 void Accessor::trace(Gc& g) {
     g.mark(get);
@@ -1002,8 +1003,9 @@ Value Vm::concat(Value x, Value y) {
     JSString* r = alloc<JSString>();
     r->left = p;
     r->right = q;
+    // (a rope costs its own cell only: its text is counted when it is flattened, so appending to a long string does
+    // not make the collector run, and walk the whole string, every few appends)
     r->ropeLen = (uint32_t)(lp + lq);
-    gc.noteExternal((lp + lq) / 8 + 32);
     return Value::cell(r);
 }
 

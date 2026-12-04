@@ -502,8 +502,14 @@ public:
     ~Gc();
     void* allocate(size_t size);
     void collect();
-    bool shouldCollect() const { return sinceGc_ > threshold_; }
+    bool shouldCollect() {
+        sinceGc_ += std::exchange(t_flattenedBytes, 0);
+        return sinceGc_ > threshold_;
+    }
     void noteExternal(size_t n) { sinceGc_ += n; }
+    // The text that flattening ropes made since the collector last looked. flattenRope runs from Value::asString(),
+    // which has no engine at hand, so it counts here; each engine runs on one thread.
+    static inline thread_local size_t t_flattenedBytes = 0;
     void mark(Cell* c) {
         if (c && !c->mark) {
             c->mark = 1;
