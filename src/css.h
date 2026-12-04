@@ -160,13 +160,35 @@ struct Shadow {
 };
 using Shadows = std::vector<Shadow>;  // the first is painted on top
 
+// border-radius (CSS Backgrounds 3, 5.1): each corner's horizontal (x) and vertical (y) radius, the corners
+// top-left, top-right, bottom-right, bottom-left. A percentage is of the box's width (x) or height (y).
+struct Radii {
+    Len x[4] = {{Len::Px, 0}, {Len::Px, 0}, {Len::Px, 0}, {Len::Px, 0}}, y[4] = {{Len::Px, 0}, {Len::Px, 0}, {Len::Px, 0}, {Len::Px, 0}};
+};
+// The radii a box's corners are drawn with, in px (5.5): each resolved against the box, then all of them scaled down
+// together until no two on a side overlap
+struct CornerRadii {
+    float x[4] = {}, y[4] = {};
+    bool any() const {
+        for (int i = 0; i < 4; ++i)
+            if (x[i] > 0 && y[i] > 0) return true;
+        return false;
+    }
+};
+CornerRadii used_radii(const Radii& r, float w, float h);
+// inset() round (CSS Shapes 1, 3.1.1): the radii resolved against the reference box, fitted to the inset rectangle
+CornerRadii used_radii(const Radii& r, float refW, float refH, float w, float h);
+// The radii of a curve inside or outside the box's edge (5.3), its sides moved in by t r b l (out where negative): a
+// corner's radii shrink or grow by the two sides that meet there, and never below 0. A square corner stays square.
+CornerRadii moved_radii(const CornerRadii& r, float t, float rt, float b, float l);
+
 // clip-path: a basic shape (CSS Shapes 1, 3.1) in a reference box (CSS Masking 1, 3.1)
 struct ClipShape {
     enum K : uint8_t { Inset, Circle, Ellipse, Polygon, Url } k = Inset;
     Len len[4];               // inset: top right bottom left; circle: the radius in len[0]; ellipse: rx, ry
     uint8_t radiusKw[2] = {}; // circle and ellipse: 0 a length, 1 closest-side, 2 farthest-side
     Len cx{Len::Pct, 50}, cy{Len::Pct, 50};
-    Len round;                // inset: the corners' radius
+    std::shared_ptr<const Radii> round;  // inset: its corners' radii (null: square)
     std::vector<std::pair<Len, Len>> points;  // polygon
     bool evenOdd = false;
     uint8_t box = 0;          // 0 border-box, 1 padding-box, 2 content-box, 3 margin-box
@@ -369,7 +391,7 @@ struct Style {
     uint8_t floatSide = 0; // 1 left, 2 right (CSS 2 9.5)
     uint8_t clear = 0;     // 1 left, 2 right, 3 both (CSS 2 9.5.2)
     bool flowRoot = false; // display: flow-root: the box makes a block formatting context of its own
-    float radius = 0;      // border-radius in px (uniform)
+    std::shared_ptr<const Radii> radii;  // border-radius (null: every corner square)
     bool opacity0 = false, animated = false;
     // a floated or absolutely positioned box that was inline-level before it was blockified (CSS 2 9.7): its static
     // position is where it would have stood in its line (CSS 2 10.3.7)

@@ -4076,10 +4076,30 @@ std::string resolvedValue(const Node* n, const Style& s, const std::string& name
             if (borderSide(i) != top) return {};
         return top;
     }
-    // the style keeps one radius for all four corners
-    if (name == "border-radius" || name == "border-top-left-radius" || name == "border-top-right-radius" || name == "border-bottom-right-radius" ||
-        name == "border-bottom-left-radius")
-        return number(s.radius, "px");
+    // a corner's two radii, one when they are the same (CSS Backgrounds 3, 5.1); a negative math function is 0
+    static const char* corners[] = {"top-left", "top-right", "bottom-right", "bottom-left"};
+    auto radius = [&](const Len& l) { return l.u == Len::Px ? number(std::max(0.f, l.v), "px") : length(l, "0px"); };
+    auto cornerRadii = [&](int i, std::string& x, std::string& y) {
+        x = s.radii ? radius(s.radii->x[i]) : "0px";
+        y = s.radii ? radius(s.radii->y[i]) : "0px";
+    };
+    for (int i = 0; i < 4; ++i)
+        if (name == std::string("border-") + corners[i] + "-radius") {
+            std::string x, y;
+            cornerRadii(i, x, y);
+            return x == y ? x : x + " " + y;
+        }
+    if (name == "border-radius") {  // the horizontal radii, then the vertical ones when they differ, each the shortest way
+        std::string x[4], y[4];
+        for (int i = 0; i < 4; ++i) cornerRadii(i, x[i], y[i]);
+        auto shortest = [](const std::string* v) {
+            if (v[1] != v[3]) return v[0] + " " + v[1] + " " + v[2] + " " + v[3];
+            if (v[0] != v[2]) return v[0] + " " + v[1] + " " + v[2];
+            return v[0] == v[1] ? v[0] : v[0] + " " + v[1];
+        };
+        std::string h = shortest(x), w = shortest(y);
+        return h == w ? h : h + " / " + w;
+    }
     if (name == "flex") return cssNumber(s.flexGrow) + " " + cssNumber(s.flexShrink) + " " + length(s.flexBasis, "auto");
     if (name == "flex-basis") return length(s.flexBasis, "auto");
     if (name == "flex-flow") return resolvedValue(n, s, "flex-direction") + " " + resolvedValue(n, s, "flex-wrap");
@@ -7194,8 +7214,15 @@ JSFN(cssAnimsFn) {
     auto visit = [&](Node* n) {
         if (n->type != Node::T::Element || !n->anim || !n->style) return;
         NodeAnim& na = *n->anim;
-        for (auto& t : na.transitions)
-            entry(n, 1, t.id, !t.property.empty() ? t.property : t.transform ? "transform" : "opacity", now - t.start, nullptr, &t, false);
+        // transitions in their composite order (CSS Transitions 2, 5.1): by the styling that started them, then by
+        // property name
+        auto nameOf = [](const NodeAnim::Transition& t) { return !t.property.empty() ? t.property : t.transform ? std::string("transform") : std::string("opacity"); };
+        std::vector<const NodeAnim::Transition*> order;
+        for (auto& t : na.transitions) order.push_back(&t);
+        std::stable_sort(order.begin(), order.end(), [&](const NodeAnim::Transition* a, const NodeAnim::Transition* b) {
+            return a->generation != b->generation ? a->generation < b->generation : nameOf(*a) < nameOf(*b);
+        });
+        for (const NodeAnim::Transition* t : order) entry(n, 1, t->id, nameOf(*t), now - t->start, nullptr, t, false);
         if (n->style->animations)
             for (const AnimationDecl& d : *n->style->animations)
                 if (auto id = na.ids.find(d.name); id != na.ids.end())

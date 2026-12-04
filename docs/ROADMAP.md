@@ -9,7 +9,10 @@ static HTML/CSS rendering on the GPU, tabs, history, bookmarks, DPAPI vault, dev
 
 ## Milestone 2 (mostly done)
 
-flexbox, inline-block, positioning, overflow clipping, rounded corners, interactive forms with
+flexbox, inline-block, positioning, overflow clipping, rounded corners (CSS Backgrounds 3, 5: each corner its own
+radii, elliptical ones, the overlap scaling, the background, overflow and pictures clipped to the curve of their box,
+shadows and outlines following it, and border sides of different colours divided on the corners' diagonals, square
+corners mitred; `tests/pages/radius.html`), interactive forms with
 GET/POST, own cookie jar, password save + autofill, meta refresh, `::before` and `::after` with `content` (strings, escapes,
 `attr()`, quotes; `tests/pages/generated.html`), background images and gradients in layers (linear, radial, conic and
 repeating; position, size, repeat, origin, clip; mixed with premultiplied alpha, in the colour space of `in <space>`
@@ -973,9 +976,11 @@ and the new pages pass in a reference browser too.
   `hasAttributeNS` and `removeAttributeNS` go by namespace and local name (they ignored it), Attr objects have theirs,
   and an SVG element's parsed `xlink:`, `xml:` and `xmlns` attributes are in their namespaces.
 - **Transitions of the other properties** (CSS Transitions 1): colours, lengths (widths and heights, margins, padding,
-  insets, border widths and radius, font size, spacing, text-indent) transition as well as opacity and transform:
-  from where the value is shown (so a reversed one starts where it got to) to the new value, styled again each frame
-  while it runs, with transitionend. A value that does not interpolate (`auto`, another unit) changes at once.
+  insets, border widths, each corner's radii, font size, spacing, text-indent) transition as well as opacity and
+  transform: from where the value is shown (so a reversed one starts where it got to) to the new value, styled again
+  each frame while it runs, with transitionend. A value that does not interpolate (`auto`, another unit) changes at
+  once. A shorthand in `transition-property` (`margin`, `border-radius`, `border`) covers its longhands, each a
+  transition of its own, which scripts see by property name.
 - **Keyframe animations of the other properties** (CSS Animations 1): each property a keyframe sets is sampled
   between the keyframes that set it (the element's own value for a missing 0% or 100%), with each segment's timing
   function, a shorthand's longhands (margin, padding, inset, border, background), directions, iterations and fill
@@ -1092,6 +1097,11 @@ What the audit found still missing or approximate, roughly by how often pages me
   the curve of CSS Images 4 exactly (Chrome approximates it with nine stops), and mixing in a polar space gives a
   grey the other colour's hue, as CSS Color 4 says (Chrome's `color-mix()` does, its gradients do not: white to blue
   in `oklch` goes through cyan there).
+- **Borders and shadows.** Every border style but `none` and `hidden` is painted solid (`dashed`, `dotted`,
+  `double`, `groove`, `ridge`, `inset` and `outset` too). A shadow's blur is approximated by layers, so its edge
+  fades in steps rather than as a Gaussian. The background colour covers the border box whatever `background-clip`
+  says (images are clipped). A style declaration keeps `-webkit-border-radius` under its own name (Chrome keeps
+  the `border-radius` it stands for), and a computed `clip-path` is read from the style attribute only.
 - **Frames.** Of the permissions policy only fullscreen is applied. A frame's `contentWindow` is a proxy, not the
   `defaultView` of its `contentDocument` (they are the same window in other browsers), so inside the frame
   `parent.frames[0] === window` is false. An iframe with a `src` has no window until its page loads (others give it

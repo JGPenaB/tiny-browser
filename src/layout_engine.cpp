@@ -2413,7 +2413,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                             deco.w = it.w;
                             deco.h = it.h;
                             deco.c = faded(is.bg, is);
-                            deco.radius = is.radius;
+                            deco.radii = is.radii;
                             deco.shadows = shadows;
                             deco.shadowParts = 3;
                             for (int k = 0; k < 4; ++k) {
@@ -2425,10 +2425,15 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                         // the content box; rounded corners trim the picture (CSS Backgrounds 3, 5.3)
                         float cx = fx + it.edge[3], cy = iy + it.edge[0];
                         float cw = std::max(0.f, it.w - it.edge[1] - it.edge[3]), ch = std::max(0.f, it.h - it.edge[0] - it.edge[2]);
-                        float inner = is.radius - std::max(it.edge[0], it.edge[3]);
-                        if (inner > 0) {
+                        CornerRadii inner = is.radii ? moved_radii(used_radii(*is.radii, it.w, it.h), it.edge[0], it.edge[1], it.edge[2], it.edge[3]) : CornerRadii{};
+                        if (inner.any()) {
                             auto shape = std::make_shared<ClipShape>();
-                            shape->round = Len{Len::Px, inner};
+                            auto round = std::make_shared<Radii>();
+                            for (int k = 0; k < 4; ++k) {
+                                round->x[k] = Len{Len::Px, inner.x[k]};
+                                round->y[k] = Len{Len::Px, inner.y[k]};
+                            }
+                            shape->round = std::move(round);
                             DItem clip;
                             clip.k = DItem::K::PushClip;
                             clip.shape = std::move(shape);
@@ -2457,7 +2462,7 @@ float layoutInline(Ctx& c, Box& b, float x0, float y0, float avail) {
                                                   for (const Node* p = shape; p && p != it.node; p = p->parent)
                                                       unionBox(c, const_cast<Node*>(p), bx, by, bw, bh);
                                               });
-                        if (inner > 0) {
+                        if (inner.any()) {
                             DItem pop;
                             pop.k = DItem::K::PopClip;
                             push(c, std::move(pop));
@@ -3765,7 +3770,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
             DItem d;
             d.k = DItem::K::Backdrop;
             d.filter = std::move(applied);
-            d.radius = s->radius;
+            d.radii = s->radii;
             backdropIdx = push(c, std::move(d));
         }
     size_t filterIdx = SIZE_MAX;  // (its box, the border box, is set once it is known: an SVG filter's region goes by it)
@@ -3933,7 +3938,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         d.shadows = shadows;
         d.shadowParts = layers ? 1 : 3;
         d.c = faded(s->bg, *s);
-        d.radius = s->radius;
+        d.radii = s->radii;
         for (int i = 0; i < 4; ++i) {
             d.bw[i] = layers ? 0 : b.b[i];  // with images over the colour, the borders come after them
             d.bc[i] = faded(s->borderColor[i], *s);
@@ -3948,7 +3953,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
                 auto paint = std::make_shared<BgPaint>();
                 paint->bg = s->bgImages;
                 paint->layer = i;
-                paint->radius = s->radius;
+                paint->radii = s->radii;
                 for (int k = 0; k < 4; ++k) {
                     paint->b[k] = b.b[k];
                     paint->p[k] = b.p[k];
@@ -3967,7 +3972,7 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
             b.bgEnd = c.out.items.size();
             DItem borders;  // the borders over the images
             borders.k = DItem::K::Box;
-            borders.radius = s->radius;
+            borders.radii = s->radii;
             borders.shadows = shadows;
             borders.shadowParts = 2;
             for (int i = 0; i < 4; ++i) {
@@ -3981,6 +3986,8 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
     if (clips) {
         DItem d;
         d.k = DItem::K::PushClip;
+        d.radii = s->radii;  // (the content is clipped to the padding box's curve: CSS Backgrounds 3, 5.3)
+        std::copy(b.b, b.b + 4, d.bw);
         b.clipIdx = push(c, std::move(d));
         b.scroll0 = mark(c);
     }
@@ -4239,7 +4246,8 @@ void layoutBox(Ctx& c, Box& b, float cx, float top, float cw, bool center) {
         d.y = b.y - out;
         d.w = std::max(0.f, b.w + 2 * out);
         d.h = std::max(0.f, b.h + 2 * out);
-        d.radius = s->radius > 0 ? std::max(0.f, s->radius + out) : 0;
+        d.radii = s->radii;
+        d.radiiOut = out;
         Color oc = s->outlineColor.a < 0 ? (s->outlineStyle == 2 ? Color{0.1f, 0.45f, 0.9f, 1} : s->color) : s->outlineColor;
         for (int i = 0; i < 4; ++i) {
             d.bw[i] = w;

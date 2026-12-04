@@ -45,7 +45,7 @@ struct DItem {
     // PushAnim..PopAnim: an element whose opacity or transform animations and transitions run (anim), worked out
     // when painting; x y w h is its border box.
     // PushFilter..PopFilter: everything between goes through the functions of a filter (filter), one after another.
-    // Backdrop: what was painted behind the border box x y w h (rounded by radius) goes through filter and is drawn
+    // Backdrop: what was painted behind the border box x y w h (rounded by radii) goes through filter and is drawn
     // there again (backdrop-filter).
     // PushMask..PopMask: everything between shows through the alpha of the mask layers (mask), drawn in the border box
     // x y w h.
@@ -56,7 +56,11 @@ struct DItem {
     int16_t layer = 0;  // paint layer: 0 = normal flow, >0 positioned (z-index + 1), <0 behind
     float x = 0, y = 0, w = 0, h = 0;
     float lineTop = 0, lineHeight = 0;  // Text: the line box it is on, lineTop from y (it moves with the item)
-    float radius = 0;
+    // Box, Backdrop, PushClip of overflow: the element's border-radius, the corners worked out for its border box
+    // when painted. An outline's box is outside the border box by radiiOut: its corners follow the border box's, that
+    // much further out. An overflow clip's box is the padding box, inside the border box by bw.
+    std::shared_ptr<const Radii> radii;
+    float radiiOut = 0;
     Color c;
     float bw[4] = {};
     Color bc[4];
@@ -93,7 +97,7 @@ struct BgPaint {
     size_t layer = 0;
     int img = -1;            // the picture of a url() image: an index into the page's images, -1 while it has not come
     float b[4] = {}, p[4] = {};  // the box's border and padding widths, for the origin and clip boxes
-    float radius = 0;        // its rounded corners, which the background is clipped to
+    std::shared_ptr<const Radii> radii;  // the box's border-radius: the clip box's curve clips the background (5.3)
     // a conic gradient's tile, drawn on the CPU (Direct2D has no conic gradients) and kept while its size stays
     mutable Microsoft::WRL::ComPtr<ID2D1Bitmap> conic;
     mutable float conicW = 0, conicH = 0;
@@ -184,6 +188,11 @@ struct WidgetPainter {
     virtual void highlightsIn(const DItem&, std::vector<TextHighlight>& out) {}
 };
 
+// A rectangle with its corners rounded by c, each a quarter of an ellipse (CSS Backgrounds 3, 5.1) (render.cpp)
+Microsoft::WRL::ComPtr<ID2D1Geometry> rounded_rect_geometry(ID2D1Factory* f, D2D1_RECT_F r, const CornerRadii& c);
+// A border's area: between the box's curve and its padding box's, the sides bw wide (top, right, bottom, left)
+Microsoft::WRL::ComPtr<ID2D1Geometry> border_ring_geometry(ID2D1Factory* f, D2D1_RECT_F r, const CornerRadii& c, const float* bw);
+void fill_rounded(ID2D1RenderTarget* rt, ID2D1Brush* br, D2D1_RECT_F r, const CornerRadii& c);
 // A picture's bitmap on this render target, holding the frame it shows now (render.cpp)
 ID2D1Bitmap* image_bitmap(ID2D1RenderTarget* rt, ImageRes& im, uint64_t gen);
 // True when animations or transitions are still running: the page wants painting again soon

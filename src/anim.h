@@ -60,6 +60,9 @@ struct NodeAnim {
         std::string property, fromText, toText;
         uint64_t id = 0;  // (as script knows it: CSSTransition)
         double start = 0;
+        // the styling that started it (its transition generation, CSS Transitions 2, 5.1): script lists those of one
+        // element by it, then by property name
+        double generation = 0;
         float duration = 0, delay = 0;
         Timing timing;
     };

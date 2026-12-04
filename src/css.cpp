@@ -1942,6 +1942,79 @@ void parse_property_rule(std::string_view prelude, std::string_view body, Sheet&
     if (property_rule(prelude, body, d, &r)) sh.properties.push_back(std::move(r));  // (an invalid rule does nothing)
 }
 
+// ---- border-radius (CSS Backgrounds 3, 5)
+// <length-percentage [0,inf]>: a negative length or percentage is invalid; a math function's negative result is
+// clamped where it is used (CSS Values 4, 10.12)
+bool parse_radius(const std::string& t, float fs, Len& out) {
+    if (!parse_len(t, fs, out, false) || (out.u != Len::Px && out.u != Len::Pct)) return false;
+    return t.find('(') != npos || out.v >= 0;
+}
+// border-radius: <length-percentage [0,inf]>{1,4} [ / <length-percentage [0,inf]>{1,4} ]? (5.1): the horizontal
+// radii, then the vertical ones (the same when there is no slash), each list given out to the corners as margin's
+// are to the sides. legacy: -webkit-border-radius, whose two lengths without a slash are every corner's horizontal and
+// vertical radius, as Chrome and Safari take them.
+bool parse_border_radius(std::string_view v, float fs, Radii& out, bool legacy) {
+    std::string spaced;  // (a slash need not have spaces round it)
+    int depth = 0;
+    for (char ch : v) {
+        depth += ch == '(' ? 1 : ch == ')' ? -1 : 0;
+        if (ch == '/' && depth == 0) spaced += " / ";
+        else spaced += ch;
+    }
+    std::vector<Len> lists[2];
+    int which = 0;
+    for (const std::string& t : tokens(spaced)) {
+        if (t == "/") {
+            if (which == 1 || lists[0].empty()) return false;
+            which = 1;
+            continue;
+        }
+        Len l;
+        if (lists[which].size() == 4 || !parse_radius(t, fs, l)) return false;
+        lists[which].push_back(l);
+    }
+    if (lists[0].empty() || (which == 1 && lists[1].empty())) return false;
+    if (legacy && which == 0 && lists[0].size() == 2) {
+        lists[1] = {lists[0][1]};
+        lists[0].pop_back();
+    } else if (which == 0) {
+        lists[1] = lists[0];
+    }
+    auto toCorners = [](const std::vector<Len>& l, Len* to) {
+        to[0] = l[0];
+        to[1] = l.size() > 1 ? l[1] : l[0];
+        to[2] = l.size() > 2 ? l[2] : l[0];
+        to[3] = l.size() > 3 ? l[3] : to[1];
+    };
+    toCorners(lists[0], out.x);
+    toCorners(lists[1], out.y);
+    return true;
+}
+// A corner's longhand: <length-percentage [0,inf]>{1,2}, its horizontal radius and its vertical one (the same when
+// there is one)
+bool parse_corner_radius(std::string_view v, float fs, Len& x, Len& y) {
+    std::vector<std::string> T = tokens(v);
+    if (T.empty() || T.size() > 2 || !parse_radius(T[0], fs, x)) return false;
+    if (T.size() == 1) y = x;
+    else if (!parse_radius(T[1], fs, y)) return false;
+    return true;
+}
+// The corner a border radius property sets: 0 top-left, 1 top-right, 2 bottom-right, 3 bottom-left; -1 border-radius;
+// -2 another property. (The -webkit- forms are the Compatibility Standard's aliases.)
+int radius_corner(std::string_view prop) {
+    if (istarts(prop, "-webkit-")) prop.remove_prefix(8);
+    static const char* const names[] = {"border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"};
+    for (int i = 0; i < 4; ++i)
+        if (prop == names[i]) return i;
+    return prop == "border-radius" ? -1 : -2;
+}
+// The style's radii: none when every corner is square
+std::shared_ptr<const Radii> kept_radii(const Radii& r) {
+    for (int i = 0; i < 4; ++i)
+        for (const Len* l : {&r.x[i], &r.y[i]})
+            if (l->expr || l->v != 0 || l->off != 0) return std::make_shared<Radii>(r);
+    return nullptr;
+}
 
 // Whether a value fits its property's grammar, for the properties checked here; the others' values are taken as they
 // come, each parser keeping what it understands. The value is trimmed, in lower case, with var() substituted and no
@@ -1967,6 +2040,14 @@ bool value_valid(std::string_view prop, const std::string& v) {
                   "inset-block-start", "inset-block-end"}))
         return v == "auto" || length(true);
     if (prop == "row-gap" || prop == "column-gap") return v == "normal" || length(false);  // (CSS Box Alignment 3, 8.1)
+    if (int corner = radius_corner(prop); corner != -2) {
+        Radii r;
+        return corner == -1 ? parse_border_radius(v, 16, r, prop[0] == '-') : parse_corner_radius(v, 16, r.x[0], r.y[0]);
+    }
+    if (in(prop, {"border-start-start-radius", "border-start-end-radius", "border-end-start-radius", "border-end-end-radius"})) {
+        Len x, y;
+        return parse_corner_radius(v, 16, x, y);
+    }
     Color c;
     if (prop == "color" || prop == "background-color" ||
         in(prop, {"border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "column-rule-color"}))
@@ -2167,6 +2248,11 @@ bool supports_declaration(std::string_view decl) {
         "inset-inline", "inset-inline-start", "inset-inline-end", "inset-block", "inset-block-start", "inset-block-end",
         "border-inline", "border-inline-start", "border-inline-end", "border-block", "border-block-start", "border-block-end",
         "min-inline-size", "max-inline-size", "min-block-size", "max-block-size",
+        "border-start-start-radius", "border-start-end-radius", "border-end-start-radius", "border-end-end-radius",
+        // CSS Backgrounds 3, and the -webkit- aliases of border-radius (the Compatibility Standard)
+        "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
+        "-webkit-border-radius", "-webkit-border-top-left-radius", "-webkit-border-top-right-radius",
+        "-webkit-border-bottom-right-radius", "-webkit-border-bottom-left-radius",
         // the Compatibility Standard's -webkit-box mappings, and CSS Overflow 4's legacy line clamp
         "-webkit-box-orient", "-webkit-box-align", "-webkit-box-pack", "-webkit-box-flex", "-webkit-line-clamp",
         "filter", "-webkit-filter", "backdrop-filter",
@@ -2637,6 +2723,43 @@ void parse_block(std::string_view s, int media, Sheet& sh, int depth, const std:
 }
 
 }  // namespace
+
+// ---- the radii a box's corners are drawn with (CSS Backgrounds 3, 5.5)
+CornerRadii used_radii(const Radii& r, float refW, float refH, float w, float h) {
+    CornerRadii c;
+    for (int i = 0; i < 4; ++i) {
+        c.x[i] = std::max(0.f, r.x[i].resolve(refW));
+        c.y[i] = std::max(0.f, r.y[i].resolve(refH));
+    }
+    // (5.5) f = min(L / S) over the sides, S the two radii along a side and L its length: when f < 1, every radius
+    // is multiplied by f
+    float f = 1;
+    auto side = [&](float a, float b, float length) {
+        if (a + b > length) f = std::min(f, std::max(0.f, length) / (a + b));
+    };
+    side(c.x[0], c.x[1], w);
+    side(c.y[1], c.y[2], h);
+    side(c.x[2], c.x[3], w);
+    side(c.y[3], c.y[0], h);
+    for (int i = 0; i < 4; ++i) {
+        c.x[i] *= f, c.y[i] *= f;
+        if (c.x[i] <= 0 || c.y[i] <= 0) c.x[i] = c.y[i] = 0;  // (either one zero: the corner is square, 5.1)
+    }
+    return c;
+}
+CornerRadii used_radii(const Radii& r, float w, float h) { return used_radii(r, w, h, w, h); }
+CornerRadii moved_radii(const CornerRadii& r, float t, float rt, float b, float l) {
+    CornerRadii c;
+    const float dx[4] = {l, rt, rt, l}, dy[4] = {t, t, b, b};
+    for (int i = 0; i < 4; ++i) {
+        if (r.x[i] <= 0 || r.y[i] <= 0) continue;
+        c.x[i] = std::max(0.f, r.x[i] - dx[i]);
+        c.y[i] = std::max(0.f, r.y[i] - dy[i]);
+        if (c.x[i] <= 0 || c.y[i] <= 0) c.x[i] = c.y[i] = 0;
+    }
+    return c;
+}
+
 
 std::vector<Decl> parse_decls(std::string_view body) {
     std::vector<Decl> out;
@@ -3750,10 +3873,28 @@ void copy_prop(Style& d, const Style& s, std::string_view p) {
     else if (p == "box-sizing") d.borderBox = s.borderBox;
     else if (istarts(p, "margin")) std::copy(s.margin, s.margin + 4, d.margin);
     else if (istarts(p, "padding")) std::copy(s.padding, s.padding + 4, d.padding);
-    else if (istarts(p, "border")) {
-        std::copy(s.border, s.border + 4, d.border);
-        std::copy(s.borderStyle, s.borderStyle + 4, d.borderStyle);
-        std::copy(s.borderColor, s.borderColor + 4, d.borderColor);
+    else if (int corner = radius_corner(p); corner == -1) d.radii = s.radii;
+    else if (corner >= 0) {
+        Radii r = d.radii ? *d.radii : Radii{};
+        static const Radii square;
+        const Radii& from = s.radii ? *s.radii : square;
+        r.x[corner] = from.x[corner];
+        r.y[corner] = from.y[corner];
+        d.radii = kept_radii(r);
+    } else if (istarts(p, "border")) {  // the sides and parts it names: border, border-top, border-width, border-top-color ...
+        static const char* const sides[] = {"top", "right", "bottom", "left"};
+        std::string_view part = p.substr(6);
+        int only = -1;
+        for (int i = 0; i < 4 && only < 0; ++i)
+            if (part.size() > strlen(sides[i]) && part[0] == '-' && part.substr(1, strlen(sides[i])) == sides[i] &&
+                (part.size() == 1 + strlen(sides[i]) || part[1 + strlen(sides[i])] == '-'))
+                only = i, part.remove_prefix(1 + strlen(sides[i]));
+        for (int i = 0; i < 4; ++i) {
+            if (only >= 0 && i != only) continue;
+            if (part.empty() || part == "-width") d.border[i] = s.border[i];
+            if (part.empty() || part == "-style") d.borderStyle[i] = s.borderStyle[i];
+            if (part.empty() || part == "-color") d.borderColor[i] = s.borderColor[i];
+        }
     } else if (p == "width") d.width = s.width, d.widthKw = s.widthKw;
     else if (p == "height") d.height = s.height, d.heightKw = s.heightKw;
     else if (p == "min-width") d.minWidth = s.minWidth;
@@ -3776,7 +3917,6 @@ void copy_prop(Style& d, const Style& s, std::string_view p) {
     } else if (istarts(p, "overflow")) d.overflow = s.overflow;
     else if (p == "float") d.floatSide = s.floatSide;
     else if (p == "clear") d.clear = s.clear;
-    else if (p == "border-radius") d.radius = s.radius;
     else if (p == "flex") {
         d.flexGrow = s.flexGrow;
         d.flexShrink = s.flexShrink;
@@ -4748,7 +4888,13 @@ bool parse_clip_path(std::string_view v, float fs, std::shared_ptr<const ClipSha
             shape->len[1] = lens.size() > 1 ? L[1] : L[0];
             shape->len[2] = lens.size() > 2 ? L[2] : L[0];
             shape->len[3] = lens.size() > 3 ? L[3] : shape->len[1];
-            if (i + 1 < T.size() && !parse_len(T[i + 1], fs, shape->round, false)) return false;
+            if (i < T.size()) {  // round <border-radius>
+                std::string radii;
+                for (size_t k = i + 1; k < T.size(); ++k) radii += T[k] + " ";
+                Radii r;
+                if (!parse_border_radius(radii, fs, r, false)) return false;
+                shape->round = kept_radii(r);
+            }
         } else if (fn == "circle" || fn == "ellipse") {  // circle(<radius>? [at <position>]?)
             shape->k = fn == "circle" ? ClipShape::Circle : ClipShape::Ellipse;
             std::vector<std::string> T = tokens(args);
@@ -5302,11 +5448,9 @@ void apply(Style& s, const Style& parent, std::string_view prop, std::string_vie
         if (z == "rect(0000)" || z == "rect(0px0px0px0px)" || z == "rect(1px1px1px1px)" || z == "rect(0,0,0,0)" || z == "inset(50%)" ||
             z == "inset(100%)")
             s.hidden = true;
-    } else if (prop == "border-radius" || prop == "border-top-left-radius") {
-        if (!T.empty()) {
-            Len l;
-            if (parse_len(T[0], fs, l, false)) s.radius = l.u == Len::Px ? std::max(0.f, l.v) : l.u == Len::Pct ? (l.v >= 50 ? 9999.f : l.v) : 0;
-        }
+    } else if (int corner = radius_corner(prop); corner != -2) {
+        Radii r = s.radii ? *s.radii : Radii{};
+        if (corner == -1 ? parse_border_radius(lv, fs, r, prop[0] == '-') : parse_corner_radius(lv, fs, r.x[corner], r.y[corner])) s.radii = kept_radii(r);
     } else if (prop == "flex-direction") {
         s.flexDir = lv == "row-reverse" ? 1 : lv == "column" ? 2 : lv == "column-reverse" ? 3 : 0;
     } else if (prop == "-webkit-box-orient") {  // the Compatibility Standard's mappings of -webkit-box-* (3.4.4)
@@ -7257,6 +7401,12 @@ std::string rgba_text(const Color& c) {  // (always rgba, so that opaque and tra
     auto ch = [](float v) { return transition_number(std::round(std::clamp(v, 0.f, 1.f) * 255)); };
     return "rgba(" + ch(c.r) + ", " + ch(c.g) + ", " + ch(c.b) + ", " + transition_number(std::clamp(c.a, 0.f, 1.f)) + ")";
 }
+// A corner's two radii, both always, so that a round corner and an elliptical one interpolate
+std::string corner_text(const Style& s, int i) {
+    if (!s.radii) return "0px 0px";
+    std::string x = length_text(s.radii->x[i]), y = length_text(s.radii->y[i]);
+    return x.empty() || y.empty() ? std::string() : x + " " + y;
+}
 struct TransitionProperty {
     const char* name;
     std::string (*value)(const Style&);
@@ -7272,7 +7422,10 @@ const TransitionProperty kTransitionProperties[] = {
     {"border-right-width", [](const Style& s) { return transition_number(s.border[1]) + "px"; }},
     {"border-bottom-width", [](const Style& s) { return transition_number(s.border[2]) + "px"; }},
     {"border-left-width", [](const Style& s) { return transition_number(s.border[3]) + "px"; }},
-    {"border-radius", [](const Style& s) { return transition_number(s.radius) + "px"; }},
+    {"border-top-left-radius", [](const Style& s) { return corner_text(s, 0); }},
+    {"border-top-right-radius", [](const Style& s) { return corner_text(s, 1); }},
+    {"border-bottom-right-radius", [](const Style& s) { return corner_text(s, 2); }},
+    {"border-bottom-left-radius", [](const Style& s) { return corner_text(s, 3); }},
     {"width", [](const Style& s) { return s.widthKw ? std::string() : length_text(s.width); }},
     {"height", [](const Style& s) { return s.heightKw ? std::string() : length_text(s.height); }},
     {"min-width", [](const Style& s) { return length_text(s.minWidth); }},
@@ -7346,6 +7499,8 @@ std::vector<std::string> keyframe_longhands(const std::string& p) {
         out = {p + "-width", p + "-color"};
     else if (p == "background")
         out = {"background-color"};
+    else if (p == "border-radius")
+        for (const char* corner : {"top-left", "top-right", "bottom-right", "bottom-left"}) out.push_back(std::string("border-") + corner + "-radius");
     else
         out = {p};
     return out;
@@ -7433,7 +7588,10 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
         const TransitionLists& T = *s.transitionLists;
         for (size_t i = 0; i < T.properties.size(); ++i) {
             std::string p = lower(T.properties[i]);
-            if (p != property && p != "all") continue;
+            if (p != "all" && p != property) {  // (a shorthand names its longhands)
+                std::vector<std::string> longhands = keyframe_longhands(p);
+                if (std::find(longhands.begin(), longhands.end(), property) == longhands.end()) continue;
+            }
             auto at = [&](const std::vector<std::string>& v, const char* dflt) { return v.empty() ? std::string(dflt) : v[i % v.size()]; };
             out.property = p;
             out.duration = time_ms(at(T.durations, "0s"));
@@ -7456,14 +7614,14 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
         if (std::fabs(s.opacity - na->lastOpacity) > 1e-4f && find("opacity", t)) {
             std::erase_if(na->transitions, [](const NodeAnim::Transition& x) { return !x.transform; });
             NodeAnim::Transition tr;
-            tr.fromOpacity = nowOpacity, tr.toOpacity = s.opacity, tr.start = now, tr.duration = t.duration, tr.delay = t.delay, tr.timing = t.timing;
+            tr.fromOpacity = nowOpacity, tr.toOpacity = s.opacity, tr.start = now, tr.generation = now, tr.duration = t.duration, tr.delay = t.delay, tr.timing = t.timing;
             tr.id = next_animation_id();
             na->transitions.push_back(tr);
         }
         if (!same_transform(s.transform, na->lastTransform) && find("transform", t)) {
             std::erase_if(na->transitions, [](const NodeAnim::Transition& x) { return x.transform; });
             NodeAnim::Transition tr;
-            tr.transform = true, tr.from = nowTransform, tr.to = s.transform, tr.start = now, tr.duration = t.duration, tr.delay = t.delay, tr.timing = t.timing;
+            tr.transform = true, tr.from = nowTransform, tr.to = s.transform, tr.start = now, tr.generation = now, tr.duration = t.duration, tr.delay = t.delay, tr.timing = t.timing;
             tr.id = next_animation_id();
             na->transitions.push_back(tr);
         }
@@ -7494,7 +7652,7 @@ void StyleEngine::resolveAnimations(Node* e, Style& s, const Style& parent) {
         }
         if (!listed || !interpolable(from, value) || from == value) continue;
         NodeAnim::Transition tr;
-        tr.property = P.name, tr.fromText = from, tr.toText = value, tr.start = now, tr.duration = t.duration, tr.delay = t.delay, tr.timing = t.timing;
+        tr.property = P.name, tr.fromText = from, tr.toText = value, tr.start = now, tr.generation = now, tr.duration = t.duration, tr.delay = t.delay, tr.timing = t.timing;
         tr.id = next_animation_id();
         na->transitions.push_back(tr);
     }

@@ -293,10 +293,8 @@ Microsoft::WRL::ComPtr<ID2D1Geometry> clipGeometry(ID2D1RenderTarget* rt, const 
         case ClipShape::Inset: {
             float t = s.len[0].resolve(h), r = s.len[1].resolve(w), b = s.len[2].resolve(h), l = s.len[3].resolve(w);
             D2D1_RECT_F rect = D2D1::RectF(x + l, y + t, std::max(x + l, x + w - r), std::max(y + t, y + h - b));
-            float rad = std::min(s.round.resolve(w), std::min(rect.right - rect.left, rect.bottom - rect.top) / 2);
-            Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> g;
-            f->CreateRoundedRectangleGeometry(D2D1::RoundedRect(rect, rad, rad), &g);
-            out = g;
+            CornerRadii c = s.round ? used_radii(*s.round, w, h, rect.right - rect.left, rect.bottom - rect.top) : CornerRadii{};
+            out = rounded_rect_geometry(f.Get(), rect, c);
             break;
         }
         case ClipShape::Circle:
@@ -456,16 +454,20 @@ void paint_background(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DIt
     if (!repeatX) { x0 = std::max(x0, tx); x1 = std::min(x1, tx + tw); }
     if (!repeatY) { y0 = std::max(y0, ty); y1 = std::min(y1, ty + th); }
     if (x1 <= x0 || y1 <= y0) return;
-    Microsoft::WRL::ComPtr<ID2D1Layer> layer;
-    Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> rounded;
-    float rad = std::min(p.radius, std::min(it.w, it.h) / 2);
-    if (rad > 0.5f) {
+    // rounded corners clip the background to the clip box's curve (5.3): the border box's, or that curve moved in by
+    // the borders (padding-box) and the padding too (content-box)
+    bool layer = false;
+    if (CornerRadii rad = p.radii ? used_radii(*p.radii, it.w, it.h) : CornerRadii{}; rad.any()) {
+        if (clipWhich == 1 || clipWhich == 2) {
+            float e[4];
+            for (int k = 0; k < 4; ++k) e[k] = p.b[k] + (clipWhich == 2 ? p.p[k] : 0);
+            rad = moved_radii(rad, e[0], e[1], e[2], e[3]);
+        }
         Microsoft::WRL::ComPtr<ID2D1Factory> factory;
         rt->GetFactory(&factory);
-        factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h), rad, rad), &rounded);
-        if (rounded) {
-            rt->CreateLayer(&layer);
-            rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), rounded.Get()), layer.Get());
+        if (auto rounded = rad.any() ? rounded_rect_geometry(factory.Get(), D2D1::RectF(clip.x, clip.y, clip.x + clip.w, clip.y + clip.h), rad) : nullptr) {
+            rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), rounded.Get()), nullptr);
+            layer = true;
         }
     }
     float alpha = it.c.a;
@@ -511,46 +513,172 @@ void paint_background(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DIt
     if (layer) rt->PopLayer();
 }
 
+namespace {
+// The radii an item's box is drawn with: an outline's follow the border box's corners, radiiOut further out
+CornerRadii itemRadii(const DItem& it) {
+    if (!it.radii) return {};
+    float o = it.radiiOut;
+    CornerRadii c = used_radii(*it.radii, std::max(0.f, it.w - 2 * o), std::max(0.f, it.h - 2 * o));
+    return o != 0 ? moved_radii(c, -o, -o, -o, -o) : c;
+}
+// The four corners the same ellipse: what Direct2D's rounded rectangle draws
+bool uniformRadii(const CornerRadii& c) {
+    for (int i = 1; i < 4; ++i)
+        if (c.x[i] != c.x[0] || c.y[i] != c.y[0]) return false;
+    return true;
+}
+Microsoft::WRL::ComPtr<ID2D1Geometry> polygonGeometry(ID2D1Factory* f, const std::vector<D2D1_POINT_2F>& pts) {
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+    if (pts.size() < 3 || FAILED(f->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) return nullptr;
+    sink->BeginFigure(pts[0], D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLines(pts.data() + 1, (UINT32)pts.size() - 1);
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    if (FAILED(sink->Close())) return nullptr;
+    return path;
+}
+// The part of the border box that side i of the border paints where the sides differ (5.6, which leaves the shape
+// of the change open): the points nearer that side than the others, each distance counted in its side's widths. The
+// lines between run from each outer corner through the inner one, as other browsers draw them, and divide a rounded
+// corner too. i: 0 top, 1 right, 2 bottom, 3 left.
+std::vector<D2D1_POINT_2F> sideRegion(D2D1_RECT_F r, const float* w, int i) {
+    std::vector<D2D1_POINT_2F> poly = {{r.left, r.top}, {r.right, r.top}, {r.right, r.bottom}, {r.left, r.bottom}};
+    auto dist = [&](int side, D2D1_POINT_2F p) {
+        return side == 0 ? p.y - r.top : side == 1 ? r.right - p.x : side == 2 ? r.bottom - p.y : p.x - r.left;
+    };
+    for (int k = 0; k < 4; ++k) {  // keep where dist(i) / w[i] <= dist(k) / w[k]
+        if (k == i) continue;
+        auto g = [&](D2D1_POINT_2F p) { return dist(i, p) * w[k] - dist(k, p) * w[i]; };
+        std::vector<D2D1_POINT_2F> kept;
+        for (size_t j = 0; j < poly.size(); ++j) {
+            D2D1_POINT_2F a = poly[j], b = poly[(j + 1) % poly.size()];
+            float ga = g(a), gb = g(b);
+            if (ga <= 0) kept.push_back(a);
+            if ((ga <= 0) != (gb <= 0)) {
+                float t = ga / (ga - gb);
+                kept.push_back({a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t});
+            }
+        }
+        poly = std::move(kept);
+    }
+    return poly;
+}
+bool sameColour(const Color& a, const Color& b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; }
+}  // namespace
+
+Microsoft::WRL::ComPtr<ID2D1Geometry> rounded_rect_geometry(ID2D1Factory* f, D2D1_RECT_F r, const CornerRadii& c) {
+    if (!c.any()) {
+        Microsoft::WRL::ComPtr<ID2D1RectangleGeometry> g;
+        f->CreateRectangleGeometry(r, &g);
+        return g;
+    }
+    if (uniformRadii(c)) {
+        Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> g;
+        f->CreateRoundedRectangleGeometry(D2D1::RoundedRect(r, c.x[0], c.y[0]), &g);
+        return g;
+    }
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(f->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) return nullptr;
+    // clockwise from the end of the top-left corner; each corner a quarter of its ellipse (none for a square one)
+    const D2D1_POINT_2F starts[4] = {{r.right - c.x[1], r.top}, {r.right, r.bottom - c.y[2]}, {r.left + c.x[3], r.bottom}, {r.left, r.top + c.y[0]}};
+    const D2D1_POINT_2F ends[4] = {{r.right, r.top + c.y[1]}, {r.right - c.x[2], r.bottom}, {r.left, r.bottom - c.y[3]}, {r.left + c.x[0], r.top}};
+    sink->BeginFigure(ends[3], D2D1_FIGURE_BEGIN_FILLED);
+    for (int k = 0; k < 4; ++k) {
+        int corner = (k + 1) % 4;
+        sink->AddLine(starts[k]);
+        if (c.x[corner] > 0 && c.y[corner] > 0)
+            sink->AddArc(D2D1::ArcSegment(ends[k], D2D1::SizeF(c.x[corner], c.y[corner]), 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+    }
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    if (FAILED(sink->Close())) return nullptr;
+    return path;
+}
+Microsoft::WRL::ComPtr<ID2D1Geometry> border_ring_geometry(ID2D1Factory* f, D2D1_RECT_F r, const CornerRadii& c, const float* bw) {
+    D2D1_RECT_F in = D2D1::RectF(r.left + bw[3], r.top + bw[0], std::max(r.left + bw[3], r.right - bw[1]), std::max(r.top + bw[0], r.bottom - bw[2]));
+    auto outer = rounded_rect_geometry(f, r, c), inner = rounded_rect_geometry(f, in, moved_radii(c, bw[0], bw[1], bw[2], bw[3]));
+    if (!outer || !inner) return nullptr;
+    ID2D1Geometry* both[2] = {outer.Get(), inner.Get()};
+    Microsoft::WRL::ComPtr<ID2D1GeometryGroup> ring;  // (the inner shape lies inside the outer: alternate filling leaves it out)
+    if (FAILED(f->CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, both, 2, &ring))) return nullptr;
+    return ring;
+}
+void fill_rounded(ID2D1RenderTarget* rt, ID2D1Brush* br, D2D1_RECT_F r, const CornerRadii& c) {
+    if (!c.any()) {
+        rt->FillRectangle(r, br);
+    } else if (uniformRadii(c)) {
+        rt->FillRoundedRectangle(D2D1::RoundedRect(r, c.x[0], c.y[0]), br);
+    } else {
+        Microsoft::WRL::ComPtr<ID2D1Factory> f;
+        rt->GetFactory(&f);
+        if (auto g = rounded_rect_geometry(f.Get(), r, c)) rt->FillGeometry(g.Get(), br);
+    }
+}
+
+// A box's background colour inside its corners, then its border: the sides that are as wide and of one colour as a
+// whole, sides of different colours each in its own part (sideRegion)
 void paintBox(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DItem& it) {
     D2D1_RECT_F r = D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h);
     const float* w = it.bw;
-    float rad = std::min(it.radius, std::min(it.w, it.h) / 2);
-    if (rad > 0.5f) {
-        bool uniform = w[0] == w[1] && w[1] == w[2] && w[2] == w[3];
-        if (!it.c.transparent()) {
-            br->SetColor(cf(it.c));
-            rt->FillRoundedRectangle(D2D1::RoundedRect(r, rad, rad), br);
-        }
-        if (uniform && w[0] > 0 && !it.bc[0].transparent()) {
-            float h = w[0] / 2;
-            br->SetColor(cf(it.bc[0]));
-            rt->DrawRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(r.left + h, r.top + h, r.right - h, r.bottom - h), std::max(0.f, rad - h), std::max(0.f, rad - h)),
-                br, w[0]);
-            return;
-        }
-        if (uniform) return;
-    } else if (!it.c.transparent()) {
+    CornerRadii rad = itemRadii(it);
+    if (!it.c.transparent()) {
         br->SetColor(cf(it.c));
-        rt->FillRectangle(r, br);
+        fill_rounded(rt, br, r, rad);
     }
-    if (w[0] > 0 && !it.bc[0].transparent()) {
-        br->SetColor(cf(it.bc[0]));
-        rt->FillRectangle(D2D1::RectF(it.x, it.y, it.x + it.w, it.y + w[0]), br);
+    const Color* colour = nullptr;
+    bool oneColour = true;
+    for (int i = 0; i < 4; ++i)
+        if (w[i] > 0) {
+            if (!colour) colour = &it.bc[i];
+            else if (!sameColour(*colour, it.bc[i])) oneColour = false;
+        }
+    if (!colour || (oneColour && colour->transparent())) return;
+    D2D1_RECT_F in = D2D1::RectF(r.left + w[3], r.top + w[0], std::max(r.left + w[3], r.right - w[1]), std::max(r.top + w[0], r.bottom - w[2]));
+    Microsoft::WRL::ComPtr<ID2D1Factory> f;
+    if (!rad.any() && oneColour) {  // four rectangles that do not overlap, or a translucent colour would be darker there
+        br->SetColor(cf(*colour));
+        if (w[0] > 0) rt->FillRectangle(D2D1::RectF(r.left, r.top, r.right, in.top), br);
+        if (w[2] > 0) rt->FillRectangle(D2D1::RectF(r.left, in.bottom, r.right, r.bottom), br);
+        if (w[3] > 0) rt->FillRectangle(D2D1::RectF(r.left, in.top, in.left, in.bottom), br);
+        if (w[1] > 0) rt->FillRectangle(D2D1::RectF(in.right, in.top, r.right, in.bottom), br);
+        return;
     }
-    if (w[2] > 0 && !it.bc[2].transparent()) {
-        br->SetColor(cf(it.bc[2]));
-        rt->FillRectangle(D2D1::RectF(it.x, it.y + it.h - w[2], it.x + it.w, it.y + it.h), br);
+    if (oneColour && uniformRadii(rad) && rad.x[0] == rad.y[0] && rad.x[0] >= w[0] && w[0] == w[1] && w[1] == w[2] && w[2] == w[3]) {
+        float h = w[0] / 2;  // (one width and round corners no smaller: a stroke along the middle of the border)
+        br->SetColor(cf(*colour));
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.left + h, r.top + h, r.right - h, r.bottom - h), rad.x[0] - h, rad.x[0] - h), br, w[0]);
+        return;
     }
-    if (w[3] > 0 && !it.bc[3].transparent()) {
-        br->SetColor(cf(it.bc[3]));
-        rt->FillRectangle(D2D1::RectF(it.x, it.y, it.x + w[3], it.y + it.h), br);
+    rt->GetFactory(&f);
+    if (!rad.any()) {  // square corners: each side a trapezoid, its ends cut from the outer corners to the inner ones
+        const D2D1_POINT_2F o[4] = {{r.left, r.top}, {r.right, r.top}, {r.right, r.bottom}, {r.left, r.bottom}};
+        const D2D1_POINT_2F n[4] = {{in.left, in.top}, {in.right, in.top}, {in.right, in.bottom}, {in.left, in.bottom}};
+        for (int i = 0; i < 4; ++i) {
+            if (w[i] <= 0 || it.bc[i].transparent()) continue;
+            int j = (i + 1) % 4;
+            if (auto g = polygonGeometry(f.Get(), {o[i], o[j], n[j], n[i]})) {
+                br->SetColor(cf(it.bc[i]));
+                rt->FillGeometry(g.Get(), br);
+            }
+        }
+        return;
     }
-    if (w[1] > 0 && !it.bc[1].transparent()) {
-        br->SetColor(cf(it.bc[1]));
-        rt->FillRectangle(D2D1::RectF(it.x + it.w - w[1], it.y, it.x + it.w, it.y + it.h), br);
+    auto ring = border_ring_geometry(f.Get(), r, rad, w);
+    if (!ring) return;
+    if (oneColour) {
+        br->SetColor(cf(*colour));
+        rt->FillGeometry(ring.Get(), br);
+        return;
     }
-    return;
+    for (int i = 0; i < 4; ++i) {
+        if (w[i] <= 0 || it.bc[i].transparent()) continue;
+        auto part = polygonGeometry(f.Get(), sideRegion(r, w, i));
+        if (!part) continue;
+        rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), part.Get()), nullptr);
+        br->SetColor(cf(it.bc[i]));
+        rt->FillGeometry(ring.Get(), br);
+        rt->PopLayer();
+    }
 }
 
 // ---- shadows (CSS Backgrounds 3, 7.1; CSS Text Decoration 3, 4). The blur is approximated by layers: the shape
@@ -562,10 +690,29 @@ float layerAlpha(float a, int n) { return n == 1 ? a : 1 - std::pow(1 - std::min
 // how far layer i of n is grown: from +blur (the faintest edge, outside) to -blur (inside)
 float layerGrowth(float blur, int i, int n) { return n == 1 ? 0 : blur * (1 - 2 * ((float)i + 0.5f) / (float)n); }
 
-Microsoft::WRL::ComPtr<ID2D1Geometry> roundedGeometry(ID2D1Factory* f, D2D1_RECT_F r, float rad) {
-    Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> g;
-    f->CreateRoundedRectangleGeometry(D2D1::RoundedRect(r, std::max(0.f, rad), std::max(0.f, rad)), &g);
-    return g;
+// A shadow's radius at a corner (7.1.1): the box's, grown by the spread (shrunk when it is negative, not below 0); a
+// radius smaller than the spread grows by less, the spread times 1 + (r - 1)^3 for r the radius over the spread, so
+// that a corner turns from round to sharp smoothly. A square corner stays square.
+float spreadRadius(float r, float spread) {
+    if (r <= 0) return 0;
+    float a = std::fabs(spread);
+    if (a > 0 && r < a) {
+        float k = r / a - 1;
+        spread *= 1 + k * k * k;
+    }
+    return std::max(0.f, r + spread);
+}
+// The corners of one layer of a blurred shadow, e further out than the shadow's shape: a corner of the shape grows by
+// e; a square one gets a radius of e, the blur rounding it (square stays square: e below 0 or no blur)
+CornerRadii layerRadii(const CornerRadii& shape, const CornerRadii& box, float e, float square) {
+    CornerRadii c;
+    for (int k = 0; k < 4; ++k) {
+        bool round = box.x[k] > 0 && box.y[k] > 0;
+        c.x[k] = std::max(0.f, round ? shape.x[k] + e : square + e);
+        c.y[k] = std::max(0.f, round ? shape.y[k] + e : square + e);
+        if (c.x[k] <= 0 || c.y[k] <= 0) c.x[k] = c.y[k] = 0;
+    }
+    return c;
 }
 // a outside b: a path geometry of the area of a that b does not cover
 Microsoft::WRL::ComPtr<ID2D1Geometry> without(ID2D1Factory* f, ID2D1Geometry* a, ID2D1Geometry* b) {
@@ -581,8 +728,9 @@ D2D1_RECT_F grow(D2D1_RECT_F r, float e) { return D2D1::RectF(r.left - e, r.top 
 void paintBoxShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DItem& it, bool inset) {
     Microsoft::WRL::ComPtr<ID2D1Factory> f;
     rt->GetFactory(&f);
-    float rad = std::min(it.radius, std::min(it.w, it.h) / 2);
+    CornerRadii rad = itemRadii(it);
     D2D1_RECT_F box = D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h);
+    auto rect = [&](D2D1_RECT_F r) { return rounded_rect_geometry(f.Get(), r, CornerRadii{}); };
     if (!inset) {
         // an outer shadow shows only outside the border box (7.1.1): masked off where the box's own fill does not hide it
         float reach = 0;
@@ -590,8 +738,8 @@ void paintBoxShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DIte
             if (!s.inset) reach = std::max(reach, std::fabs(s.dx) + std::fabs(s.dy) + std::max(0.f, s.spread) + 2 * s.blur + 2);
         Microsoft::WRL::ComPtr<ID2D1Geometry> mask;
         if (it.c.a < 0.999f) {
-            auto outer = roundedGeometry(f.Get(), grow(box, reach), 0);
-            auto inner = roundedGeometry(f.Get(), box, rad);
+            auto outer = rect(grow(box, reach));
+            auto inner = rounded_rect_geometry(f.Get(), box, rad);
             if (outer && inner) mask = without(f.Get(), outer.Get(), inner.Get());
         }
         if (mask) rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), mask.Get()), nullptr);
@@ -600,15 +748,15 @@ void paintBoxShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DIte
             if (s.inset || s.c.a <= 0) continue;
             D2D1_RECT_F shape = grow(D2D1::RectF(box.left + s.dx, box.top + s.dy, box.right + s.dx, box.bottom + s.dy), s.spread);
             if (shape.right <= shape.left || shape.bottom <= shape.top) continue;
+            CornerRadii spread;
+            for (int c = 0; c < 4; ++c) spread.x[c] = spreadRadius(rad.x[c], s.spread), spread.y[c] = spreadRadius(rad.y[c], s.spread);
             int n = blurLayers(s.blur);
             br->SetColor(cf(Color{s.c.r, s.c.g, s.c.b, layerAlpha(s.c.a, n)}));
             for (int i = 0; i < n; ++i) {
                 float e = layerGrowth(s.blur, i, n);
                 D2D1_RECT_F r = grow(shape, e);
                 if (r.right <= r.left || r.bottom <= r.top) continue;
-                float rr = rad > 0 ? std::max(0.f, rad + s.spread + e) : std::max(0.f, e);
-                if (rr > 0.5f) rt->FillRoundedRectangle(D2D1::RoundedRect(r, rr, rr), br);
-                else rt->FillRectangle(r, br);
+                fill_rounded(rt, br, r, layerRadii(spread, rad, e, 0));
             }
         }
         if (mask) rt->PopLayer();
@@ -617,8 +765,8 @@ void paintBoxShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DIte
     // inset shadows (7.1.2): inside the padding box, the colour everywhere but a hole the shadow's shape makes
     D2D1_RECT_F pad = D2D1::RectF(box.left + it.bw[3], box.top + it.bw[0], box.right - it.bw[1], box.bottom - it.bw[2]);
     if (pad.right <= pad.left || pad.bottom <= pad.top) return;
-    float padRad = std::max(0.f, rad - std::max(std::max(it.bw[0], it.bw[1]), std::max(it.bw[2], it.bw[3])));
-    auto clip = roundedGeometry(f.Get(), pad, padRad);
+    CornerRadii padRad = moved_radii(rad, it.bw[0], it.bw[1], it.bw[2], it.bw[3]);
+    auto clip = rounded_rect_geometry(f.Get(), pad, padRad);
     if (!clip) return;
     rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clip.Get()), nullptr);
     for (size_t k = it.shadows->size(); k-- > 0;) {
@@ -626,7 +774,9 @@ void paintBoxShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DIte
         if (!s.inset || s.c.a <= 0) continue;
         D2D1_RECT_F hole = grow(D2D1::RectF(pad.left + s.dx, pad.top + s.dy, pad.right + s.dx, pad.bottom + s.dy), -s.spread);
         float reach = std::fabs(s.dx) + std::fabs(s.dy) + std::fabs(s.spread) + 2 * s.blur + 2;
-        auto outer = roundedGeometry(f.Get(), grow(pad, reach), 0);
+        auto outer = rect(grow(pad, reach));
+        CornerRadii spread;  // (the hole's corners: the padding box's, shrunk by the spread)
+        for (int c = 0; c < 4; ++c) spread.x[c] = spreadRadius(padRad.x[c], -s.spread), spread.y[c] = spreadRadius(padRad.y[c], -s.spread);
         int n = blurLayers(s.blur);
         br->SetColor(cf(Color{s.c.r, s.c.g, s.c.b, layerAlpha(s.c.a, n)}));
         for (int i = 0; i < n; ++i) {
@@ -636,7 +786,7 @@ void paintBoxShadows(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, const DIte
                 rt->FillRectangle(grow(pad, 1), br);
                 continue;
             }
-            auto holeGeo = roundedGeometry(f.Get(), h, std::max(0.f, padRad - s.spread + e));
+            auto holeGeo = rounded_rect_geometry(f.Get(), h, layerRadii(spread, padRad, e, -s.spread));
             auto area = outer && holeGeo ? without(f.Get(), outer.Get(), holeGeo.Get()) : nullptr;
             if (area) rt->FillGeometry(area.Get(), br);
         }
@@ -1325,10 +1475,8 @@ static bool paint_backdrop(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, Layo
         // (a drop-shadow() of the backdrop falls under the backdrop itself, which covers the box: nothing shows)
     }
     then_colour_filters(dc.Get(), picture);  // (the colour filters around the element, as for anything it paints)
-    Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> box;
-    float rad = std::min(it.radius, std::min(it.w, it.h) / 2);
-    if (!factory || FAILED(factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h), rad, rad), &box)))
-        return running;
+    auto box = factory ? rounded_rect_geometry(factory.Get(), D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h), itemRadii(it)) : nullptr;
+    if (!box) return running;
     rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), box.Get()), nullptr);
     rt->SetTransform(root.base);
     dc->DrawImage(picture.Get(), D2D1::Point2F(x0, y0), D2D1::RectF(0, 0, x1 - x0, y1 - y0));
@@ -1490,6 +1638,13 @@ static bool paint_range(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, LayoutO
         }
         if (it.k == DItem::K::PushClip) {
             Microsoft::WRL::ComPtr<ID2D1Geometry> geometry = it.shape ? clipGeometry(rt, *it.shape, it.x, it.y, it.w, it.h) : nullptr;
+            if (!geometry && it.radii) {  // overflow: the padding box's curve (CSS Backgrounds 3, 5.3), bw inside the border box
+                const float* b = it.bw;
+                CornerRadii pad = moved_radii(used_radii(*it.radii, it.w + b[1] + b[3], it.h + b[0] + b[2]), b[0], b[1], b[2], b[3]);
+                Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+                rt->GetFactory(&factory);
+                if (pad.any()) geometry = rounded_rect_geometry(factory.Get(), D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h), pad);
+            }
             if (geometry) {
                 rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), geometry.Get()), nullptr);
             } else {

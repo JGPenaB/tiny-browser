@@ -4615,24 +4615,30 @@ public:
             }
             return;
         }
-        float bw = st.border[0];
-        float rad = std::min(st.radius, std::min(it.w, it.h) / 2);
-        if (!st.bg.transparent()) {
-            brush->SetColor(colf(st.bg));
-            if (rad > 0.5f) rt->FillRoundedRectangle(D2D1::RoundedRect(r, rad, rad), brush.Get());
-            else rt->FillRectangle(r, brush.Get());
-        }
-        if (bw > 0 && !st.borderColor[0].transparent()) {
-            float h = bw / 2;
-            D2D1_RECT_F b = D2D1::RectF(r.left + h, r.top + h, r.right - h, r.bottom - h);
-            brush->SetColor(colf(st.borderColor[0]));
-            if (rad > 0.5f) rt->DrawRoundedRectangle(D2D1::RoundedRect(b, std::max(0.f, rad - h), std::max(0.f, rad - h)), brush.Get(), bw);
-            else rt->DrawRectangle(b, brush.Get(), bw);
-        }
-        if (focused) {
-            brush->SetColor(hexc(0x1a73e8));
-            D2D1_RECT_F b = D2D1::RectF(r.left - 1, r.top - 1, r.right + 1, r.bottom + 1);
-            rt->DrawRoundedRectangle(D2D1::RoundedRect(b, rad + 1, rad + 1), brush.Get(), 2);
+        // its background and border inside its corners (the width and colour of the top border all round)
+        Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+        rt->GetFactory(&factory);
+        auto paintFrame = [&](const Style& fs, D2D1_RECT_F box) {
+            CornerRadii rad = fs.radii ? used_radii(*fs.radii, box.right - box.left, box.bottom - box.top) : CornerRadii{};
+            if (!fs.bg.transparent()) {
+                brush->SetColor(colf(fs.bg));
+                fill_rounded(rt, brush.Get(), box, rad);
+            }
+            float bw = fs.border[0], widths[4] = {bw, bw, bw, bw};
+            if (bw > 0 && !fs.borderColor[0].transparent())
+                if (auto ring = border_ring_geometry(factory.Get(), box, rad, widths)) {
+                    brush->SetColor(colf(fs.borderColor[0]));
+                    rt->FillGeometry(ring.Get(), brush.Get());
+                }
+            return rad;
+        };
+        CornerRadii rad = paintFrame(st, r);
+        if (focused) {  // a ring 2px wide round the box, its corners following the box's
+            float ring[4] = {2, 2, 2, 2};
+            if (auto g = border_ring_geometry(factory.Get(), D2D1::RectF(r.left - 2, r.top - 2, r.right + 2, r.bottom + 2), moved_radii(rad, -2, -2, -2, -2), ring)) {
+                brush->SetColor(hexc(0x1a73e8));
+                rt->FillGeometry(g.Get(), brush.Get());
+            }
         }
         float padL = std::max(0.f, st.padding[3].resolve(0)) + st.border[3], padR = std::max(0.f, st.padding[1].resolve(0)) + st.border[1];
         float padT = std::max(0.f, st.padding[0].resolve(0)) + st.border[0];
@@ -4658,18 +4664,7 @@ public:
                     const Style& bs = fb.st ? *fb.st : st;
                     float bx = st.rtl ? ir - fb.w : il, by = it.y + (it.h - fb.h) / 2;
                     D2D1_RECT_F br = D2D1::RectF(bx, by, bx + fb.w, by + fb.h);
-                    float brad = std::min(bs.radius, std::min(fb.w, fb.h) / 2);
-                    if (fb.st && !bs.bg.transparent()) {
-                        brush->SetColor(colf(bs.bg));
-                        if (brad > 0.5f) rt->FillRoundedRectangle(D2D1::RoundedRect(br, brad, brad), brush.Get());
-                        else rt->FillRectangle(br, brush.Get());
-                    }
-                    if (float bb = bs.border[0]; fb.st && bb > 0 && !bs.borderColor[0].transparent()) {
-                        D2D1_RECT_F e = D2D1::RectF(br.left + bb / 2, br.top + bb / 2, br.right - bb / 2, br.bottom - bb / 2);
-                        brush->SetColor(colf(bs.borderColor[0]));
-                        if (brad > 0.5f) rt->DrawRoundedRectangle(D2D1::RoundedRect(e, std::max(0.f, brad - bb / 2), std::max(0.f, brad - bb / 2)), brush.Get(), bb);
-                        else rt->DrawRectangle(e, brush.Get(), bb);
-                    }
+                    if (fb.st) paintFrame(bs, br);
                     float ba, bd;
                     ts.metrics(bs, ba, bd);
                     if (auto L = fb.st ? ts.layout(bs, widget_label(n), false, false) : nullptr) {
@@ -6047,7 +6042,7 @@ public:
             rows.push_back({"margin", four(s.margin)});
             rows.push_back({"padding", four(s.padding)});
             snprintf(buf, sizeof buf, "%.3g %.3g %.3g %.3g  %s  radius %.3g", s.border[0], s.border[1], s.border[2], s.border[3],
-                     color_str(s.borderColor[0]).c_str(), s.radius);
+                     color_str(s.borderColor[0]).c_str(), s.radii ? s.radii->x[0].resolve(0) : 0.f);
             rows.push_back({"border", buf});
             rows.push_back({"width / height", len(s.width) + " / " + len(s.height)});
             rows.push_back({"max-width", len(s.maxWidth)});
